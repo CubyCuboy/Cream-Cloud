@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <files-path name="crema_files" path="crema_cloud_server/" />
+    <external-files-path name="crema_downloads" path="Download/CremaCloudTest/" />
+    <external-path name="crema_public_downloads" path="Download/CremaCloud/" />
+</paths>

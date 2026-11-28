@@ -1,0 +1,337 @@
+package com.cremacloud.testtransfer
+
+import android.graphics.BitmapFactory
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import com.cremacloud.core.CremaAndroidContext
+import com.cremacloud.core.LocalServerEngine
+import com.cremacloud.core.currentIsoTimestamp
+import com.cremacloud.network.EmbeddedLocalServer
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+
+// MÓDULO ACTIVO DE PRUEBA: implementación temporal del intercambio de archivos/imágenes.
+
+object CremaAndroidFileBridge {
+    @Volatile
+    private var launchPicker: (((PickedTestFile?) -> Unit) -> Unit)? = null
+
+    fun registerPicker(launcher: ((PickedTestFile?) -> Unit) -> Unit) {
+        launchPicker = launcher
+    }
+
+    internal suspend fun pick(): PickedTestFile? {
+        val launcher = launchPicker ?: return null
+        return suspendCancellableCoroutine { cont ->
+            launcher { result ->
+                if (cont.isActive) {
+                    cont.resume(result)
+                }
+            }
+        }
+    }
+}
+
+actual suspend fun pickLocalTestFile(): PickedTestFile? = CremaAndroidFileBridge.pick()
+
+actual fun decodeImagePreviewOrNull(bytes: ByteArray, filename: String, mimeType: String): ImageBitmap? {
+    if (!TestTransferServerStore.isImageFile(filename, mimeType)) return null
+    return runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        var sample = 1
+        while (bounds.outWidth / sample > 384 || bounds.outHeight / sample > 384) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+    }.getOrNull()
+}
+
+actual fun canOpenSavedFile(): Boolean = true
+
+actual fun openSavedFile(path: String): Boolean {
+    val context = CremaAndroidContext.appContext() ?: return false
+
+    val baseIntent: android.content.Intent = if (path.startsWith("content://")) {
+        android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+            setData(android.net.Uri.parse(path))
+            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    } else {
+        val file = java.io.File(path)
+        if (!file.exists()) return false
+        val uri = androidx.core.content.FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file
+        )
+        android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, TestTransferServerStore.guessMimeType(file.name))
+            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
+    // Siempre muestra el selector "Abrir con…" para que el usuario elija la app
+    // según el formato (video, documento, imagen, etc.).
+    val chooser = android.content.Intent.createChooser(baseIntent, "Abrir con…")
+    chooser.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+    return runCatching {
+        context.startActivity(chooser)
+        true
+    }.getOrDefault(false)
+}
+
+actual fun publishDownloadedFile(filePath: String, filename: String, mimeType: String): String? {
+    val ctx = CremaAndroidContext.appContext() ?: return null
+    return runCatching {
+        val src = java.io.File(filePath)
+        if (!src.isFile) return@runCatching null
+
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            val resolver = ctx.contentResolver
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Downloads.DISPLAY_NAME, filename)
+                put(android.provider.MediaStore.Downloads.MIME_TYPE, mimeType)
+                put(
+                    android.provider.MediaStore.Downloads.RELATIVE_PATH,
+                    android.os.Environment.DIRECTORY_DOWNLOADS + "/CremaCloud"
+                )
+            }
+            val uri = resolver.insert(
+                android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                values
+            ) ?: return@runCatching null
+            val out = resolver.openOutputStream(uri) ?: return@runCatching null
+            out.use { os -> src.inputStream().use { it.copyTo(os) } }
+            uri.toString()
+        } else {
+            val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+                ctx,
+                android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (!granted) return@runCatching null
+            val dir = java.io.File(
+                android.os.Environment.getExternalStoragePublicDirectory(
+                    android.os.Environment.DIRECTORY_DOWNLOADS
+                ),
+                "CremaCloud"
+            ).apply { mkdirs() }
+            val dest = java.io.File(dir, filename)
+            src.copyTo(dest, overwrite = true)
+            dest.absolutePath
+        }
+    }.getOrNull()
+}
+
+actual fun publishReceivedFile(filePath: String, filename: String, mimeType: String): String? {
+    // Publica lo recibido por el servidor (host) en Descargas/CremaCloud para que
+    // el usuario pueda encontrarlo con el explorador del dispositivo.
+    return publishDownloadedFile(filePath, filename, mimeType)
+}
+
+actual fun saveReceivedFileToConfiguredFolder(bytes: ByteArray, filename: String, mimeType: String): String? {
+    // Reutiliza el mismo mecanismo de guardado en la carpeta elegida (SAF).
+    return saveDownloadedFileToConfiguredFolder(bytes, filename, mimeType)
+}
+
+actual fun saveDownloadedFileToConfiguredFolder(bytes: ByteArray, filename: String, mimeType: String): String? {
+    val ctx = CremaAndroidContext.appContext() ?: return null
+    val configuredUri = com.cremacloud.core.getConfiguredStorageFolderUri() ?: return null
+    return runCatching {
+        val treeUri = android.net.Uri.parse(configuredUri)
+        val docId = android.provider.DocumentsContract.getTreeDocumentId(treeUri)
+        val parentDoc = android.provider.DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+        val createdUri = android.provider.DocumentsContract.createDocument(
+            ctx.contentResolver,
+            parentDoc,
+            mimeType.ifBlank { "application/octet-stream" },
+            filename
+        ) ?: return@runCatching null
+        ctx.contentResolver.openOutputStream(createdUri)?.use { out -> out.write(bytes) }
+            ?: return@runCatching null
+        createdUri.toString()
+    }.getOrNull()
+}
+
+actual fun getClientDownloadsDirectory(): String {
+    return if (android.os.Build.VERSION.SDK_INT < 29) {
+        // Android 8-9: carpeta pública y visible (no conflictiva).
+        java.io.File(
+            android.os.Environment.getExternalStoragePublicDirectory(
+                android.os.Environment.DIRECTORY_DOWNLOADS
+            ),
+            "CremaCloud"
+        ).absolutePath
+    } else {
+        // Android 10+: la carpeta interna se usa como destino temporal y luego el
+        // archivo se publica vía MediaStore en Descargas/CremaCloud.
+        CremaAndroidContext.downloadsRootPath()
+    }
+}
+
+actual fun scanExistingTransferFiles(directoryOrHint: String): List<TransferredFileRecord> {
+    val ctx = CremaAndroidContext.appContext() ?: return emptyList()
+    val result = mutableListOf<TransferredFileRecord>()
+
+    if (android.os.Build.VERSION.SDK_INT >= 29) {
+        val projection = arrayOf(
+            android.provider.MediaStore.Downloads._ID,
+            android.provider.MediaStore.Downloads.DISPLAY_NAME,
+            android.provider.MediaStore.Downloads.MIME_TYPE,
+            android.provider.MediaStore.Downloads.SIZE,
+            android.provider.MediaStore.Downloads.RELATIVE_PATH
+        )
+        val selection = "${android.provider.MediaStore.Downloads.RELATIVE_PATH} LIKE ?"
+        val args = arrayOf("Download/CremaCloud/%")
+        runCatching {
+            ctx.contentResolver.query(
+                android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                projection,
+                selection,
+                args,
+                "${android.provider.MediaStore.Downloads.DATE_ADDED} DESC"
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndex(android.provider.MediaStore.Downloads._ID)
+                val nameCol = cursor.getColumnIndex(android.provider.MediaStore.Downloads.DISPLAY_NAME)
+                val mimeCol = cursor.getColumnIndex(android.provider.MediaStore.Downloads.MIME_TYPE)
+                val sizeCol = cursor.getColumnIndex(android.provider.MediaStore.Downloads.SIZE)
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(idCol)
+                    val name = cursor.getString(nameCol) ?: continue
+                    val mime = cursor.getString(mimeCol) ?: "application/octet-stream"
+                    val size = cursor.getLong(sizeCol).toInt().coerceAtLeast(0)
+                    val uri = android.content.ContentUris.withAppendedId(
+                        android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        id
+                    )
+                    result.add(
+                        TransferredFileRecord(
+                            id = "scan-content-$id",
+                            filename = name,
+                            mimeType = mime,
+                            sizeBytes = size,
+                            sha256 = "",
+                            sha256Valid = false,
+                            direction = TransferDirection.DOWNLOADED_FROM_SERVER,
+                            peerName = "local",
+                            savedPath = uri.toString(),
+                            previewBytes = null,
+                            timestamp = currentIsoTimestamp()
+                        )
+                    )
+                }
+            }
+        }
+    } else {
+        // Android 8-9: escaneo directo de la carpeta pública Descargas/CremaCloud.
+        runCatching {
+            val dir = java.io.File(directoryOrHint)
+            if (!dir.isDirectory) return@runCatching
+            dir.listFiles()?.filter { it.isFile }?.forEach { f ->
+                val safe = f.name
+                result.add(
+                    TransferredFileRecord(
+                        id = "scan-file-${f.absolutePath.hashCode()}",
+                        filename = safe,
+                        mimeType = TestTransferServerStore.guessMimeType(safe),
+                        sizeBytes = f.length().toInt().coerceAtMost(Int.MAX_VALUE),
+                        sha256 = "",
+                        sha256Valid = false,
+                        direction = TransferDirection.DOWNLOADED_FROM_SERVER,
+                        peerName = "local",
+                        savedPath = f.absolutePath,
+                        previewBytes = null,
+                        timestamp = currentIsoTimestamp()
+                    )
+                )
+            }
+        }
+    }
+
+    // También escanea la carpeta interna donde el servidor guarda lo recibido del
+    // cliente (por si no se pudo publicar a Descargas/CremaCloud).
+    runCatching {
+        val recvDir = java.io.File(CremaAndroidContext.storageRootPath(), "test_transfers/received")
+        if (recvDir.isDirectory) {
+            recvDir.listFiles()?.filter { it.isFile }?.forEach { f ->
+                val safe = f.name
+                result.add(
+                    TransferredFileRecord(
+                        id = "scan-recv-${f.absolutePath.hashCode()}",
+                        filename = safe,
+                        mimeType = TestTransferServerStore.guessMimeType(safe),
+                        sizeBytes = f.length().toInt().coerceAtMost(Int.MAX_VALUE),
+                        sha256 = "",
+                        sha256Valid = false,
+                        direction = TransferDirection.RECEIVED_FROM_CLIENT,
+                        peerName = "local",
+                        savedPath = f.absolutePath,
+                        previewBytes = null,
+                        timestamp = currentIsoTimestamp()
+                    )
+                )
+            }
+        }
+    }
+
+    // También escanea la carpeta personalizada definida por el usuario (SAF).
+    result += scanConfiguredStorageFolder()
+
+    // Evita duplicados entre fuentes (mismo nombre + tamaño).
+    val seen = hashSetOf<String>()
+    return result.filter { seen.add(it.filename + "|" + it.sizeBytes) }
+}
+
+private fun scanConfiguredStorageFolder(): List<TransferredFileRecord> {
+    val ctx = CremaAndroidContext.appContext() ?: return emptyList()
+    val configuredUri = com.cremacloud.core.getConfiguredStorageFolderUri() ?: return emptyList()
+    val out = mutableListOf<TransferredFileRecord>()
+    runCatching {
+        val treeUri = android.net.Uri.parse(configuredUri)
+        val docId = android.provider.DocumentsContract.getTreeDocumentId(treeUri)
+        val childrenUri = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
+        val projection = arrayOf(
+            android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE,
+            android.provider.DocumentsContract.Document.COLUMN_SIZE
+        )
+        ctx.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+            val idCol = cursor.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameCol = cursor.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val mimeCol = cursor.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE)
+            val sizeCol = cursor.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_SIZE)
+            while (cursor.moveToNext()) {
+                val docIdChild = cursor.getString(idCol) ?: continue
+                val mime = cursor.getString(mimeCol) ?: "application/octet-stream"
+                if (mime == android.provider.DocumentsContract.Document.MIME_TYPE_DIR) continue
+                val name = cursor.getString(nameCol) ?: docIdChild.substringAfterLast("/")
+                val size = cursor.getLong(sizeCol).toInt().coerceAtLeast(0)
+                val docUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(treeUri, docIdChild)
+                out.add(
+                    TransferredFileRecord(
+                        id = "scan-configured-$docIdChild",
+                        filename = name,
+                        mimeType = mime,
+                        sizeBytes = size,
+                        sha256 = "",
+                        sha256Valid = false,
+                        direction = TransferDirection.DOWNLOADED_FROM_SERVER,
+                        peerName = "local",
+                        savedPath = docUri.toString(),
+                        previewBytes = null,
+                        timestamp = currentIsoTimestamp()
+                    )
+                )
+            }
+        }
+    }
+    return out
+}
+
+actual fun createTestTransferClient(): TestTransferClientBridge = HttpTestTransferClient()
+
+actual fun LocalServerEngine.testTransferServerBridge(): TestTransferServerBridge? {
+    return (this as? EmbeddedLocalServer)?.testTransferStore
+}

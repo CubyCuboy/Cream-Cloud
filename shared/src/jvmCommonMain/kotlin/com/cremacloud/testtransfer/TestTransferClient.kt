@@ -1,0 +1,270 @@
+package com.cremacloud.testtransfer
+
+import com.cremacloud.core.JsonCodec
+import com.cremacloud.core.JsonValue
+import com.cremacloud.core.jsonObjectOf
+import com.cremacloud.network.NetworkHelpers
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URI
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.util.UUID
+
+// MÓDULO ACTIVO DE PRUEBA: implementación temporal del intercambio de archivos/imágenes.
+
+class HttpTestTransferClient(
+    private val connectTimeoutMs: Int = 5000,
+    private val readTimeoutMs: Int = 20000
+) : TestTransferClientBridge {
+
+    override suspend fun uploadFile(
+        baseUrl: String,
+        senderName: String,
+        senderDeviceType: String,
+        file: PickedTestFile
+    ): TransferredFileRecord = withContext(Dispatchers.IO) {
+        val normalized = NetworkHelpers.normalizeBaseUrl(baseUrl)
+        val sha256 = NetworkHelpers.sha256Hex(file.bytes)
+        val encodedName = URLEncoder.encode(file.filename, StandardCharsets.UTF_8.name())
+        val encodedSender = URLEncoder.encode(senderName, StandardCharsets.UTF_8.name())
+
+        val conn = (URI.create("$normalized/api/v1/test-files/upload").toURL().openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
+            useCaches = false
+            doOutput = true
+            setRequestProperty("Content-Type", file.mimeType.ifBlank { "application/octet-stream" })
+            setRequestProperty("X-Crema-Filename", encodedName)
+            setRequestProperty("X-Crema-Mime", file.mimeType)
+            setRequestProperty("X-Crema-Sender", encodedSender)
+            setRequestProperty("X-Crema-Device-Type", senderDeviceType)
+            setRequestProperty("X-Crema-Sha256", sha256)
+            setFixedLengthStreamingMode(file.bytes.size)
+        }
+
+        val (code, respBytes) = try {
+            conn.outputStream.use { it.write(file.bytes) }
+            val status = conn.responseCode
+            val stream = if (status in 200..399) conn.inputStream else conn.errorStream
+            status to (stream?.use { it.readBytes() } ?: ByteArray(0))
+        } finally {
+            conn.disconnect()
+        }
+
+        val respText = String(respBytes, StandardCharsets.UTF_8)
+        if (code !in 200..299) {
+            throw IOException("HTTP $code subiendo ${file.filename}: $respText")
+        }
+
+        val obj = JsonCodec.parseObject(respText)
+        val preview = if (TestTransferServerStore.isImageFile(file.filename, file.mimeType) && file.bytes.size <= 1 * 1024 * 1024) {
+            file.bytes
+        } else {
+            null
+        }
+        TransferredFileRecord(
+            id = obj.stringOrNull("id") ?: UUID.randomUUID().toString(),
+            filename = file.filename,
+            mimeType = file.mimeType,
+            sizeBytes = file.bytes.size,
+            sha256 = sha256,
+            sha256Valid = obj.boolOrNull("verified_sha256") ?: true,
+            direction = TransferDirection.SENT_TO_SERVER,
+            peerName = normalized,
+            transport = transportFor(normalized),
+            savedPath = file.sourceUri,
+            previewBytes = preview,
+            timestamp = NetworkHelpers.currentIsoUtc()
+        )
+    }
+
+    override suspend fun listOutbox(baseUrl: String): List<OutboxFileSummary> = withContext(Dispatchers.IO) {
+        val normalized = NetworkHelpers.normalizeBaseUrl(baseUrl)
+        val conn = (URI.create("$normalized/api/v1/test-files/outbox").toURL().openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
+            useCaches = false
+        }
+        val (code, bytes) = try {
+            val status = conn.responseCode
+            val stream = if (status in 200..399) conn.inputStream else conn.errorStream
+            status to (stream?.use { it.readBytes() } ?: ByteArray(0))
+        } finally {
+            conn.disconnect()
+        }
+
+        if (code !in 200..299) {
+            throw IOException("HTTP $code consultando outbox del servidor")
+        }
+        val obj = JsonCodec.parseObject(String(bytes, StandardCharsets.UTF_8))
+        val items = obj.arrayOrNull("files")?.items.orEmpty()
+        items.mapNotNull { entry ->
+            val fileObj = entry as? JsonValue.Obj ?: return@mapNotNull null
+            OutboxFileSummary(
+                id = fileObj.stringOrNull("id") ?: return@mapNotNull null,
+                filename = fileObj.stringOrNull("filename") ?: "archivo.bin",
+                mimeType = fileObj.stringOrNull("mime_type") ?: "application/octet-stream",
+                sizeBytes = fileObj.intOrNull("size_bytes") ?: 0,
+                sha256 = fileObj.stringOrNull("sha256") ?: "",
+                createdAt = fileObj.stringOrNull("created_at") ?: ""
+            )
+        }
+    }
+
+    override suspend fun downloadOutboxFile(
+        baseUrl: String,
+        item: OutboxFileSummary,
+        targetDir: String
+    ): TransferredFileRecord = withContext(Dispatchers.IO) {
+        val normalized = NetworkHelpers.normalizeBaseUrl(baseUrl)
+        val conn = (URI.create("$normalized/api/v1/test-files/outbox/${item.id}").toURL().openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
+            useCaches = false
+        }
+        val (code, bytes) = try {
+            val status = conn.responseCode
+            val stream = if (status in 200..399) conn.inputStream else conn.errorStream
+            status to (stream?.use { it.readBytes() } ?: ByteArray(0))
+        } finally {
+            conn.disconnect()
+        }
+        if (code !in 200..299) {
+            throw IOException("HTTP $code descargando ${item.filename}")
+        }
+        val actualSha = NetworkHelpers.sha256Hex(bytes)
+        if (item.sha256.isNotBlank() && actualSha != item.sha256.lowercase()) {
+            throw IOException("SHA-256 no coincide al descargar ${item.filename}")
+        }
+
+        val safeName = TestTransferServerStore.sanitizeFilename(item.filename)
+
+        // Si el usuario definió una carpeta de destino, guardar ahí directamente
+        // (sin duplicar en la carpeta interna).
+        val savedFromConfigured = saveDownloadedFileToConfiguredFolder(bytes, safeName, item.mimeType)
+
+        val destFile = if (savedFromConfigured == null) {
+            val dir = File(targetDir).apply { mkdirs() }
+            File(dir, "${System.currentTimeMillis()}_$safeName").also { it.writeBytes(bytes) }
+        } else {
+            null
+        }
+
+        // Publica el archivo en un lugar visible (p. ej. Descargas en Android) para que
+        // el usuario pueda encontrarlo con el explorador del dispositivo.
+        val published = destFile?.let { publishDownloadedFile(it.absolutePath, safeName, item.mimeType) }
+
+        val preview = if (TestTransferServerStore.isImageFile(safeName, item.mimeType) && bytes.size <= 1 * 1024 * 1024) {
+            bytes
+        } else {
+            null
+        }
+        TransferredFileRecord(
+            id = item.id,
+            filename = safeName,
+            mimeType = item.mimeType,
+            sizeBytes = bytes.size,
+            sha256 = actualSha,
+            sha256Valid = true,
+            direction = TransferDirection.DOWNLOADED_FROM_SERVER,
+            peerName = normalized,
+            transport = transportFor(normalized),
+            savedPath = savedFromConfigured ?: published ?: destFile?.absolutePath,
+            previewBytes = preview,
+            timestamp = NetworkHelpers.currentIsoUtc()
+        )
+    }
+
+    override suspend fun checkMutualVerification(baseUrl: String): MutualVerificationStatus =
+        withContext(Dispatchers.IO) {
+            val normalized = NetworkHelpers.normalizeBaseUrl(baseUrl)
+            val conn = (URI.create("$normalized/api/v1/verify-status").toURL().openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
+                useCaches = false
+            }
+            val (code, bytes) = try {
+                val status = conn.responseCode
+                val stream = if (status in 200..399) conn.inputStream else conn.errorStream
+                status to (stream?.use { it.readBytes() } ?: ByteArray(0))
+            } finally {
+                conn.disconnect()
+            }
+            if (code !in 200..299) {
+                throw IOException("HTTP $code consultando estado de verificación")
+            }
+            val obj = JsonCodec.parseObject(String(bytes, StandardCharsets.UTF_8))
+            MutualVerificationStatus(
+                mutualVerified = obj.boolOrNull("mutual_verified") ?: false,
+                serverName = obj.stringOrNull("server_name"),
+                serverDeviceType = obj.stringOrNull("server_device_type")
+            )
+        }
+
+    override suspend fun reportVerification(
+        baseUrl: String,
+        senderName: String,
+        senderDeviceType: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        val normalized = NetworkHelpers.normalizeBaseUrl(baseUrl)
+        val body = JsonCodec.stringify(
+            jsonObjectOf(
+                "success" to true,
+                "name" to senderName.ifBlank { "CremaClient" },
+                "type" to senderDeviceType
+            )
+        ).toByteArray(StandardCharsets.UTF_8)
+
+        val conn = (URI.create("$normalized/api/v1/verify-report").toURL().openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
+            useCaches = false
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            setFixedLengthStreamingMode(body.size)
+        }
+        try {
+            conn.outputStream.use { it.write(body) }
+            val code = conn.responseCode
+            code in 200..299
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    override suspend fun clearRemoteHistory(baseUrl: String): Boolean = withContext(Dispatchers.IO) {
+        val normalized = NetworkHelpers.normalizeBaseUrl(baseUrl)
+        val conn = (URI.create("$normalized/api/v1/test-files/clear-history").toURL().openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
+            useCaches = false
+            doOutput = true
+            setFixedLengthStreamingMode(0)
+        }
+        try {
+            val code = conn.responseCode
+            code in 200..299
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun transportFor(url: String): PeerTransport {
+        val lower = url.lowercase()
+        return if (lower.contains("127.0.0.1") || lower.contains("localhost")) {
+            PeerTransport.USB
+        } else {
+            PeerTransport.LAN
+        }
+    }
+}
