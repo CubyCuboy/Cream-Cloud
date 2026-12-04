@@ -11,6 +11,6 @@ Prelanzamiento para Wii U con Aroma.
 
 ## Instalación
 
-Copia `Cream-Cloud-WiiU-0.5-alpha.wuhb` a `SD:/wiiu/apps/cremacloud/`. Para vincular Drive, coloca el JSON de OAuth junto al ejecutable. Consulta la guía de Wii U en el repositorio.
+Copia `Cream-Cloud-WiiU-0.5-alpha.wuhb` a `SD:/wiiu/apps/Crema Cloud/`. Para vincular Drive, coloca el JSON de OAuth junto al ejecutable. Consulta la guía de Wii U en el repositorio.
 
 La Wii U admite respaldos de hasta 256 MiB. En LAN también se aplica el límite del receptor. La validación en consola de restauración, transferencias grandes y rendimiento sigue en curso.

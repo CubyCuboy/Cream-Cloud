@@ -1,13 +1,13 @@
 # Cream Cloud para Wii U
 
-Instala [Aroma](https://aroma.foryour.cafe/) en la Wii U. Copia el ejecutable a la SD en `wiiu/apps/cremacloud/Cream Cloud.wuhb` y abre Cream Cloud desde el menú de Wii U.
+Instala [Aroma](https://aroma.foryour.cafe/) en la Wii U. Copia el ejecutable a la SD en `wiiu/apps/Crema Cloud/Cream Cloud.wuhb` y abre Cream Cloud desde el menú de Wii U.
 
 ## Google Drive
 
 La configuración de OAuth es opcional para usar LAN y los archivos locales. Para vincular Drive, crea un cliente de tipo TV y dispositivos de entrada limitada en Google Cloud y habilita Google Drive API. Cream Cloud solicita el permiso `drive.file`.
 
 1. Guarda el JSON descargado de Google Cloud como `creamcloud-wiiu-oauth.json`. También puedes completar la plantilla `creamcloud-wiiu-oauth.example.json`.
-2. Copia el JSON junto al ejecutable en `wiiu/apps/cremacloud/` y vuelve a abrir la app. También se admite la carpeta `wiiu/apps/Cream Cloud/`.
+2. Copia el JSON junto al ejecutable en `wiiu/apps/Crema Cloud/` y vuelve a abrir la app. La app usa la carpeta del ejecutable si el lanzador proporciona su ruta.
 3. En Nube, elige **Vincular** y sigue las instrucciones del código o QR.
 
 El archivo OAuth y la sesión local se mantienen fuera de Git y del ejecutable distribuido.

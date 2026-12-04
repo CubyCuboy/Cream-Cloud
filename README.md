@@ -14,7 +14,7 @@ Los instaladores se distribuyen en [GitHub Releases](https://github.com/CubyCubo
 ## Primeros pasos
 
 - **Android.** Instala el APK y abre Cream Cloud. En **LAN**, conecta ambos dispositivos a la misma red y verifica la conexión antes de enviar archivos.
-- **Wii U.** Usa Aroma y copia el WUHB a `SD:/wiiu/apps/cremacloud/`. Consulta la [guía de Wii U](cremacloud-wiiu/README.md) para configurar Google Drive y compilar la app.
+- **Wii U.** Usa Aroma y copia el WUHB a `SD:/wiiu/apps/Crema Cloud/`. Consulta la [guía de Wii U](cremacloud-wiiu/README.md) para configurar Google Drive y compilar la app.
 - **Google Drive.** Si usas Nube, vincula tu cuenta desde la app. Para una compilación propia de Wii U, prepara el JSON de OAuth según la guía anterior.
 
 Los respaldos de Wii U se identifican por juego y perfil. Antes de reemplazar una partida en la consola, revisa el juego, la cuenta de destino y la unidad elegida.

@@ -1247,7 +1247,24 @@ static bool read_oauth_config(const char *path)
     return valid;
 }
 
-void drive_init(const char *mount)
+static void load_app_oauth(const char *executable)
+{
+    const char *app_path=executable ? strstr(executable,"/wiiu/apps/") : NULL;
+    const char *filename=app_path ? strrchr(app_path,'/') : NULL;
+    const char *extension=filename ? strrchr(filename,'.') : NULL;
+    char path[360];
+    int length;
+    if (filename && extension && !strstr(app_path,"/../") &&
+        (!strcasecmp(extension,".wuhb") || !strcasecmp(extension,".rpx"))) {
+        length=snprintf(path,sizeof(path),"%s%.*s/creamcloud-wiiu-oauth.json",
+                        mount_path,(int)(filename-app_path),app_path);
+    } else {
+        length=snprintf(path,sizeof(path),"%s/wiiu/apps/Crema Cloud/creamcloud-wiiu-oauth.json",mount_path);
+    }
+    if (length>0 && (size_t)length<sizeof(path)) read_oauth_config(path);
+}
+
+void drive_init(const char *mount, const char *executable)
 {
     snprintf(view.status,sizeof(view.status),"A  Vincular Google Drive");
     if(!mount) return;
@@ -1256,12 +1273,7 @@ void drive_init(const char *mount)
     FILE *ca=fopen(ca_path,"rb");
     if(ca) fclose(ca);
     else snprintf(ca_path,sizeof(ca_path),"%s/drive-ca.pem",mount_path);
-    char path[360];
-    const char *folders[]={"/wiiu/apps/cremacloud","/wiiu/apps/Cream Cloud"};
-    for (size_t i=0;i<sizeof(folders)/sizeof(folders[0]);++i) {
-        snprintf(path,sizeof(path),"%s%s/creamcloud-wiiu-oauth.json",mount_path,folders[i]);
-        if (read_oauth_config(path)) break;
-    }
+    load_app_oauth(executable);
     if (*client && restore_session()) {
         view.linked = true;
         view.page = DRIVE_CLOUD;
@@ -1336,7 +1348,7 @@ void drive_action(void)
     }
     if(!view.linked) {
         if(!client[0] || !secret[0]) {
-            snprintf(view.status,sizeof(view.status),"Coloca un JSON OAuth válido dentro de SD:/wiiu/apps/cremacloud/.");
+            snprintf(view.status,sizeof(view.status),"Coloca creamcloud-wiiu-oauth.json junto al WUHB en la SD.");
             return;
         }
         if(start(CODE)) snprintf(view.status,sizeof(view.status),"Solicitando código a Google…");

@@ -30,7 +30,7 @@ typedef struct {
 const DriveView *drive_view(void);
 void drive_library(bool media);
 bool drive_cloud_media(void);
-void drive_init(const char *mount);
+void drive_init(const char *mount, const char *executable);
 bool drive_tick(void);
 int drive_take_upload_result(void);
 void drive_action(void);

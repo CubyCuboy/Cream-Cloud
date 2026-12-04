@@ -32,6 +32,18 @@ static const Rect launch[] = {{22, 104, 398, 104}, {434, 104, 398, 104},
 static const Rect offer_review = {540, 132, 260, 38};
 static const Rect context_saves = {36, 84, 245, 37}, context_gallery = {293, 84, 245, 37};
 static const Rect context_home = {550, 84, 268, 37};
+static const Rect received_tabs[]={{92,84,210,37},{322,84,210,37},{552,84,210,37}};
+static const Rect received_previous={36,84,46,37}, received_next={772,84,46,37};
+
+int ui_received_tab(const UiView *view)
+{
+    const DriveView *drive=drive_view();
+    if (view->settings_open || view->queue_open || view->offer_open || view->delete_dialog ||
+        view->transfer.page!=TRANSFER_NONE || drive->busy) return -1;
+    if (view->gallery && view->received_images && !view->media_detail && !view->media_info) return 1;
+    if (!view->cloud || view->drive_rename_open || drive->detail) return -1;
+    return drive->page==DRIVE_RECEIVED ? 0 : drive->page==DRIVE_INCIDENTS ? 2 : -1;
+}
 static const Rect history_in = {36, 153, 380, 146}, history_out = {434, 153, 384, 146};
 static const Rect gallery_tabs[] = {{36, 84, 385, 32}, {433, 84, 385, 32}};
 static const Rect drive_entry = {687, 119, 131, 37};
@@ -70,6 +82,7 @@ static SDL_Window *window;
 static SDL_Renderer *renderer;
 static SDL_Texture *texture, *previous_texture;
 static OSTime frame_deadline;
+static bool renderer_vsync;
 static bool prefer_hd;
 static char renderer_name[64] = "OSScreen";
 #ifndef CREAM_PERF_BASELINE
@@ -188,7 +201,7 @@ bool ui_init(const char *sd_mount)
             previous_texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA8888,
                 SDL_TEXTUREACCESS_STREAMING, WIDTH, HEIGHT);
             if (previous_texture) SDL_SetTextureBlendMode(previous_texture, SDL_BLENDMODE_NONE);
-            SDL_RenderSetVSync(renderer, 1);
+            renderer_vsync=SDL_RenderSetVSync(renderer,1)==0;
 #endif
             WHBLogPrint("Vídeo: renderizado GX2 por SDL.");
             init_fonts(sd_mount);
@@ -602,9 +615,16 @@ int ui_touch(int x, int y, const UiView *view)
         if (contains(host_button, x, y)) return UI_GALLERY;
         return contains(saved_button, x, y) ? UI_HOME : UI_NONE;
     }
+    int inbox_tab=ui_received_tab(view);
+    if (inbox_tab>=0) {
+        const int tabs[]={UI_RECEIVED,UI_RECEIVED_MEDIA,UI_RECEIVED_INCIDENTS};
+        for (int i=0;i<3;++i) if (contains(received_tabs[i],x,y)) return i==inbox_tab ? UI_NONE : tabs[i];
+        if (contains(received_previous,x,y)) return tabs[(inbox_tab+2)%3];
+        if (contains(received_next,x,y)) return tabs[(inbox_tab+1)%3];
+    }
     const bool service = !view->target && !view->queue_open && !view->settings_open && !view->saved && !view->gallery &&
                          !view->connections_open && !view->drive_rename_open && view->transfer.page == TRANSFER_NONE;
-    if (service) {
+    if (service && inbox_tab<0) {
         bool ready = view->cloud ? (drive_view()->linked || drive_view()->page == DRIVE_RECEIVED) && !drive_view()->detail && !drive_view()->pending : view->link_count != 0;
         if (ready && contains(context_saves, x, y)) return UI_SAVED;
         if (ready && contains(context_gallery, x, y)) return UI_GALLERY;
@@ -731,8 +751,8 @@ int ui_touch(int x, int y, const UiView *view)
         return UI_NONE;
     }
     if (view->gallery) {
-        if (!view->media_detail && contains(gallery_tabs[0], x, y)) return UI_MEDIA_RECEIVED;
-        if (!view->media_detail && contains(gallery_tabs[1], x, y)) return UI_MEDIA_CAPTURES;
+        if (!view->received_images && !view->media_detail && contains(gallery_tabs[0], x, y)) return UI_MEDIA_RECEIVED;
+        if (!view->received_images && !view->media_detail && contains(gallery_tabs[1], x, y)) return UI_MEDIA_CAPTURES;
         if (contains(gallery_back, x, y)) return UI_BACK;
         if (!view->received_images && contains(gallery_control(gallery_refresh, view->media_detail), x, y)) return UI_SEARCH;
         if (contains(gallery_control(gallery_info, view->media_detail), x, y)) return UI_MEDIA_INFO;
@@ -783,11 +803,12 @@ int ui_touch(int x, int y, const UiView *view)
             return UI_NONE;
         }
         if (drive_can_browse_save() && contains(drive_contents,x,y)) return UI_DRIVE_CONTENTS;
-        if ((d->page == DRIVE_RECEIVED || d->page == DRIVE_CLOUD) && contains(drive_parent,x,y)) return UI_BACK;
+        if ((d->page == DRIVE_RECEIVED || d->page == DRIVE_CLOUD || d->page == DRIVE_INCIDENTS) && contains(drive_parent,x,y)) return UI_BACK;
         if (contains(saved_button,x,y)) return UI_DRIVE;
-        if (contains(search_button,x,y)) return UI_DRIVE_REFRESH;
+        if (contains(search_button,x,y)) return d->page==DRIVE_INCIDENTS ? UI_DRIVE_LOG : UI_DRIVE_REFRESH;
         if (contains(host_button,x,y) && d->page != DRIVE_CLOUD && d->page != DRIVE_RECEIVED) return d->pending ? UI_DRIVE_UNLINK : UI_DRIVE_PAGE;
-        if (d->page != DRIVE_CLOUD && d->page != DRIVE_RECEIVED && contains(drive_extra,x,y)) return UI_DRIVE_UNLINK;
+        if (d->page==DRIVE_INCIDENTS && d->count && contains(drive_extra,x,y)) return UI_DRIVE_REMOVE;
+        if (d->page == DRIVE_LOCAL && contains(drive_extra,x,y)) return UI_DRIVE_UNLINK;
         if (drive_name_available()) {
             if (!drive_cloud_media() && contains(drive_storage_button,x,y)) return UI_DRIVE_RENAME;
             if (contains(drive_remove,x,y)) return UI_DRIVE_TRASH;
@@ -1568,7 +1589,7 @@ static void draw_saves(const UiView *view)
           view->query[0] ? view->query : "Memoria de la consola y USB");
     if (!view->multi && !detail) {
         shortcut(save_find, "X  Buscar");
-        shortcut(drive_entry, "ZL + +  Drive");
+        shortcut_state(drive_entry,"Nube",view->save_control == (saves_game_count() ? 4u : 3u));
     }
     if (!view->multi && detail && saves_profile_count()) {
         shortcut_state(game_find_button,"Respaldar perfil",view->save_control != 0);
@@ -1740,7 +1761,7 @@ static void draw_transfer(const UiView *view)
         if (view->activity == UI_SCANNING) activity_line(36, 381, 782, OSGetSystemTime());
         else shortcut(host_button, "X  Buscar dispositivos");
         if (t->message[0]) label(36,384,782,2,muted,t->message);
-        if (t->checked) shortcut(send_button, "ZL + +  Enviar");
+        if (t->checked) shortcut(send_button, "R  Enviar");
     } else {
         card((Rect){36, 190, 782, 132}, border, cream);
         label(56, 217, 742, 2, ink, t->message);
@@ -2034,7 +2055,7 @@ static void draw_connections(const UiView *view)
 static void draw_gallery(const UiView *view)
 {
     const bool captures = media_captures();
-    if (!view->media_detail) {
+    if (!view->received_images && !view->media_detail) {
     card(gallery_tabs[0], border, captures || view->received_images ? beige : cream);
     card(gallery_tabs[1], border, captures || view->received_images ? cream : beige);
     action_icon(51, 92, 2, ICON_TRAY, accent);
@@ -2274,7 +2295,14 @@ static void draw_page(const UiView *view)
 
 
     if (view->home || view->history) { draw_launcher(view); return; }
-    if (!view->target && !view->connections_open && !view->saved && !view->gallery &&
+    int inbox_tab=ui_received_tab(view);
+    if (inbox_tab>=0) {
+        shortcut(received_previous,"L");
+        shortcut(received_next,"R");
+        const char *tabs[]={"Guardados","Multimedia","Incidencias"};
+        for (int i=0;i<3;++i) shortcut_state(received_tabs[i],tabs[i],i==inbox_tab);
+    }
+    if (inbox_tab<0 && !view->target && !view->connections_open && !view->saved && !view->gallery &&
         view->transfer.page == TRANSFER_NONE && !view->drive_rename_open) {
         bool ready = view->cloud ? (drive_view()->linked || drive_view()->page == DRIVE_RECEIVED) && !drive_view()->detail && !drive_view()->pending : view->link_count != 0;
         if (ready) {
@@ -2318,7 +2346,7 @@ static void draw_page(const UiView *view)
         }
         if (drive_can_browse_save()) shortcut(drive_contents, "ZL  Ver archivos");
         if (d->page == DRIVE_RECEIVED && !d->detail && view->offer_pending) {
-            shortcut(offer_review,"R  Revisar solicitud");
+            shortcut(offer_review,"Y  Revisar solicitud");
             char pending[180];
             snprintf(pending,sizeof(pending),"Pendiente · %.65s · %.85s",view->offer.device,view->offer.file);
             label(54,185,732,2,accent,pending);
@@ -2366,7 +2394,10 @@ static void draw_page(const UiView *view)
                 card(entry, i == d->selected ? accent : border, i == d->selected ? beige : cream);
                 const SaveItem *game = d->page == DRIVE_CLOUD ? saves_game_by_title(d->title_ids[i]) : NULL;
                 bool folder=d->page==DRIVE_CLOUD && (d->kinds[i]==DRIVE_FOLDER || d->kinds[i]==DRIVE_SAVE_FOLDER);
-                if (folder) {
+                if (d->page==DRIVE_INCIDENTS) {
+                    action_icon(64,entry.y+8,3,ICON_BELL,accent);
+                    if (i==d->selected) focus_line(entry);
+                } else if (folder) {
                     pill((Rect){65,entry.y+8,16,9},3,accent);
                     pill((Rect){65,entry.y+14,33,19},4,accent);
                 } else small_picture(65,entry.y+4,32,game && game->has_icon ? game->pixels : NULL,
@@ -2403,7 +2434,7 @@ static void draw_page(const UiView *view)
                     shortcut(search_button,d->review ? (d->create_profile ? "A  Crear partida" : "A  Restaurar") : "A  Acciones");
             }
         } else if (!d->pending) {
-            if (d->page == DRIVE_CLOUD || d->page == DRIVE_RECEIVED) shortcut(drive_parent,"B  Volver");
+            if (d->page == DRIVE_CLOUD || d->page == DRIVE_RECEIVED || d->page == DRIVE_INCIDENTS) shortcut(drive_parent,"B  Volver");
             const char *actions[] = {"A  Subir ZIP", "A  Descargar", "A  Abrir", "A  Reintentar"};
             if (d->page < DRIVE_RECEIVED && !d->linked) shortcut(saved_button, "A  Vincular");
             else if (d->count && !d->busy && d->page == DRIVE_CLOUD && d->kinds[d->selected] == DRIVE_FOLDER)
@@ -2415,8 +2446,8 @@ static void draw_page(const UiView *view)
             else if (d->count && !(d->page == DRIVE_CLOUD && (d->kinds[d->selected] == DRIVE_FILE || d->kinds[d->selected] == DRIVE_MEDIA || d->kinds[d->selected] == DRIVE_SAVE_FOLDER))) shortcut(saved_button, d->slot_source ?
                 d->slot_review ? "A  Conservar otros" : "A  Elegir slot" :
                 d->page == DRIVE_INCIDENTS && d->restore.pending && d->selected == 0 ? "A  Recuperar" : actions[d->page]);
-            if (d->page != DRIVE_CLOUD && d->page != DRIVE_RECEIVED) shortcut(host_button, "← / →  Vistas de Drive");
-            if (!d->busy && !(d->page == DRIVE_CLOUD && drive_cloud_media())) shortcut(search_button, "X  Actualizar");
+            if (d->page == DRIVE_LOCAL) shortcut(host_button, "← / →  Vistas de Drive");
+            if (!d->busy && d->page!=DRIVE_INCIDENTS && !(d->page == DRIVE_CLOUD && drive_cloud_media())) shortcut(search_button, "X  Actualizar");
             if (d->slot_review) shortcut(drive_storage_button, "ZL + +  Reemplazar");
             else if (d->page == DRIVE_LOCAL && d->linked && d->count && !d->busy)
                 shortcut(drive_storage_button, "ZL + +  Actualizar slot");
@@ -2426,8 +2457,8 @@ static void draw_page(const UiView *view)
             }
             if (d->page == DRIVE_INCIDENTS) {
                 if (d->count) {
-                    shortcut(drive_extra, "−  Cancelar");
-                    shortcut(drive_remove, "ZL + +  Log");
+                    shortcut(drive_extra,"Y  Cancelar");
+                    shortcut(search_button,"X  Guardar log");
                 }
             } else if (d->linked && d->page != DRIVE_CLOUD && d->page != DRIVE_RECEIVED) shortcut(drive_extra, "−  Desvincular");
         } else shortcut(host_button, "−  Cancelar");
@@ -2883,7 +2914,7 @@ void ui_idle(const UiView *view)
 #else
 bool ui_ready(void)
 {
-    return !renderer || !frame_deadline || OSGetSystemTime() >= frame_deadline;
+    return !renderer || renderer_vsync || !frame_deadline || OSGetSystemTime() >= frame_deadline;
 }
 
 static void advance_frame(OSTime now)
@@ -3028,7 +3059,7 @@ static void gpu_frame(const UiView *view, bool redraw)
     perf_frame(start, before_present, draws, previous_texture ? 2 : 1);
     have_frame = true;
     last_present = OSGetSystemTime();
-    advance_frame(start);
+    if (!renderer_vsync) advance_frame(start);
 }
 
 void ui_draw(const UiView *view)
@@ -3045,8 +3076,8 @@ void ui_animate(const UiView *view)
 
 void ui_idle(const UiView *view)
 {
-    (void)view;
-    if (renderer && have_frame && ui_ready()) advance_frame(OSGetSystemTime());
+    // Keep presenting the cached scene so display pacing also works on static pages.
+    if (renderer && (have_frame || needs_buffers) && ui_ready()) gpu_frame(view,false);
 }
 #endif
 

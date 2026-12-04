@@ -418,12 +418,12 @@ static void enqueue_save(bool sd, bool local)
 
 static void open_section(int section)
 {
-    view.received_images = section == UI_GALLERY && view.cloud && drive_view()->page == DRIVE_RECEIVED;
+    view.received_images = section == UI_RECEIVED_MEDIA;
     view.connections_open = section == UI_LOCAL;
     view.lan_action = 0;
     view.received_actions = view.received_picker = false;
     if ((section == UI_SAVED || section == UI_CLOUD || section == UI_RECEIVED) && !view.saved) saves_open();
-    if (section == UI_GALLERY && !view.gallery) {
+    if (view.received_images || (section == UI_GALLERY && !view.gallery)) {
         if (view.received_images) media_list_received_images(); else media_list(false);
         view.media_delete[0] = 0;
         view.media_info = view.media_detail = view.media_multi = false;
@@ -433,14 +433,15 @@ static void open_section(int section)
     view.saved = section == UI_SAVED;
     view.save_panel = false;
     view.save_control = 0;
-    view.gallery = section == UI_GALLERY;
-    view.cloud = section == UI_CLOUD || section == UI_RECEIVED;
+    view.gallery = section == UI_GALLERY || section == UI_RECEIVED_MEDIA;
+    view.cloud = section == UI_CLOUD || section == UI_RECEIVED || section == UI_RECEIVED_INCIDENTS;
     if (!view.cloud) view.drive_rename_open = false;
     if (section == UI_CLOUD) {
         view.cloud_source = true;
         drive_library(false);
     }
     if (section == UI_RECEIVED) drive_show_page(DRIVE_RECEIVED);
+    if (section == UI_RECEIVED_INCIDENTS) drive_show_page(DRIVE_INCIDENTS);
     if (section == UI_LOCAL || section == UI_HOME) view.cloud_source = false;
 }
 
@@ -549,13 +550,13 @@ static void cancel_link(void)
     link_job.active = false;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     WHBProcInit();
     KPADInit();
     lan_set_pump(network_pump);
     BOOL sd = WHBMountSdCard();
-    drive_init(sd ? WHBGetSdCardMountPath() : NULL);
+    drive_init(sd ? WHBGetSdCardMountPath() : NULL, argc>0 ? argv[0] : NULL);
     saves_catalog_preferences(sd ? WHBGetSdCardMountPath() : NULL);
     media_init(sd ? WHBGetSdCardMountPath() : NULL);
     lan_permission_init(sd ? WHBGetSdCardMountPath() : NULL);
@@ -976,9 +977,9 @@ int main(void)
             hit = UI_QUEUE;
             buttons &= ~VPAD_BUTTON_MINUS;
         }
-        bool inbox = view.cloud && drive_view()->page == DRIVE_RECEIVED && !drive_view()->detail;
+        bool inbox = ui_received_tab(&view)==0;
         if (view.offer_pending && !view.offer_open &&
-            (hit == UI_OFFER_REVIEW || ((inbox || view.queue_open) && (buttons & VPAD_BUTTON_R)))) {
+            (hit == UI_OFFER_REVIEW || (inbox && !view.queue_open && (buttons & VPAD_BUTTON_Y)) || (view.queue_open && (buttons & VPAD_BUTTON_R)))) {
             view.offer_open = true;
             view.offer_selected = 0;
             dirty = true;
@@ -1062,15 +1063,20 @@ int main(void)
                 section = choices[view.home_selected];
             }
             if (hit == UI_HOME || hit == UI_HISTORY || hit == UI_RECEIVED || hit == UI_SAVED ||
-                hit == UI_GALLERY || hit == UI_LOCAL || hit == UI_CLOUD) section = hit;
-            if (!view.home && !view.history && !view.saved && !view.gallery && !view.connections_open) {
+                hit == UI_GALLERY || hit == UI_LOCAL || hit == UI_CLOUD ||
+                hit == UI_RECEIVED_MEDIA || hit == UI_RECEIVED_INCIDENTS) section = hit;
+            int received_tab=ui_received_tab(&view);
+            if (received_tab>=0 && (buttons & (VPAD_BUTTON_L|VPAD_BUTTON_R))) {
+                const int tabs[]={UI_RECEIVED,UI_RECEIVED_MEDIA,UI_RECEIVED_INCIDENTS};
+                section=tabs[(received_tab+((buttons & VPAD_BUTTON_L) ? 2 : 1))%3];
+            }
+            if (received_tab<0 && !view.home && !view.history && !view.saved && !view.gallery && !view.connections_open) {
                 bool ready = view.cloud ? (drive_view()->linked || drive_view()->page == DRIVE_RECEIVED) && !drive_view()->detail && !drive_view()->pending : view.link_count != 0;
                 bool library = view.cloud && drive_view()->page == DRIVE_CLOUD;
                 if (ready && library && (buttons & (VPAD_BUTTON_RIGHT|VPAD_BUTTON_LEFT)))
                     section = drive_cloud_media() ? UI_SAVED : UI_GALLERY;
-                if (ready && !library && (buttons & VPAD_BUTTON_L)) section = UI_SAVED;
+                if (ready && !view.cloud && (buttons & VPAD_BUTTON_L)) section = UI_SAVED;
                 if (ready && (buttons & VPAD_BUTTON_Y) && (!view.cloud || drive_view()->page != DRIVE_CLOUD)) section = UI_GALLERY;
-                if (ready && !library && view.cloud && (buttons & VPAD_BUTTON_R)) section = UI_GALLERY;
             }
             if ((view.history || (!view.saved && !view.gallery && !view.cloud && !view.connections_open && !view.home)) &&
                 (buttons & VPAD_BUTTON_B)) section = UI_HOME;
@@ -1122,15 +1128,15 @@ int main(void)
                 else if (view.media_info) view.media_info = false;
                 else if (view.media_detail) view.media_detail = false;
                 else if (view.media_multi) { view.media_multi = false; media_clear_marks(); }
-                else if (view.received_images) open_section(UI_RECEIVED);
+                else if (view.received_images) open_section(UI_HOME);
                 else return_to_service();
                 audio_play(SOUND_BACK);
-            } else if ((hit == UI_MEDIA_RECEIVED || (buttons & VPAD_BUTTON_L)) && !view.media_detail) {
-                if (view.received_images) open_section(UI_RECEIVED); else media_list(false);
+            } else if (!view.received_images && (hit == UI_MEDIA_RECEIVED || (buttons & VPAD_BUTTON_L)) && !view.media_detail) {
+                media_list(false);
                 view.media_multi = false;
                 audio_play(SOUND_TAB);
-            } else if ((hit == UI_MEDIA_CAPTURES || (buttons & VPAD_BUTTON_R)) && !view.media_detail) {
-                if (!view.received_images) media_list(true);
+            } else if (!view.received_images && (hit == UI_MEDIA_CAPTURES || (buttons & VPAD_BUTTON_R)) && !view.media_detail) {
+                media_list(true);
                 view.media_multi = false;
                 audio_play(SOUND_TAB);
             } else if (hit == UI_SEARCH || (!count && (buttons & VPAD_BUTTON_X))) {
@@ -1534,12 +1540,17 @@ int main(void)
             if (buttons & VPAD_BUTTON_DOWN) { view.save_control = 1; buttons = 0; dirty = true; }
             if (buttons & VPAD_BUTTON_UP) { view.save_control = 0; buttons = 0; dirty = true; }
             if (view.save_control) {
-                unsigned last = view.save_detail ? 1 : 3;
+                unsigned last = view.save_detail ? 1 :
+                    saves_game_count() ? 4 : 3;
                 if (buttons & VPAD_BUTTON_LEFT) { view.save_control = view.save_control > 1 ? view.save_control-1 : last; dirty = true; }
                 if (buttons & VPAD_BUTTON_RIGHT) { view.save_control = view.save_control < last ? view.save_control+1 : 1; dirty = true; }
                 if (buttons & VPAD_BUTTON_A) {
                     const int controls[] = {UI_SAVE_ORDER,UI_SAVE_FAVORITES,UI_SAVE_FAVORITE};
-                    hit = view.save_detail ? UI_PROFILE_BACKUP : controls[view.save_control-1];
+                    if (!view.save_detail && view.save_control==last) {
+                        open_section(UI_CLOUD);
+                        audio_play(SOUND_OPEN);
+                        dirty=true;
+                    } else hit = view.save_detail ? UI_PROFILE_BACKUP : controls[view.save_control-1];
                 }
                 buttons &= ~(VPAD_BUTTON_A | VPAD_BUTTON_LEFT | VPAD_BUTTON_RIGHT);
             }
@@ -1644,7 +1655,7 @@ int main(void)
                     t->page = t->received || t->multimedia ? TRANSFER_NONE : TRANSFER_ACTIONS;
                     audio_play(SOUND_BACK);
                     dirty = true;
-                } else if (t->checked && (hit == UI_SEND || (buttons & VPAD_BUTTON_PLUS))) {
+                } else if (t->checked && (hit == UI_SEND || (buttons & VPAD_BUTTON_R))) {
                     enqueue_save(sd, false);
                     dirty = true;
                 } else if (t->count && (accept || (hit >= 0 && (size_t)hit < t->count))) {
@@ -1921,8 +1932,8 @@ int main(void)
             const DriveView *drive = drive_view();
             const bool detail = drive->detail;
             const bool incidents = drive->page == DRIVE_INCIDENTS;
-            if ((hit == UI_BACK || (buttons & VPAD_BUTTON_B)) && !detail && !incidents && !drive->slot_source &&
-                !drive->transfer && (drive->page != DRIVE_CLOUD || !drive->folder[0]) && !drive->pending) {
+            if ((hit == UI_BACK || (buttons & VPAD_BUTTON_B)) && !detail && !drive->slot_source &&
+                !drive->busy && !drive->transfer && (drive->page != DRIVE_CLOUD || !drive->folder[0]) && !drive->pending) {
                 open_section(UI_HOME);
                 audio_play(SOUND_BACK);
                 buttons = 0;
@@ -2040,8 +2051,11 @@ int main(void)
                 if (drive_name_available()) view.delete_dialog = 2;
                 dirty = true;
             }
-            if (hit == UI_DRIVE_PAGE || ((buttons & VPAD_BUTTON_RIGHT) && drive->page != DRIVE_CLOUD)) { drive_page(1); dirty = true; }
-            if ((buttons & VPAD_BUTTON_LEFT) && drive->page != DRIVE_CLOUD) { drive_page(-1); dirty = true; }
+            bool received_list=!detail && (drive->page==DRIVE_RECEIVED || incidents);
+            if (hit==UI_DRIVE_PAGE || (!received_list && (buttons & VPAD_BUTTON_RIGHT) && drive->page!=DRIVE_CLOUD)) {
+                drive_page(1); dirty=true;
+            }
+            if (!received_list && (buttons & VPAD_BUTTON_LEFT) && drive->page!=DRIVE_CLOUD) { drive_page(-1); dirty=true; }
             if (hit == UI_DRIVE_BACK || hit == UI_BACK || (buttons & VPAD_BUTTON_B && (detail || incidents || drive->slot_source || drive->transfer || drive->folder[0]))) {
                 drive_back(); dirty = true;
             }
@@ -2053,13 +2067,14 @@ int main(void)
             }
             if (hit == UI_DRIVE_MATCH || (detail && (buttons & VPAD_BUTTON_L))) { drive_match_profiles(); dirty = true; }
             if (hit == UI_DRIVE_STORAGE || (detail && (buttons & VPAD_BUTTON_ZL))) { drive_storage(); dirty = true; }
-            if (hit == UI_DRIVE_UNLINK || hit == UI_DRIVE_REMOVE || (buttons & VPAD_BUTTON_MINUS)) {
+            if (hit == UI_DRIVE_UNLINK || hit == UI_DRIVE_REMOVE || (buttons & VPAD_BUTTON_MINUS) ||
+                (incidents && (buttons & VPAD_BUTTON_Y))) {
                 if (detail) view.delete_dialog = 3;
                 else if (incidents) drive_incident_discard();
                 else drive_unlink();
                 dirty = true;
             }
-            if (hit == UI_DRIVE_LOG || (buttons & VPAD_BUTTON_PLUS)) {
+            if (hit == UI_DRIVE_LOG || (buttons & VPAD_BUTTON_PLUS) || (incidents && (buttons & VPAD_BUTTON_X))) {
                 if (detail) drive_prepare_restore();
                 else if (incidents) drive_incident_log();
                 dirty = true;
@@ -2069,8 +2084,8 @@ int main(void)
                 if (!detail && drive->page == DRIVE_CLOUD && !drive->busy) hit = UI_DRIVE;
                 dirty = true;
             }
-            if (buttons & VPAD_BUTTON_UP) { drive_select(-1); dirty = true; }
-            if (buttons & VPAD_BUTTON_DOWN) {
+            if ((buttons & VPAD_BUTTON_UP) || (received_list && (buttons & VPAD_BUTTON_LEFT))) { drive_select(-1); dirty = true; }
+            if ((buttons & VPAD_BUTTON_DOWN) || (received_list && (buttons & VPAD_BUTTON_RIGHT))) {
                 size_t count=detail ? drive->backup.count : drive->count;
                 size_t selected=detail ? drive->profile : drive->selected;
                 if (count && selected+1<count) drive_select(1);
@@ -2080,7 +2095,7 @@ int main(void)
                 }
                 dirty=true;
             }
-            if (hit == UI_DRIVE_REFRESH || (buttons & VPAD_BUTTON_X)) {
+            if (hit == UI_DRIVE_REFRESH || (!incidents && (buttons & VPAD_BUTTON_X))) {
                 if (detail) drive_toggle_profile();
                 else drive_refresh();
                 dirty = true;
