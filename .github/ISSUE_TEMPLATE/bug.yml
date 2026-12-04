@@ -1,0 +1,32 @@
+name: Reportar un problema
+description: Informa de un fallo de Cream Cloud.
+title: "[Error] "
+body:
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Plataforma
+      options:
+        - Android
+        - Wii U
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versión y modelo del dispositivo
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Pasos para reproducir el problema
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Resultado observado y resultado esperado
+      description: Si adjuntas registros o capturas, retira tokens e información personal.
+    validations:
+      required: true

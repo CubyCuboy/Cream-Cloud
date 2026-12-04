@@ -8,6 +8,9 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.nio.charset.StandardCharsets
 
+internal const val WIIU_TEST_PATH = "/wiiu/test"
+internal const val WIIU_TEST_MAX_BYTES = 4096
+
 internal data class HttpRequest(
     val method: String,
     val path: String,
@@ -50,7 +53,8 @@ internal object HttpWire {
         }
 
         val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
-        if (contentLength < 0 || contentLength > MAX_BODY_BYTES) {
+        val maxBodyBytes = if (method == "POST" && path == WIIU_TEST_PATH) WIIU_TEST_MAX_BYTES else MAX_BODY_BYTES
+        if (contentLength < 0 || contentLength > maxBodyBytes) {
             throw HttpParseException(413, "Content-Length out of bounds: $contentLength")
         }
 

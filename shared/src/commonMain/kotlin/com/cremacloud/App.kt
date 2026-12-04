@@ -1,9 +1,7 @@
 package com.cremacloud
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -26,7 +24,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import com.cremacloud.ui.Button
+import com.cremacloud.ui.ButtonStyle
+import com.cremacloud.ui.LocalButtonStyle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -35,8 +35,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import com.cremacloud.ui.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.SnackbarHost
@@ -44,7 +46,8 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.cremacloud.ui.TextButton
+import com.cremacloud.ui.GlassSurface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -58,10 +61,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -77,13 +84,25 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.border
+import com.cremacloud.ui.ConfigScreen
+import com.cremacloud.ui.DrivePanel
+import com.cremacloud.ui.rememberDriveConnection
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import kotlin.math.PI
 import kotlin.math.cos
@@ -93,38 +112,43 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.cremacloud.core.ConnectionNotificationInfo
+import com.cremacloud.core.CremaProtocol
 import com.cremacloud.core.PlatformBackHandler
 import com.cremacloud.core.deleteSavedFile
 import com.cremacloud.core.DeviceType
-import com.cremacloud.core.DiscoveredServer
-import com.cremacloud.core.GameSystem
 import com.cremacloud.core.GameTitle
-import com.cremacloud.core.DownloadedCover
-import com.cremacloud.core.loadCoverPreview
+import com.cremacloud.core.DiscoveredServer
+import com.cremacloud.ui.CoversScreen
 import com.cremacloud.core.LocalServerState
 import com.cremacloud.core.ReceivedTestPacket
 import com.cremacloud.core.SentPacketRecord
 import com.cremacloud.core.UsbBridgeState
 import com.cremacloud.core.VerifiedPeer
 import com.cremacloud.core.setConnectionCloseHandler
-import com.cremacloud.core.showDesktopNotification
 import com.cremacloud.core.updateConnectionNotification
 import com.cremacloud.core.notifyAndroid
-import com.cremacloud.core.notifyArrivalVibration
 import com.cremacloud.testtransfer.OutboxFileSummary
 import com.cremacloud.testtransfer.PeerTransport
 import com.cremacloud.testtransfer.TransferredFileRecord
 import com.cremacloud.testtransfer.TransferDirection
+import com.cremacloud.ui.AppNotch
+import com.cremacloud.ui.NotchPage
+import com.cremacloud.ui.NotchConnection
+import com.cremacloud.ui.NotchConnectionState
+import com.cremacloud.ui.isUsbConnectionTarget
 import com.cremacloud.ui.AutoTestUiState
+import com.cremacloud.ui.forLan
 import com.cremacloud.ui.ClientTestTransferSection
 import com.cremacloud.ui.ClientUiState
-import com.cremacloud.ui.CremaCloudTheme
+import com.cremacloud.ui.CremaAppTheme
+import com.cremacloud.ui.CREAM_CLOUD_VERSION
+import com.cremacloud.ui.SettingsScreen
 import com.cremacloud.ui.CremaCloudViewModel
 import com.cremacloud.ui.DeviceGlyph
+import com.cremacloud.ui.deviceAccent
 import com.cremacloud.ui.ReceiveConsentChoice
 import com.cremacloud.ui.Screen
 import com.cremacloud.ui.ServerTestTransferSection
-import com.cremacloud.ui.StartupDestination
 import com.cremacloud.ui.TransferredFileCard
 import com.cremacloud.ui.UiMode
 import com.cremacloud.ui.formatByteSize
@@ -134,9 +158,46 @@ import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private enum class HeaderStatus { SERVER, CABLE, NONE }
+private fun Modifier.aeroWallpaper(background: Color): Modifier = drawWithCache {
+    val dark = background.luminance() < 0.35f
+    val sky = lerp(background, Color(0xFF48DBFB), if (dark) 0.12f else 0.30f)
+    val sea = lerp(background, Color(0xFF42BAD2), if (dark) 0.14f else 0.32f)
+    val mint = lerp(background, Color(0xFF8ED6AC), if (dark) 0.16f else 0.45f)
+    val skyGradient = Brush.verticalGradient(
+        0f to sky,
+        0.50f to background,
+        1f to sea
+    )
+    val light = Brush.radialGradient(
+        colors = listOf(Color.White.copy(alpha = if (dark) 0.08f else 0.66f), Color.Transparent),
+        center = Offset(size.width * 0.24f, size.height * 0.13f),
+        radius = size.maxDimension.coerceAtLeast(1f) * 0.55f
+    )
+    val horizon = Path().apply {
+        moveTo(0f, size.height * 0.92f)
+        cubicTo(
+            size.width * 0.36f, size.height * 0.71f,
+            size.width * 0.68f, size.height * 0.98f,
+            size.width, size.height * 0.80f
+        )
+        lineTo(size.width, size.height)
+        lineTo(0f, size.height)
+        close()
+    }
+    val horizonGradient = Brush.verticalGradient(
+        colors = listOf(Color.Transparent, mint),
+        startY = size.height * 0.74f,
+        endY = size.height
+    )
+    onDrawBehind {
+        drawRect(skyGradient)
+        drawRect(light)
+        drawPath(horizon, horizonGradient)
+    }
+}
 
-private enum class ThemeIconKind { SERVER, CLOUD, LAN, USB, SETTINGS, BACK }
+
+private enum class ThemeIconKind { SERVER, CLOUD, DRIVE, LAN, USB, SETTINGS, BACK, PLAY, STOP, CHECK, SEARCH }
 
 @Composable
 private fun ThemeIcon(
@@ -144,20 +205,82 @@ private fun ThemeIcon(
     modifier: Modifier,
     tint: Color
 ) {
-    Canvas(modifier = modifier) {
+    val aero = LocalButtonStyle.current == ButtonStyle.FRUTIGER
+    val shape = RoundedCornerShape(25)
+    val accent = MaterialTheme.colorScheme.primary
+    val frame = if (aero) {
+        modifier.shadow(5.dp, shape, spotColor = accent)
+            .clip(shape)
+            .background(
+                Brush.verticalGradient(
+                    0f to Color.White,
+                    0.46f to lerp(Color.White, accent, 0.12f),
+                    0.50f to lerp(Color.White, accent, 0.30f),
+                    1f to lerp(Color.White, accent, 0.52f)
+                )
+            )
+            .border(1.dp, Color.White, shape)
+            .padding(3.dp)
+    } else modifier
+    val glyph = if (aero) lerp(accent, Color(0xFF102932), 0.58f) else tint
+    Canvas(modifier = frame) {
         val stroke = size.minDimension * 0.07f
         when (kind) {
+            ThemeIconKind.PLAY -> {
+                val path = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(size.width*.26f, size.height*.15f)
+                    lineTo(size.width*.82f, size.height*.50f)
+                    lineTo(size.width*.26f, size.height*.85f)
+                    close()
+                }
+                drawPath(path,glyph)
+            }
+            ThemeIconKind.STOP -> drawRoundRect(glyph, Offset(size.width*.23f,size.height*.23f),
+                Size(size.width*.54f,size.height*.54f), CornerRadius(size.width*.08f))
+            ThemeIconKind.CHECK -> {
+                drawLine(glyph,Offset(size.width*.18f,size.height*.51f),Offset(size.width*.42f,size.height*.75f),stroke*1.8f,StrokeCap.Round)
+                drawLine(glyph,Offset(size.width*.42f,size.height*.75f),Offset(size.width*.83f,size.height*.26f),stroke*1.8f,StrokeCap.Round)
+            }
+            ThemeIconKind.SEARCH -> {
+                drawCircle(glyph,size.minDimension*.24f,Offset(size.width*.42f,size.height*.41f),style=Stroke(stroke*1.4f))
+                drawLine(glyph,Offset(size.width*.59f,size.height*.59f),Offset(size.width*.82f,size.height*.82f),stroke*1.5f,StrokeCap.Round)
+            }
             ThemeIconKind.CLOUD -> {
                 val w = size.width
                 val h = size.height
-                drawCircle(tint, radius = w * 0.28f, center = Offset(w * 0.35f, h * 0.58f))
-                drawCircle(tint, radius = w * 0.22f, center = Offset(w * 0.55f, h * 0.42f))
-                drawCircle(tint, radius = w * 0.20f, center = Offset(w * 0.72f, h * 0.58f))
+                drawCircle(glyph, radius = w * 0.28f, center = Offset(w * 0.35f, h * 0.58f))
+                drawCircle(glyph, radius = w * 0.22f, center = Offset(w * 0.55f, h * 0.42f))
+                drawCircle(glyph, radius = w * 0.20f, center = Offset(w * 0.72f, h * 0.58f))
                 drawRoundRect(
-                    tint,
+                    glyph,
                     topLeft = Offset(w * 0.22f, h * 0.52f),
                     size = Size(w * 0.62f, h * 0.28f),
                     cornerRadius = CornerRadius(w * 0.14f, h * 0.14f)
+                )
+            }
+            ThemeIconKind.DRIVE -> {
+                val w = size.width
+                val h = size.height
+                val rim = CornerRadius(w * 0.085f)
+                drawRoundRect(
+                    glyph,
+                    topLeft = Offset(w * 0.22f, h * 0.44f),
+                    size = Size(w * 0.56f, h * 0.30f),
+                    cornerRadius = rim,
+                    style = Stroke(width = stroke)
+                )
+                drawCircle(glyph, radius = w * 0.035f, center = Offset(w * 0.35f, h * 0.60f))
+                drawLine(
+                    glyph, Offset(w * 0.50f, h * 0.21f), Offset(w * 0.50f, h * 0.55f),
+                    strokeWidth = stroke, cap = StrokeCap.Round
+                )
+                drawLine(
+                    glyph, Offset(w * 0.38f, h * 0.34f), Offset(w * 0.50f, h * 0.21f),
+                    strokeWidth = stroke, cap = StrokeCap.Round
+                )
+                drawLine(
+                    glyph, Offset(w * 0.50f, h * 0.21f), Offset(w * 0.62f, h * 0.34f),
+                    strokeWidth = stroke, cap = StrokeCap.Round
                 )
             }
             ThemeIconKind.SERVER -> {
@@ -169,17 +292,17 @@ private fun ThemeIcon(
                 val y1 = h * 0.08f
                 val y2 = h * 0.60f
                 val radius = CornerRadius(rackH * 0.18f, rackH * 0.18f)
-                drawRoundRect(tint, topLeft = Offset(x, y1), size = Size(rackW, rackH), cornerRadius = radius, style = Stroke(width = stroke))
-                drawRoundRect(tint, topLeft = Offset(x, y2), size = Size(rackW, rackH), cornerRadius = radius, style = Stroke(width = stroke))
+                drawRoundRect(glyph, topLeft = Offset(x, y1), size = Size(rackW, rackH), cornerRadius = radius, style = Stroke(width = stroke))
+                drawRoundRect(glyph, topLeft = Offset(x, y2), size = Size(rackW, rackH), cornerRadius = radius, style = Stroke(width = stroke))
                 val dotR = rackH * 0.12f
                 val cx1 = x + rackW * 0.25f
                 val cx2 = x + rackW * 0.75f
                 val cy1 = y1 + rackH / 2f
                 val cy2 = y2 + rackH / 2f
-                drawCircle(tint, radius = dotR, center = Offset(cx1, cy1))
-                drawCircle(tint, radius = dotR, center = Offset(cx2, cy1))
-                drawCircle(tint, radius = dotR, center = Offset(cx1, cy2))
-                drawCircle(tint, radius = dotR, center = Offset(cx2, cy2))
+                drawCircle(glyph, radius = dotR, center = Offset(cx1, cy1))
+                drawCircle(glyph, radius = dotR, center = Offset(cx2, cy1))
+                drawCircle(glyph, radius = dotR, center = Offset(cx1, cy2))
+                drawCircle(glyph, radius = dotR, center = Offset(cx2, cy2))
             }
             ThemeIconKind.LAN -> {
                 val w = size.width
@@ -192,7 +315,7 @@ private fun ThemeIcon(
                 for (i in 0..2) {
                     val r = maxR - i * maxR * 0.27f
                     drawArc(
-                        tint,
+                        glyph,
                         startAngle = startAngle,
                         sweepAngle = sweepAngle,
                         useCenter = false,
@@ -201,7 +324,7 @@ private fun ThemeIcon(
                         style = Stroke(width = stroke)
                     )
                 }
-                drawCircle(tint, radius = w * 0.075f, center = Offset(cx, cy))
+                drawCircle(glyph, radius = w * 0.075f, center = Offset(cx, cy))
             }
             ThemeIconKind.USB -> {
                 val w = size.width
@@ -215,7 +338,7 @@ private fun ThemeIcon(
                 val plugY = h * 0.12f
 
                 drawRoundRect(
-                    tint,
+                    glyph,
                     topLeft = Offset(plugX, plugY),
                     size = Size(plugW, plugH),
                     cornerRadius = CornerRadius(plugW * 0.10f),
@@ -226,14 +349,14 @@ private fun ThemeIcon(
                 val pinH = plugH * 0.34f
                 val pinY = plugY + plugH * 0.28f
                 drawRoundRect(
-                    tint,
+                    glyph,
                     topLeft = Offset(plugX + plugW * 0.20f, pinY),
                     size = Size(pinW, pinH),
                     cornerRadius = CornerRadius(pinW * 0.12f),
                     style = Stroke(width = stroke)
                 )
                 drawRoundRect(
-                    tint,
+                    glyph,
                     topLeft = Offset(plugX + plugW * 0.62f, pinY),
                     size = Size(pinW, pinH),
                     cornerRadius = CornerRadius(pinW * 0.12f),
@@ -245,7 +368,7 @@ private fun ThemeIcon(
                 val bodyX = (w - bodyW) / 2f
                 val bodyY = plugY + plugH + h * 0.02f
                 drawRoundRect(
-                    tint,
+                    glyph,
                     topLeft = Offset(bodyX, bodyY),
                     size = Size(bodyW, bodyH),
                     cornerRadius = CornerRadius(bodyW * 0.12f),
@@ -256,7 +379,7 @@ private fun ThemeIcon(
                 val cableYStart = bodyY + bodyH
                 val cableYEnd = h * 0.92f
                 drawLine(
-                    tint,
+                    glyph,
                     start = Offset(cableX, cableYStart),
                     end = Offset(cableX, cableYEnd),
                     strokeWidth = stroke * 1.6f,
@@ -274,15 +397,15 @@ private fun ThemeIcon(
                     val dx = cos(a.toDouble()).toFloat()
                     val dy = sin(a.toDouble()).toFloat()
                     drawLine(
-                        tint,
+                        glyph,
                         start = Offset(c.x + dx * rOuter, c.y + dy * rOuter),
                         end = Offset(c.x + dx * (rOuter + tooth), c.y + dy * (rOuter + tooth)),
                         strokeWidth = stroke * 1.7f,
                         cap = StrokeCap.Round
                     )
                 }
-                drawCircle(tint, radius = rInner, center = c, style = Stroke(width = stroke))
-                drawCircle(tint, radius = rOuter, center = c, style = Stroke(width = stroke))
+                drawCircle(glyph, radius = rInner, center = c, style = Stroke(width = stroke))
+                drawCircle(glyph, radius = rOuter, center = c, style = Stroke(width = stroke))
             }
             ThemeIconKind.BACK -> {
                 val strokeW = size.minDimension * 0.09f
@@ -290,9 +413,9 @@ private fun ThemeIcon(
                 val xStart = size.width * 0.82f
                 val xEnd = size.width * 0.18f
                 val head = size.minDimension * 0.16f
-                drawLine(tint, start = Offset(xStart, y), end = Offset(xEnd, y), strokeWidth = strokeW)
-                drawLine(tint, start = Offset(xEnd, y), end = Offset(xEnd + head, y - head * 0.7f), strokeWidth = strokeW)
-                drawLine(tint, start = Offset(xEnd, y), end = Offset(xEnd + head, y + head * 0.7f), strokeWidth = strokeW)
+                drawLine(glyph, start = Offset(xStart, y), end = Offset(xEnd, y), strokeWidth = strokeW)
+                drawLine(glyph, start = Offset(xEnd, y), end = Offset(xEnd + head, y - head * 0.7f), strokeWidth = strokeW)
+                drawLine(glyph, start = Offset(xEnd, y), end = Offset(xEnd + head, y + head * 0.7f), strokeWidth = strokeW)
             }
         }
     }
@@ -400,6 +523,7 @@ private fun AutoTestOverlay(
     localDeviceName: String,
     localDeviceType: DeviceType,
     remoteDeviceName: String,
+    remoteDeviceType: DeviceType?,
     onDismiss: () -> Unit,
     onRetry: () -> Unit
 ) {
@@ -451,6 +575,7 @@ private fun AutoTestOverlay(
                         localDeviceName = localDeviceName,
                         localDeviceType = localDeviceType,
                         remoteDeviceName = remoteDeviceName,
+                        remoteDeviceType = remoteDeviceType,
                         isConnectionVerified = state.success,
                         isTesting = state.running
                     )
@@ -592,19 +717,31 @@ private fun AutoTestOverlay(
     }
 }
 @Composable
-fun App() {
-    CremaCloudTheme(darkTheme = isSystemInDarkTheme()) {
-        val vm: CremaCloudViewModel = viewModel { CremaCloudViewModel() }
+fun App(launcherIconSettings: (@Composable () -> Unit)? = null) {
+    val vm: CremaCloudViewModel = viewModel { CremaCloudViewModel() }
+    val appearanceReady by vm.appearanceReady.collectAsState()
+    if (!appearanceReady) return
+    val driveConnection = rememberDriveConnection()
+    val theme by vm.currentTheme.collectAsState()
+    CremaAppTheme(
+        theme = theme,
+        buttonStyle = vm.buttonStyle.collectAsState().value
+    ) {
         val serverState by vm.serverState.collectAsState()
         val receivedPackets by vm.receivedPackets.collectAsState()
         val verifiedPeers by vm.verifiedPeers.collectAsState()
         val usbState by vm.usbState.collectAsState()
         val clientState by vm.clientState.collectAsState()
-        val lastConnection by vm.lastConnection.collectAsState()
+        val connectionRecovery by vm.connectionRecovery.collectAsState()
         val deviceName by vm.deviceNameInput.collectAsState()
         val portInput by vm.portInput.collectAsState()
         val serverReceivedFiles by vm.serverReceivedFiles.collectAsState()
         val serverOutboxFiles by vm.serverOutboxFiles.collectAsState()
+        LaunchedEffect(serverReceivedFiles, clientState.clientTransferredFiles) {
+            driveConnection.ingestTransfers(serverReceivedFiles + clientState.clientTransferredFiles.filter {
+                it.direction == com.cremacloud.testtransfer.TransferDirection.DOWNLOADED_FROM_SERVER
+            })
+        }
         val screen by vm.screen.collectAsState()
         val autoTest by vm.autoTest.collectAsState()
         val startupDestination by vm.startupDestination.collectAsState()
@@ -617,27 +754,26 @@ fun App() {
         val coversQuery by vm.coversQuery.collectAsState()
         val coversResults by vm.coversResults.collectAsState()
         val downloadedCovers by vm.downloadedCovers.collectAsState()
+        val coverDownloads by vm.coverDownloads.collectAsState()
+        val coverAlternatives by vm.coverAlternatives.collectAsState()
+        val catalogLoading by vm.catalogLoading.collectAsState()
+        val catalogUnavailable by vm.catalogUnavailable.collectAsState()
+        var coverActivityRequest by remember { mutableIntStateOf(0) }
+        var coverSelectionActive by remember { mutableStateOf(false) }
+        var requestedCover by remember { mutableStateOf<GameTitle?>(null) }
+        val pendingCovers = remember(coverDownloads) { coverDownloads.values.filter { it.isPending } }
+        val activeCoverTitles = remember(pendingCovers, coverAlternatives) {
+            (coverAlternatives.values + pendingCovers.sortedBy { it.phase.ordinal }.asReversed().map { it.title }).distinct()
+        }
+        val smartCoverDownload by vm.smartCoverDownload.collectAsState()
         val snackbarHostState = remember { SnackbarHostState() }
         val coroutineScope = rememberCoroutineScope()
         var wasVerified by remember { mutableStateOf(false) }
-        val firstRunIsAndroid = vm.platformInfo.deviceType == DeviceType.ANDROID_CEMU
+        val firstRunIsAndroid = vm.platformInfo.deviceType.isAndroid
         var showFirstRunFolderDialog by remember {
             mutableStateOf(firstRunIsAndroid && vm.storageFolderLabel.value == null)
         }
-        val hiddenIncomingIds = remember { mutableStateListOf<String>() }
-        val incomingQueue = remember { mutableStateListOf<TransferredFileRecord>() }
-        var lastSeenIncomingId by remember { mutableStateOf<String?>(null) }
-        LaunchedEffect(serverReceivedFiles) {
-            val newest = serverReceivedFiles.firstOrNull()
-            if (newest != null && newest.id != lastSeenIncomingId &&
-                newest.direction == TransferDirection.RECEIVED_FROM_CLIENT &&
-                newest.id !in hiddenIncomingIds
-            ) {
-                lastSeenIncomingId = newest.id
-                incomingQueue.add(newest)
-                notifyArrivalVibration()
-            }
-        }
+        val incomingQueue by vm.incomingFiles.collectAsState()
         LaunchedEffect(clientState.isConnectionVerified) {
             if (clientState.isConnectionVerified && !wasVerified) {
                 snackbarHostState.showSnackbar("✓ Conexión exitosa — listo para pasar imágenes y archivos")
@@ -645,40 +781,25 @@ fun App() {
             wasVerified = clientState.isConnectionVerified
         }
 
-        // Notificación de estado de conexión (solo Android): muestra por dónde está conectado,
-        // a dónde y permite cerrar la conexión desde la notificación.
-        val transportForNotif = when (screen) {
-            Screen.LOCAL_USB -> "USB (ADB)"
-            Screen.LOCAL_LAN -> "LAN"
-            else -> null
-        }
-        LaunchedEffect(clientState, serverState, usbState, screen) {
-            if (transportForNotif != null) {
-                updateConnectionNotification(
-                    ConnectionNotificationInfo(
-                        visible = true,
-                        transportLabel = transportForNotif,
-                        targetAddress = clientState.targetAddress,
-                        verified = clientState.isConnectionVerified,
-                        serverLabel = clientState.verifiedServerLabel,
-                        deviceModelLabel = vm.platformInfo.defaultDeviceName
-                    )
-                )
-            } else {
-                updateConnectionNotification(
-                    ConnectionNotificationInfo(
-                        visible = false,
-                        transportLabel = "",
-                        targetAddress = "",
-                        verified = false,
-                        serverLabel = null,
-                        deviceModelLabel = ""
-                    )
-                )
-            }
+        val hasClientLink = clientState.canTransferFiles || clientState.isConnectionVerified
+        val activePeer = verifiedPeers.firstOrNull { it.isReady }
+        val hasActiveConnection = hasClientLink || activePeer != null
+        val usbLink = isUsbConnectionTarget(if (hasClientLink) clientState.targetAddress else activePeer?.peerIp.orEmpty())
+        val notification = if (hasActiveConnection) {
+            ConnectionNotificationInfo(
+                visible = true,
+                transportLabel = if (usbLink) "USB (ADB)" else "LAN",
+                targetAddress = if (hasClientLink) clientState.targetAddress else activePeer?.peerIp.orEmpty(),
+                verified = true,
+                serverLabel = if (hasClientLink) clientState.verifiedServerLabel else activePeer?.peerName,
+                deviceModelLabel = vm.platformInfo.defaultDeviceName
+            )
+        } else null
+        LaunchedEffect(notification) {
+            updateConnectionNotification(notification)
         }
         LaunchedEffect(Unit) {
-            setConnectionCloseHandler { vm.closeConnection() }
+            setConnectionCloseHandler { vm.finalizeConnection() }
         }
         DisposableEffect(Unit) {
             onDispose { setConnectionCloseHandler(null) }
@@ -691,22 +812,6 @@ fun App() {
                 delay(3000)
                 vm.refreshMutualVerification()
                 vm.autoRecoverConnection()
-            }
-        }
-
-        // Notificación de escritorio al recibir una imagen/archivo de un cliente.
-        var lastReceivedFileId by remember { mutableStateOf<String?>(null) }
-        LaunchedEffect(serverReceivedFiles) {
-            val newest = serverReceivedFiles.firstOrNull()
-            if (newest != null && newest.id != lastReceivedFileId) {
-                lastReceivedFileId = newest.id
-                val typeLabel = newest.peerDeviceType?.let { DeviceType.fromWire(it).labelEs } ?: "dispositivo"
-                val from = newest.peerDeviceName?.let { "de $it" } ?: "del cliente"
-                showDesktopNotification(
-                    title = "Nueva imagen recibida",
-                    message = "${newest.filename} · $from ($typeLabel)",
-                    onClick = { vm.openTransfer() }
-                )
             }
         }
 
@@ -725,10 +830,10 @@ fun App() {
 
         // Mantiene el outbox actualizado fuera de la pantalla Enviar/Recibir para
         // poder avisar de archivos pendientes aunque no estés ahí.
-        LaunchedEffect(clientState.canTransferFiles, screen) {
-            while (clientState.canTransferFiles && screen != Screen.TRANSFER) {
-                delay(5000)
+        LaunchedEffect(clientState.canTransferFiles, clientState.targetAddress, screen) {
+            while (clientState.canTransferFiles) {
                 vm.refreshServerOutbox()
+                delay(if (screen == Screen.TRANSFER) 2000 else 5000)
             }
         }
         val seenPendingIds = remember { mutableStateListOf<String>() }
@@ -745,11 +850,84 @@ fun App() {
             }
         }
 
-        // El header siempre refleja el estado real de conexión, sin importar la pantalla.
-        val headerStatus = when {
-            clientState.targetAddress.startsWith("127.0.0.1") -> HeaderStatus.CABLE
-            clientState.isConnectionVerified || serverState.isRunning || verifiedPeers.any { it.isReady } -> HeaderStatus.SERVER
-            else -> HeaderStatus.NONE
+        val lanScreen = screen == Screen.LOCAL_LAN
+        val visibleClient = if (lanScreen) clientState.forLan() else clientState
+        val visiblePeer = if (lanScreen) verifiedPeers.firstOrNull { it.isReady && !isUsbConnectionTarget(it.peerIp) } else activePeer
+        val visibleClientLink = visibleClient.canTransferFiles || visibleClient.isConnectionVerified
+        val visibleLink = visibleClientLink || visiblePeer != null
+        val recovery = connectionRecovery?.takeUnless { visibleLink || (lanScreen && isUsbConnectionTarget(it.target)) }
+        val driveAccount = driveConnection.account
+        val usbRoute = when {
+            lanScreen -> false
+            visibleLink -> usbLink
+            recovery != null -> isUsbConnectionTarget(recovery.target)
+            screen == Screen.LOCAL_USB -> true
+            else -> false
+        }
+        val connection = when {
+            visibleLink -> {
+                val transport = if (usbRoute) "USB" else "LAN"
+                val target = if (visibleClientLink) visibleClient.targetAddress else visiblePeer?.peerIp.orEmpty()
+                val name = if (visibleClientLink) visibleClient.verifiedServerLabel
+                    else visiblePeer?.let { it.peerDeviceType.displayName(it.peerName) }
+                NotchConnection(
+                    title = name?.takeIf { it.isNotBlank() } ?: "Dispositivo conectado",
+                    detail = "$transport · $target",
+                    state = NotchConnectionState.CONNECTED
+                )
+            }
+            recovery != null -> NotchConnection(
+                title = if (recovery.retrying) "Reconectando…" else "Conexión interrumpida",
+                detail = listOfNotNull(if (usbRoute) "USB" else "LAN", recovery.peerName, recovery.target)
+                    .distinct().joinToString(" · "),
+                state = NotchConnectionState.LOST
+            )
+            serverState.isRunning -> NotchConnection(
+                "Servidor local disponible",
+                "${if (usbRoute) "USB" else "LAN"} · Puerto ${serverState.port}",
+                NotchConnectionState.WAITING
+            )
+            driveAccount != null && screen in setOf(Screen.CLOUD, Screen.GOOGLE_DRIVE) -> NotchConnection(
+                "Google Drive",
+                driveAccount.email,
+                NotchConnectionState.CLOUD
+            )
+            screen == Screen.LOCAL_USB || screen == Screen.LOCAL_LAN -> NotchConnection(
+                "${if (usbRoute) "USB" else "LAN"} · Sin conexión",
+                visibleClient.targetAddress,
+                NotchConnectionState.WAITING
+            )
+            else -> NotchConnection("Sin conexión local", "USB o LAN", NotchConnectionState.IDLE)
+        }
+
+        val canFinishConnection = hasActiveConnection || serverState.isRunning
+        var showEndConnectionDialog by remember { mutableStateOf(false) }
+        var shaking by remember { mutableStateOf(false) }
+        val shake = remember { Animatable(0f) }
+        LaunchedEffect(canFinishConnection) {
+            if (!canFinishConnection) showEndConnectionDialog = false
+        }
+        val requestEndConnection: () -> Unit = {
+            if (!shaking && !showEndConnectionDialog) {
+                shaking = true
+                coroutineScope.launch {
+                    try {
+                        shake.animateTo(0f, keyframes {
+                            durationMillis = 320
+                            0f at 0
+                            (-8f) at 50
+                            7f at 105
+                            (-5f) at 160
+                            4f at 215
+                            (-2f) at 270
+                            0f at 320
+                        })
+                        showEndConnectionDialog = true
+                    } finally {
+                        shaking = false
+                    }
+                }
+            }
         }
 
         Box(modifier = Modifier.fillMaxSize()) {
@@ -759,53 +937,72 @@ fun App() {
                     if (pendingReceive != null) {
                         vm.resolveReceive(ReceiveConsentChoice.DENY)
                     } else {
-                        hiddenIncomingIds.clear()
-                        incomingQueue.clear()
+                        vm.dismissAllIncoming()
                         vm.goBack()
                     }
                 }
             )
+            val palette = MaterialTheme.colorScheme
+            val wallpaper = if (LocalButtonStyle.current == ButtonStyle.FRUTIGER) {
+                Modifier.aeroWallpaper(palette.background)
+            } else Modifier
             Surface(
-                modifier = Modifier.fillMaxSize(),
-                color = MaterialTheme.colorScheme.background
+                modifier = Modifier.fillMaxSize().graphicsLayer { translationX = shake.value.dp.toPx() },
+                color = palette.background
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
+                        .then(wallpaper)
                         .safeContentPadding()
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    CremaHeader(
-                        osName = vm.platformInfo.osDisplayName,
-                        deviceTypeLabel = vm.platformInfo.deviceType.labelEs,
-                        serverState = serverState,
-                        isVerifiedAnywhere = clientState.isConnectionVerified || verifiedPeers.any { it.isReady },
-                        onBack = if (screen != Screen.MODE_SELECT) {
-                            {
-                                // Al salir de una pantalla, limpiamos diálogos de consentimiento
-                                // pendientes para que nunca queden overlays bloqueando la UI.
-                                hiddenIncomingIds.clear()
-                                incomingQueue.clear()
-                                vm.goBack()
+                    AnimatedVisibility(
+                        visible = screen != Screen.COVERS || !coverSelectionActive,
+                        enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+                        exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut()
+                    ) {
+                        AppNotch(
+                            page = screen.notchPage(),
+                            backButton = if (screen == Screen.MODE_SELECT) null else {
+                                {
+                                    BackButton {
+                                        vm.dismissAllIncoming()
+                                        vm.goBack()
+                                    }
+                                }
+                            },
+                            connection = connection,
+                            localDownload = clientState.downloadingFilename,
+                            driveDownload = driveConnection.downloadingFilename,
+                            coverDownloadCount = pendingCovers.size + coverAlternatives.size,
+                            activeCoverTitles = activeCoverTitles,
+                            pendingLocalFiles = clientState.serverOutbox.size,
+                            retrying = recovery?.retrying == true,
+                            onOpenConnection = {
+                                when (connection.state) {
+                                    NotchConnectionState.IDLE -> vm.selectLocal()
+                                    NotchConnectionState.CLOUD -> vm.selectGoogleDrive()
+                                    else -> vm.openConnectionScreen(usbRoute)
+                                }
+                            },
+                            onResumeConnection = if (recovery == null) null else vm::resumeConnection,
+                            onFinishConnection = if (canFinishConnection) requestEndConnection else null,
+                            onOpenFiles = vm::openTransfer,
+                            onOpenDrive = vm::selectGoogleDrive,
+                            onOpenCovers = {
+                                requestedCover = null
+                                coverActivityRequest++
+                                vm.openCovers(query = "")
+                            },
+                            onOpenCover = { title ->
+                                requestedCover = title
+                                coverActivityRequest++
+                                vm.openCovers(system = title.system, query = title.titleId)
                             }
-                        } else null,
-                        statusStyle = headerStatus,
-                        usbState = usbState,
-                        clientState = clientState,
-                        onOpenConnection = {
-                            if (clientState.targetAddress.startsWith("127.0.0.1")) {
-                                vm.selectUsb()
-                            } else {
-                                vm.selectLan()
-                            }
-                        },
-                        onShare = vm::openTestShare,
-                        isAndroidDevice = vm.platformInfo.deviceType == DeviceType.ANDROID_CEMU,
-                        lastConnectionText = lastConnection?.let { lc ->
-                            "Última: ${lc.transportLabel} · ${if (lc.success) "exitosa" else "fallida"} · ${lc.timestamp}"
-                        }
-                    )
+                        )
+                    }
 
                     AnimatedContent(
                         targetState = screen,
@@ -822,6 +1019,8 @@ fun App() {
                         modifier = Modifier.fillMaxSize()
                     ) { currentScreen ->
                         when (currentScreen) {
+                            Screen.SETTINGS -> SettingsScreen(viewModel = vm, launcherIconSettings = launcherIconSettings)
+
                             Screen.MODE_SELECT -> LinkModeMenu(
                                 onLocal = vm::selectLocal,
                                 onCloud = vm::selectCloud
@@ -839,32 +1038,55 @@ fun App() {
                                 onOpenSavesFolder = vm::openSavesFolder,
                                 storageFolderLabel = storageFolderLabel,
                                 onPickStorageFolder = vm::pickStorageFolder,
-                                onOpenCovers = vm::openCovers,
+                                onOpenCovers = { vm.openCovers() },
+                                smartDownload = smartCoverDownload,
+                                onSmartDownloadChange = vm::setSmartCoverDownload,
+                                onOpenThemeSettings = vm::openSettings,
                                 onStartupDestinationChange = vm::setStartupDestination,
-                                onSave = { newName ->
-                                    vm.updateDeviceName(newName)
-                                    vm.goBack()
-                                },
-                                onNotify = { msg -> coroutineScope.launch { snackbarHostState.showSnackbar(msg) } },
-                                onBack = vm::goBack
+                                onSave = vm::updateDeviceName,
+                                driveConnection = driveConnection,
+                                onOpenDrive = vm::selectGoogleDrive,
+                                onNotify = { msg -> coroutineScope.launch { snackbarHostState.showSnackbar(msg) } }
                             )
 
-                            Screen.CLOUD -> CloudPlaceholder(onBack = vm::goBack)
+                            Screen.CLOUD -> CloudMenu(onDrive = vm::selectGoogleDrive, onBack = vm::goBack)
+
+                            Screen.GOOGLE_DRIVE -> Column(
+                                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(16.dp)
+                            ) {
+                                DrivePanel(driveConnection, deviceName.ifBlank { vm.platformInfo.defaultDeviceName },
+                                    send = if (clientState.canTransferFiles || (serverState.isRunning && verifiedPeers.any { it.isReady })) vm::sendReceivedBackup else null)
+                            }
 
                             Screen.COVERS -> CoversScreen(
                                 query = coversQuery,
                                 system = coversSystem,
                                 results = coversResults,
+                                catalogLoading = catalogLoading,
+                                catalogUnavailable = catalogUnavailable,
+                                onRetryCatalog = vm::refreshCoverCatalog,
+                                onCheckCatalogConnection = vm::checkCoverCatalogConnection,
+                                activityRequest = coverActivityRequest,
+                                requestedCover = requestedCover,
+                                onSelectionModeChange = { coverSelectionActive = it },
+                                onConsumeActivityRequest = {
+                                    coverActivityRequest = 0
+                                    requestedCover = null
+                                },
                                 downloaded = downloadedCovers,
+                                downloads = coverDownloads,
                                 status = coverStatus,
                                 onQueryChange = vm::updateCoversQuery,
                                 onSystemChange = vm::setCoversSystem,
-                                onSearch = vm::searchCovers,
                                 onDownloadTitle = vm::downloadCover,
-                                onDownloadCode = vm::downloadCoverByCode,
-                                onDownloadAll = { vm.downloadAllCovers(coversSystem) },
+                                onDownloadVariants = vm::downloadCoverVariants,
+                                onDownloadAlternative = vm::downloadCoverAlternative,
+                                onDownloadMultiple = vm::downloadMultipleCovers,
                                 onDeleteCover = vm::deleteCover,
-                                onDeleteAll = { vm.deleteAllCoversFor(coversSystem) }
+                                onDeleteCovers = vm::deleteCovers,
+                                onDeleteAll = vm::deleteAllCoversFor,
+                                onChangeActiveCover = vm::changeActiveCover
                             )
 
                             Screen.LOCAL_TRANSPORT -> LocalTransportMenu(
@@ -879,6 +1101,7 @@ fun App() {
                                 modifier = Modifier.fillMaxSize(),
                                 usbState = usbState,
                                 clientState = clientState,
+                                verifiedPeers = verifiedPeers,
                                 onReconnectUsb = vm::reconnectUsb,
                                 onSetupAndroidToPc = vm::setupUsbAndroidToPc,
                                 onSetupPcToAndroid = vm::setupUsbPcToAndroid,
@@ -903,9 +1126,10 @@ fun App() {
                                 serverState = serverState,
                                 deviceName = deviceName,
                                 portInput = portInput,
-                                clientState = clientState,
+                                clientState = clientState.forLan(),
+                                autoTest = autoTest.takeUnless { isUsbConnectionTarget(clientState.targetAddress) } ?: AutoTestUiState(),
                                 receivedPackets = receivedPackets,
-                                verifiedPeers = verifiedPeers,
+                                verifiedPeers = verifiedPeers.filterNot { isUsbConnectionTarget(it.peerIp) },
                                 onDeviceNameChange = vm::updateDeviceName,
                                 onPortChange = vm::updatePortInput,
                                 onToggleServer = vm::toggleServer,
@@ -914,7 +1138,7 @@ fun App() {
                                 onTargetChange = vm::updateTargetAddress,
                                 onMessageChange = vm::updatePacketMessage,
                                 onSizeSelect = vm::selectPayloadSize,
-                                onDiscover = vm::discoverLanServers,
+                                onDiscover = { vm.discoverLanServers() },
                                 onSelectDiscovered = { vm.acceptDiscoveredServer(it) },
                                 onPing = vm::pingTarget,
                                 onSendPacket = vm::sendTestPacket,
@@ -933,16 +1157,14 @@ fun App() {
                                 serverReceivedFiles = serverReceivedFiles,
                                 serverOutboxFiles = serverOutboxFiles,
                                 serverRunning = serverState.isRunning,
-                                hasVerifiedPeer = verifiedPeers.any { it.isReady } || clientState.canTransferFiles,
-                                isServerDevice = vm.isHostDevice,
+                                hostPeer = verifiedPeers.firstOrNull { it.isReady },
+                                localDeviceType = vm.platformInfo.deviceType,
                                 onShareFileForClients = vm::pickAndStageServerFile,
                                 onPickAndUploadFile = vm::pickAndUploadTestFileToServer,
                                 onRefreshOutbox = vm::refreshServerOutbox,
                                 onDownloadOutbox = vm::requestDownload,
-                                onSelectDiscovered = { vm.acceptDiscoveredServer(it) },
                                 onRemoveFromHistory = vm::removeFromHistory,
                                 onDeleteFile = vm::deleteFileAndRemove,
-                                hiddenIncomingIds = hiddenIncomingIds.toList(),
                                 advancedMode = uiMode == UiMode.ADVANCED
                             )
                         }
@@ -966,14 +1188,20 @@ fun App() {
                 }
             }
 
-            if (autoTest.visible && (screen == Screen.LOCAL_USB || screen == Screen.LOCAL_LAN)) {
+            if (autoTest.visible && (screen == Screen.LOCAL_USB ||
+                    (lanScreen && !isUsbConnectionTarget(clientState.targetAddress)))) {
+                val discoveredTarget = visibleClient.discoveredServers.firstOrNull {
+                    "${it.host}:${it.port}" == visibleClient.targetAddress
+                }
                 AutoTestOverlay(
                     state = autoTest,
                     localDeviceName = deviceName.ifBlank { vm.platformInfo.defaultDeviceName },
                     localDeviceType = vm.platformInfo.deviceType,
-                    remoteDeviceName = verifiedPeers.firstOrNull { it.isReady }?.peerName
-                        ?: clientState.verifiedServerLabel
+                    remoteDeviceName = visibleClient.verifiedServerLabel
+                        ?: discoveredTarget?.let { it.deviceType.displayName(it.deviceName) }
+                        ?: visiblePeer?.let { it.peerDeviceType.displayName(it.peerName) }
                         ?: if (screen == Screen.LOCAL_USB) "PC / Celular" else "Dispositivo remoto",
+                    remoteDeviceType = visibleClient.remoteDeviceType ?: discoveredTarget?.deviceType ?: visiblePeer?.peerDeviceType,
                     onDismiss = vm::dismissAutoTest,
                     onRetry = { vm.runAutoTest() }
                 )
@@ -990,16 +1218,13 @@ fun App() {
                 )
             }
 
-            val currentIncoming = incomingQueue.firstOrNull()
+            val currentIncoming = if (pendingItem == null) incomingQueue.firstOrNull() else null
             if (currentIncoming != null) {
                 ArrivedFileDialog(
                     item = currentIncoming,
-                    onAcceptOne = { incomingQueue.remove(currentIncoming) },
-                    onAcceptAll = { incomingQueue.clear() },
-                    onReject = {
-                        hiddenIncomingIds.add(currentIncoming.id)
-                        incomingQueue.remove(currentIncoming)
-                    }
+                    onAcceptOne = { vm.dismissIncoming(currentIncoming.id) },
+                    onAcceptAll = vm::dismissAllIncoming,
+                    onReject = { vm.dismissIncoming(currentIncoming.id, reject = true) }
                 )
             }
 
@@ -1028,6 +1253,29 @@ fun App() {
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
             )
+
+            if (showEndConnectionDialog && canFinishConnection) {
+                AlertDialog(
+                    onDismissRequest = { showEndConnectionDialog = false },
+                    title = { Text("Finalizar conexión") },
+                    text = {
+                        Text("Se cerrará la conexión actual, incluido el servidor local si está activo. Luego podrás conectarte por otro medio o a otro dispositivo.")
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            showEndConnectionDialog = false
+                            vm.finalizeConnection()
+                        }) {
+                            Text("Finalizar", color = MaterialTheme.colorScheme.error)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showEndConnectionDialog = false }) {
+                            Text("Cancelar")
+                        }
+                    }
+                )
+            }
         }
     }
 }
@@ -1232,7 +1480,7 @@ private fun LinkModeMenu(
             fontWeight = FontWeight.Bold
         )
         Text(
-            text = "Elige el modo en que deseas conectar tus dispositivos.",
+            text = "Cream Cloud · $CREAM_CLOUD_VERSION",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -1248,9 +1496,8 @@ private fun LinkModeMenu(
         HeroModeCard(
             icon = ThemeIconKind.CLOUD,
             title = "Nube",
-            subtitle = "Sincroniza partidas con Google Drive, WebDAV o FTP. Disponible próximamente.",
+            subtitle = "Guarda y recupera respaldos ZIP con Google Drive.",
             onClick = onCloud,
-            isPlaceholder = true,
             modifier = Modifier.fillMaxWidth().weight(1f)
         )
     }
@@ -1262,30 +1509,25 @@ private fun HeroModeCard(
     secondaryIcon: ThemeIconKind? = null,
     title: String,
     subtitle: String,
-    onClick: () -> Unit,
+    onClick: (() -> Unit)?,
     isPlaceholder: Boolean = false,
     checked: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val contentColor = if (isPlaceholder) {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    } else {
-        MaterialTheme.colorScheme.onPrimaryContainer
+    val aero = LocalButtonStyle.current == ButtonStyle.FRUTIGER
+    val accent = MaterialTheme.colorScheme.primary
+    val contentColor = when {
+        aero -> lerp(accent, Color(0xFF10242D), 0.82f)
+        isPlaceholder -> MaterialTheme.colorScheme.onSurfaceVariant
+        else -> MaterialTheme.colorScheme.onPrimaryContainer
     }
+    val shape = RoundedCornerShape(24.dp)
+    val action = if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier
     Box(modifier = modifier) {
-        Card(
-            colors = CardDefaults.cardColors(
-                containerColor = if (isPlaceholder) {
-                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                } else {
-                    MaterialTheme.colorScheme.primaryContainer
-                }
-            ),
-            shape = RoundedCornerShape(22.dp),
-            modifier = Modifier.fillMaxSize().clickable { onClick() }
-        ) {
+        val frame = Modifier.fillMaxSize()
+        val tile: @Composable () -> Unit = {
             Column(
-                modifier = Modifier.fillMaxSize().padding(20.dp),
+                modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
@@ -1295,21 +1537,23 @@ private fun HeroModeCard(
                 ) {
                     ThemeIcon(
                         kind = icon,
-                        modifier = Modifier.size(72.dp),
+                        modifier = Modifier.size(if (aero) 54.dp else 72.dp),
                         tint = contentColor
                     )
                     if (secondaryIcon != null) {
                         ThemeIcon(
                             kind = secondaryIcon,
-                            modifier = Modifier.size(72.dp),
+                            modifier = Modifier.size(if (aero) 54.dp else 72.dp),
                             tint = contentColor
                         )
                     }
                 }
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(10.dp))
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.headlineSmall,
+                    style = MaterialTheme.typography.headlineSmall.copy(
+                        shadow = if (aero) Shadow(Color.White, Offset(0f, 2f), 3f) else null
+                    ),
                     fontWeight = FontWeight.Bold,
                     color = contentColor,
                     textAlign = TextAlign.Center
@@ -1338,6 +1582,42 @@ private fun HeroModeCard(
                 }
             }
         }
+        if (aero) {
+            val rim = if (isPlaceholder) Color(0xFF859AA5) else accent
+            Box(
+                frame
+                    .shadow(12.dp, shape, ambientColor = rim, spotColor = rim)
+                    .clip(shape)
+                    .background(
+                        Brush.verticalGradient(
+                            0f to lerp(rim, Color.White, 0.70f),
+                            0.55f to rim,
+                            1f to lerp(rim, Color.Black, 0.15f)
+                        )
+                    )
+                    .border(1.dp, lerp(rim, Color.White, 0.60f), shape)
+                    .then(action)
+                    .padding(5.dp)
+            ) {
+                GlassSurface(
+                    modifier = frame,
+                    shape = RoundedCornerShape(20.dp),
+                    containerColor = lerp(rim, Color.White, 0.56f),
+                    borderColor = Color.White.copy(alpha = 0.86f),
+                    elevation = 2.dp
+                ) { tile() }
+            }
+        } else {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = if (isPlaceholder) MaterialTheme.colorScheme.surfaceVariant
+                    else MaterialTheme.colorScheme.primaryContainer
+                ),
+                shape = shape,
+                modifier = frame.then(action)
+            ) { tile() }
+        }
+
         if (checked) {
             Surface(
                 color = MaterialTheme.colorScheme.tertiary,
@@ -1402,7 +1682,7 @@ private fun LocalTransportMenu(
         Surface(
             onClick = onTransfer,
             shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = if (LocalButtonStyle.current == ButtonStyle.FRUTIGER) 0.85f else 0.6f),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
@@ -1416,7 +1696,7 @@ private fun LocalTransportMenu(
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "Enviar / Recibir imágenes",
+                        text = "Enviar y recibir",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSecondaryContainer
@@ -1433,47 +1713,40 @@ private fun LocalTransportMenu(
 }
 
 @Composable
-private fun CloudPlaceholder(onBack: () -> Unit) {
-    Surface(
-        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .fillMaxHeight()
+private fun CloudMenu(onDrive: () -> Unit, onBack: () -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Column(
-            modifier = Modifier.padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            ThemeIcon(
-                kind = ThemeIconKind.CLOUD,
-                modifier = Modifier.size(120.dp),
-                tint = MaterialTheme.colorScheme.primary
-            )
-            Spacer(Modifier.height(16.dp))
-            Text(
-                text = "Nube — Próximamente",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = "Podrás sincronizar tus partidas con servicios de nube como Google Drive, WebDAV (Nextcloud/NAS) o FTP/FTPS.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "Esta funcionalidad estará disponible en una próxima versión. Por ahora usa las opciones de vinculación local.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                textAlign = TextAlign.Center
-            )
-            Spacer(Modifier.height(16.dp))
-            OutlinedButton(onClick = onBack) { Text("Volver") }
-        }
+        Text(
+            text = "Nube",
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold
+        )
+        HeroModeCard(
+            icon = ThemeIconKind.DRIVE,
+            title = "Google Drive",
+            subtitle = "Sube y descarga tus respaldos ZIP.",
+            onClick = onDrive,
+            modifier = Modifier.fillMaxWidth().height(175.dp)
+        )
+        HeroModeCard(
+            icon = ThemeIconKind.SERVER,
+            title = "WebDAV",
+            subtitle = "Nextcloud y servidores NAS.",
+            onClick = null,
+            isPlaceholder = true,
+            modifier = Modifier.fillMaxWidth().height(200.dp)
+        )
+        HeroModeCard(
+            icon = ThemeIconKind.SERVER,
+            title = "FTP / FTPS",
+            subtitle = "Servidores de archivos.",
+            onClick = null,
+            isPlaceholder = true,
+            modifier = Modifier.fillMaxWidth().height(200.dp)
+        )
+        OutlinedButton(onClick = onBack) { Text("Volver") }
     }
 }
 
@@ -1492,11 +1765,7 @@ private fun TwoWayHandshakeVisualizer(
         else -> DeviceType.WINDOWS_CEMU
     }
 
-    // Evita que el dispositivo remoto se muestre con el nombre del dispositivo local
-    // (caso típico al probar contra el bucle local 127.0.0.1).
-    val displayRemote = remoteDeviceName
-        .takeIf { it.isNotBlank() && !it.equals(localDeviceName, ignoreCase = true) }
-        ?: "Dispositivo remoto"
+    val displayRemote = remoteDeviceName.ifBlank { "Dispositivo remoto" }
 
     val infiniteTransition = rememberInfiniteTransition(label = "handshake")
 
@@ -1652,7 +1921,7 @@ private fun DeviceEndpointColumn(
         DeviceGlyph(
             deviceType = deviceType,
             modifier = Modifier.size(34.dp),
-            tint = MaterialTheme.colorScheme.primary
+            tint = deviceAccent(deviceType, local = badgeEmphasized)
         )
         Spacer(Modifier.height(4.dp))
         Text(
@@ -1691,23 +1960,17 @@ private fun SimpleConnectionDashboard(
     subtitle: String,
     isConnected: Boolean,
     connectedDeviceLabel: String?,
+    connectedDeviceType: DeviceType? = null,
     selfDeviceName: String,
     selfDeviceType: DeviceType,
     onOpenTransfer: () -> Unit,
     onQuickTest: () -> Unit,
     icon: ThemeIconKind = ThemeIconKind.USB,
-    showServerControls: Boolean = false,
-    serverRunning: Boolean = false,
-    onToggleServer: () -> Unit = {},
-    onDiscover: () -> Unit = {},
-    isDiscovering: Boolean = false,
-    serverStatus: String? = null,
-    serverError: String? = null
+    isTesting: Boolean = false,
+    canTest: Boolean = true,
+    diagnostics: (@Composable () -> Unit)? = null
 ) {
-    // Evita mostrar el nombre local como si fuera el dispositivo remoto.
-    val safeRemote = connectedDeviceLabel
-        ?.takeIf { !it.equals(selfDeviceName, ignoreCase = true) }
-        ?: "Dispositivo remoto"
+    val safeRemote = connectedDeviceLabel?.takeIf { it.isNotBlank() } ?: "Dispositivo remoto"
     Card(
         colors = CardDefaults.cardColors(
             containerColor = if (isConnected) {
@@ -1765,10 +2028,10 @@ private fun SimpleConnectionDashboard(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = if (isConnected) {
-                                "✓ Conectado · $safeRemote"
-                            } else {
-                                "Listo para conectar"
+                            text = when {
+                                isTesting -> "Verificando conexión…"
+                                isConnected -> "✓ Conectado · $safeRemote"
+                                else -> "Listo para conectar"
                             },
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
@@ -1784,51 +2047,13 @@ private fun SimpleConnectionDashboard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            if (showServerControls) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = onToggleServer,
-                        colors = if (serverRunning) {
-                            ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                        } else {
-                            ButtonDefaults.buttonColors()
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(if (serverRunning) "Detener servidor" else "Iniciar servidor")
-                    }
-                    OutlinedButton(
-                        onClick = onDiscover,
-                        enabled = !isDiscovering,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(if (isDiscovering) "Buscando..." else "Buscar LAN")
-                    }
-                }
-                if (serverError != null) {
-                    Text(
-                        text = serverError,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                } else if (serverStatus != null) {
-                    Text(
-                        text = serverStatus,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
             TwoWayHandshakeVisualizer(
                 localDeviceName = selfDeviceName,
                 localDeviceType = selfDeviceType,
                 remoteDeviceName = safeRemote,
+                remoteDeviceType = connectedDeviceType,
                 isConnectionVerified = isConnected,
-                isTesting = false
+                isTesting = isTesting
             )
 
             Row(
@@ -1838,6 +2063,7 @@ private fun SimpleConnectionDashboard(
                 Button(
                     onClick = onOpenTransfer,
                     enabled = isConnected,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF296D50), contentColor = Color.White),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1.25f)
                 ) {
@@ -1845,12 +2071,14 @@ private fun SimpleConnectionDashboard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        ShareGlyph(modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onPrimary)
-                        Text("Enviar / Recibir", fontWeight = FontWeight.Bold)
+                        ShareGlyph(modifier = Modifier.size(18.dp), tint = LocalContentColor.current)
+                        Text("Enviar y recibir", fontWeight = FontWeight.Bold)
                     }
                 }
-                OutlinedButton(
+                Button(
                     onClick = onQuickTest,
+                    enabled = canTest && !isTesting,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF664796), contentColor = Color.White),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f)
                 ) {
@@ -1858,27 +2086,191 @@ private fun SimpleConnectionDashboard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Probar conexión", fontWeight = FontWeight.SemiBold)
+                        ActionLabel(ThemeIconKind.CHECK, if (isTesting) "Probando…" else "Probar conexión")
                     }
                 }
             }
 
-            Surface(
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = "La prueba envía datos de ida y vuelta. Si el otro dispositivo ya la superó, este quedará listo automáticamente sin repetirla.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                )
-            }
+            diagnostics?.invoke()
         }
     }
 }
 
+@Composable
+private fun ActionLabel(icon: ThemeIconKind, title: String) {
+    Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+        ThemeIcon(kind = icon, modifier = Modifier.size(18.dp), tint = LocalContentColor.current)
+        Text(title)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SimpleLan(
+    server: LocalServerState,
+    client: ClientUiState,
+    autoTest: AutoTestUiState,
+    peer: VerifiedPeer?,
+    localName: String,
+    localType: DeviceType,
+    toggleServer: () -> Unit,
+    discover: () -> Unit,
+    changeTarget: (String) -> Unit,
+    test: () -> Unit,
+    connect: (DiscoveredServer) -> Unit,
+    transfer: () -> Unit
+) {
+    var manual by remember { mutableStateOf(false) }
+    var address by remember { mutableStateOf("") }
+    val selected = client.discoveredServers.firstOrNull { "${it.host}:${it.port}" == client.targetAddress }
+    val remoteType = client.remoteDeviceType ?: peer?.peerDeviceType ?: selected?.deviceType
+    val remote = client.verifiedServerLabel ?: peer?.let { it.peerDeviceType.displayName(it.peerName) }
+        ?: selected?.let { it.deviceType.displayName(it.deviceName) }
+    val connected = client.canTransferFiles || peer != null
+
+    val connection: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            SimpleConnectionDashboard(
+                title = "Conexión LAN",
+                subtitle = client.targetAddress.takeIf { it.isNotBlank() }?.let { "Destino LAN: $it" }
+                    ?: "Conecta equipos en la misma red Wi-Fi o Ethernet.",
+                isConnected = connected,
+                connectedDeviceLabel = remote,
+                connectedDeviceType = remoteType,
+                selfDeviceName = localName,
+                selfDeviceType = localType,
+                onOpenTransfer = transfer,
+                onQuickTest = {
+                    if (client.targetAddress.isBlank()) {
+                        address = ""
+                        manual = true
+                    } else test()
+                },
+                icon = ThemeIconKind.LAN,
+                isTesting = client.isSending || autoTest.running
+            ) {
+                LanTestStatus(client, autoTest, peer)
+            }
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .55f),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                FlowRow(
+                    modifier = Modifier.padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(onClick = toggleServer, colors = ButtonDefaults.buttonColors(
+                        containerColor = if (server.isRunning) MaterialTheme.colorScheme.error else Color(0xFF286593),
+                        contentColor = if (server.isRunning) MaterialTheme.colorScheme.onError else Color.White
+                    )) {
+                        ActionLabel(if (server.isRunning) ThemeIconKind.STOP else ThemeIconKind.PLAY,
+                            if (server.isRunning) "Detener servidor" else "Iniciar servidor")
+                    }
+                    Text(server.lastError ?: if (server.isRunning)
+                        server.localAddresses.firstOrNull()?.let { "Tu IP: $it:${server.port}" } ?: "Servidor activo"
+                        else "Servidor apagado", style = MaterialTheme.typography.bodySmall,
+                        color = if (server.lastError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+    val discovery: @Composable () -> Unit = {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Dispositivos cercanos", style = MaterialTheme.typography.titleMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                OutlinedButton(onClick = discover, enabled = !client.isDiscovering) {
+                    ActionLabel(ThemeIconKind.SEARCH, if (client.isDiscovering) "Buscando…" else "Buscar LAN")
+                }
+                TextButton(onClick = { address = client.targetAddress; manual = true }) { Text("Conectar por IP") }
+            }
+            if (!client.isErrorBanner && (client.isDiscovering || (!connected && client.discoveredServers.isEmpty()))) {
+                client.statusBanner?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            client.discoveredServers.forEach { item ->
+                val color = deviceAccent(item.deviceType)
+                Surface(color = color.copy(alpha = .12f),shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().clickable { connect(item) }) {
+                    Row(Modifier.padding(horizontal = 14.dp,vertical = 11.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),verticalAlignment = Alignment.CenterVertically) {
+                        DeviceGlyph(item.deviceType,Modifier.size(27.dp),color)
+                        Column(Modifier.weight(1f)) {
+                            Text(item.deviceType.displayName(item.deviceName),style = MaterialTheme.typography.titleSmall)
+                            Text("${item.host}:${item.port}",style = MaterialTheme.typography.bodySmall)
+                        }
+                        Text("Conectar",style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth >= 760.dp) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Box(Modifier.weight(1f)) { discovery() }
+                Box(Modifier.weight(1f)) { connection() }
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                discovery()
+                connection()
+            }
+        }
+    }
+    if (manual) AlertDialog(
+        onDismissRequest = { manual = false },
+        title = { Text("Conectar por IP") },
+        text = { OutlinedTextField(address,{ address = it },label = { Text("IP o IP:puerto") },
+            placeholder = { Text("192.168.1.20") },singleLine = true) },
+        confirmButton = { Button(enabled = address.isNotBlank() && !client.isSending,onClick = {
+            changeTarget(address.trim())
+            manual = false
+            test()
+        }) { Text("Conectar") } },
+        dismissButton = { TextButton(onClick = { manual = false }) { Text("Cancelar") } }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LanTestStatus(client: ClientUiState, test: AutoTestUiState, peer: VerifiedPeer?) {
+    val ping = client.pingPassed || peer?.pingVerified == true
+    val packet = client.packetPassed || peer?.packetVerified == true
+    val error = test.error ?: client.statusBanner.takeIf { client.isErrorBanner }
+    val status = when {
+        test.running -> test.steps.getOrNull(test.currentStep)?.let { "En curso · $it" } ?: "En curso"
+        error != null -> "Prueba fallida"
+        ping && packet -> "Prueba completada"
+        else -> "Pendiente de verificación"
+    }
+    Surface(
+        color = if (error != null) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text("Estado de pruebas", style = MaterialTheme.typography.titleSmall)
+            Text(status, style = MaterialTheme.typography.bodySmall)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(13.dp)) {
+                Text(if (ping) "Ping ✓" else "Ping pendiente", style = MaterialTheme.typography.labelMedium)
+                Text(if (packet) "SHA-256 ✓" else "SHA-256 pendiente", style = MaterialTheme.typography.labelMedium)
+            }
+            if (test.running && test.steps.isNotEmpty()) {
+                LinearProgressIndicator(
+                    progress = { (test.currentStep.toFloat() / test.steps.size).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer) }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ServerClientWorkbench(
     modifier: Modifier = Modifier,
@@ -1886,6 +2278,7 @@ private fun ServerClientWorkbench(
     deviceName: String,
     portInput: String,
     clientState: ClientUiState,
+    autoTest: AutoTestUiState,
     receivedPackets: List<ReceivedTestPacket>,
     verifiedPeers: List<VerifiedPeer>,
     onDeviceNameChange: (String) -> Unit,
@@ -1909,73 +2302,43 @@ private fun ServerClientWorkbench(
     localDeviceType: DeviceType,
     advancedMode: Boolean = true
 ) {
+    val contentModifier = if (advancedMode) modifier else modifier.verticalScroll(rememberScrollState())
     Column(
-        modifier = modifier.verticalScroll(rememberScrollState()),
+        modifier = contentModifier,
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        if (!advancedMode) {
-            SimpleConnectionDashboard(
-                title = "Servidor Local (LAN)",
-                subtitle = "Conecta dispositivos en la misma red Wi-Fi o Ethernet para pasar fotos, guardados y archivos al instante.",
-                isConnected = clientState.canTransferFiles || verifiedPeers.any { it.isReady },
-                connectedDeviceLabel = verifiedPeers.firstOrNull { it.isReady }?.peerName
-                    ?: clientState.verifiedServerLabel
-                    ?: "Dispositivo remoto",
-                selfDeviceName = localDeviceName,
-                selfDeviceType = localDeviceType,
-                onOpenTransfer = onOpenTransfer,
-                onQuickTest = onRunAutoTest,
-                icon = ThemeIconKind.LAN,
-                showServerControls = true,
-                serverRunning = serverState.isRunning,
-                onToggleServer = onToggleServer,
-                onDiscover = onDiscover,
-                isDiscovering = clientState.isDiscovering,
-                serverStatus = serverState.statusMessage,
-                serverError = serverState.lastError
+        if (advancedMode && serverState.isRunning && serverState.port != CremaProtocol.DEFAULT_HTTP_PORT) {
+            Text(
+                "Usa el puerto ${CremaProtocol.DEFAULT_HTTP_PORT} para que la Wii U pueda encontrar este servidor por IP.",
+                style = MaterialTheme.typography.bodySmall
             )
-
-            if (clientState.discoveredServers.isNotEmpty()) {
-                Text(
-                    text = "Dispositivos en tu red LAN",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
-                )
-                clientState.discoveredServers.forEach { server ->
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().clickable { onSelectDiscovered(server) }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(14.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column {
-                                Text(
-                                    text = server.deviceName,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "IP: ${server.host}:${server.port}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Button(onClick = { onSelectDiscovered(server) }, shape = RoundedCornerShape(8.dp)) {
-                                Text("Aceptar")
-                            }
-                        }
+        }
+        if (!advancedMode) {
+            SimpleLan(
+                serverState, clientState, autoTest, verifiedPeers.firstOrNull { it.isReady }, localDeviceName,
+                localDeviceType, onToggleServer, onDiscover, onTargetChange, onRunAutoTest,
+                onSelectDiscovered, onOpenTransfer
+            )
+        } else {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(onClick = onOpenTransfer) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        ShareGlyph(Modifier.size(18.dp), LocalContentColor.current)
+                        Text("Enviar y recibir")
                     }
                 }
+                Text(
+                    if (clientState.isConnectionVerified) "Conexión verificada" else "Conexión pendiente",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
-        } else {
-            OutlinedButton(onClick = onOpenTransfer, modifier = Modifier.fillMaxWidth()) {
-                Text("⇄ Enviar / Recibir imágenes")
-            }
-            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth().weight(1f)) {
                 val isWide = maxWidth >= 860.dp
                 if (isWide) {
                     Row(
@@ -2013,7 +2376,7 @@ private fun ServerClientWorkbench(
                         )
                     }
                 } else {
-                    var selectedTab by remember { mutableIntStateOf(0) }
+                    var selectedTab by remember { mutableIntStateOf(1) }
                     Column(modifier = Modifier.fillMaxSize()) {
                         PrimaryTabRow(selectedTabIndex = selectedTab) {
                             Tab(
@@ -2029,14 +2392,14 @@ private fun ServerClientWorkbench(
                                 onClick = { selectedTab = 1 },
                                 text = {
                                     val okMark = if (clientState.isConnectionVerified) " ✓" else ""
-                                    Text("Conectar / Probar$okMark")
+                                    Text("Conexión y pruebas$okMark")
                                 }
                             )
                         }
                         Spacer(Modifier.height(10.dp))
                         if (selectedTab == 0) {
                             ServerPanel(
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier.fillMaxWidth().weight(1f),
                                 serverState = serverState,
                                 deviceName = deviceName,
                                 portInput = portInput,
@@ -2050,7 +2413,7 @@ private fun ServerClientWorkbench(
                             )
                         } else {
                             ClientPanel(
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier.fillMaxWidth().weight(1f),
                                 clientState = clientState,
                                 onTargetChange = onTargetChange,
                                 onMessageChange = onMessageChange,
@@ -2075,564 +2438,11 @@ private fun ServerClientWorkbench(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ConfigScreen(
-    currentName: String,
-    startupDestination: StartupDestination,
-    uiMode: UiMode,
-    onUiModeChange: (UiMode) -> Unit,
-    receiveAlways: Boolean,
-    onReceiveAlwaysChange: (Boolean) -> Unit,
-    onClearTransferHistory: () -> Unit,
-    onRescanSharedFolder: () -> Unit,
-    onOpenSavesFolder: () -> Boolean,
-    storageFolderLabel: String?,
-    onPickStorageFolder: () -> Unit,
-    onOpenCovers: () -> Unit,
-    onStartupDestinationChange: (StartupDestination) -> Unit,
-    onSave: (String) -> Unit,
-    onNotify: (String) -> Unit,
-    onBack: () -> Unit
-) {
-    var name by remember { mutableStateOf(currentName) }
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .fillMaxHeight()
-    ) {
-        Column(
-            modifier = Modifier.padding(20.dp).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Text(
-                text = "Configuración",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                text = "Nombre del dispositivo",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold
-            )
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                label = { Text("Nombre") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            HorizontalDivider()
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "Al iniciar la app",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(50)
-                ) {
-                    Text(
-                        text = "Opcional",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
-                }
-            }
-            Text(
-                text = "Elegir adónde abrir la app es opcional. Si no eliges, se abre el menú principal.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                StartupOptionRow(
-                    label = StartupDestination.DEFAULT.labelEs,
-                    selected = startupDestination == StartupDestination.DEFAULT,
-                    onClick = { onStartupDestinationChange(StartupDestination.DEFAULT) }
-                )
-
-                // Grupo Local expandible: despliega las opciones internas (USB/LAN).
-                var localExpanded by remember { mutableStateOf(startupDestination == StartupDestination.USB || startupDestination == StartupDestination.LAN) }
-                val localSelected = startupDestination == StartupDestination.USB || startupDestination == StartupDestination.LAN
-                Surface(
-                    color = if (localSelected) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { localExpanded = !localExpanded }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Text(
-                            text = if (localSelected) "●" else "○",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = if (localSelected) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                        )
-                        Text(
-                            text = "Local",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (localSelected) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (localSelected) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = if (localExpanded) "▲" else "▼",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                AnimatedVisibility(
-                    visible = localExpanded,
-                    enter = expandVertically() + fadeIn(),
-                    exit = shrinkVertically() + fadeOut()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(start = 20.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        StartupOptionRow(
-                            label = StartupDestination.USB.labelEs,
-                            selected = startupDestination == StartupDestination.USB,
-                            onClick = { onStartupDestinationChange(StartupDestination.USB) }
-                        )
-                        StartupOptionRow(
-                            label = StartupDestination.LAN.labelEs,
-                            selected = startupDestination == StartupDestination.LAN,
-                            onClick = { onStartupDestinationChange(StartupDestination.LAN) }
-                        )
-                    }
-                }
-
-                StartupOptionRow(
-                    label = StartupDestination.CLOUD.labelEs,
-                    selected = startupDestination == StartupDestination.CLOUD,
-                    onClick = { onStartupDestinationChange(StartupDestination.CLOUD) }
-                )
-            }
-
-            HorizontalDivider()
-
-            Text(
-                text = "Modo de interfaz",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold
-            )
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                FilterChip(
-                    selected = uiMode == UiMode.SIMPLE,
-                    onClick = { onUiModeChange(UiMode.SIMPLE) },
-                    label = { Text("Simple") }
-                )
-                FilterChip(
-                    selected = uiMode == UiMode.ADVANCED,
-                    onClick = { onUiModeChange(UiMode.ADVANCED) },
-                    label = { Text("Avanzado") }
-                )
-            }
-            Text(
-                text = "El modo Simple muestra menos detalles. El modo Avanzado incluye historial de envíos, paquetes avanzados y pruebas personalizadas.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            HorizontalDivider()
-
-            Text(
-                text = "Entrada de imágenes / archivos",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                text = "Controla cómo aceptas los archivos que otros dispositivos te envían.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                FilterChip(
-                    selected = !receiveAlways,
-                    onClick = { onReceiveAlwaysChange(false) },
-                    label = { Text("Preguntar siempre") }
-                )
-                FilterChip(
-                    selected = receiveAlways,
-                    onClick = { onReceiveAlwaysChange(true) },
-                    label = { Text("Aceptar siempre") }
-                )
-            }
-
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "Carpeta de destino",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = storageFolderLabel ?: "Descargas/CremaCloud (predeterminada)",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedButton(onClick = onPickStorageFolder, modifier = Modifier.fillMaxWidth()) {
-                        Text("Elegir carpeta donde guardar los archivos")
-                    }
-                    Text(
-                        text = "Se abrirá el explorador para que elijas la carpeta. Después, «Abrir carpeta» te llevará directo ahí.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "Carátulas de juegos",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = "Descarga carátulas de Wii U, Wii, DS y 3DS desde GameTDB en un menú propio.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedButton(onClick = onOpenCovers, modifier = Modifier.fillMaxWidth()) {
-                        Text("Abrir menú de carátulas")
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(onClick = { onClearTransferHistory(); onNotify("Historial limpiado · los archivos descargados se conservan") }, modifier = Modifier.weight(1f)) {
-                    Text("Limpiar historial")
-                }
-                OutlinedButton(onClick = { onRescanSharedFolder(); onNotify("Escanear y restaurar historial…") }, modifier = Modifier.weight(1f)) {
-                    Text("Escanear y restaurar historial")
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        val ok = onOpenSavesFolder()
-                        onNotify(
-                            if (ok) {
-                                "Abriendo carpeta de archivos recibidos."
-                            } else {
-                                "No se pudo abrir la carpeta. En Android, búscala en Descargas/CremaCloud."
-                            }
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Abrir carpeta de archivos recibidos")
-                }
-            }
-
-            HorizontalDivider()
-
-            Button(
-                onClick = { onSave(name.trim().ifEmpty { currentName }); onNotify("Configuración guardada") },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Guardar cambios")
-            }
-            TextButton(onClick = onBack, modifier = Modifier.align(Alignment.End)) {
-                Text("Volver")
-            }
-        }
-    }
-}
-
-@Composable
-private fun CoversScreen(
-    query: String,
-    system: GameSystem,
-    results: List<GameTitle>,
-    downloaded: List<DownloadedCover>,
-    status: String?,
-    onQueryChange: (String) -> Unit,
-    onSystemChange: (GameSystem) -> Unit,
-    onSearch: () -> Unit,
-    onDownloadTitle: (GameTitle) -> Unit,
-    onDownloadCode: (String) -> Unit,
-    onDownloadAll: () -> Unit,
-    onDeleteCover: (DownloadedCover) -> Unit,
-    onDeleteAll: () -> Unit
-) {
-    val currentCovers = downloaded.filter { it.system == system }
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Text(
-            text = "Carátulas de juegos",
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold
-        )
-        Text(
-            text = "Busca por nombre o código y descarga carátulas de Wii U, Wii, DS y 3DS desde GameTDB. Úsalas para que tus guardados no queden sin imagen.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-
-        Text(
-            text = "Consola",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold
-        )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            GameSystem.entries.forEach { sys ->
-                FilterChip(
-                    selected = system == sys,
-                    onClick = { onSystemChange(sys) },
-                    label = { Text(sys.labelEs) }
-                )
-            }
-        }
-
-        OutlinedTextField(
-            value = query,
-            onValueChange = onQueryChange,
-            label = { Text("Buscar por nombre o código") },
-            placeholder = { Text("Ej. Splatoon · WUP-P-AXDE") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Button(onClick = onSearch, modifier = Modifier.weight(1f)) { Text("Buscar") }
-            OutlinedButton(onClick = { onDownloadCode(query) }, modifier = Modifier.weight(1f)) { Text("Descargar por código") }
-        }
-
-        status?.let {
-            Text(
-                text = it,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary
-            )
-        }
-
-        if (results.isNotEmpty()) {
-            HorizontalDivider()
-            Text(
-                text = "Resultados (${results.size})",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold
-            )
-            results.forEach { t ->
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.padding(10.dp)
-                    ) {
-                        DeviceGlyph(
-                            deviceType = when (t.system) {
-                                GameSystem.WIIU -> DeviceType.WIIU_APP
-                                GameSystem.WII -> DeviceType.WIIU_PLUGIN
-                                else -> DeviceType.ANDROID_CEMU
-                            },
-                            modifier = Modifier.size(28.dp),
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = t.name,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "${t.system.labelEs} · ${t.titleId}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Button(onClick = { onDownloadTitle(t) }) { Text("Descargar") }
-                    }
-                }
-            }
-        }
-
-        HorizontalDivider()
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Button(onClick = onDownloadAll, modifier = Modifier.weight(1f)) {
-                Text("Descargar todas (${system.labelEs})")
-            }
-            OutlinedButton(onClick = onDeleteAll, modifier = Modifier.weight(1f)) {
-                Text("Borrar todas (${system.labelEs})")
-            }
-        }
-
-        Text(
-            text = "Descargadas (${currentCovers.size})",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold
-        )
-        if (currentCovers.isEmpty()) {
-            Text(
-                text = "Aún no hay carátulas descargadas para ${system.labelEs}.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        } else {
-            currentCovers.forEach { cover ->
-                val preview = remember(cover.path) { loadCoverPreview(cover.path) }
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.padding(8.dp)
-                    ) {
-                        if (preview != null) {
-                            Image(
-                                bitmap = preview,
-                                contentDescription = cover.titleId,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp))
-                            )
-                        } else {
-                            Box(
-                                modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = cover.name ?: cover.titleId,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "${cover.titleId} · ${formatByteSize(cover.bytes)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        TextButton(onClick = { onDeleteCover(cover) }) {
-                            Text("Borrar", color = MaterialTheme.colorScheme.error)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StartupOptionRow(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
-    Surface(
-        color = if (selected) {
-            MaterialTheme.colorScheme.primaryContainer
-        } else {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-        },
-        shape = RoundedCornerShape(12.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onClick() }
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text(
-                text = if (selected) "●" else "○",
-                style = MaterialTheme.typography.bodyLarge,
-                color = if (selected) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                }
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (selected) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                }
-            )
-        }
-    }
-}
-
-@Composable
 private fun UsbCableScreen(
     modifier: Modifier = Modifier,
     usbState: UsbBridgeState,
     clientState: ClientUiState,
+    verifiedPeers: List<VerifiedPeer>,
     onReconnectUsb: () -> Unit,
     onSetupAndroidToPc: (String) -> Unit,
     onSetupPcToAndroid: (String) -> Unit,
@@ -2656,11 +2466,15 @@ private fun UsbCableScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         if (!advancedMode) {
+            val usbPeer = verifiedPeers.firstOrNull {
+                it.isReady && (it.peerIp == "127.0.0.1" || it.peerIp == "::1" || it.peerIp == "0:0:0:0:0:0:0:1")
+            }
             SimpleConnectionDashboard(
                 title = "Conexión por Cable USB",
-                subtitle = "Transfiere imágenes, fotos y guardados entre tu celular y tu PC por cable USB sin necesidad de Wi-Fi ni internet.",
-                isConnected = clientState.canTransferFiles,
-                connectedDeviceLabel = clientState.verifiedServerLabel ?: "PC / Celular",
+                subtitle = "Conecta el celular y el PC por cable USB.",
+                isConnected = clientState.canTransferFiles || usbPeer != null,
+                connectedDeviceLabel = usbPeer?.peerName ?: clientState.verifiedServerLabel,
+                connectedDeviceType = usbPeer?.peerDeviceType,
                 selfDeviceName = localDeviceName,
                 selfDeviceType = localDeviceType,
                 onOpenTransfer = onOpenTransfer,
@@ -2679,8 +2493,23 @@ private fun UsbCableScreen(
         } else {
             ConnectionGuideCard(TransportKind.CABLE)
 
-            OutlinedButton(onClick = onOpenTransfer, modifier = Modifier.fillMaxWidth()) {
-                Text("⇄ Enviar / Recibir imágenes")
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(onClick = onOpenTransfer) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        ShareGlyph(Modifier.size(18.dp), LocalContentColor.current)
+                        Text("Enviar y recibir")
+                    }
+                }
+                Text(
+                    if (clientState.isConnectionVerified) "Conexión verificada" else "Conexión pendiente",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
             if (usbState.isSupported) {
@@ -2783,7 +2612,7 @@ private fun ConnectionTestModule(
                     enabled = !clientState.isSending,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(if (clientState.isSending) "Probando..." else "Iniciar prueba")
+                    ActionLabel(ThemeIconKind.CHECK, if (clientState.isSending) "Probando…" else "Probar conexión")
                 }
                 Text(
                     text = "La prueba automática envía 2 pings y paquetes de verificación de 64 B, 4 KB y 64 KB, y verifica la conexión.",
@@ -2922,19 +2751,15 @@ private fun ConnectionTestModule(
 
 @Composable
 private fun BackButton(onBack: () -> Unit) {
-    Surface(
+    IconButton(
         onClick = onBack,
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        modifier = Modifier.size(44.dp)
+        modifier = Modifier.semantics { contentDescription = "Volver" }
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            ThemeIcon(
-                kind = ThemeIconKind.BACK,
-                modifier = Modifier.size(24.dp),
-                tint = MaterialTheme.colorScheme.onSecondaryContainer
-            )
-        }
+        ThemeIcon(
+            kind = ThemeIconKind.BACK,
+            modifier = Modifier.size(24.dp),
+            tint = LocalContentColor.current
+        )
     }
 }
 
@@ -2960,209 +2785,20 @@ private fun ShareGlyph(
     }
 }
 
-@Composable
-private fun CremaHeader(
-    osName: String,
-    deviceTypeLabel: String,
-    serverState: LocalServerState,
-    isVerifiedAnywhere: Boolean,
-    onBack: (() -> Unit)? = null,
-    statusStyle: HeaderStatus = HeaderStatus.SERVER,
-    usbState: UsbBridgeState? = null,
-    clientState: ClientUiState? = null,
-    onOpenConnection: (() -> Unit)? = null,
-    onShare: (() -> Unit)? = null,
-    isAndroidDevice: Boolean = false,
-    lastConnectionText: String? = null
-) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (onBack != null) {
-                    BackButton(onBack)
-                }
-                Text(
-                    text = "Crema Cloud",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "$deviceTypeLabel · $osName",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                if (statusStyle != HeaderStatus.NONE) {
-                    Spacer(Modifier.width(8.dp))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    when (statusStyle) {
-                        HeaderStatus.SERVER -> {
-                            if (isVerifiedAnywhere) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(MaterialTheme.colorScheme.tertiary)
-                                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                                ) {
-                                    Text(
-                                        text = "LISTO",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onTertiary
-                                    )
-                                }
-                            }
-                            val pillColor = if (serverState.isRunning) {
-                                MaterialTheme.colorScheme.secondary
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant
-                            }
-                            val pillTextColor = if (serverState.isRunning) {
-                                MaterialTheme.colorScheme.onSecondary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(pillColor)
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Text(
-                                    text = if (serverState.isRunning) "SERVIDOR :${serverState.port}" else "SERVIDOR OFF",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = pillTextColor
-                                )
-                            }
-                        }
-                        HeaderStatus.CABLE -> {
-                            val cableConnected = (usbState?.devices?.any { it.state == "device" } == true) ||
-                                (clientState != null && clientState.targetAddress.startsWith("127.0.0.1") && clientState.isConnectionVerified)
-                            val container = if (cableConnected) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.surfaceVariant
-                            val content = if (cableConnected) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onSurfaceVariant
-                            val role = when {
-                                cableConnected && isAndroidDevice -> "Eres cliente · Host: PC"
-                                cableConnected -> "Eres host · Cliente: Android"
-                                else -> null
-                            }
-                            Surface(
-                                onClick = onOpenConnection ?: {},
-                                enabled = onOpenConnection != null,
-                                shape = RoundedCornerShape(50),
-                                color = container
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    Text(
-                                        text = if (cableConnected) "Conectado Cable USB" else "Cable USB",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = content
-                                    )
-                                    if (role != null) {
-                                        Text(
-                                            text = role,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = content.copy(alpha = 0.9f)
-                                        )
-                                    }
-                                    if (!cableConnected && lastConnectionText != null) {
-                                        Text(
-                                            text = lastConnectionText,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = content.copy(alpha = 0.75f)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        HeaderStatus.NONE -> {}
-                    }
-                }
-            }
-        }
-    }
+private fun Screen.notchPage(): NotchPage = when (this) {
+    Screen.MODE_SELECT -> NotchPage("Cream Cloud", "Vincula tus dispositivos")
+    Screen.CLOUD -> NotchPage("Nube", "Copias de seguridad")
+    Screen.GOOGLE_DRIVE -> NotchPage("Google Drive", "Archivos y respaldos")
+    Screen.LOCAL_TRANSPORT -> NotchPage("Conexión local", "Elige USB o LAN")
+    Screen.LOCAL_USB -> NotchPage("Conexión USB", "Vinculación por cable")
+    Screen.LOCAL_LAN -> NotchPage("Conexión LAN", "Dispositivos en tu red local")
+    Screen.TRANSFER -> NotchPage("Enviar y recibir", "Transferencias e historial")
+    Screen.CONFIG -> NotchPage("Ajustes", "Cream Cloud · $CREAM_CLOUD_VERSION")
+    Screen.COVERS -> NotchPage("Carátulas", "Catálogo y descargas")
+    Screen.SETTINGS -> NotchPage("Apariencia", "Temas y estilos")
 }
 
-@Composable
-private fun ConnectionStatusChip(
-    clientState: ClientUiState?,
-    serverState: LocalServerState,
-    isVerifiedAnywhere: Boolean,
-    onClick: (() -> Unit)?
-) {
-    val isUsbTarget = clientState?.targetAddress?.startsWith("127.0.0.1") == true
-    val verified = clientState?.isConnectionVerified == true || isVerifiedAnywhere
-    val (text, color, contentColor) = when {
-        verified && isUsbTarget -> Triple(
-            "Conectado · Cable USB",
-            MaterialTheme.colorScheme.tertiary,
-            MaterialTheme.colorScheme.onTertiary
-        )
-        verified -> Triple(
-            "Conectado · Local LAN",
-            MaterialTheme.colorScheme.tertiary,
-            MaterialTheme.colorScheme.onTertiary
-        )
-        isUsbTarget -> Triple(
-            "Cable USB",
-            MaterialTheme.colorScheme.surfaceVariant,
-            MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        serverState.isRunning -> Triple(
-            "Local · SERVIDOR :${serverState.port}",
-            MaterialTheme.colorScheme.secondary,
-            MaterialTheme.colorScheme.onSecondary
-        )
-        clientState != null && clientState.targetAddress.isNotBlank() -> Triple(
-            "Local · pendiente",
-            MaterialTheme.colorScheme.surfaceVariant,
-            MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        else -> Triple(
-            "Sin conexión",
-            MaterialTheme.colorScheme.surfaceVariant,
-            MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
-    Surface(
-        onClick = onClick ?: {},
-        enabled = onClick != null,
-        shape = RoundedCornerShape(50),
-        color = color
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Bold,
-            color = contentColor,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-        )
-    }
-}
-
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TransferScreen(
     modifier: Modifier = Modifier,
@@ -3170,314 +2806,109 @@ private fun TransferScreen(
     serverReceivedFiles: List<TransferredFileRecord>,
     serverOutboxFiles: List<OutboxFileSummary>,
     serverRunning: Boolean,
-    hasVerifiedPeer: Boolean,
-    isServerDevice: Boolean,
+    hostPeer: VerifiedPeer?,
+    localDeviceType: DeviceType,
     onShareFileForClients: () -> Unit,
     onPickAndUploadFile: () -> Unit,
     onRefreshOutbox: () -> Unit,
     onDownloadOutbox: (OutboxFileSummary) -> Unit,
-    onSelectDiscovered: (DiscoveredServer) -> Unit,
     onRemoveFromHistory: (String) -> Unit,
     onDeleteFile: (TransferredFileRecord) -> Unit,
-    hiddenIncomingIds: List<String> = emptyList(),
     advancedMode: Boolean
 ) {
-    LaunchedEffect(clientState.canTransferFiles) {
-        if (clientState.canTransferFiles) {
-            onRefreshOutbox()
-            while (true) {
-                delay(2500)
-                onRefreshOutbox()
+    val direct = clientState.canTransferFiles
+    val canShare = serverRunning && hostPeer != null
+    val remoteType = if (direct) clientState.remoteDeviceType else hostPeer?.peerDeviceType
+    val remoteName = if (direct) clientState.verifiedServerLabel else hostPeer?.let { it.peerDeviceType.displayName(it.peerName) }
+    var tab by remember { mutableStateOf("Recibidos") }
+    var kind by remember { mutableStateOf("Todo") }
+    var technical by remember { mutableStateOf(false) }
+    val received = (serverReceivedFiles + clientState.clientTransferredFiles.filter {
+        it.direction == TransferDirection.DOWNLOADED_FROM_SERVER
+    }).sortedByDescending { it.timestamp }
+    val delivered = clientState.clientTransferredFiles.filter { it.direction == TransferDirection.SENT_TO_SERVER }
+    val dismissed = remember(clientState.targetAddress) { mutableStateListOf<String>() }
+    val pending = if (direct) clientState.serverOutbox.filter { item ->
+        item.id !in dismissed && received.none { it.id == item.id }
+    } else emptyList()
+    val accent = remoteType?.let { deviceAccent(it) } ?: MaterialTheme.colorScheme.primary
+
+    Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Surface(color = accent.copy(alpha = .13f), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    DeviceGlyph(remoteType ?: localDeviceType, Modifier.size(27.dp), accent)
+                    Text(remoteName ?: if (serverRunning) "Esperando dispositivo" else "Sin conexión",
+                        style = MaterialTheme.typography.titleMedium)
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = if (direct) onPickAndUploadFile else onShareFileForClients,
+                        enabled = (direct || canShare) && !clientState.isTransferringFile,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF296D50), contentColor = Color.White)) {
+                        ShareGlyph(Modifier.size(16.dp), LocalContentColor.current)
+                        Spacer(Modifier.width(7.dp))
+                        Text(if (direct) "Enviar archivo" else "Compartir archivo")
+                    }
+                    if (direct && canShare) OutlinedButton(onClick = onShareFileForClients,
+                        enabled = !clientState.isTransferringFile) { Text("Compartir para descarga") }
+                    if (direct) TextButton(onClick = onRefreshOutbox) { Text("Actualizar") }
+                }
+                if (clientState.isTransferringFile) LinearProgressIndicator(Modifier.fillMaxWidth())
+                clientState.transferBanner?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             }
         }
-    }
-    val isUsbTarget = clientState.targetAddress.startsWith("127.0.0.1")
-    Column(
-        modifier = modifier.verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Text(
-            text = "Enviar / Recibir",
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold
-        )
-        Text(
-            text = "Pantalla compartida para probar el envío y la recepción de imágenes y archivos entre dispositivos.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Surface(
-            color = if (clientState.canTransferFiles) {
-                MaterialTheme.colorScheme.tertiaryContainer
-            } else {
-                MaterialTheme.colorScheme.surfaceVariant
-            },
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "Destino",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = if (isUsbTarget) "Cable USB · ${clientState.targetAddress}" else "LAN · ${clientState.targetAddress}",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = when {
-                        clientState.canTransferFiles -> "✓ Listo para enviar/recibir"
-                        clientState.isConnectionVerified -> "⏳ Esperando verificación mutua…"
-                        else -> "Primero pasa la prueba de conexión."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            listOf("Recibidos", "Enviados", "Pendientes").forEach { label ->
+                FilterChip(selected = tab == label, onClick = { tab = label },
+                    label = { Text(if (label == "Pendientes" && pending.isNotEmpty()) "$label (${pending.size})" else label) })
             }
         }
-        if (clientState.discoveredServers.isNotEmpty()) {
-            Text(
-                text = "Otras opciones descubiertas (LAN)",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold
-            )
-            clientState.discoveredServers.forEach { server ->
-                Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.fillMaxWidth().clickable { onSelectDiscovered(server) }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        DeviceGlyph(
-                            deviceType = server.deviceType,
-                            modifier = Modifier.size(24.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = "${server.deviceName} · ${server.deviceType.labelEs} · ${server.host}:${server.port}",
-                            style = MaterialTheme.typography.bodySmall
-                        )
+        when (tab) {
+            "Recibidos" -> {
+                if (received.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("Todo", "Multimedia", "Saves").forEach { name ->
+                        FilterChip(selected = kind == name, onClick = { kind = name }, label = { Text(name) })
                     }
                 }
-            }
-        }
-        if (isServerDevice) {
-            Surface(
-                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Eres el servidor (host)",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Comparte archivos aquí y aparecerán como pendientes en el celular.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                val visible = received.filter { kind == "Todo" || it.storageCategory == kind }
+                if (visible.isEmpty()) Text("Todavía no hay archivos recibidos aquí.", style = MaterialTheme.typography.bodySmall)
+                visible.forEach { record ->
+                    TransferredFileCard(record, showTechnical = advancedMode,
+                        onRemoveFromHistory = { onRemoveFromHistory(record.id) }, onDeleteFile = { onDeleteFile(record) })
                 }
             }
-            Button(
-                onClick = onShareFileForClients,
-                enabled = serverRunning && hasVerifiedPeer,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Compartir archivo hacia el celular")
-            }
-            if (serverOutboxFiles.isNotEmpty()) {
-                Text(
-                    text = "Enviados por ti (${serverOutboxFiles.size})",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
-                )
+            "Enviados" -> {
+                if (delivered.isEmpty() && serverOutboxFiles.isEmpty()) Text("Todavía no hay archivos enviados.")
+                delivered.forEach { record ->
+                    TransferredFileCard(record, showTechnical = advancedMode,
+                        onRemoveFromHistory = { onRemoveFromHistory(record.id) })
+                }
                 serverOutboxFiles.forEach { item ->
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface,
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = item.filename,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "Enviado · Pendiente de descarga · ${item.sizeBytes} B",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            ClientTestTransferSection(
-                isConnectionVerified = clientState.isConnectionVerified,
-                canTransferFiles = clientState.canTransferFiles,
-                mutualVerified = clientState.mutualVerified,
-                isTransferring = clientState.isTransferringFile,
-                transferBanner = clientState.transferBanner,
-                onPickAndUpload = onPickAndUploadFile
-            )
-        }
-        HorizontalDivider()
-
-        val activityFilter = remember { mutableStateOf("todos") }
-        Text(
-            text = "Actividad / Archivos",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold
-        )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            listOf(
-                "todos" to "Todos",
-                "enviados" to "Enviados",
-                "recibidos" to "Recibidos",
-                "pendientes" to "Pendientes"
-            ).forEach { (key, label) ->
-                FilterChip(
-                    selected = activityFilter.value == key,
-                    onClick = { activityFilter.value = key },
-                    label = { Text(label) }
-                )
-            }
-        }
-
-        val sentRecords = clientState.clientTransferredFiles.filter { it.direction == TransferDirection.SENT_TO_SERVER }
-        val receivedRecords = serverReceivedFiles.filter { it.id !in hiddenIncomingIds } + clientState.clientTransferredFiles.filter { it.direction == TransferDirection.DOWNLOADED_FROM_SERVER }
-        val removedOutboxIds = remember { mutableStateListOf<String>() }
-        val pendingItems = if (isServerDevice) {
-            // El host no se descarga a sí mismo: sus compartidos ya se muestran arriba.
-            emptyList<OutboxFileSummary>()
-        } else {
-            clientState.serverOutbox.filter { it.id !in removedOutboxIds }
-        }
-
-        when (activityFilter.value) {
-            "enviados" -> {
-                if (sentRecords.isEmpty()) {
-                    Text(
-                        text = "Aún no has enviado archivos.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    sentRecords.forEach { record -> TransferredFileCard(record, showTechnical = advancedMode, onRemoveFromHistory = { onRemoveFromHistory(record.id) }, onDeleteFile = { onDeleteFile(record) }) }
-                }
-            }
-            "recibidos" -> {
-                if (receivedRecords.isEmpty()) {
-                    Text(
-                        text = "Aún no has recibido archivos.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    receivedRecords.forEach { record -> TransferredFileCard(record, showTechnical = advancedMode, onRemoveFromHistory = { onRemoveFromHistory(record.id) }, onDeleteFile = { onDeleteFile(record) }) }
-                }
-            }
-            "pendientes" -> {
-                if (isServerDevice) {
-                    Text(
-                        text = "Eres el emisor: los archivos que compartiste aparecen en «Enviados por ti». El otro dispositivo decide si aceptarlos.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else if (pendingItems.isEmpty()) {
-                    Text(
-                        text = "No hay archivos pendientes por aceptar.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    pendingItems.forEach { item ->
-                        OutboxPendingRow(
-                            item = item,
-                            onDownload = onDownloadOutbox,
-                            onReject = { removedOutboxIds.add(item.id) }
-                        )
-                    }
+                    ListTransferSummary(item.filename, "Compartido para descarga", deviceAccent(localDeviceType, local = true))
                 }
             }
             else -> {
-                if (sentRecords.isEmpty() && receivedRecords.isEmpty() && pendingItems.isEmpty()) {
-                    Text(
-                        text = "Sin actividad todavía. Envía o comparte un archivo para empezar.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    if (!isServerDevice && pendingItems.isNotEmpty()) {
-                        Text(
-                            text = "Pendientes (${pendingItems.size})",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        pendingItems.forEach { item ->
-                            OutboxPendingRow(
-                                item = item,
-                                onDownload = onDownloadOutbox,
-                                onReject = { removedOutboxIds.add(item.id) }
-                            )
-                        }
-                    }
-                    if (sentRecords.isNotEmpty()) {
-                        Text(
-                            text = "Enviados (${sentRecords.size})",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        sentRecords.forEach { record -> TransferredFileCard(record, showTechnical = advancedMode, onRemoveFromHistory = { onRemoveFromHistory(record.id) }, onDeleteFile = { onDeleteFile(record) }) }
-                    }
-                    if (receivedRecords.isNotEmpty()) {
-                        Text(
-                            text = "Recibidos (${receivedRecords.size})",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        receivedRecords.forEach { record -> TransferredFileCard(record, showTechnical = advancedMode, onRemoveFromHistory = { onRemoveFromHistory(record.id) }, onDeleteFile = { onDeleteFile(record) }) }
-                    }
+                if (pending.isEmpty()) Text("No hay archivos pendientes.")
+                pending.forEach { item ->
+                    OutboxPendingRow(item = item, onDownload = onDownloadOutbox, onReject = { dismissed.add(item.id) })
                 }
             }
         }
-
-        if (advancedMode) {
-            HorizontalDivider()
-            Text(
-                text = "Historial de envíos (${clientState.sentHistory.size})",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold
-            )
-            if (clientState.sentHistory.isEmpty()) {
-                Text(
-                    text = "Ejecuta una prueba para verificar la conexión.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            } else {
-                clientState.sentHistory.forEach { item ->
-                    SentPacketCard(item)
-                }
+        if (advancedMode && clientState.sentHistory.isNotEmpty()) {
+            TextButton(onClick = { technical = !technical }) {
+                Text(if (technical) "Ocultar diagnóstico" else "Ver diagnóstico")
             }
+            if (technical) clientState.sentHistory.forEach { SentPacketCard(it) }
+        }
+    }
+}
+
+@Composable
+private fun ListTransferSummary(name: String, status: String, accent: Color) {
+    Surface(color = accent.copy(alpha = .10f), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Text(name, style = MaterialTheme.typography.titleSmall)
+            Text(status, style = MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -3536,7 +2967,7 @@ private fun TestShareDialog(
             TextButton(onClick = onDismiss) { Text("Cerrar") }
         },
         dismissButton = {},
-        title = { Text("Enviar / Recibir (prueba compartida)") },
+        title = { Text("Enviar y recibir") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -3783,7 +3214,8 @@ private fun ServerPanel(
                     },
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text(if (serverState.isRunning) "Detener servidor" else "Iniciar servidor")
+                    ActionLabel(if (serverState.isRunning) ThemeIconKind.STOP else ThemeIconKind.PLAY,
+                        if (serverState.isRunning) "Detener servidor" else "Iniciar servidor")
                 }
                 OutlinedButton(onClick = onRefreshIps) {
                     Text("Actualizar IP")
@@ -3965,7 +3397,7 @@ private fun ClientPanel(
                     onClick = onDiscover,
                     enabled = !clientState.isDiscovering
                 ) {
-                    Text(if (clientState.isDiscovering) "Buscando..." else "Buscar LAN")
+                    ActionLabel(ThemeIconKind.SEARCH, if (clientState.isDiscovering) "Buscando…" else "Buscar LAN")
                 }
             }
 

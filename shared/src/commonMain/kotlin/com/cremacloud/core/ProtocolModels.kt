@@ -1,5 +1,6 @@
 package com.cremacloud.core
 
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 
 object CremaProtocol {
@@ -43,14 +44,30 @@ object CremaProtocol {
 }
 
 enum class DeviceType(val wireValue: String, val labelEs: String) {
-    WIIU_PLUGIN("wiiu_plugin", "Wii U (Plugin .wps)"),
-    WIIU_APP("wiiu_app", "Wii U (App .wuhb)"),
+    WIIU_PLUGIN("wiiu_plugin", "Wii U"),
+    WIIU_APP("wiiu_app", "Wii U"),
     WINDOWS_CEMU("windows_cemu", "PC / Desktop"),
-    ANDROID_CEMU("android_cemu", "Android");
+    ANDROID_CEMU("android_cemu", "Celular"),
+    ANDROID_TABLET("android_tablet", "Tablet");
+
+    val isAndroid: Boolean get() = this == ANDROID_CEMU || this == ANDROID_TABLET
+
+    fun displayName(name: String): String {
+        val trimmed = name.trim()
+        if (this != WIIU_APP && this != WIIU_PLUGIN) return trimmed.ifBlank { labelEs }
+        return trimmed.takeUnless {
+            it.isEmpty() || it.matches(Regex("Wii\\s*U(?:\\s*[( ._-]*(?:wup|wuhb|wps|app|plugin)[) ._-]*)*", RegexOption.IGNORE_CASE))
+        } ?: "Wii U"
+    }
 
     companion object {
         fun fromWire(value: String): DeviceType =
-            entries.firstOrNull { it.wireValue == value } ?: WINDOWS_CEMU
+            when (value.trim().lowercase()) {
+                "android", "phone", "mobile" -> ANDROID_CEMU
+                "tablet" -> ANDROID_TABLET
+                "wiiu", "wiiu_wup", "wiiu_wuhb" -> WIIU_APP
+                else -> entries.firstOrNull { it.wireValue.equals(value.trim(), true) } ?: WINDOWS_CEMU
+            }
     }
 }
 
@@ -164,6 +181,7 @@ interface LocalServerEngine {
     val state: StateFlow<LocalServerState>
     val receivedPackets: StateFlow<List<ReceivedTestPacket>>
     val verifiedPeers: StateFlow<List<VerifiedPeer>>
+    val remoteDisconnects: SharedFlow<String>
 
     suspend fun start(
         port: Int = CremaProtocol.DEFAULT_HTTP_PORT,
@@ -175,7 +193,9 @@ interface LocalServerEngine {
 
     suspend fun stop()
     fun clearPackets()
+    fun clearConnections()
     fun refreshLocalAddresses()
+    fun updateDeviceName(name: String)
 }
 
 interface LocalClientTransport {

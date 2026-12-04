@@ -69,6 +69,38 @@ object NetworkHelpers {
         return result.toList()
     }
 
+    internal fun nearbyPrivateIpv4Addresses(): List<String> {
+        val interfaces = runCatching { NetworkInterface.getNetworkInterfaces()?.toList().orEmpty() }
+            .getOrDefault(emptyList())
+        val local = interfaces.filter { runCatching { it.isUp && !it.isLoopback }.getOrDefault(false) }
+            .flatMap { it.interfaceAddresses }
+            .filter { it.address is Inet4Address && isPrivateLanIpv4(it.address.hostAddress.orEmpty()) }
+        val ownAddresses = local.mapNotNull { it.address.hostAddress }.toSet()
+        return local.asSequence()
+            .flatMap {
+                nearbyIpv4Addresses(it.address.address, it.networkPrefixLength.toInt()).asSequence()
+            }
+            .filterNot { it in ownAddresses }
+            .distinct()
+            .take(512)
+            .toList()
+    }
+
+    internal fun nearbyIpv4Addresses(address: ByteArray, prefixLength: Int): List<String> {
+        if (address.size != 4 || prefixLength !in 1..31) return emptyList()
+        val prefix = address.take(3).joinToString(".") { (it.toInt() and 255).toString() }
+        val own = address[3].toInt() and 255
+        val blockSize = 1 shl (32 - prefixLength.coerceAtLeast(24))
+        val first = (own / blockSize) * blockSize
+        val last = first + blockSize - 1
+        val hosts = when {
+            prefixLength == 31 -> first..last
+            prefixLength < 24 -> first..last
+            else -> (first + 1) until last
+        }
+        return hosts.filter { it != own }.map { "$prefix.$it" }
+    }
+
     fun normalizeBaseUrl(rawInput: String, defaultPort: Int = CremaProtocol.DEFAULT_HTTP_PORT): String {
         val trimmed = rawInput.trim().removeSuffix("/")
         require(trimmed.isNotEmpty()) { "La dirección del servidor no puede estar vacía" }

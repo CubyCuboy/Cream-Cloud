@@ -8,7 +8,17 @@ import com.cremacloud.core.DiscoveredServer
 import com.cremacloud.core.GameSystem
 import com.cremacloud.core.GameTitle
 import com.cremacloud.core.GameSeedCatalog
+import com.cremacloud.core.CoverOption
+import com.cremacloud.core.fetchExtendedCoverCatalog
+import com.cremacloud.core.offlineCoverTitles
+import com.cremacloud.core.isCoverCatalogReachable
+import com.cremacloud.core.matchSaveCover
 import com.cremacloud.core.DownloadedCover
+import com.cremacloud.core.CoverBatchProgress
+import com.cremacloud.core.CoverBatchResult
+import com.cremacloud.core.CoverDownloadResult
+import com.cremacloud.core.RemoteCoverOption
+import com.cremacloud.core.downloadCoverOption
 import com.cremacloud.core.LocalClientTransport
 import com.cremacloud.core.LocalServerEngine
 import com.cremacloud.core.LocalServerState
@@ -35,9 +45,11 @@ import com.cremacloud.core.loadPersistedHiddenHistoryIds
 import com.cremacloud.core.persistHiddenHistoryIds
 import com.cremacloud.core.deleteSavedFile
 import com.cremacloud.core.downloadGameCover
+import com.cremacloud.core.downloadGameCoverVariants
 import com.cremacloud.core.listDownloadedCovers
 import com.cremacloud.core.deleteCoverFile
 import com.cremacloud.core.deleteAllCovers
+import com.cremacloud.core.setActiveCoverVariant
 import com.cremacloud.core.SharedServerBridge
 import com.cremacloud.core.getConfiguredStorageFolderLabel
 import com.cremacloud.core.openStorageFolder
@@ -49,8 +61,10 @@ import com.cremacloud.core.persistStartupDestination
 import com.cremacloud.core.persistUiMode
 import com.cremacloud.core.persistReceiveAlways
 import com.cremacloud.core.showDesktopNotification
+import com.cremacloud.testtransfer.PickedTestFile
 import com.cremacloud.testtransfer.OutboxFileSummary
 import com.cremacloud.testtransfer.TestTransferClientBridge
+import com.cremacloud.testtransfer.TransferDirection
 import com.cremacloud.testtransfer.TransferredFileRecord
 import com.cremacloud.testtransfer.createTestTransferClient
 import com.cremacloud.testtransfer.getClientDownloadsDirectory
@@ -65,8 +79,31 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+internal data class CoverKey(val system: GameSystem, val titleId: String)
+
+internal fun coverKey(system: GameSystem, titleId: String) =
+    CoverKey(system, titleId.trim().uppercase())
+
+internal enum class CoverDownloadPhase { QUEUED, DOWNLOADING, FAILED }
+
+internal data class CoverDownload(
+    val title: GameTitle,
+    val phase: CoverDownloadPhase,
+    val error: String? = null,
+    val isBatch: Boolean = false,
+    val progress: CoverBatchProgress? = null
+) {
+    val isPending: Boolean get() = phase != CoverDownloadPhase.FAILED
+}
 
 data class ClientUiState(
     val targetAddress: String = "",
@@ -84,9 +121,12 @@ data class ClientUiState(
     // MÓDULO ACTIVO DE PRUEBA: campos de transferencia de archivos
     // (se reemplazarán con la sincronización real de guardados).
     val isTransferringFile: Boolean = false,
+    val downloadingFilename: String? = null,
     val serverOutbox: List<OutboxFileSummary> = emptyList(),
     val clientTransferredFiles: List<TransferredFileRecord> = emptyList(),
     val transferBanner: String? = null,
+    val remoteDeviceType: DeviceType? = null,
+    val remoteDeviceName: String? = null,
     val mutualVerified: Boolean = false
 ) {
     val isConnectionVerified: Boolean get() = pingPassed && packetPassed
@@ -98,12 +138,14 @@ data class ClientUiState(
 enum class Screen {
     MODE_SELECT,
     CLOUD,
+    GOOGLE_DRIVE,
     LOCAL_TRANSPORT,
     LOCAL_USB,
     LOCAL_LAN,
     TRANSFER,
     CONFIG,
-    COVERS
+    COVERS,
+    SETTINGS
 }
 
 enum class UiMode { SIMPLE, ADVANCED }
@@ -137,6 +179,40 @@ data class LastConnectionInfo(
     val detail: String?
 )
 
+internal data class ConnectionRecovery(
+    val target: String,
+    val peerName: String?,
+    val retrying: Boolean = false
+)
+
+internal fun isUsbConnectionTarget(target: String): Boolean =
+    target.substringAfter("://").substringBefore('/').let { address ->
+        address == "::1" || address == "0:0:0:0:0:0:0:1" ||
+            address == "localhost" || address.startsWith("localhost:") ||
+            address == "127.0.0.1" || address.startsWith("127.0.0.1:") ||
+            address == "[::1]" || address.startsWith("[::1]:")
+    }
+
+internal fun ClientUiState.forLan(): ClientUiState {
+    val lanHistory = sentHistory.filterNot { isUsbConnectionTarget(it.targetUrl) }
+    if (!isUsbConnectionTarget(targetAddress)) return copy(sentHistory = lanHistory)
+    return copy(
+        targetAddress = "",
+        isSending = false,
+        pingPassed = false,
+        packetPassed = false,
+        mutualVerified = false,
+        remoteDeviceName = null,
+        remoteDeviceType = null,
+        verifiedServerLabel = null,
+        statusBanner = null,
+        isErrorBanner = false,
+        sentHistory = lanHistory,
+        serverOutbox = emptyList(),
+        transferBanner = null
+    )
+}
+
 enum class StartupDestination(val wireValue: String, val labelEs: String) {
     DEFAULT("default", "Menú principal"),
     CLOUD("cloud", "Nube"),
@@ -162,10 +238,6 @@ class CremaCloudViewModel(
         started = SharingStarted.Eagerly,
         initialValue = serverEngine.state.value
     )
-
-    /** Global: un dispositivo es host si su servidor local está activo (LAN o USB). */
-    val isHostDevice: Boolean
-        get() = serverState.value.isRunning
 
     val receivedPackets: StateFlow<List<ReceivedTestPacket>> = serverEngine.receivedPackets.stateIn(
         scope = viewModelScope,
@@ -195,6 +267,14 @@ class CremaCloudViewModel(
     private val _coversResults = MutableStateFlow<List<GameTitle>>(emptyList())
     val coversResults: StateFlow<List<GameTitle>> = _coversResults.asStateFlow()
 
+    private val extendedCatalogs = mutableMapOf<GameSystem, List<GameTitle>>()
+    private val catalogsLoading = mutableSetOf<GameSystem>()
+    private val catalogsUnavailable = mutableSetOf<GameSystem>()
+    private val _catalogLoading = MutableStateFlow(false)
+    val catalogLoading = _catalogLoading.asStateFlow()
+    private val _catalogUnavailable = MutableStateFlow(false)
+    val catalogUnavailable = _catalogUnavailable.asStateFlow()
+
     private val _downloadedCovers = MutableStateFlow<List<DownloadedCover>>(emptyList())
     val downloadedCovers: StateFlow<List<DownloadedCover>> = _downloadedCovers.asStateFlow()
 
@@ -205,96 +285,285 @@ class CremaCloudViewModel(
     fun setCoversSystem(system: GameSystem) {
         _coversSystem.value = system
         searchCovers()
+        refreshCoverCatalog()
     }
 
     fun updateCoversQuery(query: String) {
         _coversQuery.value = query
+        searchCovers()
     }
 
-    fun searchCovers() {
-        val q = _coversQuery.value.trim()
-        _coversResults.value = if (q.isEmpty()) {
-            emptyList()
-        } else {
-            GameSeedCatalog.search(q, _coversSystem.value)
+    private fun searchCovers() {
+        val query = _coversQuery.value.trim()
+        val system = _coversSystem.value
+        val official = (extendedCatalogs[system].orEmpty() + offlineCoverTitles(system))
+            .distinctBy { GameSeedCatalog.coverCatalogId(system, it.titleId) }
+        val names = official.associateBy { GameSeedCatalog.coverCatalogId(system, it.titleId) }
+        val local = GameSeedCatalog.titlesFor(system).map { title ->
+            val officialName = names[GameSeedCatalog.coverCatalogId(system, title.titleId)]?.name
+            if (officialName == null) title else title.copy(name = officialName)
         }
+        val matches = (local + offlineCoverTitles(system) + official)
+            .filter { GameSeedCatalog.matches(it, query) }
+            .distinctBy { GameSeedCatalog.coverCatalogId(system, it.titleId) }
+        _coversResults.value = if (matches.isEmpty() && GameSeedCatalog.looksLikeCode(query)) {
+            listOf(GameTitle(query.uppercase(), query.uppercase(), system))
+        } else matches
+        _catalogLoading.value = system in catalogsLoading
+        _catalogUnavailable.value = system in catalogsUnavailable
+    }
+
+    fun refreshCoverCatalog() {
+        val system = _coversSystem.value
+        if (system in extendedCatalogs || !catalogsLoading.add(system)) return
+        catalogsUnavailable.remove(system)
+        searchCovers()
+        viewModelScope.launch {
+            try {
+                val titles = runInterruptible(Dispatchers.IO) { fetchExtendedCoverCatalog(system) }
+                if (titles.isEmpty()) catalogsUnavailable.add(system) else extendedCatalogs[system] = titles
+            } finally {
+                catalogsLoading.remove(system)
+                searchCovers()
+            }
+        }
+    }
+
+    internal suspend fun checkCoverCatalogConnection(system: GameSystem): Boolean =
+        runInterruptible(Dispatchers.IO) { isCoverCatalogReachable(system) }
+
+    private val coverFilesMutex = Mutex()
+    private val automaticCoverAttempts = mutableSetOf<CoverKey>()
+    private val _coverDownloads = MutableStateFlow<Map<CoverKey, CoverDownload>>(emptyMap())
+    internal val coverDownloads = _coverDownloads.asStateFlow()
+    private val _coverAlternatives = MutableStateFlow<Map<Pair<CoverKey, CoverOption>, GameTitle>>(emptyMap())
+    internal val coverAlternatives = _coverAlternatives.asStateFlow()
+    internal val smartCoverDownload = smartCoverDownloadPreference
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    internal fun setSmartCoverDownload(enabled: Boolean) {
+        viewModelScope.launch { persistSmartCoverDownload(enabled) }
+    }
+
+    private fun scanSavesForCovers() {
+        if (!smartCoverDownload.value) return
+        viewModelScope.launch {
+            val files = withContext(Dispatchers.IO) { scanStoredTransfers() }
+            downloadCoversForSaves(files.map { it.filename })
+        }
+    }
+
+    private suspend fun downloadCoversForSaves(filenames: List<String>) {
+        if (!smartCoverDownload.value || filenames.isEmpty()) return
+        val catalog = GameSystem.entries.flatMap { system ->
+            GameSeedCatalog.titlesFor(system) + offlineCoverTitles(system) + extendedCatalogs[system].orEmpty()
+        }
+        val matches = withContext(Dispatchers.Default) { filenames.mapNotNull { matchSaveCover(it, catalog) } }
+        if (matches.isEmpty() || !smartCoverDownload.value) return
+        val queued = coverFilesMutex.withLock {
+            if (!smartCoverDownload.value) return@withLock emptyMap()
+            reloadCoverFiles()
+            val existing = (_downloadedCovers.value.map { coverKey(it.system, it.titleId) } +
+                _coverDownloads.value.filterValues { it.isPending }.keys)
+                .map { it.system to GameSeedCatalog.coverCatalogId(it.system, it.titleId) }.toSet()
+            matches.mapNotNull { title ->
+                val normalized = GameSeedCatalog.coverCatalogId(title.system, title.titleId)
+                val key = coverKey(title.system, normalized)
+                if ((title.system to normalized) in existing || !automaticCoverAttempts.add(key)) null
+                else coverKey(title.system, title.titleId) to CoverDownload(title, CoverDownloadPhase.QUEUED)
+            }.toMap().also { pending -> _coverDownloads.update { it + pending } }
+        }
+        for (key in queued.keys) fetchQueuedCover(key, automatic = true)
     }
 
     fun refreshDownloadedCovers() {
         viewModelScope.launch {
-            _downloadedCovers.value = withContext(Dispatchers.IO) { listDownloadedCovers() }
+            coverFilesMutex.withLock { reloadCoverFiles() }
         }
     }
 
-    fun downloadCover(title: GameTitle) {
-        viewModelScope.launch {
-            _coverStatus.value = "Descargando carátula de ${title.name} (${title.titleId})…"
-            val res = withContext(Dispatchers.IO) {
-                downloadGameCover(title.system, title.titleId, title.name)
-            }
-            _coverStatus.value = if (res.ok) "${res.message} → ${res.savedPath}" else res.message
-            refreshDownloadedCovers()
-        }
+    private suspend fun reloadCoverFiles() {
+        _downloadedCovers.value = withContext(Dispatchers.IO) { listDownloadedCovers() }
     }
 
-    fun downloadCoverByCode(code: String) {
-        val system = _coversSystem.value
-        val tid = code.trim()
-        if (tid.isEmpty()) {
-            _coverStatus.value = "Introduce un código de juego."
-            return
-        }
-        val known = GameSeedCatalog.byCode(tid, system)
-        if (known != null) {
-            downloadCover(known)
-            return
-        }
-        viewModelScope.launch {
-            _coverStatus.value = "Descargando carátula de $tid (${system.labelEs})…"
-            val res = withContext(Dispatchers.IO) { downloadGameCover(system, tid, null) }
-            _coverStatus.value = if (res.ok) "${res.message} → ${res.savedPath}" else res.message
-            refreshDownloadedCovers()
-        }
-    }
+    fun downloadCover(title: GameTitle) = queueCover(title, isBatch = false)
 
-    fun downloadAllCovers(system: GameSystem) {
-        viewModelScope.launch {
-            val titles = GameSeedCatalog.titlesFor(system)
-            if (titles.isEmpty()) {
-                _coverStatus.value = "Sin títulos en el catálogo de ${system.labelEs}."
-                return@launch
-            }
-            _coverStatus.value = "Descargando ${titles.size} carátulas de ${system.labelEs}…"
-            var ok = 0
-            var fail = 0
-            titles.forEach { t ->
-                val res = withContext(Dispatchers.IO) {
-                    downloadGameCover(t.system, t.titleId, t.name)
+    internal fun downloadCoverVariants(title: GameTitle) = queueCover(title, isBatch = true)
+
+    internal suspend fun downloadCoverAlternative(title: GameTitle, option: RemoteCoverOption): String? =
+        viewModelScope.async {
+            val key = coverKey(title.system, title.titleId)
+            val operation = key to option.option
+            if (operation in _coverAlternatives.value) return@async "Esta alternativa ya se está descargando."
+            _coverAlternatives.update { it + (operation to title) }
+            try {
+                coverFilesMutex.withLock {
+                    val cover = _downloadedCovers.value.firstOrNull { coverKey(it.system, it.titleId) == key }
+                        ?: return@withLock "La carátula ya no está guardada."
+                    val error = withContext(Dispatchers.IO) {
+                        downloadCoverOption(title.copy(titleId = cover.titleId), option)
+                    }
+                    if (error == null) reloadCoverFiles()
+                    error
                 }
-                if (res.ok) ok++ else fail++
+            } finally {
+                _coverAlternatives.update { it - operation }
             }
-            _coverStatus.value = "Descarga masiva de ${system.labelEs} terminada: $ok OK, $fail con error."
-            refreshDownloadedCovers()
+        }.await()
+
+    private fun queueCover(title: GameTitle, isBatch: Boolean) {
+        viewModelScope.launch {
+            val key = coverKey(title.system, title.titleId)
+            if (_coverDownloads.value[key]?.isPending == true) return@launch
+            _coverDownloads.update {
+                it + (key to CoverDownload(title, CoverDownloadPhase.QUEUED, isBatch = isBatch))
+            }
+            fetchQueuedCover(key)
+        }
+    }
+
+    private suspend fun fetchQueuedCover(key: CoverKey, automatic: Boolean = false): Boolean = coverFilesMutex.withLock {
+        if (automatic && !smartCoverDownload.value) {
+            _coverDownloads.update { it - key }
+            automaticCoverAttempts.remove(coverKey(key.system, GameSeedCatalog.coverCatalogId(key.system, key.titleId)))
+            return@withLock false
+        }
+        val queued = _coverDownloads.value.getValue(key)
+        val title = queued.title
+        _coverDownloads.update { it + (key to queued.copy(phase = CoverDownloadPhase.DOWNLOADING)) }
+        val existing = _downloadedCovers.value.firstOrNull { coverKey(it.system, it.titleId) == key }
+        val titleId = existing?.titleId ?: title.titleId
+        if (queued.isBatch) return@withLock fetchCoverVariants(key, queued, title.copy(titleId = titleId))
+
+        val result = withContext(Dispatchers.IO) {
+            try {
+                downloadGameCover(title.system, titleId, title.name)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                CoverDownloadResult(false, "Ocurrió un error al descargar la carátula.")
+            }
+        }
+        val savedPath = result.savedPath
+        if (result.ok && savedPath != null) {
+            _downloadedCovers.value = withContext(Dispatchers.IO) { listDownloadedCovers() }
+            _coverDownloads.update { it - key }
+            true
+        } else {
+            _coverDownloads.update {
+                it + (key to queued.copy(phase = CoverDownloadPhase.FAILED, error = result.message))
+            }
+            false
+        }
+    }
+
+    private suspend fun fetchCoverVariants(key: CoverKey, queued: CoverDownload, title: GameTitle): Boolean {
+        val result = withContext(Dispatchers.IO) {
+            try {
+                var displayed = 0
+                downloadGameCoverVariants(title) { progress ->
+                    coroutineContext.ensureActive()
+                    if (progress.saved > displayed) {
+                        _downloadedCovers.value = listDownloadedCovers()
+                        displayed = progress.saved
+                    }
+                    _coverDownloads.update { downloads ->
+                        val current = downloads.getValue(key)
+                        downloads + (key to current.copy(progress = progress))
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                CoverBatchResult(0, "Ocurrió un error al descargar el lote.")
+            }
+        }
+        reloadCoverFiles()
+        val error = result.error
+        if (error == null) {
+            _coverDownloads.update { it - key }
+            _coverStatus.value = if (result.saved == 0) {
+                "${title.name} · Las variantes disponibles ya estaban guardadas."
+            } else {
+                "${title.name} · Nuevas variantes guardadas: ${result.saved}."
+            }
+        } else {
+            _coverDownloads.update { downloads ->
+                downloads + (key to queued.copy(phase = CoverDownloadPhase.FAILED, error = error))
+            }
+        }
+        return error == null
+    }
+
+    fun downloadMultipleCovers(titles: List<GameTitle>) {
+        viewModelScope.launch {
+            val pending = titles
+                .associateBy { coverKey(it.system, it.titleId) }
+                .filterKeys { _coverDownloads.value[it]?.isPending != true }
+                .mapValues { CoverDownload(it.value, CoverDownloadPhase.QUEUED) }
+            if (pending.isEmpty()) return@launch
+            _coverStatus.value = "Iniciando descarga de ${pending.size} carátula(s)..."
+            _coverDownloads.update { it + pending }
+            var finished = 0
+            for (key in pending.keys) {
+                if (fetchQueuedCover(key)) finished++
+            }
+            _coverStatus.value = "Descarga completada: $finished de ${pending.size} carátula(s) descargadas."
         }
     }
 
     fun deleteCover(cover: DownloadedCover) {
         viewModelScope.launch {
-            val deleted = withContext(Dispatchers.IO) { deleteCoverFile(cover.titleId, cover.system) }
-            _coverStatus.value = if (deleted) {
-                "Carátula de ${cover.name ?: cover.titleId} eliminada."
-            } else {
-                "No se pudo eliminar la carátula de ${cover.titleId}."
+            coverFilesMutex.withLock {
+                val deleted = withContext(Dispatchers.IO) { deleteCoverFile(cover.titleId, cover.system) }
+                _coverStatus.value = if (deleted) {
+                    "Carátula de ${cover.name ?: cover.titleId} eliminada."
+                } else {
+                    "No se pudo eliminar la carátula de ${cover.titleId}."
+                }
+                reloadCoverFiles()
             }
-            refreshDownloadedCovers()
+        }
+    }
+
+    fun deleteCovers(covers: List<DownloadedCover>) {
+        viewModelScope.launch {
+            coverFilesMutex.withLock {
+                var count = 0
+                for (cover in covers) {
+                    val deleted = withContext(Dispatchers.IO) { deleteCoverFile(cover.titleId, cover.system) }
+                    if (deleted) count++
+                }
+                _coverStatus.value = "Se eliminaron $count carátula(s)."
+                reloadCoverFiles()
+            }
         }
     }
 
     fun deleteAllCoversFor(system: GameSystem) {
         viewModelScope.launch {
-            val n = withContext(Dispatchers.IO) { deleteAllCovers(system) }
-            _coverStatus.value = "Se eliminaron $n carátulas de ${system.labelEs}."
-            refreshDownloadedCovers()
+            coverFilesMutex.withLock {
+                if (_coverDownloads.value.any { (key, value) -> key.system == system && value.isPending }) {
+                    return@withLock
+                }
+                val n = withContext(Dispatchers.IO) { deleteAllCovers(system) }
+                _coverStatus.value = "Se eliminaron $n carátulas de ${system.labelEs}."
+                reloadCoverFiles()
+            }
+        }
+    }
+
+    fun changeActiveCover(system: GameSystem, titleId: String, variantPath: String?) {
+        viewModelScope.launch {
+            coverFilesMutex.withLock {
+                val updated = withContext(Dispatchers.IO) { setActiveCoverVariant(system, titleId, variantPath) }
+                if (updated) {
+                    _coverStatus.value = "Carátula principal actualizada para $titleId."
+                    reloadCoverFiles()
+                } else {
+                    _coverStatus.value = "No se pudo cambiar la carátula."
+                }
+            }
         }
     }
 
@@ -307,6 +576,18 @@ class CremaCloudViewModel(
         combine(baseServerReceivedFiles, _hiddenHistoryIds) { files, hidden ->
             if (hidden.isEmpty()) files else files.filter { it.id !in hidden }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _incomingFiles = MutableStateFlow<List<TransferredFileRecord>>(emptyList())
+    val incomingFiles: StateFlow<List<TransferredFileRecord>> = _incomingFiles.asStateFlow()
+
+    fun dismissIncoming(recordId: String, reject: Boolean = false) {
+        _incomingFiles.update { files -> files.filterNot { it.id == recordId } }
+        if (reject) removeFromHistory(recordId)
+    }
+
+    fun dismissAllIncoming() {
+        _incomingFiles.value = emptyList()
+    }
 
     val serverOutboxFiles: StateFlow<List<OutboxFileSummary>> =
         serverTransferBridge?.outboxFiles ?: MutableStateFlow(emptyList())
@@ -321,6 +602,18 @@ class CremaCloudViewModel(
     fun setStartupDestination(destination: StartupDestination) {
         _startupDestination.value = destination
         persistStartupDestination(destination.wireValue)
+    }
+
+    private fun isLocalIdentity(target: String, name: String?, type: DeviceType?): Boolean {
+        val local = serverState.value
+        if (!local.isRunning || type != platformInfo.deviceType ||
+            name?.trim()?.equals(local.deviceName, ignoreCase = true) != true
+        ) return false
+        val authority = target.substringAfter("://").substringBefore('/').trimEnd('/')
+        val host = authority.substringBeforeLast(':', authority)
+        val port = authority.substringAfterLast(':', "").toIntOrNull() ?: CremaProtocol.DEFAULT_HTTP_PORT
+        return port == local.port && (host in local.localAddresses ||
+            host == "127.0.0.1" || host.equals("localhost", ignoreCase = true) || host == "[::1]")
     }
 
     private val _portInput = MutableStateFlow(CremaProtocol.DEFAULT_HTTP_PORT.toString())
@@ -348,6 +641,7 @@ class CremaCloudViewModel(
     fun updateDeviceName(name: String) {
         _deviceNameInput.value = name
         persistDeviceName(name)
+        serverEngine.updateDeviceName(name.ifBlank { platformInfo.defaultDeviceName })
     }
 
     fun updatePortInput(port: String) {
@@ -359,22 +653,42 @@ class CremaCloudViewModel(
     }
 
     fun toggleServer() {
+        manuallyDisconnected = false
         viewModelScope.launch {
             if (serverState.value.isRunning) {
                 serverEngine.stop()
-            } else {
-                val parsedPort = _portInput.value.toIntOrNull()?.takeIf { it in 1024..65535 }
-                    ?: CremaProtocol.DEFAULT_HTTP_PORT
-                _portInput.value = parsedPort.toString()
+                refreshBackgroundService()
+                return@launch
+            }
+            val requested = _portInput.value.toIntOrNull()?.takeIf { it in 1024..65535 }
+                ?: CremaProtocol.DEFAULT_HTTP_PORT
+            var port = requested
+            var started = false
+            for (attempt in 0..19) {
+                _portInput.value = port.toString()
                 serverEngine.start(
-                    port = parsedPort,
+                    port = port,
                     discoveryPort = CremaProtocol.DEFAULT_DISCOVERY_PORT,
                     deviceName = _deviceNameInput.value,
                     deviceType = platformInfo.deviceType,
                     storageRoot = platformInfo.defaultStorageRoot
                 )
+                if (serverState.value.isRunning) {
+                    if (port != requested) {
+                        _clientState.update {
+                            it.copy(
+                                statusBanner = "El puerto $requested estaba en uso. Servidor LAN iniciado en el puerto $port.",
+                                isErrorBanner = false
+                            )
+                        }
+                    }
+                    started = true
+                    break
+                }
+                port = (port % 65535) + 1
+                if (port == requested) break
             }
-            if (!serverState.value.isRunning) {
+            if (!started) {
                 val err = serverState.value.lastError
                 _clientState.update {
                     it.copy(
@@ -388,7 +702,13 @@ class CremaCloudViewModel(
     }
 
     private fun refreshBackgroundService() {
-        val active = serverState.value.isRunning || _clientState.value.canTransferFiles
+        val client = _clientState.value
+        val target = client.targetAddress.takeIf { !manuallyDisconnected && client.canTransferFiles }.orEmpty()
+        val active = serverEngine.state.value.isRunning || target.isNotEmpty()
+        SharedServerBridge.lastTargetUrl = target
+        val serviceState = active to target
+        if (backgroundServiceState == serviceState) return
+        backgroundServiceState = serviceState
         if (active) startBackgroundService() else stopBackgroundService()
     }
 
@@ -397,28 +717,40 @@ class CremaCloudViewModel(
     }
 
     fun updateTargetAddress(address: String) {
-        SharedServerBridge.lastTargetUrl = address
-        _clientState.update { current ->
-            if (current.targetAddress == address) {
-                current
-            } else {
-                current.copy(
-                    targetAddress = address,
-                    pingPassed = false,
-                    packetPassed = false,
-                    verifiedServerLabel = null,
-                    serverOutbox = emptyList(),
-                    transferBanner = null
-                )
-            }
+        manuallyDisconnected = false
+        if (_clientState.value.targetAddress == address) return
+        _connectionRecovery.value = null
+        hasConnectedBefore = false
+        connectionRevision++
+        _pendingReceive.value = null
+        _clientState.update {
+            it.copy(
+                targetAddress = address,
+                isSending = false,
+                isTransferringFile = false,
+                downloadingFilename = null,
+                pingPassed = false,
+                packetPassed = false,
+                mutualVerified = false,
+                verifiedServerLabel = null,
+                remoteDeviceType = null,
+                remoteDeviceName = null,
+                serverOutbox = emptyList(),
+                transferBanner = null,
+                statusBanner = null,
+                isErrorBanner = false
+            )
         }
+        _autoTest.value = AutoTestUiState()
+        refreshBackgroundService()
     }
 
     fun useUsbLoopbackTarget() {
-        updateTargetAddress("127.0.0.1:${CremaProtocol.DEFAULT_HTTP_PORT}")
+        val port = usbState.value.activeForwardLocalPort ?: CremaProtocol.DEFAULT_HTTP_PORT
+        updateTargetAddress("127.0.0.1:$port")
         _clientState.update {
             it.copy(
-                statusBanner = "Destino configurado para cable USB (127.0.0.1:${CremaProtocol.DEFAULT_HTTP_PORT}). Activa el túnel USB en la PC.",
+                statusBanner = "Destino configurado para cable USB (127.0.0.1:$port). Activa el túnel USB en la PC.",
                 isErrorBanner = false
             )
         }
@@ -466,12 +798,12 @@ class CremaCloudViewModel(
                 clientTransport.discoverServers(
                     discoveryPort = CremaProtocol.DEFAULT_DISCOVERY_PORT,
                     timeoutMs = 1400
-                )
+                ).filterNot { isLocalIdentity(it.baseUrl, it.deviceName, it.deviceType) }
             }
             result.fold(
                 onSuccess = { servers ->
                     val banner = if (servers.isEmpty()) {
-                        "No se detectaron servidores por broadcast UDP. Si el router bloquea broadcast o usas USB, usa IP/USB directo."
+                        "No encontré otros dispositivos. Abre Cream Cloud en el otro equipo, activa su servidor LAN y comprueba que ambos estén en la misma red."
                     } else {
                         "Se encontraron ${servers.size} servidor(es) en la red local."
                     }
@@ -499,7 +831,10 @@ class CremaCloudViewModel(
 
     fun pingTarget() {
         val target = _clientState.value.targetAddress.trim()
-        if (target.isEmpty() || _clientState.value.isSending) return
+        if (target.isEmpty() || _clientState.value.isSending ||
+            (_screen.value == Screen.LOCAL_LAN && isUsbConnectionTarget(target))) return
+        manuallyDisconnected = false
+        val revision = connectionRevision
         viewModelScope.launch {
             _clientState.update {
                 it.copy(
@@ -509,13 +844,27 @@ class CremaCloudViewModel(
                 )
             }
             val result = runCatching { clientTransport.ping(target) }
+            if (revision != connectionRevision) return@launch
             result.fold(
                 onSuccess = { pong ->
+                    if (isLocalIdentity(target, pong.deviceName, pong.deviceType)) {
+                        _clientState.update {
+                            it.copy(isSending = false, pingPassed = false, packetPassed = false, mutualVerified = false,
+                                verifiedServerLabel = null,
+                                remoteDeviceType = null,
+                                remoteDeviceName = null,
+                                statusBanner = "El destino apunta a este dispositivo. Selecciona el equipo remoto.",
+                                isErrorBanner = true)
+                        }
+                        return@fold
+                    }
                     _clientState.update {
                         it.copy(
                             isSending = false,
                             pingPassed = true,
-                            verifiedServerLabel = "${pong.deviceName} (${pong.deviceType.labelEs})",
+                            verifiedServerLabel = pong.deviceType.displayName(pong.deviceName),
+                            remoteDeviceType = pong.deviceType,
+                            remoteDeviceName = pong.deviceName,
                             statusBanner = "Ping exitoso con ${pong.deviceName} · ${pong.roundTripMs} ms. Ahora envía un paquete de prueba.",
                             isErrorBanner = false
                         )
@@ -541,9 +890,11 @@ class CremaCloudViewModel(
     fun sendTestPacket() {
         val state = _clientState.value
         val target = state.targetAddress.trim()
-        if (target.isEmpty() || state.isSending) return
+        if (target.isEmpty() || state.isSending ||
+            (_screen.value == Screen.LOCAL_LAN && isUsbConnectionTarget(target))) return
         val message = state.packetMessage.trim().ifEmpty { "Paquete de prueba Crema Cloud" }
 
+        val revision = connectionRevision
         viewModelScope.launch {
             _clientState.update {
                 it.copy(
@@ -561,6 +912,7 @@ class CremaCloudViewModel(
                     payloadSizeBytes = state.selectedSizeBytes
                 )
             }
+            if (revision != connectionRevision) return@launch
             result.fold(
                 onSuccess = { ack ->
                     val record = SentPacketRecord(
@@ -629,11 +981,18 @@ class CremaCloudViewModel(
 
     private val _lastConnection = MutableStateFlow<LastConnectionInfo?>(null)
     val lastConnection: StateFlow<LastConnectionInfo?> = _lastConnection.asStateFlow()
+    private val _connectionRecovery = MutableStateFlow<ConnectionRecovery?>(null)
+    internal val connectionRecovery = _connectionRecovery.asStateFlow()
 
     @Volatile
     private var hasConnectedBefore = false
     @Volatile
     private var autoRecoverRunning = false
+    @Volatile
+    private var manuallyDisconnected = false
+    private var connectionRevision = 0
+    private var verificationPollRunning = false
+    private var backgroundServiceState: Pair<Boolean, String>? = null
 
     private fun recordConnectionAttempt(success: Boolean, detail: String?) {
         val target = _clientState.value.targetAddress.trim()
@@ -667,6 +1026,27 @@ class CremaCloudViewModel(
         _uiMode.value = mode
     }
 
+    private val _appearanceReady = MutableStateFlow(false)
+    val appearanceReady: StateFlow<Boolean> = _appearanceReady.asStateFlow()
+
+    /** Tema de la interfaz seleccionado (persistido vía DataStore). */
+    private val _currentTheme = MutableStateFlow(CremaAppTheme.WIIU_CLASICO)
+    val currentTheme: StateFlow<CremaAppTheme> = _currentTheme.asStateFlow()
+
+    fun setTheme(theme: CremaAppTheme) {
+        _currentTheme.value = theme
+        viewModelScope.launch { persistTheme(theme.storageValue) }
+    }
+
+    /** Estilo de botones (Sólido / Frutiger Aero), persistido. */
+    private val _buttonStyle = MutableStateFlow(ButtonStyle.SOLIDO)
+    val buttonStyle: StateFlow<ButtonStyle> = _buttonStyle.asStateFlow()
+
+    fun setButtonStyle(style: ButtonStyle) {
+        _buttonStyle.value = style
+        viewModelScope.launch { persistButtonStyle(style.storageValue) }
+    }
+
     private val _receivePolicy = MutableStateFlow(ReceivePolicy(alwaysAccept = loadPersistedReceiveAlways()))
     val receivePolicy: StateFlow<ReceivePolicy> = _receivePolicy.asStateFlow()
 
@@ -686,6 +1066,7 @@ class CremaCloudViewModel(
         pickStorageFolderForApp { ok, label ->
             if (ok) {
                 _storageFolderLabel.value = label
+                scanSavesForCovers()
             }
         }
     }
@@ -723,19 +1104,50 @@ class CremaCloudViewModel(
         }
     }
 
-    fun closeConnection() {
+    private fun resetClientConnection(message: String) {
         _clientState.update {
             it.copy(
                 pingPassed = false,
                 packetPassed = false,
+                isSending = false,
+                isTransferringFile = false,
+                downloadingFilename = null,
                 verifiedServerLabel = null,
+                remoteDeviceType = null,
+                remoteDeviceName = null,
                 serverOutbox = emptyList(),
                 transferBanner = null,
-                statusBanner = "Conexión cerrada.",
+                mutualVerified = false,
+                statusBanner = message,
                 isErrorBanner = false
             )
         }
+        _pendingReceive.value = null
+        if (_autoTest.value.running) _autoTest.update { it.copy(running = false, success = false, error = message) }
         refreshBackgroundService()
+    }
+
+    /** Cierra el enlace actual y detiene el servidor si estaba activo. */
+    fun finalizeConnection() {
+        manuallyDisconnected = true
+        _connectionRecovery.value = null
+        connectionRevision++
+        hasConnectedBefore = false
+        val previous = _clientState.value
+        resetClientConnection("Conexión cerrada.")
+        viewModelScope.launch {
+            if (previous.targetAddress.isNotBlank() &&
+                !isLocalIdentity(previous.targetAddress,
+                    serverEngine.state.value.deviceName, platformInfo.deviceType)
+            ) {
+                runCatching { testTransferClient.notifyDisconnect(previous.targetAddress.trim()) }
+            }
+        }
+        viewModelScope.launch {
+            serverEngine.clearConnections()
+            if (serverEngine.state.value.isRunning) serverEngine.stop()
+            refreshBackgroundService()
+        }
     }
 
     fun refreshUsbDevices() {
@@ -746,6 +1158,7 @@ class CremaCloudViewModel(
     }
 
     fun reconnectUsb() {
+        manuallyDisconnected = false
         viewModelScope.launch {
             ensureUsbPcReady()
             val target = _clientState.value.targetAddress.trim()
@@ -825,8 +1238,10 @@ class CremaCloudViewModel(
      * Asegura que el servidor local de la PC esté iniciado (puerto 8765 por defecto).
      * Solo aplica en escritorio (donde existe el puente USB).
      */
-    private suspend fun ensureLocalServerStarted() {
-        if (serverState.value.isRunning) return
+    private val localServerStartMutex = Mutex()
+
+    private suspend fun ensureLocalServerStarted() = localServerStartMutex.withLock {
+        if (serverState.value.isRunning) return@withLock
         val parsedPort = _portInput.value.toIntOrNull()?.takeIf { it in 1024..65535 }
             ?: CremaProtocol.DEFAULT_HTTP_PORT
         _portInput.value = parsedPort.toString()
@@ -862,39 +1277,47 @@ class CremaCloudViewModel(
     // --- MÓDULO ACTIVO DE PRUEBA: Intercambio de archivos e imágenes ---
 
     fun refreshMutualVerification() {
+        if (manuallyDisconnected || verificationPollRunning) return
         val target = _clientState.value.targetAddress.trim()
         if (target.isEmpty()) return
+        val revision = connectionRevision
+        verificationPollRunning = true
         viewModelScope.launch {
-            val result = runCatching { testTransferClient.checkMutualVerification(target) }
-            result.onSuccess { st ->
-                _clientState.update { cur ->
-                    val remoteLabel = st.serverName?.takeIf { it.isNotBlank() }?.let { name ->
-                        val type = st.serverDeviceType?.let { DeviceType.fromWire(it) }
-                        if (type != null) "$name (${type.labelEs})" else name
+            try {
+                val status = runCatching { testTransferClient.checkMutualVerification(target) }.getOrNull()
+                if (revision != connectionRevision || manuallyDisconnected) return@launch
+                val current = _clientState.value
+                val type = status?.serverDeviceType?.let { DeviceType.fromWire(it) }
+                val isSelf = isLocalIdentity(target, status?.serverName, type)
+                if (status?.mutualVerified != true || isSelf) {
+                    if (current.mutualVerified || current.isConnectionVerified) {
+                        connectionRevision++
+                        _connectionRecovery.value = ConnectionRecovery(target, current.verifiedServerLabel)
+                        resetClientConnection("Se perdió la conexión con el otro dispositivo.")
                     }
-                    val keepLabel = st.mutualVerified && remoteLabel != null && cur.verifiedServerLabel != null
-                    if (cur.mutualVerified == st.mutualVerified && keepLabel) {
-                        cur
-                    } else {
-                        cur.copy(
-                            mutualVerified = st.mutualVerified,
-                            verifiedServerLabel = if (st.mutualVerified) (remoteLabel ?: cur.verifiedServerLabel) else cur.verifiedServerLabel,
-                            statusBanner = if (st.mutualVerified) {
-                                "✓ Ambos lados verificados — ya puedes intercambiar imágenes y archivos."
-                            } else {
-                                "A la espera: el otro lado aún no completó su parte de la prueba."
-                            },
-                            isErrorBanner = !st.mutualVerified
-                        )
-                    }
+                    return@launch
                 }
-                if (st.mutualVerified) {
-                    hasConnectedBefore = true
+                val label = status.serverName?.takeIf { it.isNotBlank() }?.let { name ->
+                    type?.displayName(name) ?: name
                 }
-            }.onFailure {
-                _clientState.update { it.copy(mutualVerified = false) }
+                _clientState.update {
+                    if (it.mutualVerified && (label == null || label == it.verifiedServerLabel) &&
+                        (type == null || type == it.remoteDeviceType)) it
+                    else it.copy(
+                        mutualVerified = true,
+                        verifiedServerLabel = label ?: it.verifiedServerLabel,
+                        remoteDeviceType = type ?: it.remoteDeviceType,
+                        remoteDeviceName = status.serverName ?: it.remoteDeviceName,
+                        statusBanner = "Conexión lista para transferir.",
+                        isErrorBanner = false
+                    )
+                }
+                hasConnectedBefore = true
+                _connectionRecovery.value = null
+                refreshBackgroundService()
+            } finally {
+                verificationPollRunning = false
             }
-            refreshBackgroundService()
         }
     }
 
@@ -903,16 +1326,29 @@ class CremaCloudViewModel(
      * ahora se perdió, reintenta ping + paquete en silencio. Si una de las dos
      * partes vuelve a verificar, se re-habilita canTransferFiles.
      */
-    fun autoRecoverConnection() {
-        if (!hasConnectedBefore || autoRecoverRunning) return
+    fun autoRecoverConnection() = recoverClientConnection(prepareUsb = false)
+
+    fun resumeConnection() = recoverClientConnection(prepareUsb = true)
+
+    private fun recoverClientConnection(prepareUsb: Boolean) {
+        if (manuallyDisconnected || (!hasConnectedBefore && _connectionRecovery.value == null)) return
+        if (autoRecoverRunning) {
+            if (prepareUsb) _connectionRecovery.update { it?.copy(retrying = true) }
+            return
+        }
         val state = _clientState.value
         val target = state.targetAddress.trim()
         if (target.isEmpty() || state.mutualVerified || state.isSending || state.isDiscovering || _autoTest.value.running) return
 
+        val revision = connectionRevision
         autoRecoverRunning = true
+        if (prepareUsb) _connectionRecovery.update { it?.copy(retrying = true) }
         viewModelScope.launch {
             try {
-                val pingOk = runCatching { clientTransport.ping(target) }.getOrNull() != null
+                if (prepareUsb && isUsbConnectionTarget(target)) ensureUsbPcReady()
+                val ping = runCatching { clientTransport.ping(target) }.getOrNull()
+                if (revision != connectionRevision || manuallyDisconnected) return@launch
+                val pingOk = ping != null && !isLocalIdentity(target, ping.deviceName, ping.deviceType)
                 val ack = if (pingOk) {
                     runCatching {
                         clientTransport.sendTestPacket(
@@ -925,8 +1361,20 @@ class CremaCloudViewModel(
                     }.getOrNull()
                 } else null
                 val recovered = pingOk && ack != null && ack.verifiedSha256
-                if (recovered) {
-                    _clientState.update { it.copy(pingPassed = true, packetPassed = true) }
+                if (recovered && revision == connectionRevision && !manuallyDisconnected) {
+                    val peer = requireNotNull(ping)
+                    _clientState.update {
+                        it.copy(
+                            pingPassed = true,
+                            packetPassed = true,
+                            verifiedServerLabel = peer.deviceType.displayName(peer.deviceName),
+                            remoteDeviceType = peer.deviceType,
+                            remoteDeviceName = peer.deviceName,
+                            statusBanner = "Conexión recuperada.",
+                            isErrorBanner = false
+                        )
+                    }
+                    _connectionRecovery.value = null
                     runCatching {
                         testTransferClient.reportVerification(
                             baseUrl = target,
@@ -938,6 +1386,7 @@ class CremaCloudViewModel(
                 }
             } finally {
                 autoRecoverRunning = false
+                if (revision == connectionRevision) _connectionRecovery.update { it?.copy(retrying = false) }
             }
         }
     }
@@ -974,17 +1423,17 @@ class CremaCloudViewModel(
         notifyAndroid(title, record.filename)
     }
 
-    fun rescanSharedFolder() {
-        val found = mutableListOf<TransferredFileRecord>()
-        when (platformInfo.deviceType) {
-            DeviceType.WINDOWS_CEMU -> {
-                found += scanExistingTransferFiles("${platformInfo.defaultStorageRoot}/test_transfers/received")
-                found += scanExistingTransferFiles("${platformInfo.defaultStorageRoot}/test_transfers/downloaded")
-            }
-            else -> {
-                found += scanExistingTransferFiles(getClientDownloadsDirectory())
-            }
+    private fun scanStoredTransfers(): List<TransferredFileRecord> =
+        if (platformInfo.deviceType == DeviceType.WINDOWS_CEMU) {
+            scanExistingTransferFiles("${platformInfo.defaultStorageRoot}/test_transfers/received") +
+                scanExistingTransferFiles("${platformInfo.defaultStorageRoot}/test_transfers/downloaded")
+        } else {
+            scanExistingTransferFiles(getClientDownloadsDirectory())
         }
+
+    fun rescanSharedFolder() {
+        val found = scanStoredTransfers()
+        viewModelScope.launch { downloadCoversForSaves(found.map { it.filename }) }
         val existing = _clientState.value.clientTransferredFiles
         val existingPaths = existing.mapNotNull { it.savedPath }.toSet()
         val fresh = found.filter { it.savedPath == null || it.savedPath !in existingPaths }
@@ -1022,7 +1471,7 @@ class CremaCloudViewModel(
             getClientDownloadsDirectory()
         }
         val ok = openStorageFolder("archivos recibidos", path)
-        val guidance = if (!ok && platformInfo.deviceType == DeviceType.ANDROID_CEMU) {
+        val guidance = if (!ok && platformInfo.deviceType.isAndroid) {
             " En Android búscala en la carpeta Descargas/CremaCloud."
         } else {
             ""
@@ -1036,6 +1485,33 @@ class CremaCloudViewModel(
             it.copy(statusBanner = message, isErrorBanner = !ok)
         }
         return ok
+    }
+
+    private fun directWiiUFromHost(): String? =
+        verifiedPeers.value.filter { it.isReady }.singleOrNull()
+            ?.takeIf { it.peerDeviceType == DeviceType.WIIU_APP }
+            ?.let { "http://${it.peerIp}:8765" }
+
+    internal suspend fun sendReceivedBackup(file: PickedTestFile) {
+        val state = _clientState.value
+        check(!state.isTransferringFile) { "Espera a que termine la transferencia anterior." }
+        val target = state.targetAddress.trim().takeIf { state.canTransferFiles && it.isNotEmpty() }
+            ?: directWiiUFromHost()
+        if (target == null) {
+            val bridge = serverTransferBridge
+            check(bridge != null && serverState.value.isRunning && verifiedPeers.value.any { it.isReady }) {
+                "Verifica el enlace con el dispositivo antes de enviar."
+            }
+            withContext(Dispatchers.IO) { bridge.stageFileForClients(file) }
+            _clientState.update { it.copy(transferBanner = "Respaldo disponible para recibir.") }
+            return
+        }
+        val receipt = testTransferClient.uploadFile(
+            target, _deviceNameInput.value.ifBlank { platformInfo.defaultDeviceName },
+            platformInfo.deviceType.wireValue, file
+        )
+        check(receipt.sha256Valid) { "El receptor no pudo verificar el respaldo." }
+        _clientState.update { it.copy(clientTransferredFiles = (listOf(receipt) + it.clientTransferredFiles).take(30)) }
     }
 
     fun pickAndUploadTestFileToServer() {
@@ -1057,7 +1533,7 @@ class CremaCloudViewModel(
                     senderName = _deviceNameInput.value.ifBlank { platformInfo.defaultDeviceName },
                     senderDeviceType = platformInfo.deviceType.wireValue,
                     file = picked
-                )
+                ).copy(peerDeviceType = state.remoteDeviceType?.wireValue, peerDeviceName = state.remoteDeviceName)
             }
             result.fold(
                 onSuccess = { rec ->
@@ -1081,15 +1557,21 @@ class CremaCloudViewModel(
         }
     }
 
+    private var refreshingOutbox = false
+
     fun refreshServerOutbox() {
         val state = _clientState.value
         val target = state.targetAddress.trim()
-        if (!state.canTransferFiles || target.isEmpty()) return
+        if (!state.canTransferFiles || target.isEmpty() || refreshingOutbox) return
 
+        val revision = connectionRevision
+        refreshingOutbox = true
         viewModelScope.launch {
-            val result = runCatching { testTransferClient.listOutbox(target) }
-            result.onSuccess { list ->
-                _clientState.update { it.copy(serverOutbox = list) }
+            try {
+                val list = runCatching { testTransferClient.listOutbox(target) }.getOrNull() ?: return@launch
+                if (revision == connectionRevision) _clientState.update { it.copy(serverOutbox = list) }
+            } finally {
+                refreshingOutbox = false
             }
         }
     }
@@ -1099,36 +1581,47 @@ class CremaCloudViewModel(
         val target = state.targetAddress.trim()
         if (!state.canTransferFiles || target.isEmpty() || state.isTransferringFile) return
 
+        val revision = connectionRevision
+        _clientState.update {
+            it.copy(
+                isTransferringFile = true,
+                downloadingFilename = item.filename,
+                transferBanner = "Descargando ${item.filename}..."
+            )
+        }
         viewModelScope.launch {
-            _clientState.update {
-                it.copy(isTransferringFile = true, transferBanner = "Descargando ${item.filename}...")
-            }
             val result = runCatching {
                 testTransferClient.downloadOutboxFile(
                     baseUrl = target,
                     item = item,
                     targetDir = getClientDownloadsDirectory()
-                )
+                ).copy(peerDeviceType = state.remoteDeviceType?.wireValue, peerDeviceName = state.remoteDeviceName)
             }
+            if (revision != connectionRevision) return@launch
             result.fold(
                 onSuccess = { rec ->
                     _clientState.update {
                         it.copy(
                             isTransferringFile = false,
-                            transferBanner = if (platformInfo.deviceType == DeviceType.ANDROID_CEMU) {
+                            downloadingFilename = null,
+                            transferBanner = if (platformInfo.deviceType.isAndroid) {
                                 val folder = _storageFolderLabel.value ?: "Descargas/CremaCloud"
                                 "Descargado '${rec.filename}' → $folder (o toca «Abrir»)."
                             } else {
                                 "Descargado '${rec.filename}' en ${rec.savedPath}"
                             },
-                            clientTransferredFiles = (listOf(rec) + it.clientTransferredFiles).take(30)
+                            clientTransferredFiles = (listOf(rec) + it.clientTransferredFiles.filterNot { old ->
+                                old.id == rec.id && old.peerName == rec.peerName
+                            }).take(30)
                         )
                     }
+                    viewModelScope.launch { downloadCoversForSaves(listOf(rec.filename)) }
                 },
                 onFailure = { err ->
                     _clientState.update {
                         it.copy(
                             isTransferringFile = false,
+                            downloadingFilename = null,
                             transferBanner = "Error descargando: ${err.message ?: err::class.simpleName}"
                         )
                     }
@@ -1139,9 +1632,31 @@ class CremaCloudViewModel(
 
     fun pickAndStageServerFile() {
         val bridge = serverTransferBridge ?: return
+        if (_clientState.value.isTransferringFile || !serverState.value.isRunning ||
+            verifiedPeers.value.none { it.isReady }) return
+        _clientState.update { it.copy(isTransferringFile = true, transferBanner = null) }
         viewModelScope.launch {
-            val picked = pickLocalTestFile() ?: return@launch
-            bridge.stageFileForClients(picked)
+            try {
+                val picked = pickLocalTestFile() ?: return@launch
+                check(serverState.value.isRunning) { "El servidor se detuvo." }
+                val wiiu = directWiiUFromHost()
+                if (wiiu == null) withContext(Dispatchers.IO) { bridge.stageFileForClients(picked) }
+                else {
+                    val receipt = testTransferClient.uploadFile(
+                        wiiu, _deviceNameInput.value.ifBlank { platformInfo.defaultDeviceName },
+                        platformInfo.deviceType.wireValue, picked
+                    )
+                    check(receipt.sha256Valid) { "La Wii U no confirmó el archivo." }
+                    _clientState.update { it.copy(clientTransferredFiles = (listOf(receipt) + it.clientTransferredFiles).take(30)) }
+                }
+                _clientState.update { it.copy(transferBanner = "Compartido: ${picked.filename}.") }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                _clientState.update { it.copy(transferBanner = "No se pudo compartir: ${failure.message.orEmpty()}") }
+            } finally {
+                _clientState.update { it.copy(isTransferringFile = false) }
+            }
         }
     }
 
@@ -1149,7 +1664,64 @@ class CremaCloudViewModel(
         MutableStateFlow(StartupDestination.fromWire(loadPersistedStartupDestination()).toScreen())
     val screen: StateFlow<Screen> = _screen.asStateFlow()
 
+    private val _autoTest = MutableStateFlow(AutoTestUiState())
+    val autoTest: StateFlow<AutoTestUiState> = _autoTest.asStateFlow()
+
     init {
+        viewModelScope.launch {
+            try {
+                val (theme, style) = loadPersistedAppearance()
+                _currentTheme.value = theme
+                _buttonStyle.value = style
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Se usan los valores predeterminados si falla la lectura.
+            }
+            _appearanceReady.value = true
+        }
+        viewModelScope.launch {
+            smartCoverDownload.collect { enabled ->
+                if (enabled) scanSavesForCovers()
+            }
+        }
+        viewModelScope.launch {
+            val knownIds = mutableSetOf<String>()
+            serverReceivedFiles.collect { records ->
+                val visibleIds = records.mapTo(mutableSetOf()) { it.id }
+                val newFiles = records.asReversed().filter {
+                    it.direction == TransferDirection.RECEIVED_FROM_CLIENT && knownIds.add(it.id)
+                }
+                _incomingFiles.update { queue -> queue.filter { it.id in visibleIds } + newFiles }
+                if (newFiles.isNotEmpty()) {
+                    viewModelScope.launch { downloadCoversForSaves(newFiles.map { it.filename }) }
+                }
+                newFiles.forEach {
+                    notifyArrivalVibration()
+                    showDesktopNotification(
+                        title = "Archivo recibido",
+                        message = "${it.filename} · ${it.peerDeviceName ?: "Otro dispositivo"}",
+                        onClick = ::openTransfer
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            serverEngine.remoteDisconnects.collect { peerIp ->
+                val target = _clientState.value.targetAddress.trim()
+                val host = target.substringAfter("://").substringBefore('/').substringBeforeLast(':')
+                val samePeer = host == peerIp ||
+                    (host in setOf("127.0.0.1", "localhost", "[::1]") &&
+                        peerIp in setOf("127.0.0.1", "::1", "0:0:0:0:0:0:0:1"))
+                if (samePeer) {
+                    manuallyDisconnected = true
+                    connectionRevision++
+                    hasConnectedBefore = false
+                    _connectionRecovery.value = null
+                    resetClientConnection("El otro dispositivo cerró la conexión.")
+                }
+            }
+        }
         // Persiste los IDs ocultos del historial cada vez que cambian.
         viewModelScope.launch {
             _hiddenHistoryIds.collect { persistHiddenHistoryIds(it.toList()) }
@@ -1169,15 +1741,21 @@ class CremaCloudViewModel(
         StartupDestination.DEFAULT -> Screen.MODE_SELECT
     }
 
-    private val _autoTest = MutableStateFlow(AutoTestUiState())
-    val autoTest: StateFlow<AutoTestUiState> = _autoTest.asStateFlow()
-
     fun runAutoTest() {
+        manuallyDisconnected = false
         if (_autoTest.value.running) return
         val state = _clientState.value
-        val target = state.targetAddress.trim().ifEmpty { "127.0.0.1:${CremaProtocol.DEFAULT_HTTP_PORT}" }
+        val address = state.targetAddress.trim()
+        val lan = _screen.value == Screen.LOCAL_LAN
+        if (lan && (address.isBlank() || isUsbConnectionTarget(address))) {
+            _clientState.update { it.copy(statusBanner = "Selecciona un dispositivo LAN o escribe su IP.", isErrorBanner = true) }
+            return
+        }
+        val target = address.ifEmpty { "127.0.0.1:${CremaProtocol.DEFAULT_HTTP_PORT}" }
+        val usb = isUsbConnectionTarget(target)
         val steps = listOf("Ping inicial", "Paquete 64 B", "Paquete 4 KB", "Paquete 64 KB", "Ping final")
 
+        val revision = connectionRevision
         viewModelScope.launch {
             _autoTest.value = AutoTestUiState(visible = true, running = true, steps = steps, currentStep = 0)
             _clientState.update { it.copy(isSending = true, statusBanner = "Prueba automática iniciada contra $target...", isErrorBanner = false) }
@@ -1190,6 +1768,8 @@ class CremaCloudViewModel(
                         pingPassed = false,
                         packetPassed = false,
                         verifiedServerLabel = null,
+                        remoteDeviceType = null,
+                        remoteDeviceName = null,
                         statusBanner = msg,
                         isErrorBanner = true
                     )
@@ -1200,14 +1780,21 @@ class CremaCloudViewModel(
 
             setStep(0)
             val ping1 = runCatching { clientTransport.ping(target) }
+            if (revision != connectionRevision) return@launch
             if (ping1.isFailure) {
-                fail("Timeout sin respuesta en el ping inicial ($target). Verifica que el servidor esté iniciado y que el túnel esté activo.")
+                fail(if (usb) "Sin respuesta en $target. Comprueba el servidor y el túnel USB."
+                else "Sin respuesta en $target. Comprueba el servidor y que ambos equipos estén en la misma red.")
+                return@launch
+            }
+            val remote = ping1.getOrThrow()
+            if (isLocalIdentity(target, remote.deviceName, remote.deviceType)) {
+                fail(if (usb) "El destino apunta a este dispositivo. Comprueba la dirección del túnel USB."
+                else "El destino apunta a este dispositivo. Selecciona otro equipo en la red.")
                 return@launch
             }
             _clientState.update { it.copy(statusBanner = "Ping inicial OK. Enviando paquetes de varios tamaños...") }
 
             val sizes = listOf(64, 4096, 65536)
-            var ack: TestPacketAck? = null
             sizes.forEachIndexed { idx, s ->
                 setStep(idx + 1)
                 val res = runCatching {
@@ -1220,11 +1807,12 @@ class CremaCloudViewModel(
                     )
                 }
                 val ackNow = res.getOrNull()
+                if (revision != connectionRevision) return@launch
                 if (ackNow == null || !ackNow.verifiedSha256) {
-                    fail("La prueba falló con el paquete de $s B. Revisa el túnel.")
+                    fail(if (usb) "Falló el paquete de $s B. Revisa el túnel USB."
+                    else "Falló el paquete de $s B. Comprueba la conexión LAN y vuelve a probar.")
                     return@launch
                 }
-                ack = ackNow
                 val record = SentPacketRecord(
                     id = ackNow.packetId,
                     targetUrl = target,
@@ -1241,12 +1829,13 @@ class CremaCloudViewModel(
 
             setStep(4)
             val ping2 = runCatching { clientTransport.ping(target) }
+            if (revision != connectionRevision) return@launch
             if (ping2.isFailure) {
                 fail("El ping final falló: ${ping2.exceptionOrNull()?.message ?: "sin respuesta"}")
                 return@launch
             }
 
-            val serverLabel = ack?.let { "${it.serverName} (${it.serverDeviceType.labelEs})" } ?: target
+            val serverLabel = remote.deviceType.displayName(remote.deviceName)
             _autoTest.value = AutoTestUiState(visible = true, running = false, success = true, steps = steps, currentStep = steps.size)
             _clientState.update {
                 it.copy(
@@ -1254,6 +1843,8 @@ class CremaCloudViewModel(
                     pingPassed = true,
                     packetPassed = true,
                     verifiedServerLabel = serverLabel,
+                    remoteDeviceType = remote.deviceType,
+                    remoteDeviceName = remote.deviceName,
                     statusBanner = "✓ Conexión verificada con $serverLabel: 2 pings + paquetes de 64 B, 4 KB y 64 KB correctos.",
                     isErrorBanner = false
                 )
@@ -1289,7 +1880,17 @@ class CremaCloudViewModel(
         _screen.value = Screen.CLOUD
     }
 
+    private var driveReturnScreen = Screen.CLOUD
+
+    fun selectGoogleDrive() {
+        if (_screen.value == Screen.GOOGLE_DRIVE) return
+        driveReturnScreen = _screen.value
+        _screen.value = Screen.GOOGLE_DRIVE
+    }
+
     fun selectUsb() {
+        connectionReturnScreen = Screen.LOCAL_TRANSPORT
+        manuallyDisconnected = false
         useUsbLoopbackTarget()
         _screen.value = Screen.LOCAL_USB
         if (usbBridge != null) {
@@ -1298,12 +1899,23 @@ class CremaCloudViewModel(
     }
 
     fun selectLan() {
+        connectionReturnScreen = Screen.LOCAL_TRANSPORT
+        manuallyDisconnected = false
+        prepareLanEntry()
         _screen.value = Screen.LOCAL_LAN
+    }
+
+    private fun prepareLanEntry() {
+        val client = _clientState.value
+        if (isUsbConnectionTarget(client.targetAddress) && !client.canTransferFiles && !client.isSending) {
+            updateTargetAddress("")
+        }
     }
 
     private var transferReturnScreen: Screen = Screen.MODE_SELECT
 
     fun openTransfer() {
+        if (_screen.value == Screen.TRANSFER) return
         transferReturnScreen = _screen.value
         _screen.value = Screen.TRANSFER
     }
@@ -1311,8 +1923,9 @@ class CremaCloudViewModel(
     fun goBack() {
         _screen.value = when (_screen.value) {
             Screen.CLOUD, Screen.LOCAL_TRANSPORT, Screen.CONFIG -> Screen.MODE_SELECT
-            Screen.COVERS -> Screen.CONFIG
-            Screen.LOCAL_USB, Screen.LOCAL_LAN -> Screen.LOCAL_TRANSPORT
+            Screen.GOOGLE_DRIVE -> driveReturnScreen
+            Screen.COVERS, Screen.SETTINGS -> Screen.CONFIG
+            Screen.LOCAL_USB, Screen.LOCAL_LAN -> connectionReturnScreen
             Screen.TRANSFER -> transferReturnScreen
             else -> Screen.MODE_SELECT
         }
@@ -1322,9 +1935,29 @@ class CremaCloudViewModel(
         _screen.value = Screen.CONFIG
     }
 
-    fun openCovers() {
+    fun openSettings() {
+        _screen.value = Screen.SETTINGS
+    }
+
+    fun openCovers(system: GameSystem? = null, query: String? = null) {
+        if (system != null) _coversSystem.value = system
+        if (query != null) _coversQuery.value = query
+        searchCovers()
+        refreshCoverCatalog()
         refreshDownloadedCovers()
+        scanSavesForCovers()
         _screen.value = Screen.COVERS
+    }
+
+    private var connectionReturnScreen = Screen.LOCAL_TRANSPORT
+
+    fun openConnectionScreen(usb: Boolean) {
+        val target = if (usb) Screen.LOCAL_USB else Screen.LOCAL_LAN
+        val current = _screen.value
+        if (current == target) return
+        if (current != Screen.LOCAL_USB && current != Screen.LOCAL_LAN) connectionReturnScreen = current
+        if (!usb) prepareLanEntry()
+        _screen.value = target
     }
 
     override fun onCleared() {

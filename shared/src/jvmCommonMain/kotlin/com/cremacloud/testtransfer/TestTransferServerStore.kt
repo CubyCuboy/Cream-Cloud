@@ -1,5 +1,7 @@
 package com.cremacloud.testtransfer
 
+import com.cremacloud.core.DeviceType
+import com.cremacloud.core.ReceivedBackups
 import com.cremacloud.core.JsonCodec
 import com.cremacloud.core.jsonObjectOf
 import com.cremacloud.network.HttpParseException
@@ -19,7 +21,13 @@ import java.util.concurrent.ConcurrentHashMap
 
 // MÓDULO ACTIVO DE PRUEBA: implementación temporal del intercambio de archivos/imágenes.
 
-internal class TestTransferServerStore : TestTransferServerBridge {
+internal class TestTransferServerStore(
+    private val publishIncoming: (bytes: ByteArray, internalPath: String, filename: String, mime: String) -> String? =
+        { bytes, path, name, mime ->
+            val category = File(path).parentFile?.name ?: MULTIMEDIA_FOLDER
+            saveReceivedFileToConfiguredFolder(bytes, name, mime, category) ?: publishReceivedFile(path, name, mime, category)
+        }
+) : TestTransferServerBridge {
     private val _receivedFiles = MutableStateFlow<List<TransferredFileRecord>>(emptyList())
     override val receivedFiles: StateFlow<List<TransferredFileRecord>> = _receivedFiles.asStateFlow()
 
@@ -31,6 +39,8 @@ internal class TestTransferServerStore : TestTransferServerBridge {
     @Volatile
     private var baseTransfersDir: File = File(System.getProperty("java.io.tmpdir"), "crema_test_transfers")
 
+    internal var backupReceiptsRoot: File? = null
+
     fun configureStorageRoot(storageRoot: String) {
         val dir = File(storageRoot, "test_transfers")
         dir.resolve("received").mkdirs()
@@ -39,18 +49,19 @@ internal class TestTransferServerStore : TestTransferServerBridge {
     }
 
     override fun stageFileForClients(file: PickedTestFile): OutboxFileSummary {
+        val payload = LanSaveTree.forTransfer(file)
         val outboxDir = baseTransfersDir.resolve("outbox").apply { mkdirs() }
         val id = UUID.randomUUID().toString()
-        val safeName = sanitizeFilename(file.filename)
+        val safeName = sanitizeFilename(payload.filename)
         val destFile = File(outboxDir, "${id}_$safeName")
-        destFile.writeBytes(file.bytes)
+        destFile.writeBytes(payload.bytes)
 
-        val sha = NetworkHelpers.sha256Hex(file.bytes)
+        val sha = NetworkHelpers.sha256Hex(payload.bytes)
         val summary = OutboxFileSummary(
             id = id,
             filename = safeName,
-            mimeType = file.mimeType.ifBlank { guessMimeType(safeName) },
-            sizeBytes = file.bytes.size,
+            mimeType = payload.mimeType.ifBlank { guessMimeType(safeName) },
+            sizeBytes = payload.bytes.size,
             sha256 = sha,
             createdAt = NetworkHelpers.currentIsoUtc()
         )
@@ -116,6 +127,26 @@ internal class TestTransferServerStore : TestTransferServerBridge {
         }
     }
 
+    fun handleWiiUTest(req: HttpRequest, remoteIp: String, output: OutputStream) {
+        if (req.body.isEmpty()) throw HttpParseException(400, "La Wii U no envió contenido")
+        val stored = storeReceived(
+            bytes = req.body,
+            safeName = "prueba-wiiu-${UUID.randomUUID()}.txt",
+            mime = "text/plain; charset=utf-8",
+            sender = "Wii U",
+            senderDeviceType = DeviceType.WIIU_APP.wireValue,
+            remoteIp = remoteIp,
+            actualSha = NetworkHelpers.sha256Hex(req.body),
+            sha256Verified = false,
+            transport = PeerTransport.LAN
+        )
+        val record = stored.record
+        HttpWire.writeJson(
+            output, 201, "Created",
+            JsonCodec.stringify(jsonObjectOf("status" to "stored", "size_bytes" to record.sizeBytes))
+        )
+    }
+
     private fun handleUpload(req: HttpRequest, remoteIp: String, output: OutputStream) {
         val rawName = req.headers["x-crema-filename"]?.let {
             runCatching { URLDecoder.decode(it, StandardCharsets.UTF_8.name()) }.getOrDefault(it)
@@ -126,71 +157,99 @@ internal class TestTransferServerStore : TestTransferServerBridge {
             runCatching { URLDecoder.decode(it, StandardCharsets.UTF_8.name()) }.getOrDefault(it)
         }?.ifBlank { remoteIp } ?: remoteIp
         val senderDeviceType = req.headers["x-crema-device-type"]?.ifBlank { null }
-        val transport = if (remoteIp.startsWith("127.") || remoteIp == "localhost" || remoteIp == "::1") {
-            PeerTransport.USB
-        } else {
-            PeerTransport.LAN
-        }
         val declaredSha = req.headers["x-crema-sha256"]?.lowercase().orEmpty()
         val actualSha = NetworkHelpers.sha256Hex(req.body)
-        val valid = declaredSha.isEmpty() || declaredSha == actualSha
+        val valid = declaredSha == actualSha || (declaredSha.isEmpty() && mime != LanSaveTree.MIME)
 
         if (!valid) {
             throw HttpParseException(400, "SHA-256 inválido para $safeName")
         }
 
-        val recvDir = baseTransfersDir.resolve("received").apply { mkdirs() }
-        val stamp = System.currentTimeMillis()
-        val destFile = File(recvDir, "${stamp}_$safeName")
-        destFile.writeBytes(req.body)
+        val stored = storeReceived(req.body, safeName, mime, sender, senderDeviceType, remoteIp, actualSha)
+        val record = stored.record
+        val ack = JsonCodec.stringify(
+            jsonObjectOf(
+                "id" to record.id,
+                "status" to "stored",
+                "filename" to record.filename,
+                "size_bytes" to record.sizeBytes,
+                "sha256" to record.sha256,
+                "verified_sha256" to record.sha256Valid,
+                "saved_path" to stored.internalPath
+            )
+        )
+        HttpWire.writeJson(output, 200, "OK", ack)
+    }
 
-        // 1) Si el usuario definió una carpeta de destino, guardar ahí directamente.
-        val savedFromConfigured = saveReceivedFileToConfiguredFolder(req.body, safeName, mime)
+    private data class StoredFile(val record: TransferredFileRecord, val internalPath: String)
 
-        // 2) Como respaldo, publica en un lugar visible (p. ej. Descargas en Android)
-        //    para que el usuario pueda acceder a lo recibido aunque la app esté cerrada.
-        val publishedPath = if (savedFromConfigured == null) {
-            publishReceivedFile(destFile.absolutePath, safeName, mime)
+    private fun storeReceived(
+        bytes: ByteArray,
+        safeName: String,
+        mime: String,
+        sender: String,
+        senderDeviceType: String?,
+        remoteIp: String,
+        actualSha: String,
+        sha256Verified: Boolean = true,
+        transport: PeerTransport = if (remoteIp.startsWith("127.") || remoteIp == "localhost" || remoteIp == "::1") {
+            PeerTransport.USB
         } else {
-            null
+            PeerTransport.LAN
         }
-
-        val preview = if (isImageFile(safeName, mime) && req.body.size <= MAX_PREVIEW_BYTES) {
-            req.body
-        } else {
-            null
+    ): StoredFile {
+        if (mime == LanSaveTree.MIME) {
+            check(sha256Verified) { "Falta verificar el respaldo." }
+            val (backup, folder) = try {
+                val root = backupReceiptsRoot
+                if (root == null) ReceivedBackups.receiveTree(safeName, bytes, sender, transport.labelEs)
+                else ReceivedBackups.receiveTree(safeName, bytes, sender, transport.labelEs, receiptRoot = root)
+            } catch (bad: IllegalArgumentException) {
+                throw HttpParseException(400, bad.message ?: "Carpeta de guardado inválida")
+            }
+            val record = TransferredFileRecord(
+                id = backup.id, filename = backup.name, mimeType = mime, sizeBytes = bytes.size,
+                sha256 = actualSha, sha256Valid = true, direction = TransferDirection.RECEIVED_FROM_CLIENT,
+                peerName = "$sender ($remoteIp)", peerDeviceType = senderDeviceType, peerDeviceName = sender,
+                transport = transport, savedPath = folder.absolutePath, storageCategory = SAVES_FOLDER, previewBytes = null,
+                timestamp = NetworkHelpers.currentIsoUtc()
+            )
+            _receivedFiles.update { (listOf(record) + it.filter { previous -> previous.id != record.id }).take(50) }
+            return StoredFile(record, folder.absolutePath)
         }
+        val category = transferFolder(safeName, bytes)
+        val recvDir = baseTransfersDir.resolve("received").resolve(category).apply { mkdirs() }
         val id = UUID.randomUUID().toString()
+        val destFile = File(recvDir, "${id}_$safeName")
+        destFile.writeBytes(bytes)
+
+        val publishedPath = publishIncoming(bytes, destFile.absolutePath, safeName, mime)
+
+        val preview = if (isImageFile(safeName, mime) && bytes.size <= MAX_PREVIEW_BYTES) {
+            bytes
+        } else {
+            null
+        }
         val record = TransferredFileRecord(
             id = id,
             filename = safeName,
             mimeType = mime,
-            sizeBytes = req.body.size,
+            sizeBytes = bytes.size,
             sha256 = actualSha,
-            sha256Valid = true,
+            sha256Valid = sha256Verified,
             direction = TransferDirection.RECEIVED_FROM_CLIENT,
             peerName = "$sender ($remoteIp)",
             peerDeviceType = senderDeviceType,
             peerDeviceName = sender,
             transport = transport,
-            savedPath = savedFromConfigured ?: publishedPath ?: destFile.absolutePath,
+            savedPath = publishedPath ?: destFile.absolutePath,
+            storageCategory = category,
             previewBytes = preview,
             timestamp = NetworkHelpers.currentIsoUtc()
         )
         _receivedFiles.update { current -> (listOf(record) + current).take(50) }
 
-        val ack = JsonCodec.stringify(
-            jsonObjectOf(
-                "id" to id,
-                "status" to "stored",
-                "filename" to safeName,
-                "size_bytes" to req.body.size,
-                "sha256" to actualSha,
-                "verified_sha256" to true,
-                "saved_path" to destFile.absolutePath
-            )
-        )
-        HttpWire.writeJson(output, 200, "OK", ack)
+        return StoredFile(record, destFile.absolutePath)
     }
 
     companion object {

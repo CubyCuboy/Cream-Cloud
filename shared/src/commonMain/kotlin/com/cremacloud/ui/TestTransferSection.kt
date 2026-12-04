@@ -26,13 +26,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
+import com.cremacloud.ui.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.cremacloud.ui.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -44,6 +44,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -278,6 +279,7 @@ fun TransferredFileCard(
     }
     val canOpen = remember { canOpenSavedFile() }
     val originType = record.originDeviceType()
+    val sourceColor = deviceAccent(originType)
 
     AnimatedVisibility(
         visible = true,
@@ -285,9 +287,9 @@ fun TransferredFileCard(
         exit = fadeOut() + shrinkVertically()
     ) {
         Surface(
-            color = MaterialTheme.colorScheme.surface,
+            color = lerp(MaterialTheme.colorScheme.surface, sourceColor, .10f),
             shape = RoundedCornerShape(14.dp),
-            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+            border = androidx.compose.foundation.BorderStroke(1.dp, sourceColor.copy(alpha = 0.42f)),
             modifier = Modifier
                 .fillMaxWidth()
                 .animateContentSize()
@@ -318,7 +320,7 @@ fun TransferredFileCard(
                             DeviceGlyph(
                                 deviceType = originType,
                                 modifier = Modifier.size(32.dp),
-                                tint = MaterialTheme.colorScheme.primary
+                                tint = sourceColor
                             )
                         }
                     }
@@ -337,7 +339,7 @@ fun TransferredFileCard(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = record.direction.labelEs,
+                                text = if (showTechnical) record.direction.labelEs else record.storageCategory ?: "Archivo",
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.primary
@@ -346,16 +348,16 @@ fun TransferredFileCard(
                         }
                         if (record.peerDeviceName != null) {
                             Text(
-                                text = "De ${record.peerDeviceName}",
+                                text = originType.displayName(record.peerDeviceName),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Text(
                             text = if (showTechnical) {
-                                "${formatByteSize(record.sizeBytes)} · SHA-256 OK · ${record.timestamp}"
+                                "${formatByteSize(record.sizeBytes)} · ${if (record.sha256Valid) "SHA-256 verificado" else "Sin verificación"} · ${record.timestamp}"
                             } else {
-                                "${formatByteSize(record.sizeBytes)} · ${record.timestamp}"
+                                formatByteSize(record.sizeBytes)
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -475,6 +477,14 @@ private fun PulsingLiveDot(
     )
 }
 
+internal fun deviceAccent(deviceType: DeviceType, local: Boolean = false): Color =
+    when (deviceType) {
+        DeviceType.ANDROID_CEMU -> if (local) Color(0xFF287252) else Color(0xFF7752A7)
+        DeviceType.ANDROID_TABLET -> Color(0xFF147C82)
+        DeviceType.WIIU_APP, DeviceType.WIIU_PLUGIN -> Color(0xFF2D72B8)
+        DeviceType.WINDOWS_CEMU -> Color(0xFFB86021)
+    }
+
 @Composable
 fun DeviceGlyph(
     deviceType: DeviceType,
@@ -484,8 +494,8 @@ fun DeviceGlyph(
     Canvas(modifier = modifier) {
         val stroke = size.minDimension * 0.08f
         when (deviceType) {
-            DeviceType.ANDROID_CEMU -> {
-                val w = size.width * 0.52f
+            DeviceType.ANDROID_CEMU, DeviceType.ANDROID_TABLET -> {
+                val w = size.width * if (deviceType == DeviceType.ANDROID_TABLET) 0.78f else 0.52f
                 val h = size.height * 0.85f
                 val x = (size.width - w) / 2
                 val y = (size.height - h) / 2

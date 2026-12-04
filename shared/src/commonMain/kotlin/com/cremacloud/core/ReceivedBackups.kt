@@ -1,0 +1,27 @@
+package com.cremacloud.core
+
+internal const val LAN_SAVE_TREE_MIME = "application/vnd.cremacloud.save-tree"
+
+internal data class BackupProfile(val id: String, val name: String)
+internal data class BackupGame(val id: String, val name: String, val profiles: List<BackupProfile>)
+internal data class ReceivedBackup(
+    val id: String, val name: String, val source: String, val transport: String,
+    val receivedAt: String, val originalAt: String?, val games: List<BackupGame>, val issue: String?
+)
+
+internal expect val canShareReceivedBackup: Boolean
+internal expect fun shareReceivedBackup(path: String): Boolean
+
+internal expect object ReceivedBackups {
+    suspend fun addTree(name: String, bytes: ByteArray, source: String, transport: String, originalAt: String?): ReceivedBackup
+    suspend fun list(): List<ReceivedBackup>
+    suspend fun ingestLan(record: com.cremacloud.testtransfer.TransferredFileRecord): Boolean
+    suspend fun add(name: String, bytes: ByteArray, source: String, transport: String, originalAt: String?): ReceivedBackup
+    suspend fun remove(id: String)
+    suspend fun bytes(id: String): ByteArray
+    suspend fun tree(id: String, game: BackupGame?, profiles: Set<String>): ByteArray
+    suspend fun exportFolder(backup: ReceivedBackup, game: BackupGame?, profiles: Set<String>): String
+    suspend fun inspect(bytes: ByteArray): List<BackupGame>
+    suspend fun select(bytes: ByteArray, game: BackupGame, profiles: Set<String>): ByteArray
+    suspend fun merge(base: ByteArray, update: ByteArray, game: BackupGame): ByteArray
+}

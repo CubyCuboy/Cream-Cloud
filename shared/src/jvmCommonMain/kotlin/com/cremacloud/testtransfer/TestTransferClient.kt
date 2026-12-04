@@ -1,6 +1,7 @@
 package com.cremacloud.testtransfer
 
 import com.cremacloud.core.JsonCodec
+import com.cremacloud.core.ReceivedBackups
 import com.cremacloud.core.JsonValue
 import com.cremacloud.core.jsonObjectOf
 import com.cremacloud.network.NetworkHelpers
@@ -27,9 +28,10 @@ class HttpTestTransferClient(
         senderDeviceType: String,
         file: PickedTestFile
     ): TransferredFileRecord = withContext(Dispatchers.IO) {
+        val payload = LanSaveTree.forTransfer(file)
         val normalized = NetworkHelpers.normalizeBaseUrl(baseUrl)
-        val sha256 = NetworkHelpers.sha256Hex(file.bytes)
-        val encodedName = URLEncoder.encode(file.filename, StandardCharsets.UTF_8.name())
+        val sha256 = NetworkHelpers.sha256Hex(payload.bytes)
+        val encodedName = URLEncoder.encode(payload.filename, StandardCharsets.UTF_8.name())
         val encodedSender = URLEncoder.encode(senderName, StandardCharsets.UTF_8.name())
 
         val conn = (URI.create("$normalized/api/v1/test-files/upload").toURL().openConnection() as HttpURLConnection).apply {
@@ -38,17 +40,17 @@ class HttpTestTransferClient(
             readTimeout = readTimeoutMs
             useCaches = false
             doOutput = true
-            setRequestProperty("Content-Type", file.mimeType.ifBlank { "application/octet-stream" })
+            setRequestProperty("Content-Type", payload.mimeType.ifBlank { "application/octet-stream" })
             setRequestProperty("X-Crema-Filename", encodedName)
-            setRequestProperty("X-Crema-Mime", file.mimeType)
+            setRequestProperty("X-Crema-Mime", payload.mimeType)
             setRequestProperty("X-Crema-Sender", encodedSender)
             setRequestProperty("X-Crema-Device-Type", senderDeviceType)
             setRequestProperty("X-Crema-Sha256", sha256)
-            setFixedLengthStreamingMode(file.bytes.size)
+            setFixedLengthStreamingMode(payload.bytes.size)
         }
 
         val (code, respBytes) = try {
-            conn.outputStream.use { it.write(file.bytes) }
+            conn.outputStream.use { it.write(payload.bytes) }
             val status = conn.responseCode
             val stream = if (status in 200..399) conn.inputStream else conn.errorStream
             status to (stream?.use { it.readBytes() } ?: ByteArray(0))
@@ -58,20 +60,20 @@ class HttpTestTransferClient(
 
         val respText = String(respBytes, StandardCharsets.UTF_8)
         if (code !in 200..299) {
-            throw IOException("HTTP $code subiendo ${file.filename}: $respText")
+            throw IOException("HTTP $code subiendo ${payload.filename}: $respText")
         }
 
         val obj = JsonCodec.parseObject(respText)
-        val preview = if (TestTransferServerStore.isImageFile(file.filename, file.mimeType) && file.bytes.size <= 1 * 1024 * 1024) {
-            file.bytes
+        val preview = if (TestTransferServerStore.isImageFile(payload.filename, payload.mimeType) && payload.bytes.size <= 1 * 1024 * 1024) {
+            payload.bytes
         } else {
             null
         }
         TransferredFileRecord(
             id = obj.stringOrNull("id") ?: UUID.randomUUID().toString(),
-            filename = file.filename,
-            mimeType = file.mimeType,
-            sizeBytes = file.bytes.size,
+            filename = payload.filename,
+            mimeType = payload.mimeType,
+            sizeBytes = payload.bytes.size,
             sha256 = sha256,
             sha256Valid = obj.boolOrNull("verified_sha256") ?: true,
             direction = TransferDirection.SENT_TO_SERVER,
@@ -145,13 +147,28 @@ class HttpTestTransferClient(
         }
 
         val safeName = TestTransferServerStore.sanitizeFilename(item.filename)
+        if (item.mimeType == LanSaveTree.MIME) {
+            check(item.sha256.isNotBlank()) { "El respaldo de red no incluye SHA-256." }
+            val transport = transportFor(normalized)
+            val (backup, folder) = ReceivedBackups.receiveTree(
+                safeName, bytes, normalized, transport.labelEs, item.createdAt, File(targetDir, "CreamCloud-Recibidos")
+            )
+            return@withContext TransferredFileRecord(
+                id = item.id, filename = backup.name, mimeType = item.mimeType,
+                sizeBytes = bytes.size, sha256 = actualSha, sha256Valid = true,
+                direction = TransferDirection.DOWNLOADED_FROM_SERVER, peerName = normalized,
+                transport = transport, savedPath = folder.absolutePath, storageCategory = SAVES_FOLDER, previewBytes = null,
+                timestamp = NetworkHelpers.currentIsoUtc()
+            )
+        }
 
         // Si el usuario definió una carpeta de destino, guardar ahí directamente
         // (sin duplicar en la carpeta interna).
-        val savedFromConfigured = saveDownloadedFileToConfiguredFolder(bytes, safeName, item.mimeType)
+        val category = transferFolder(safeName, bytes)
+        val savedFromConfigured = saveDownloadedFileToConfiguredFolder(bytes, safeName, item.mimeType, category)
 
         val destFile = if (savedFromConfigured == null) {
-            val dir = File(targetDir).apply { mkdirs() }
+            val dir = File(targetDir, category).apply { mkdirs() }
             File(dir, "${System.currentTimeMillis()}_$safeName").also { it.writeBytes(bytes) }
         } else {
             null
@@ -159,7 +176,7 @@ class HttpTestTransferClient(
 
         // Publica el archivo en un lugar visible (p. ej. Descargas en Android) para que
         // el usuario pueda encontrarlo con el explorador del dispositivo.
-        val published = destFile?.let { publishDownloadedFile(it.absolutePath, safeName, item.mimeType) }
+        val published = destFile?.let { publishDownloadedFile(it.absolutePath, safeName, item.mimeType, category) }
 
         val preview = if (TestTransferServerStore.isImageFile(safeName, item.mimeType) && bytes.size <= 1 * 1024 * 1024) {
             bytes
@@ -177,6 +194,7 @@ class HttpTestTransferClient(
             peerName = normalized,
             transport = transportFor(normalized),
             savedPath = savedFromConfigured ?: published ?: destFile?.absolutePath,
+            storageCategory = category,
             previewBytes = preview,
             timestamp = NetworkHelpers.currentIsoUtc()
         )
@@ -244,6 +262,24 @@ class HttpTestTransferClient(
     override suspend fun clearRemoteHistory(baseUrl: String): Boolean = withContext(Dispatchers.IO) {
         val normalized = NetworkHelpers.normalizeBaseUrl(baseUrl)
         val conn = (URI.create("$normalized/api/v1/test-files/clear-history").toURL().openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
+            useCaches = false
+            doOutput = true
+            setFixedLengthStreamingMode(0)
+        }
+        try {
+            val code = conn.responseCode
+            code in 200..299
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    override suspend fun notifyDisconnect(baseUrl: String): Boolean = withContext(Dispatchers.IO) {
+        val normalized = NetworkHelpers.normalizeBaseUrl(baseUrl)
+        val conn = (URI.create("$normalized/api/v1/connection/close").toURL().openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = connectTimeoutMs
             readTimeout = readTimeoutMs

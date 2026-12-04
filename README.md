@@ -1,36 +1,35 @@
-This is a Kotlin Multiplatform project targeting Android, Desktop (JVM).
+# Cream Cloud
 
-* [/shared](./shared/src) is for code that will be shared across your Compose Multiplatform applications.
-  It contains several subfolders:
-  - [commonMain](./shared/src/commonMain/kotlin) is for code that’s common for all targets.
-  - Other folders are for Kotlin code that will be compiled for only the platform indicated in the folder name.
-    For example, if you want to use Apple’s CoreCrypto for the iOS part of your Kotlin app,
-    the [iosMain](./shared/src/iosMain/kotlin) folder would be the right place for such calls.
-    Similarly, if you want to edit the Desktop (JVM) specific part, the [jvmMain](./shared/src/jvmMain/kotlin)
-    folder is the appropriate location.
+Cream Cloud conecta Android y Wii U para transferir partidas guardadas, capturas y otros archivos. Puedes enviar por la red local o guardar respaldos en Google Drive.
 
-### Running the apps
+## Descargas
 
-Use the run configurations provided by the run widget in your IDE's toolbar. You can also use these commands and options:
+| Plataforma | Versión | Archivo |
+| --- | --- | --- |
+| Android | 0.7 Beta | APK, Android 8.0 o posterior |
+| Wii U | 0.5 Alpha | WUHB para Aroma |
 
-- Android app: `./gradlew :androidApp:assembleDebug`
-- Desktop app:
-  - Hot reload: `./gradlew :desktopApp:hotRun --auto`
-  - Standard run (sin hot reload): `./gradlew :desktopApp:run`
-  - Windows: doble clic en `run-desktop-windows.bat` o usa la Run Configuration
-    **"CremaCloud Desktop (sin hot reload)"** del IDE.
+Los instaladores se distribuyen en [GitHub Releases](https://github.com/CubyCuboy/Cream-Cloud/releases). Ambas versiones son preliminares.
 
-### Running tests
+## Primeros pasos
 
-Use the run button in your IDE's editor gutter, or run tests using Gradle tasks:
+- **Android.** Instala el APK y abre Cream Cloud. En **LAN**, conecta ambos dispositivos a la misma red y verifica la conexión antes de enviar archivos.
+- **Wii U.** Usa Aroma y copia el WUHB a `SD:/wiiu/apps/cremacloud/`. Consulta la [guía de Wii U](cremacloud-wiiu/README.md) para configurar Google Drive y compilar la app.
+- **Google Drive.** Si usas Nube, vincula tu cuenta desde la app. Para una compilación propia de Wii U, prepara el JSON de OAuth según la guía anterior.
 
-- Android tests: `./gradlew :shared:testAndroidHostTest`
-- Desktop tests: `./gradlew :shared:jvmTest`
+Los respaldos de Wii U se identifican por juego y perfil. Antes de reemplazar una partida en la consola, revisa el juego, la cuenta de destino y la unidad elegida.
 
----
+## Código fuente
 
-Learn more about [Kotlin Multiplatform](https://www.jetbrains.com/help/kotlin-multiplatform-dev/get-started.html)…
+| Carpeta | Contenido |
+| --- | --- |
+| [androidApp](androidApp/) | Aplicación Android |
+| [shared](shared/) | Interfaz y lógica compartidas de Kotlin Multiplatform |
+| [cremacloud-wiiu](cremacloud-wiiu/) | Aplicación nativa para Wii U y guía de compilación |
+| [docs](docs/) | Arquitectura y protocolo de comunicación |
 
-## Wii U
+Para compilar Android, instala Azul JDK 21 y el SDK indicado por la configuración de Gradle. Abre el proyecto en Android Studio o ejecuta `./gradlew :androidApp:assembleRelease`. Para distribuir el APK, fírmalo con la clave de la aplicación.
 
-Consulta la [instalación, compilación y configuración de Drive](cremacloud-wiiu/README.md).
+## Reportar un problema
+
+[Abre un issue](https://github.com/CubyCuboy/Cream-Cloud/issues/new/choose) con la versión de Cream Cloud, el dispositivo, los pasos para reproducirlo y lo que esperabas que ocurriera. Antes de adjuntar registros o capturas, retira tokens de acceso e información personal.

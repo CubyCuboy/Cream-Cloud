@@ -40,6 +40,8 @@ kotlin {
                 implementation(libs.androidx.lifecycle.viewmodelCompose)
                 implementation(libs.androidx.lifecycle.runtimeCompose)
                 implementation(libs.kotlinx.coroutines.core)
+                implementation(libs.compose.animation)
+                implementation(libs.androidx.datastore.preferences.core)
             }
         }
         val commonTest = getByName("commonTest") {
@@ -49,6 +51,7 @@ kotlin {
         }
         val jvmCommonMain = create("jvmCommonMain") {
             dependsOn(commonMain)
+            dependencies { implementation("com.squareup.okhttp3:okhttp:4.12.0") }
         }
         val jvmCommonTest = create("jvmCommonTest") {
             dependsOn(commonTest)
@@ -59,10 +62,13 @@ kotlin {
                 implementation(libs.compose.uiToolingPreview)
                 implementation(libs.compose.uiTooling)
                 implementation(libs.androidx.activity.compose)
+                implementation(libs.google.play.auth)
+                implementation(libs.google.play.tasks)
             }
         }
         getByName("jvmMain") {
             dependsOn(jvmCommonMain)
+            dependencies { implementation(libs.jna.platform) }
         }
         getByName("jvmTest") {
             dependsOn(jvmCommonTest)
@@ -74,6 +80,10 @@ kotlin {
             implementation(libs.androidx.testRunner)
         }
     }
+}
+
+compose.resources {
+    packageOfResClass = "cremacloud.shared.generated.resources"
 }
 
 dependencies {

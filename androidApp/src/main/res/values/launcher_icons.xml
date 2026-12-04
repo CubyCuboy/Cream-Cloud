@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item type="drawable" name="cream_icon_fallback">@mipmap/ic_launcher</item>
+</resources>

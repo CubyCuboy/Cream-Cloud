@@ -70,21 +70,22 @@ actual fun getClientDownloadsDirectory(): String {
     return File(System.getProperty("user.home"), "CremaCloudServer/test_transfers/downloaded").absolutePath
 }
 
-actual fun publishDownloadedFile(filePath: String, filename: String, mimeType: String): String? = null
+actual fun publishDownloadedFile(filePath: String, filename: String, mimeType: String, category: String?): String? = null
 
-actual fun publishReceivedFile(filePath: String, filename: String, mimeType: String): String? = filePath
+actual fun publishReceivedFile(filePath: String, filename: String, mimeType: String, category: String?): String? = filePath
 
-actual fun saveReceivedFileToConfiguredFolder(bytes: ByteArray, filename: String, mimeType: String): String? {
-    return saveDownloadedFileToConfiguredFolder(bytes, filename, mimeType)
+actual fun saveReceivedFileToConfiguredFolder(bytes: ByteArray, filename: String, mimeType: String, category: String?): String? {
+    return saveDownloadedFileToConfiguredFolder(bytes, filename, mimeType, category)
 }
 
-actual fun saveDownloadedFileToConfiguredFolder(bytes: ByteArray, filename: String, mimeType: String): String? {
+actual fun saveDownloadedFileToConfiguredFolder(bytes: ByteArray, filename: String, mimeType: String, category: String?): String? {
     // Escritorio: respeta la carpeta elegida por el usuario (persistida).
     val destDir = com.cremacloud.core.configuredStorageFolderPathJvm() ?: return null
     return runCatching {
-        val dir = File(destDir).apply { mkdirs() }
+        val dir = File(destDir).let { parent -> category?.let(parent::resolve) ?: parent }.apply { mkdirs() }
         val safe = TestTransferServerStore.sanitizeFilename(filename)
-        val dest = File(dir, safe)
+        val original = File(dir, safe)
+        val dest = if (category != null && original.exists()) File(dir, "${java.util.UUID.randomUUID()}_$safe") else original
         dest.writeBytes(bytes)
         dest.absolutePath
     }.getOrNull()
@@ -107,16 +108,17 @@ actual fun scanExistingTransferFiles(directoryOrHint: String): List<TransferredF
                     direction = TransferDirection.DOWNLOADED_FROM_SERVER,
                     peerName = "local",
                     savedPath = f.absolutePath,
+                    storageCategory = f.parentFile?.name?.takeIf { it == MULTIMEDIA_FOLDER || it == SAVES_FOLDER },
                     previewBytes = null,
                     timestamp = currentIsoTimestamp()
                 )
             )
         }
     }
-    runCatching { scanDir(File(directoryOrHint)) }
+    runCatching { transferDirectories(File(directoryOrHint)).forEach(::scanDir) }
     // También escanea la carpeta de destino elegida por el usuario.
     com.cremacloud.core.configuredStorageFolderPathJvm()?.let { path ->
-        runCatching { scanDir(File(path)) }
+        runCatching { transferDirectories(File(path)).forEach(::scanDir) }
     }
     return result
 }

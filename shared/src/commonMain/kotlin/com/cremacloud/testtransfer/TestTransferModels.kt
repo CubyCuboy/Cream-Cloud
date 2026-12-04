@@ -41,7 +41,8 @@ data class TransferredFileRecord(
     val timestamp: String,
     val peerDeviceType: String? = null,
     val peerDeviceName: String? = null,
-    val transport: PeerTransport? = null
+    val transport: PeerTransport? = null,
+    val storageCategory: String? = null
 ) {
     val isImage: Boolean
         get() = mimeType.startsWith("image/", ignoreCase = true) ||
@@ -95,6 +96,9 @@ interface TestTransferClientBridge {
     ): Boolean
 
     suspend fun clearRemoteHistory(baseUrl: String): Boolean
+
+    /** Avisa al servidor remoto que este dispositivo cierra la conexión. */
+    suspend fun notifyDisconnect(baseUrl: String): Boolean
 }
 
 expect suspend fun pickLocalTestFile(): PickedTestFile?
@@ -105,21 +109,21 @@ expect fun getClientDownloadsDirectory(): String
 // Publica un archivo descargado en un lugar visible para el usuario (p. ej. la
 // carpeta Descargas del sistema en Android). Devuelve una ruta o URI visible, o
 // null si no fue posible (en ese caso se conserva la ruta interna original).
-expect fun publishDownloadedFile(filePath: String, filename: String, mimeType: String): String?
+expect fun publishDownloadedFile(filePath: String, filename: String, mimeType: String, category: String? = null): String?
 
 // Publica un archivo recibido por el servidor (host) en un lugar visible para el
 // usuario (p. ej. Descargas/CremaCloud en Android). Devuelve una URI/ruta visible
 // o null si no fue posible (se conserva la ruta interna original).
-expect fun publishReceivedFile(filePath: String, filename: String, mimeType: String): String?
+expect fun publishReceivedFile(filePath: String, filename: String, mimeType: String, category: String? = null): String?
 
 // Guarda un archivo descargado dentro de la carpeta de destino definida por el
 // usuario (SAF). Devuelve una URI/path visible o null si no hay carpeta definida.
-expect fun saveDownloadedFileToConfiguredFolder(bytes: ByteArray, filename: String, mimeType: String): String?
+expect fun saveDownloadedFileToConfiguredFolder(bytes: ByteArray, filename: String, mimeType: String, category: String? = null): String?
 
 // Guarda un archivo recibido por el servidor (host) dentro de la carpeta de destino
 // definida por el usuario (SAF en Android / ruta persistida en escritorio). Devuelve
 // una URI/path visible o null si no hay carpeta definida.
-expect fun saveReceivedFileToConfiguredFolder(bytes: ByteArray, filename: String, mimeType: String): String?
+expect fun saveReceivedFileToConfiguredFolder(bytes: ByteArray, filename: String, mimeType: String, category: String? = null): String?
 
 // Escanea una carpeta local (o MediaStore en Android) en busca de archivos ya
 // descargados, para restaurar el historial tras reinstalar la app.

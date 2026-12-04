@@ -53,7 +53,8 @@ actual fun getPlatformInfo(): PlatformInfo {
     return PlatformInfo(
         osDisplayName = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
         defaultDeviceName = model,
-        deviceType = DeviceType.ANDROID_CEMU,
+        deviceType = if ((CremaAndroidContext.appContext()?.resources?.configuration?.smallestScreenWidthDp ?: 0) >= 600)
+            DeviceType.ANDROID_TABLET else DeviceType.ANDROID_CEMU,
         defaultStorageRoot = CremaAndroidContext.storageRootPath()
     )
 }

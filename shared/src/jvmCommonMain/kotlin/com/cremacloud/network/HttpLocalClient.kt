@@ -11,11 +11,16 @@ import com.cremacloud.core.StorageProvider
 import com.cremacloud.core.TestPacketAck
 import com.cremacloud.core.jsonObjectOf
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.Proxy
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.nio.charset.StandardCharsets
@@ -103,24 +108,48 @@ class HttpLocalClient(
         discoveryPort: Int,
         timeoutMs: Int
     ): List<DiscoveredServer> = withContext(Dispatchers.IO) {
+        coroutineScope {
+            val http = async { discoverServersByHttp() }
+            val udp = try {
+                discoverServersByUdp(discoveryPort, timeoutMs)
+            } catch (_: IOException) {
+                emptyList()
+            }
+            (udp + http.await()).distinctBy { it.baseUrl }
+        }
+    }
+
+    internal fun discoverServersByUdp(
+        discoveryPort: Int,
+        timeoutMs: Int,
+        broadcastAddresses: List<InetAddress> = NetworkHelpers.enumerateBroadcastAddresses(),
+        directAddresses: List<String> = if (discoveryPort == CremaProtocol.DEFAULT_DISCOVERY_PORT)
+            NetworkHelpers.nearbyPrivateIpv4Addresses() else emptyList()
+    ): List<DiscoveredServer> {
+        if (broadcastAddresses.isEmpty() && directAddresses.isEmpty()) return emptyList()
         val found = LinkedHashMap<String, DiscoveredServer>()
         val probeBytes = CremaProtocol.DISCOVERY_REQUEST_MAGIC.toByteArray(StandardCharsets.UTF_8)
-        val targets = NetworkHelpers.enumerateBroadcastAddresses()
-        if (targets.isEmpty()) return@withContext emptyList()
+        val unicast = directAddresses.iterator()
 
         DatagramSocket().use { socket ->
             socket.broadcast = true
-            socket.soTimeout = 250
+            socket.soTimeout = 25
 
-            for (addr in targets) {
+            for (addr in broadcastAddresses) {
                 runCatching {
                     socket.send(DatagramPacket(probeBytes, probeBytes.size, addr, discoveryPort))
                 }
             }
 
-            val deadline = System.currentTimeMillis() + timeoutMs.coerceIn(300, 5000)
+            val deadline = System.nanoTime() + timeoutMs.coerceIn(300, 5000) * 1_000_000L
             val recvBuf = ByteArray(1024)
-            while (System.currentTimeMillis() < deadline) {
+            while (System.nanoTime() < deadline) {
+                repeat(16) {
+                    if (unicast.hasNext()) {
+                        val address = InetAddress.getByName(unicast.next())
+                        runCatching { socket.send(DatagramPacket(probeBytes, probeBytes.size, address, discoveryPort)) }
+                    }
+                }
                 try {
                     val packet = DatagramPacket(recvBuf, recvBuf.size)
                     socket.receive(packet)
@@ -142,7 +171,56 @@ class HttpLocalClient(
                 }
             }
         }
-        found.values.toList()
+        return found.values.toList()
+    }
+
+    private suspend fun discoverServersByHttp(): List<DiscoveredServer> = coroutineScope {
+        NetworkHelpers.nearbyPrivateIpv4Addresses().map { host ->
+            async(discoveryDispatcher) { probeHttpServer(host) }
+        }.awaitAll().filterNotNull()
+    }
+
+    internal fun probeHttpServer(host: String, port: Int = CremaProtocol.DEFAULT_HTTP_PORT): DiscoveredServer? {
+        val url = URI.create("http://$host:$port/api/v1/ping").toURL()
+        val connection = (url.openConnection(Proxy.NO_PROXY) as HttpURLConnection).apply {
+            connectTimeout = 500
+            readTimeout = 650
+            instanceFollowRedirects = false
+            setRequestProperty("X-Crema-Discovery", "1")
+        }
+        try {
+            if (connection.responseCode != 200) return null
+            val bytes = ByteArray(4096)
+            val deadline = System.nanoTime() + 800_000_000L
+            val json = connection.inputStream.use { stream ->
+                var size = 0
+                while (size < bytes.size) {
+                    if (System.nanoTime() >= deadline) return null
+                    val count = stream.read(bytes, size, bytes.size - size)
+                    if (count < 0) break
+                    size += count
+                }
+                if (size == bytes.size) return null
+                String(bytes, 0, size, StandardCharsets.UTF_8)
+            }
+            val reply = runCatching { JsonCodec.parseObject(json) }.getOrNull() ?: return null
+            if (reply.stringOrNull("app") != CremaProtocol.APP_NAME ||
+                reply.intOrNull("protocol_version") != CremaProtocol.SCHEMA_VERSION ||
+                reply.stringOrNull("status") != "ok") return null
+            val type = DeviceType.entries.firstOrNull { it.wireValue == reply.stringOrNull("device_type") }
+                ?: return null
+            return DiscoveredServer(reply.stringOrNull("device_name") ?: host, type, host, port, CremaProtocol.SCHEMA_VERSION)
+        } catch (_: IOException) {
+            return null
+        } catch (_: IllegalArgumentException) {
+            return null
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private companion object {
+        val discoveryDispatcher = Dispatchers.IO.limitedParallelism(32)
     }
 
     internal fun executeHttp(

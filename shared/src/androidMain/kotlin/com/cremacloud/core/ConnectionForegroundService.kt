@@ -13,6 +13,7 @@ import com.cremacloud.testtransfer.OutboxFileSummary
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -30,13 +31,14 @@ import kotlinx.coroutines.launch
 class ConnectionForegroundService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var pollJob: Job? = null
     private val seenPendingIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForegroundCompat()
-        scope.launch { pollPendingFiles() }
+        if (pollJob?.isActive != true) pollJob = scope.launch { pollPendingFiles() }
         return START_STICKY
     }
 
@@ -63,6 +65,20 @@ class ConnectionForegroundService : Service() {
         while (currentCoroutineContext().isActive) {
             val target = SharedServerBridge.lastTargetUrl
             if (target.isNotBlank()) {
+                val verified = runCatching {
+                    SharedServerBridge.testTransferClient.checkMutualVerification(target).mutualVerified
+                }.getOrDefault(false)
+                if (SharedServerBridge.lastTargetUrl != target) continue
+                if (!verified) {
+                    SharedServerBridge.lastTargetUrl = ""
+                    ConnectionNotificationController.update(this, null)
+                    if (!SharedServerBridge.engine.state.value.isRunning) {
+                        stopSelf()
+                        return
+                    }
+                    startForegroundCompat()
+                    continue
+                }
                 runCatching { SharedServerBridge.testTransferClient.listOutbox(target) }
                     .onSuccess { items ->
                         val fresh = items.filter { it.id !in seenPendingIds }
@@ -114,8 +130,11 @@ class ConnectionForegroundService : Service() {
         }
         return NotificationCompat.Builder(this, CHANNEL_ID_BACKGROUND)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("Crema Cloud activo")
-            .setContentText("Recibiendo archivos en segundo plano (${SharedServerBridge.lastTargetUrl.ifBlank { "servidor local" }})")
+            .setContentTitle("Crema Cloud")
+            .setContentText(
+                SharedServerBridge.lastTargetUrl.takeIf { it.isNotBlank() }
+                    ?.let { "Conexión activa en segundo plano · $it" } ?: "Servidor local disponible"
+            )
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)

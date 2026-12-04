@@ -79,7 +79,7 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            App()
+            App(launcherIconSettings = { LauncherIconSettings() })
         }
     }
 

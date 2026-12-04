@@ -12,7 +12,9 @@ import com.cremacloud.core.jsonObjectOf
 import com.cremacloud.testtransfer.TestTransferServerBridge
 import com.cremacloud.testtransfer.TestTransferServerStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -31,7 +33,11 @@ import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
-class EmbeddedLocalServer : LocalServerEngine {
+class EmbeddedLocalServer internal constructor(
+    internal val testTransferStore: TestTransferServerStore
+) : LocalServerEngine {
+    constructor() : this(TestTransferServerStore())
+
     private val _state = MutableStateFlow(
         LocalServerState(localAddresses = NetworkHelpers.enumerateLocalLanIpv4Addresses())
     )
@@ -43,14 +49,18 @@ class EmbeddedLocalServer : LocalServerEngine {
     private val _verifiedPeers = MutableStateFlow<List<VerifiedPeer>>(emptyList())
     override val verifiedPeers: StateFlow<List<VerifiedPeer>> = _verifiedPeers.asStateFlow()
 
+    private val _remoteDisconnects = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    override val remoteDisconnects = _remoteDisconnects.asSharedFlow()
+
     private val pingedIps = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val reportedReadyIps = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-    internal val testTransferStore = TestTransferServerStore()
+    private val peerLastSeen = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     private val lock = Any()
     private var serverSocket: ServerSocket? = null
     private var discoverySocket: DatagramSocket? = null
     private var executor: ExecutorService? = null
+    @Volatile
     private var activeDeviceName: String = "CremaNode"
     private var activeDeviceType: DeviceType = DeviceType.WINDOWS_CEMU
     private var activeStorageDir: File = File(".")
@@ -84,6 +94,7 @@ class EmbeddedLocalServer : LocalServerEngine {
             }
 
             pool.submit { acceptHttpLoop(httpSocket, pool) }
+            pool.submit { expireInactivePeers(httpSocket) }
 
             val udpStatusNote = if (discoveryPort >= 0) {
                 startUdpDiscoveryResponder(discoveryPort, boundHttpPort, pool)
@@ -118,6 +129,7 @@ class EmbeddedLocalServer : LocalServerEngine {
 
     override suspend fun stop() = withContext(Dispatchers.IO) {
         stopInternal()
+        clearConnections()
         _state.update {
             it.copy(
                 isRunning = false,
@@ -129,9 +141,20 @@ class EmbeddedLocalServer : LocalServerEngine {
 
     override fun clearPackets() {
         _receivedPackets.value = emptyList()
+        clearConnections()
+        testTransferStore.clearAll()
+    }
+
+    override fun clearConnections() {
         _verifiedPeers.value = emptyList()
         pingedIps.clear()
-        testTransferStore.clearAll()
+        reportedReadyIps.clear()
+        peerLastSeen.clear()
+    }
+
+    override fun updateDeviceName(name: String) {
+        activeDeviceName = name.trim().ifEmpty { "CremaNode" }
+        _state.update { it.copy(deviceName = activeDeviceName) }
     }
 
     override fun refreshLocalAddresses() {
@@ -167,6 +190,24 @@ class EmbeddedLocalServer : LocalServerEngine {
                 break
             } catch (_: Throwable) {
                 if (httpSocket.isClosed) break
+            }
+        }
+    }
+
+    private fun expireInactivePeers(socket: ServerSocket) {
+        while (!socket.isClosed) {
+            try {
+                Thread.sleep(3_000)
+            } catch (_: InterruptedException) {
+                return
+            }
+            val now = System.nanoTime()
+            peerLastSeen.forEach { (ip, lastSeen) ->
+                if (now - lastSeen > 18_000_000_000L && peerLastSeen.remove(ip, lastSeen)) {
+                    reportedReadyIps.remove(ip)
+                    pingedIps.remove(ip)
+                    _verifiedPeers.update { peers -> peers.filterNot { it.peerIp == ip } }
+                }
             }
         }
     }
@@ -232,7 +273,7 @@ class EmbeddedLocalServer : LocalServerEngine {
     private fun routeRequest(req: HttpRequest, remoteIp: String, output: java.io.OutputStream) {
         when {
             req.method == "GET" && req.path == "/api/v1/ping" -> {
-                pingedIps.add(remoteIp)
+                if (req.headers["x-crema-discovery"] != "1") pingedIps.add(remoteIp)
                 val body = JsonCodec.stringify(
                     jsonObjectOf(
                         "app" to CremaProtocol.APP_NAME,
@@ -250,6 +291,7 @@ class EmbeddedLocalServer : LocalServerEngine {
                 val selfReady = _verifiedPeers.value.any { it.peerIp == remoteIp && it.isReady }
                 val reportedReady = reportedReadyIps.contains(remoteIp)
                 val mutual = selfReady || reportedReady
+                if (mutual) peerLastSeen[remoteIp] = System.nanoTime()
                 val peers = _verifiedPeers.value.filter { it.peerIp == remoteIp }.map { p ->
                     jsonObjectOf(
                         "name" to p.peerName,
@@ -275,8 +317,22 @@ class EmbeddedLocalServer : LocalServerEngine {
                 handleVerifyReport(req, remoteIp, output)
             }
 
+            req.method == "POST" && req.path == "/api/v1/connection/close" -> {
+                val wasVerified = _verifiedPeers.value.any { it.peerIp == remoteIp && it.isReady }
+                val hadReport = reportedReadyIps.remove(remoteIp)
+                _verifiedPeers.update { list -> list.filterNot { it.peerIp == remoteIp } }
+                pingedIps.remove(remoteIp)
+                peerLastSeen.remove(remoteIp)
+                if (wasVerified || hadReport) _remoteDisconnects.tryEmit(remoteIp)
+                HttpWire.writeJson(output, 200, "OK", JsonCodec.stringify(jsonObjectOf("closed" to true)))
+            }
+
             req.method == "POST" && req.path == "/api/v1/test-packet" -> {
                 handleTestPacket(req, remoteIp, output)
+            }
+
+            req.method == "POST" && req.path == WIIU_TEST_PATH -> {
+                testTransferStore.handleWiiUTest(req, remoteIp, output)
             }
 
             req.method == "POST" && req.path == "/api/v1/test-files/clear-history" -> {
@@ -369,6 +425,7 @@ class EmbeddedLocalServer : LocalServerEngine {
 
         val hadPing = pingedIps.contains(remoteIp)
         if (hadPing) {
+            peerLastSeen[remoteIp] = System.nanoTime()
             val peer = VerifiedPeer(
                 peerIp = remoteIp,
                 peerName = senderName,
@@ -401,6 +458,7 @@ class EmbeddedLocalServer : LocalServerEngine {
         val obj = JsonCodec.parseObject(String(req.body, StandardCharsets.UTF_8))
         val success = obj.boolOrNull("success") ?: false
         if (success) {
+            peerLastSeen[remoteIp] = System.nanoTime()
             reportedReadyIps.add(remoteIp)
         } else {
             reportedReadyIps.remove(remoteIp)

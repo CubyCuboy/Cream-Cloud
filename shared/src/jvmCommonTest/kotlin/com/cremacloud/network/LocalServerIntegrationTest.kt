@@ -5,7 +5,9 @@ import com.cremacloud.core.DeviceType
 import com.cremacloud.core.JsonCodec
 import com.cremacloud.core.jsonObjectOf
 import com.cremacloud.testtransfer.HttpTestTransferClient
+import com.cremacloud.testtransfer.LanSaveTree
 import com.cremacloud.testtransfer.PickedTestFile
+import com.cremacloud.testtransfer.TestTransferServerStore
 import com.cremacloud.testtransfer.TransferDirection
 import kotlinx.coroutines.runBlocking
 import java.io.IOException
@@ -20,6 +22,26 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class LocalServerIntegrationTest {
+
+    @Test
+    fun discoversWiiUIdentityWithoutUdpOrVerifyingConnection(): Unit = runBlocking {
+        val root = Files.createTempDirectory("cream-http-discovery").toFile()
+        val server = EmbeddedLocalServer()
+        try {
+            server.start(0, -1, "Wii U de prueba", DeviceType.WIIU_APP, root.absolutePath)
+            assertTrue(server.state.value.isRunning, server.state.value.lastError)
+            val client = HttpLocalClient()
+            val node = requireNotNull(client.probeHttpServer("127.0.0.1", server.state.value.port))
+            assertEquals(DeviceType.WIIU_APP, node.deviceType)
+            assertEquals("Wii U de prueba", node.deviceName)
+            val ack = client.sendTestPacket(node.baseUrl, "PC", DeviceType.WINDOWS_CEMU, "Prueba", 16)
+            assertTrue(ack.verifiedSha256)
+            assertTrue(server.verifiedPeers.value.isEmpty())
+        } finally {
+            server.stop()
+            root.deleteRecursively()
+        }
+    }
 
     @Test
     fun serverPingAndTestPacketRoundTrip(): Unit = runBlocking {
@@ -68,9 +90,96 @@ class LocalServerIntegrationTest {
             assertEquals(1, peers.size)
             assertTrue(peers[0].isReady)
             assertEquals("PC-Guillermo", peers[0].peerName)
+
+            server.updateDeviceName("Celular renombrado")
+            assertEquals("Celular renombrado", server.state.value.deviceName)
+            assertEquals("Celular renombrado", client.ping(baseUrl).deviceName)
+            assertEquals("Celular renombrado", HttpTestTransferClient().checkMutualVerification(baseUrl).serverName)
+
+            val connection = HttpTestTransferClient()
+            assertTrue(connection.notifyDisconnect(baseUrl))
+            assertTrue(server.verifiedPeers.value.isEmpty())
+            assertEquals(false, connection.checkMutualVerification(baseUrl).mutualVerified)
+            assertEquals(1, server.receivedPackets.value.size)
         } finally {
             server.stop()
             tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun wiiuLanHandshakeWorksWithBothReceiverTypes(): Unit = runBlocking {
+        val message = "Prueba LAN desde Wii U"
+        val sha = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        val packet = """{"packet_id":"wiiu-test","sender_name":"Wii U","sender_device_type":"wiiu_app","message":"$message","payload_base64":"aGVsbG8=","payload_size_bytes":5,"sha256":"$sha"}"""
+        for (receiver in listOf(DeviceType.ANDROID_CEMU, DeviceType.WINDOWS_CEMU)) {
+            val root = Files.createTempDirectory("cream-wiiu-handshake").toFile()
+            val server = EmbeddedLocalServer()
+            try {
+                server.start(0, -1, receiver.labelEs, receiver, root.absolutePath)
+                assertTrue(server.state.value.isRunning, server.state.value.lastError)
+                val baseUrl = "http://127.0.0.1:${server.state.value.port}"
+                val client = HttpLocalClient()
+                assertEquals(receiver, client.ping(baseUrl).deviceType)
+
+                val (status, body) = client.executeHttp(
+                    "POST", "$baseUrl/api/v1/test-packet", "application/json", packet.encodeToByteArray()
+                )
+                assertEquals(200, status)
+                val ack = JsonCodec.parseObject(body.decodeToString())
+                assertEquals("ack", ack.stringOrNull("status"))
+                assertEquals("wiiu-test", ack.stringOrNull("packet_id"))
+                assertEquals(message, ack.stringOrNull("echo_message"))
+                assertEquals(true, ack.boolOrNull("verified_sha256"))
+                assertEquals(5, ack.intOrNull("payload_size_bytes"))
+                assertEquals(DeviceType.WIIU_APP, server.verifiedPeers.value.single().peerDeviceType)
+                assertTrue(server.verifiedPeers.value.single().isReady)
+
+                val connection = HttpTestTransferClient()
+                assertTrue(connection.checkMutualVerification(baseUrl).mutualVerified)
+                assertTrue(connection.notifyDisconnect(baseUrl))
+                assertEquals(false, connection.checkMutualVerification(baseUrl).mutualVerified)
+                assertTrue(server.verifiedPeers.value.isEmpty())
+            } finally {
+                server.stop()
+                root.deleteRecursively()
+            }
+        }
+    }
+
+    @Test
+    fun wiiuPrototypeUploadWorksWithBothReceiverTypes(): Unit = runBlocking {
+        for (receiver in listOf(DeviceType.ANDROID_CEMU, DeviceType.WINDOWS_CEMU)) {
+            val root = Files.createTempDirectory("cream-wiiu-transfer").toFile()
+            val server = EmbeddedLocalServer(TestTransferServerStore { _, _, _, _ -> null })
+            try {
+                server.start(0, -1, receiver.labelEs, receiver, root.absolutePath)
+                assertTrue(server.state.value.isRunning, server.state.value.lastError)
+                val url = "http://127.0.0.1:${server.state.value.port}$WIIU_TEST_PATH"
+                val client = HttpLocalClient()
+                val contents = "Mensaje de Wii U".encodeToByteArray()
+                fun send(bytes: ByteArray) =
+                    client.executeHttp("POST", url, "application/x-www-form-urlencoded", bytes).first
+
+                assertEquals(201, send(contents))
+                assertEquals(201, send(contents))
+                assertEquals(400, send(byteArrayOf()))
+                assertEquals(413, send(ByteArray(WIIU_TEST_MAX_BYTES + 1)))
+
+                val files = server.testTransferStore.receivedFiles.value
+                assertEquals(2, files.size)
+                assertEquals(2, files.map { it.savedPath }.toSet().size)
+                for (file in files) {
+                    assertEquals(DeviceType.WIIU_APP.wireValue, file.peerDeviceType)
+                    assertEquals(TransferDirection.RECEIVED_FROM_CLIENT, file.direction)
+                    assertEquals(false, file.sha256Valid)
+                    assertContentEquals(contents, java.io.File(requireNotNull(file.savedPath)).readBytes())
+                }
+                assertTrue(server.verifiedPeers.value.isEmpty())
+            } finally {
+                server.stop()
+                root.deleteRecursively()
+            }
         }
     }
 
@@ -160,6 +269,29 @@ class LocalServerIntegrationTest {
     }
 
     @Test
+    fun directedUdpDiscoversWiiUWithoutBroadcast(): Unit = runBlocking {
+        val port = DatagramSocket(0).use { it.localPort }
+        val root = Files.createTempDirectory("cream-direct-discovery").toFile()
+        val server = EmbeddedLocalServer()
+        try {
+            server.start(0, port, "Wii U", DeviceType.WIIU_APP, root.absolutePath)
+            assertTrue(server.state.value.isRunning, server.state.value.lastError)
+            val servers = HttpLocalClient().discoverServersByUdp(
+                discoveryPort = port,
+                timeoutMs = 500,
+                broadcastAddresses = emptyList(),
+                directAddresses = listOf("127.0.0.1")
+            )
+            assertEquals(DeviceType.WIIU_APP, servers.single().deviceType)
+            assertEquals(server.state.value.port, servers.single().port)
+            assertTrue(server.verifiedPeers.value.isEmpty())
+        } finally {
+            server.stop()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun udpDiscoveryFindsRunningServer(): Unit = runBlocking {
         val freeUdpPort = DatagramSocket(0).use { it.localPort }
         val tempRoot = Files.createTempDirectory("crema-cloud-udp").toFile()
@@ -173,7 +305,7 @@ class LocalServerIntegrationTest {
                 storageRoot = tempRoot.absolutePath
             )
             val client = HttpLocalClient()
-            val found = client.discoverServers(discoveryPort = freeUdpPort, timeoutMs = 800)
+            val found = client.discoverServersByUdp(discoveryPort = freeUdpPort, timeoutMs = 800)
             // On hosts without an active non-loopback broadcast interface this may be empty,
             // so if a response is received verify its metadata matches.
             for (item in found) {
@@ -296,6 +428,66 @@ class LocalServerIntegrationTest {
             server.stop()
             serverRoot.deleteRecursively()
             clientDownloads.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun phonesExchangeFilesThroughOneServerAndSeparateSavesFromMultimedia(): Unit = runBlocking {
+        val root = Files.createTempDirectory("cream-phone-lan")
+        val server = EmbeddedLocalServer()
+        try {
+            server.start(0, -1, "Teléfono anfitrión", DeviceType.ANDROID_CEMU, root.resolve("host").toString())
+            val baseUrl = "http://127.0.0.1:${server.state.value.port}"
+            val connection = HttpLocalClient()
+            val transfer = HttpTestTransferClient()
+            assertEquals(DeviceType.ANDROID_CEMU, connection.ping(baseUrl).deviceType)
+            assertTrue(connection.sendTestPacket(baseUrl, "Teléfono cliente", DeviceType.ANDROID_CEMU, "LAN", 64).verifiedSha256)
+            assertTrue(transfer.checkMutualVerification(baseUrl).mutualVerified)
+            assertEquals(DeviceType.ANDROID_CEMU, server.verifiedPeers.value.single().peerDeviceType)
+
+            val media = byteArrayOf(12, 8, 42, 70)
+            assertTrue(transfer.uploadFile(baseUrl, "Teléfono cliente", DeviceType.ANDROID_CEMU.wireValue,
+                PickedTestFile("foto.png", "image/png", media)).sha256Valid)
+            val receipt = server.testTransferStore.receivedFiles.value.single()
+            assertEquals("Multimedia", receipt.storageCategory)
+            assertEquals("Multimedia", java.io.File(requireNotNull(receipt.savedPath)).parentFile.name)
+            assertContentEquals(media, java.io.File(receipt.savedPath).readBytes())
+
+            val save = java.io.ByteArrayOutputStream().also { bytes ->
+                java.util.zip.ZipOutputStream(bytes).use { zip ->
+                    zip.putNextEntry(java.util.zip.ZipEntry("Juego/Perfil/mlc01/usr/save/00050000/1010ec00/user/80000001/save.bin"))
+                    zip.write(media)
+                }
+            }.toByteArray()
+            val staged = server.testTransferStore.stageFileForClients(PickedTestFile("slot.zip", "application/zip", save))
+            val item = transfer.listOutbox(baseUrl).single()
+            assertEquals(staged.id, item.id)
+            val download = transfer.downloadOutboxFile(baseUrl, item, root.resolve("client").toString())
+            assertEquals("Saves", download.storageCategory)
+            assertEquals(LanSaveTree.MIME, item.mimeType)
+            assertEquals("slot", item.filename)
+            val game = java.io.File(requireNotNull(download.savedPath))
+            val relativeSave = "Perfil/mlc01/usr/save/00050000/1010ec00/user/80000001/save.bin"
+            assertTrue(game.isDirectory)
+            assertContentEquals(media, game.resolve(relativeSave).readBytes())
+            assertTrue(game.walkTopDown().none { it.extension == "zip" })
+
+            server.testTransferStore.backupReceiptsRoot = root.resolve("received").toFile()
+            val sentSave = transfer.uploadFile(baseUrl, "PC", DeviceType.WINDOWS_CEMU.wireValue,
+                PickedTestFile("slot.zip", "application/zip", save))
+            assertEquals(LanSaveTree.MIME, sentSave.mimeType)
+            val receivedSave = server.testTransferStore.receivedFiles.value.first()
+            val receivedGame = java.io.File(requireNotNull(receivedSave.savedPath))
+            assertTrue(receivedGame.isDirectory)
+            assertContentEquals(media, receivedGame.resolve(relativeSave).readBytes())
+            assertTrue(receivedGame.walkTopDown().none { it.extension == "zip" })
+
+            val damaged = LanSaveTree.forTransfer(PickedTestFile("slot.zip", "application/zip", save)).bytes
+                .copyOfRange(0, sentSave.sizeBytes - 1)
+            assertFailsWith<IllegalStateException> { LanSaveTree.decode(damaged) }
+        } finally {
+            server.stop()
+            root.toFile().deleteRecursively()
         }
     }
 

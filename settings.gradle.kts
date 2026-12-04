@@ -1,4 +1,4 @@
-rootProject.name = "CremaCloud"
+rootProject.name = "Cream Cloud"
 
 pluginManagement {
     repositories {

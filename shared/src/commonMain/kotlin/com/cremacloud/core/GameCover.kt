@@ -26,8 +26,34 @@ data class DownloadedCover(
     val name: String?,
     val system: GameSystem,
     val path: String,
-    val bytes: Int
+    val bytes: Int,
+    val variants: List<CoverVariant> = emptyList(),
+    val iconPath: String? = null,
+    val pinnedVariantPath: String? = null,
+    val originalPath: String = path,
+    val originalBytes: Int = bytes
 )
+
+data class CoverVariant(val type: String, val region: String, val path: String, val bytes: Int)
+
+internal data class CoverOption(val type: String, val region: String)
+
+internal data class RemoteCoverOption(val option: CoverOption, val url: String)
+
+internal expect fun discoverRemoteCoverOptions(title: GameTitle, saved: Set<CoverOption>): Sequence<RemoteCoverOption>
+
+internal expect fun loadRemoteCoverOption(option: RemoteCoverOption): ImageBitmap?
+
+internal expect fun downloadCoverOption(title: GameTitle, option: RemoteCoverOption): String?
+
+internal data class CoverBatchProgress(val checked: Int, val total: Int, val saved: Int)
+
+internal data class CoverBatchResult(val saved: Int, val error: String? = null)
+
+internal expect fun downloadGameCoverVariants(
+    title: GameTitle,
+    onProgress: (CoverBatchProgress) -> Unit
+): CoverBatchResult
 
 data class CoverDownloadResult(
     val ok: Boolean,
@@ -60,5 +86,18 @@ expect fun deleteCoverFile(titleId: String, system: GameSystem): Boolean
  */
 expect fun deleteAllCovers(system: GameSystem): Int
 
+/** Cambia la carátula activa principal por una variante guardada. */
+expect fun setActiveCoverVariant(system: GameSystem, titleId: String, variantPath: String?): Boolean
+
 /** Carga en memoria una carátula (PNG) para mostrarla como imagen. */
 expect fun loadCoverPreview(path: String): ImageBitmap?
+
+/** Carga una vista previa desde GameTDB sin escribir archivos de carátulas. */
+internal expect fun loadRemoteCoverPreview(title: GameTitle): ImageBitmap?
+
+internal expect fun coverPreviewCacheBytes(): Long
+
+/** Clears preview files and returns their remaining size in bytes. */
+internal expect fun clearCoverPreviewCache(): Long
+
+internal expect fun loadGameIcon(title: GameTitle, allowDownload: Boolean): ImageBitmap?
