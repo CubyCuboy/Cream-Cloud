@@ -1,0 +1,1 @@
+Unmodified sources from https://github.com/wiiu-env/libmocha\nRevision 50fefdf8307a875c63bdbdcf6c973779d4ddac92\nSee LICENSE for redistribution terms.\n

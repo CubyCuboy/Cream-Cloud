@@ -17,3 +17,26 @@ captures
 !*.xcworkspace/contents.xcworkspacedata
 **/xcshareddata/WorkspaceSettings.xcsettings
 node_modules/
+
+# Archivos locales y datos de ejecución de Cream Cloud
+**/creamcloud-wiiu-oauth.json
+**/client_secret*.json
+**/credentials.json
+**/service-account*.json
+**/.creamcloud-drive-session*
+**/cremacloud-drive.properties
+**/google-services.json
+**/creamcloud-lan-permisos.txt
+**/creamcloud-lan-reglas.txt
+**/creamcloud-recibidos/
+**/creamcloud-multimedia/
+**/creamcloud-temporal/
+**/*.keystore
+**/*.jks
+**/*.apk
+**/*.wuhb
+**/*.rpx
+**/*.elf
+**/CMakeFiles/
+**/CMakeCache.txt
+**/.codex-attachments/

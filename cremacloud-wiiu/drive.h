@@ -1,0 +1,74 @@
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include "restore.h"
+enum { DRIVE_LOCAL, DRIVE_CLOUD, DRIVE_RECEIVED, DRIVE_INCIDENTS };
+enum { DRIVE_ENTRIES = 256 };
+enum { DRIVE_FILE, DRIVE_FOLDER, DRIVE_ZIP, DRIVE_SAVE_FOLDER, DRIVE_MEDIA };
+typedef struct {
+    bool linked, pending, busy, detail, review, usb, slot_source, slot_review, transfer;
+    unsigned percent;
+    BackupInfo backup;
+    RestoreIncident restore;
+    size_t profile;
+    bool include[BACKUP_PROFILES];
+    uint32_t targets[BACKUP_PROFILES];
+    char target_labels[BACKUP_PROFILES][64];
+    char url[100], code[24], status[150], transfer_label[150];
+    char files[DRIVE_ENTRIES][160], details[DRIVE_ENTRIES][160];
+    char folder[160];
+    unsigned char kinds[DRIVE_ENTRIES];
+    uint64_t title_ids[DRIVE_ENTRIES];
+    bool more_files;
+    unsigned char qr[512];
+    unsigned page;
+    size_t count, selected;
+    char transfer_result[160];
+    bool create_profile, downloading;
+    unsigned downloaded;
+} DriveView;
+const DriveView *drive_view(void);
+void drive_library(bool media);
+bool drive_cloud_media(void);
+void drive_init(const char *mount);
+bool drive_tick(void);
+int drive_take_upload_result(void);
+void drive_action(void);
+bool drive_can_browse_save(void);
+void drive_browse_save(void);
+void drive_refresh(void);
+void drive_show_page(unsigned page);
+void drive_select(int direction);
+void drive_choose(size_t index);
+void drive_page(int direction);
+void drive_unlink(void);
+void drive_pick_slot_source(void);
+void drive_replace_slot(void);
+void drive_upload_opened(void);
+bool drive_upload_media(size_t selected, bool multiple);
+bool drive_take_media(void);
+void drive_link_for_upload(void);
+bool drive_upload_save(size_t game, size_t profile, bool all, const uint8_t *games,
+                       const uint8_t *profiles, bool profile_backup);
+void drive_export_opened(void);
+const char *drive_opened_path(void);
+bool drive_get_selection(BackupInfo *selection);
+bool drive_name_available(void);
+void drive_rename(const char *name);
+void drive_trash(void);
+void drive_back(void);
+void drive_target(int direction);
+bool drive_set_target(uint32_t id, const char *name);
+void drive_match_profiles(void);
+void drive_clone_all(void);
+void drive_next_game(void);
+void drive_toggle_profile(void);
+void drive_prepare_restore(void);
+void drive_storage(void);
+void drive_incident_discard(void);
+void drive_incident_log(void);
+void drive_confirm_delete(void);
+void drive_retry(void);
+bool drive_lan_temporary(char *path, size_t capacity);
+int drive_lan_received(const char *path, const char *filename, const char *digest, const char *source);
+void drive_shutdown(void);

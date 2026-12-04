@@ -1,0 +1,4 @@
+{
+  "client_id": "<ID del cliente de TV y dispositivos de entrada limitada>",
+  "client_secret": "<Secreto del mismo cliente>"
+}
