@@ -85,8 +85,8 @@ android {
         applicationId = "com.cremacloud"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 2
-        versionName = "0.7 Beta"
+        versionCode = providers.gradleProperty("creamCloud.androidVersionCode").get().toInt()
+        versionName = providers.gradleProperty("creamCloud.releaseVersion").get()
     }
     packaging {
         resources {

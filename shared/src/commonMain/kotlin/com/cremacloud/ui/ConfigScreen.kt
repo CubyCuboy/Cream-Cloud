@@ -63,6 +63,13 @@ internal fun ConfigScreen(
 ) {
     var name by rememberSaveable(currentName) { mutableStateOf(currentName) }
     val device: @Composable () -> Unit = {
+        var updatesOpen by rememberSaveable { mutableStateOf(false) }
+        SettingsCard("Actualizaciones") {
+            Button(onClick = { updatesOpen = !updatesOpen }) {
+                Text(if (updatesOpen) "Cerrar" else "Buscar actualizaciones")
+            }
+            if (updatesOpen) AppUpdatesPanel(com.cremacloud.core.getPlatformInfo().deviceType.isAndroid)
+        }
         SettingsCard("Google Drive") {
             DriveAccountControls(driveConnection, onOpenDrive)
         }
