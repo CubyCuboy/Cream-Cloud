@@ -1,0 +1,50 @@
+package com.cremacloud.core
+
+import androidx.compose.ui.graphics.ImageBitmap
+
+internal enum class WiiUEmulator(val label: String) { CEMU("Cemu"), FRACTAL("Fractal") }
+
+internal expect fun emulatorOptions(): List<WiiUEmulator>
+internal expect fun isEmulatorInstalled(emulator: WiiUEmulator): Boolean
+internal expect fun emulatorAppIcon(emulator: WiiUEmulator, install: CemuInstall?): ImageBitmap?
+
+internal data class CemuProfile(val id: String, val name: String)
+internal data class CemuTitle(val id: String, val name: String, val saves: List<String> = emptyList(), val productCode: String? = null)
+internal data class CemuInstall(
+    val location: String,
+    val profiles: List<CemuProfile>,
+    val titles: List<CemuTitle>,
+    val emulator: WiiUEmulator = WiiUEmulator.CEMU,
+    val rootId: String = location,
+    val activeProfileId: String? = null
+)
+
+internal expect fun chooseCemuFolder(onResult: (String?) -> Unit)
+
+internal expect object CemuSaves {
+    fun selectedEmulator(): WiiUEmulator
+    suspend fun selectEmulator(emulator: WiiUEmulator): CemuInstall?
+    suspend fun scan(): CemuInstall?
+    suspend fun configure(path: String): CemuInstall
+    suspend fun configureFor(emulator: WiiUEmulator, path: String): CemuInstall
+    suspend fun inspect(): List<EmulatorInventory>
+    suspend fun consoleProfile(game: String, profile: String): String?
+    suspend fun extractProfile(install: CemuInstall, profile: String, includeCommon: Boolean): ReceivedBackup
+    suspend fun extractGame(install: CemuInstall, game: CemuTitle, profile: String, includeCommon: Boolean): ReceivedBackup
+    suspend fun restoreProfile(
+        install: CemuInstall, backup: ReceivedBackup, games: List<BackupGame>,
+        source: String, target: String, includeCommon: Boolean
+    ): List<String>
+    suspend fun extract(game: CemuTitle, profile: String, consoleProfile: String, includeCommon: Boolean): ReceivedBackup
+    suspend fun restore(backup: ReceivedBackup, game: BackupGame, source: String, target: String): String?
+}
+
+internal data class EmulatorInventory(
+    val emulator: WiiUEmulator,
+    val installed: Boolean,
+    val install: CemuInstall?,
+    val accessUnavailable: Boolean = false
+)
+
+internal fun detectedEmulators(inventory: List<EmulatorInventory>): List<EmulatorInventory> =
+    inventory.filter { it.installed || it.install != null }.distinctBy { it.emulator }

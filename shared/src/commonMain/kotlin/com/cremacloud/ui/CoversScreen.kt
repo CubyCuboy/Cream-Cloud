@@ -19,7 +19,6 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,18 +43,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.OutlinedButton
+import com.cremacloud.ui.FeedbackMaterialButton as Button
+import com.cremacloud.ui.FeedbackMaterialOutlinedButton as OutlinedButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -63,7 +58,7 @@ import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.cremacloud.ui.FeedbackMaterialTextButton as TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -106,6 +101,7 @@ import com.cremacloud.core.loadRemoteCoverOption
 import com.cremacloud.core.DownloadedCover
 import com.cremacloud.core.GameSeedCatalog
 import com.cremacloud.core.GameSystem
+import com.cremacloud.core.visibleCoverSystems
 import com.cremacloud.core.PlatformBackHandler
 import com.cremacloud.core.GameTitle
 import com.cremacloud.core.loadCoverPreview
@@ -135,7 +131,7 @@ private data class CoverEntry(
         }
 }
 
-private const val CATALOG_BATCH_SIZE = 24
+private const val CATALOG_BATCH_SIZE = 30
 
 private enum class CoverTab { CATALOG, DOWNLOADED }
 
@@ -163,7 +159,7 @@ internal fun CoversScreen(
     requestedCover: GameTitle?,
     onConsumeActivityRequest: () -> Unit,
     onSelectionModeChange: (Boolean) -> Unit,
-    downloaded: List<DownloadedCover>,
+    allDownloaded: List<DownloadedCover>,
     downloads: Map<CoverKey, CoverDownload>,
     status: String?,
     onQueryChange: (String) -> Unit,
@@ -177,7 +173,8 @@ internal fun CoversScreen(
     onDeleteAll: (GameSystem) -> Unit,
     onChangeActiveCover: (GameSystem, String, String?) -> Unit
 ) {
-    var activeTab by remember { mutableStateOf(CoverTab.CATALOG) }
+    val downloaded = remember(allDownloaded) { allDownloaded.filter { it.system in visibleCoverSystems } }
+    var activeTab by rememberSaveable { mutableStateOf(CoverTab.CATALOG) }
     var selectedConsoleFilter by remember { mutableStateOf<GameSystem?>(null) }
     var downloadedQuery by remember { mutableStateOf("") }
     var catalogFilter by rememberSaveable { mutableStateOf(CatalogFilter.ALL) }
@@ -266,7 +263,7 @@ internal fun CoversScreen(
             shownCount = CATALOG_BATCH_SIZE
             isCatalogSelectMode = false
             selectedCatalogIds.clear()
-            selectedDetailTitle = requestedCover
+            selectedDetailTitle = requestedCover?.takeIf { it.system in visibleCoverSystems }
             catalogGridState.scrollToItem(0)
             onConsumeActivityRequest()
         }
@@ -289,21 +286,11 @@ internal fun CoversScreen(
     Box(Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
             SelectionVisibility(!selectionActive) {
-                // Section Navigation Tabs
-                PrimaryTabRow(
-                    selectedTabIndex = activeTab.ordinal,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp)
-                ) {
-                    Tab(
-                        selected = activeTab == CoverTab.CATALOG,
-                        onClick = { activeTab = CoverTab.CATALOG },
-                        text = { Text("Buscar / Catálogo", fontWeight = FontWeight.SemiBold) }
-                    )
-                    Tab(
-                        selected = activeTab == CoverTab.DOWNLOADED,
-                        onClick = { activeTab = CoverTab.DOWNLOADED },
-                        text = { Text("Descargadas (${downloaded.size})", fontWeight = FontWeight.SemiBold) }
-                    )
+                Column(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    CollectionTabs(listOf("Catálogo" to InteriorIcon.BUSCAR,
+                        "Descargadas (${downloaded.size})" to InteriorIcon.RECIBIDOS), activeTab.ordinal) {
+                        activeTab = CoverTab.entries[it]
+                    }
                 }
             }
 
@@ -328,7 +315,7 @@ internal fun CoversScreen(
                         }
                         val selected = selectedCatalogIds.mapNotNull { eligible[it]?.title }
 
-                        Column(Modifier.fillMaxSize().padding(horizontal = 10.dp)) {
+                        Column(Modifier.fillMaxSize().padding(horizontal = 2.dp)) {
                             SelectionVisibility(!isCatalogSelectMode) {
                                 Column(
                                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp),
@@ -338,7 +325,7 @@ internal fun CoversScreen(
                                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        GameSystem.entries.forEach { console ->
+                                        visibleCoverSystems.forEach { console ->
                                             FilterChip(
                                                 selected = console == system,
                                                 onClick = {
@@ -359,6 +346,7 @@ internal fun CoversScreen(
                                                 selectedCatalogIds.clear()
                                             },
                                             label = { Text("Buscar por nombre o código") },
+                                            leadingIcon = { InteriorGlyph(InteriorIcon.BUSCAR, Modifier.size(18.dp), MaterialTheme.colorScheme.primary) },
                                             singleLine = true,
                                             modifier = Modifier.weight(1f)
                                         )
@@ -475,7 +463,7 @@ internal fun CoversScreen(
                     }
 
                     CoverTab.DOWNLOADED -> {
-                        Column(modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp)) {
+                        Column(modifier = Modifier.fillMaxSize().padding(horizontal = 2.dp)) {
                             SelectionVisibility(!isDownloadedSelectMode) {
                                 Column(
                                     modifier = Modifier.padding(top = 10.dp, bottom = 4.dp),
@@ -489,6 +477,7 @@ internal fun CoversScreen(
                                                 selectedDownloadedKeys.clear()
                                             },
                                             label = { Text("Buscar descargadas") },
+                                            leadingIcon = { InteriorGlyph(InteriorIcon.BUSCAR, Modifier.size(18.dp), MaterialTheme.colorScheme.primary) },
                                             singleLine = true,
                                             modifier = Modifier.weight(1f)
                                         )
@@ -521,7 +510,7 @@ internal fun CoversScreen(
                                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        (listOf(null) + GameSystem.entries).forEach { console ->
+                                        (listOf(null) + visibleCoverSystems).forEach { console ->
                                             FilterChip(
                                                 selected = console == selectedConsoleFilter,
                                                 onClick = {
@@ -590,12 +579,10 @@ internal fun CoversScreen(
 
                                 if (filteredDownloadedCovers.isEmpty()) {
                                     item(span = { GridItemSpan(maxLineSpan) }) {
-                                        Text(
-                                            if (downloaded.isEmpty()) "Todavía no hay carátulas descargadas."
-                                            else "No hay carátulas que coincidan con el filtro.",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            modifier = Modifier.padding(vertical = 30.dp),
-                                            textAlign = TextAlign.Center
+                                        EmptyState(
+                                            if (downloaded.isEmpty()) "Sin carátulas descargadas" else "Sin coincidencias",
+                                            if (downloaded.isEmpty()) "Descarga una carátula desde el catálogo." else
+                                                "Prueba con otro filtro o nombre de juego."
                                         )
                                     }
                                 }
@@ -868,8 +855,9 @@ private fun CatalogCoverCard(
         )
     } else Modifier
 
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(15.dp)
     Card(
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth().then(borderModifier).clip(shape)
             .semantics { if (isSelectMode) selected = isSelected }
             .combinedClickable(
@@ -889,7 +877,8 @@ private fun CatalogCoverCard(
                 modifier = Modifier.padding(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Box(modifier = Modifier.fillMaxWidth().aspectRatio(0.85f)) {
+                Box(modifier = Modifier.fillMaxWidth().aspectRatio(0.85f).clip(RoundedCornerShape(9.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)) {
                     CoverArt(entry, previews, Modifier.fillMaxSize())
 
                     // Game Icon Overlay Badge (top left)
@@ -926,6 +915,7 @@ private fun CatalogCoverCard(
                     }
                 }
 
+                CollectionLabel(entry.title.system.labelEs)
                 Text(
                     text = entry.title.name,
                     style = MaterialTheme.typography.titleSmall,
@@ -972,14 +962,18 @@ private fun DownloadedCoverCard(
             if (isSelected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
             else Modifier
         ),
-        shape = RoundedCornerShape(12.dp)
+        shape = RoundedCornerShape(15.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        colors = CardDefaults.cardColors(containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer
+            else MaterialTheme.colorScheme.surface)
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Box(modifier = Modifier.fillMaxWidth().aspectRatio(0.85f)) {
+                Box(modifier = Modifier.fillMaxWidth().aspectRatio(0.85f).clip(RoundedCornerShape(9.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)) {
                     CoverArt(entry, previews, Modifier.fillMaxSize())
 
                     // Game Icon Overlay Badge (top left)
@@ -999,6 +993,7 @@ private fun DownloadedCoverCard(
                     }
                 }
 
+                CollectionLabel(entry.title.system.labelEs)
                 Text(
                     text = entry.title.name,
                     style = MaterialTheme.typography.titleSmall,
@@ -1370,10 +1365,44 @@ private fun CoverCarousel(
     var downloadError by remember(title) { mutableStateOf<String?>(null) }
     val original = entry.copy(saved = cover.copy(path = cover.originalPath, bytes = cover.originalBytes))
 
+    val selected = remember(title) { mutableStateListOf<CoverOption>() }
+    val visible = pages.getOrNull(pager.currentPage)
+    val current = remote.firstOrNull { it.option == visible && it.option !in saved }
+    val requested = if (selected.isEmpty()) listOfNotNull(current)
+        else remote.filter { it.option in selected && it.option !in saved }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        if (current != null) {
+            Checkbox(checked = current.option in selected, enabled = !pending && downloading == null,
+                onCheckedChange = { checked ->
+                    if (checked) selected.add(current.option) else selected.remove(current.option)
+                })
+            Text("Seleccionar")
+        }
+        androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+        Button(enabled = requested.isNotEmpty() && !pending && downloading == null, onClick = {
+            downloading = requested.first().option
+            downloadError = null
+            scope.launch {
+                try {
+                    val errors = mutableListOf<String>()
+                    for (candidate in requested) {
+                        downloading = candidate.option
+                        val error = onDownload(candidate)
+                        if (error == null) selected.remove(candidate.option) else errors.add(error)
+                    }
+                    downloadError = errors.distinct().joinToString("\n").ifBlank { null }
+                } finally {
+                    downloading = null
+                }
+            }
+        }) { Text(if (selected.isEmpty()) "Descargar visible" else "Descargar (" + requested.size + ")") }
+    }
+
     HorizontalPager(
         state = pager,
         modifier = Modifier.fillMaxWidth(),
-        pageSpacing = 12.dp,
+        pageSpacing = 8.dp,
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = if (pages.size > 1) 30.dp else 0.dp),
         key = { index -> pages[index]?.let { "${it.type}-${it.region}" } ?: "original" }
     ) { page ->
         val option = pages[page]
@@ -1411,21 +1440,6 @@ private fun CoverCarousel(
                     Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
                         CoverActionIcon(CoverGlyph.PIN, null)
                     }
-                } else if (candidate != null && !pending) {
-                    IconButton(
-                        enabled = downloading == null,
-                        onClick = {
-                            downloading = candidate.option
-                            downloadError = null
-                            scope.launch {
-                                try {
-                                    downloadError = onDownload(candidate)
-                                } finally {
-                                    downloading = null
-                                }
-                            }
-                        }
-                    ) { CoverActionIcon(CoverGlyph.DOWNLOAD, "Descargar ${coverOptionLabel(candidate.option)}") }
                 }
             }
 

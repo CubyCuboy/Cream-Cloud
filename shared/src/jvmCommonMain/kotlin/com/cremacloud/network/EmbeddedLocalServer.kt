@@ -1,6 +1,7 @@
 package com.cremacloud.network
 
 import com.cremacloud.core.CremaProtocol
+import com.cremacloud.core.acceptsDockProbe
 import com.cremacloud.core.DeviceType
 import com.cremacloud.core.JsonCodec
 import com.cremacloud.core.JsonValue
@@ -51,6 +52,21 @@ class EmbeddedLocalServer internal constructor(
 
     private val _remoteDisconnects = MutableSharedFlow<String>(extraBufferCapacity = 16)
     override val remoteDisconnects = _remoteDisconnects.asSharedFlow()
+    private val closedPeers = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val probeStartTimes = java.util.concurrent.ConcurrentHashMap<String, Pair<String?, Long>>()
+    private val _peerDisconnects = MutableSharedFlow<com.cremacloud.core.PeerDisconnect>(extraBufferCapacity = 16)
+    override val peerDisconnects = _peerDisconnects.asSharedFlow()
+
+    override fun closePeer(peerIp: String): Boolean {
+        if (_verifiedPeers.value.none { it.peerIp == peerIp && it.isReady }) return false
+        closedPeers[peerIp] = System.nanoTime()
+        probeStartTimes.remove(peerIp)
+        reportedReadyIps.remove(peerIp)
+        pingedIps.remove(peerIp)
+        peerLastSeen.remove(peerIp)
+        _verifiedPeers.update { list -> list.filterNot { it.peerIp == peerIp } }
+        return true
+    }
 
     private val pingedIps = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val reportedReadyIps = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -145,11 +161,29 @@ class EmbeddedLocalServer internal constructor(
         testTransferStore.clearAll()
     }
 
+    override fun publishDockProbe(peerIp: String, status: com.cremacloud.core.DockProbeStatus): Boolean {
+        while (true) {
+            val rows = _verifiedPeers.value
+            val peer = rows.firstOrNull { it.peerIp == peerIp && it.isReady } ?: return false
+            if (!acceptsDockProbe(peer.dockProbe, status)) return false
+            if (_verifiedPeers.compareAndSet(rows, rows.map { if (it == peer) it.copy(dockProbe = status) else it })) {
+                if (status.phase == com.cremacloud.core.DockProbePhase.RUNNING) {
+                    probeStartTimes.compute(peerIp) { _, old ->
+                        old?.takeIf { it.first == status.requestId } ?: (status.requestId to System.nanoTime())
+                    }
+                } else probeStartTimes.computeIfPresent(peerIp) { _, old -> old.takeUnless { it.first == status.requestId } }
+                return true
+            }
+        }
+    }
+
     override fun clearConnections() {
         _verifiedPeers.value = emptyList()
         pingedIps.clear()
         reportedReadyIps.clear()
         peerLastSeen.clear()
+        closedPeers.clear()
+        probeStartTimes.clear()
     }
 
     override fun updateDeviceName(name: String) {
@@ -202,11 +236,20 @@ class EmbeddedLocalServer internal constructor(
                 return
             }
             val now = System.nanoTime()
+            closedPeers.entries.removeIf { now - it.value > 18_000_000_000L }
+            probeStartTimes.forEach { (ip, record) ->
+                if (now - record.second > 10_000_000_000L && probeStartTimes.remove(ip, record)) {
+                    publishDockProbe(ip, com.cremacloud.core.DockProbeStatus(
+                        com.cremacloud.core.DockProbePhase.TIMED_OUT, requestId = record.first))
+                }
+            }
             peerLastSeen.forEach { (ip, lastSeen) ->
                 if (now - lastSeen > 18_000_000_000L && peerLastSeen.remove(ip, lastSeen)) {
                     reportedReadyIps.remove(ip)
                     pingedIps.remove(ip)
+                    val lost = _verifiedPeers.value.firstOrNull { it.peerIp == ip && it.isReady }
                     _verifiedPeers.update { peers -> peers.filterNot { it.peerIp == ip } }
+                    lost?.let { _peerDisconnects.tryEmit(com.cremacloud.core.PeerDisconnect(it, false)) }
                 }
             }
         }
@@ -290,7 +333,8 @@ class EmbeddedLocalServer internal constructor(
             req.method == "GET" && req.path == "/api/v1/verify-status" -> {
                 val selfReady = _verifiedPeers.value.any { it.peerIp == remoteIp && it.isReady }
                 val reportedReady = reportedReadyIps.contains(remoteIp)
-                val mutual = selfReady || reportedReady
+                val explicitlyClosed = closedPeers.containsKey(remoteIp)
+                val mutual = !explicitlyClosed && (selfReady || reportedReady)
                 if (mutual) peerLastSeen[remoteIp] = System.nanoTime()
                 val peers = _verifiedPeers.value.filter { it.peerIp == remoteIp }.map { p ->
                     jsonObjectOf(
@@ -304,10 +348,15 @@ class EmbeddedLocalServer internal constructor(
                 val body = JsonCodec.stringify(
                     jsonObjectOf(
                         "mutual_verified" to mutual,
+                        "closed_by_server" to explicitlyClosed,
                         "reported_ready" to reportedReady,
                         "server_name" to activeDeviceName,
                         "server_device_type" to activeDeviceType.wireValue,
-                        "peers" to peers
+                        "peers" to peers,
+                        "dock_probe_phase" to _verifiedPeers.value.firstOrNull { it.peerIp == remoteIp && it.isReady }?.dockProbe?.phase?.name,
+                        "dock_probe_ms" to _verifiedPeers.value.firstOrNull { it.peerIp == remoteIp && it.isReady }?.dockProbe?.latencyMs,
+                        "dock_measure_here" to _verifiedPeers.value.firstOrNull { it.peerIp == remoteIp && it.isReady }?.dockProbe?.measureHere,
+                        "dock_request_id" to _verifiedPeers.value.firstOrNull { it.peerIp == remoteIp && it.isReady }?.dockProbe?.requestId
                     )
                 )
                 HttpWire.writeJson(output, 200, "OK", body)
@@ -318,12 +367,15 @@ class EmbeddedLocalServer internal constructor(
             }
 
             req.method == "POST" && req.path == "/api/v1/connection/close" -> {
-                val wasVerified = _verifiedPeers.value.any { it.peerIp == remoteIp && it.isReady }
+                val departed = _verifiedPeers.value.firstOrNull { it.peerIp == remoteIp && it.isReady }
+                val wasVerified = departed != null
                 val hadReport = reportedReadyIps.remove(remoteIp)
                 _verifiedPeers.update { list -> list.filterNot { it.peerIp == remoteIp } }
                 pingedIps.remove(remoteIp)
                 peerLastSeen.remove(remoteIp)
+                probeStartTimes.remove(remoteIp)
                 if (wasVerified || hadReport) _remoteDisconnects.tryEmit(remoteIp)
+                departed?.let { _peerDisconnects.tryEmit(com.cremacloud.core.PeerDisconnect(it, true)) }
                 HttpWire.writeJson(output, 200, "OK", JsonCodec.stringify(jsonObjectOf("closed" to true)))
             }
 
@@ -425,6 +477,7 @@ class EmbeddedLocalServer internal constructor(
 
         val hadPing = pingedIps.contains(remoteIp)
         if (hadPing) {
+            closedPeers.remove(remoteIp)
             peerLastSeen[remoteIp] = System.nanoTime()
             val peer = VerifiedPeer(
                 peerIp = remoteIp,
@@ -435,7 +488,8 @@ class EmbeddedLocalServer internal constructor(
                 verifiedAt = receivedAt
             )
             _verifiedPeers.update { current ->
-                (listOf(peer) + current.filterNot { it.peerIp == remoteIp }).take(20)
+                val old = current.firstOrNull { it.peerIp == remoteIp && it.peerName == senderName && it.peerDeviceType == senderType }
+                (listOf(old ?: peer) + current.filterNot { it.peerIp == remoteIp }).take(20)
             }
         }
 
@@ -456,6 +510,22 @@ class EmbeddedLocalServer internal constructor(
 
     private fun handleVerifyReport(req: HttpRequest, remoteIp: String, output: java.io.OutputStream) {
         val obj = JsonCodec.parseObject(String(req.body, StandardCharsets.UTF_8))
+        val probePhase = obj.stringOrNull("dock_probe_phase")
+        if (probePhase != null) {
+            val phase = com.cremacloud.core.DockProbePhase.entries.firstOrNull { it.name == probePhase }
+            val peer = _verifiedPeers.value.firstOrNull { it.peerIp == remoteIp && it.isReady &&
+                it.peerName == obj.stringOrNull("name") && it.peerDeviceType.wireValue == obj.stringOrNull("type") }
+            if (peer == null || phase == null) {
+                HttpWire.writeJson(output, 409, "Conflict", "{\"ok\":false}")
+                return
+            }
+            val ms = obj.longOrNull("dock_probe_ms")?.takeIf { it in 0L..60_000L }
+            val id = obj.stringOrNull("dock_request_id")?.takeIf { it.matches(Regex("[A-Za-z0-9-]{1,64}")) }
+            val accepted = publishDockProbe(remoteIp, com.cremacloud.core.DockProbeStatus(phase, ms, requestId = id))
+            if (accepted) HttpWire.writeJson(output, 200, "OK", "{\"ok\":true}")
+            else HttpWire.writeJson(output, 409, "Conflict", "{\"ok\":false}")
+            return
+        }
         val success = obj.boolOrNull("success") ?: false
         if (success) {
             peerLastSeen[remoteIp] = System.nanoTime()

@@ -24,7 +24,8 @@ enum class TransferDirection(val labelEs: String) {
 
 enum class PeerTransport(val labelEs: String, val shortLabel: String) {
     USB("Cable USB", "USB"),
-    LAN("Red local LAN", "LAN")
+    LAN("Red local LAN", "LAN"),
+    DRIVE("Google Drive", "Drive")
 }
 
 data class TransferredFileRecord(
@@ -61,7 +62,9 @@ data class OutboxFileSummary(
 data class MutualVerificationStatus(
     val mutualVerified: Boolean,
     val serverName: String?,
-    val serverDeviceType: String?
+    val serverDeviceType: String?,
+    val dockProbe: com.cremacloud.core.DockProbeStatus? = null,
+    val closedByServer: Boolean = false
 )
 
 interface TestTransferServerBridge {
@@ -76,7 +79,8 @@ interface TestTransferClientBridge {
         baseUrl: String,
         senderName: String,
         senderDeviceType: String,
-        file: PickedTestFile
+        file: PickedTestFile,
+        onProgress: (com.cremacloud.core.TransferSample) -> Unit = {}
     ): TransferredFileRecord
 
     suspend fun listOutbox(baseUrl: String): List<OutboxFileSummary>
@@ -84,7 +88,8 @@ interface TestTransferClientBridge {
     suspend fun downloadOutboxFile(
         baseUrl: String,
         item: OutboxFileSummary,
-        targetDir: String
+        targetDir: String,
+        onProgress: (com.cremacloud.core.TransferSample) -> Unit = {}
     ): TransferredFileRecord
 
     suspend fun checkMutualVerification(baseUrl: String): MutualVerificationStatus
@@ -94,6 +99,9 @@ interface TestTransferClientBridge {
         senderName: String,
         senderDeviceType: String
     ): Boolean
+
+    suspend fun publishDockProbe(baseUrl: String, senderName: String, senderType: String,
+        status: com.cremacloud.core.DockProbeStatus): Boolean = false
 
     suspend fun clearRemoteHistory(baseUrl: String): Boolean
 

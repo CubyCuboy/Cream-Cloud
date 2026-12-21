@@ -149,7 +149,7 @@ actual fun saveDownloadedFileToConfiguredFolder(bytes: ByteArray, filename: Stri
     val configuredUri = com.cremacloud.core.getConfiguredStorageFolderUri() ?: return null
     return runCatching {
         val treeUri = android.net.Uri.parse(configuredUri)
-        val docId = android.provider.DocumentsContract.getTreeDocumentId(treeUri)
+        val docId = com.cremacloud.core.configuredWorkspaceDocumentId() ?: android.provider.DocumentsContract.getTreeDocumentId(treeUri)
         val root = android.provider.DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
         val parentDoc = category?.let { transferSubfolder(ctx, treeUri, root, it) ?: return@runCatching null } ?: root
         val createdUri = android.provider.DocumentsContract.createDocument(
@@ -173,7 +173,7 @@ private fun transferSubfolder(
     ctx: android.content.Context, tree: android.net.Uri, parent: android.net.Uri, name: String
 ): android.net.Uri? = synchronized(transferFolderLock) {
     val resolver = ctx.contentResolver
-
+    
     val children = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(
         tree, android.provider.DocumentsContract.getDocumentId(parent)
     )
@@ -192,7 +192,12 @@ private fun transferSubfolder(
 private val transferFolderLock = Any()
 
 actual fun getClientDownloadsDirectory(): String {
-    return if (android.os.Build.VERSION.SDK_INT < 29) {
+    val context = CremaAndroidContext.appContext()
+    val legacyGranted = android.os.Build.VERSION.SDK_INT < 29 && context != null &&
+        androidx.core.content.ContextCompat.checkSelfPermission(
+            context, android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    return if (legacyGranted) {
         // Android 8-9: carpeta pública y visible (no conflictiva).
         java.io.File(
             android.os.Environment.getExternalStoragePublicDirectory(
@@ -217,6 +222,7 @@ actual fun scanExistingTransferFiles(directoryOrHint: String): List<TransferredF
             android.provider.MediaStore.Downloads.DISPLAY_NAME,
             android.provider.MediaStore.Downloads.MIME_TYPE,
             android.provider.MediaStore.Downloads.SIZE,
+            android.provider.MediaStore.Downloads.DATE_ADDED,
             android.provider.MediaStore.Downloads.RELATIVE_PATH
         )
         val selection = "${android.provider.MediaStore.Downloads.RELATIVE_PATH} LIKE ?"
@@ -232,6 +238,7 @@ actual fun scanExistingTransferFiles(directoryOrHint: String): List<TransferredF
                 val idCol = cursor.getColumnIndex(android.provider.MediaStore.Downloads._ID)
                 val nameCol = cursor.getColumnIndex(android.provider.MediaStore.Downloads.DISPLAY_NAME)
                 val mimeCol = cursor.getColumnIndex(android.provider.MediaStore.Downloads.MIME_TYPE)
+                val dateCol = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Downloads.DATE_ADDED)
                 val sizeCol = cursor.getColumnIndex(android.provider.MediaStore.Downloads.SIZE)
                 val pathCol = cursor.getColumnIndex(android.provider.MediaStore.Downloads.RELATIVE_PATH)
                 while (cursor.moveToNext()) {
@@ -257,7 +264,7 @@ actual fun scanExistingTransferFiles(directoryOrHint: String): List<TransferredF
                             storageCategory = cursor.getString(pathCol)?.trimEnd('/')?.substringAfterLast('/')
                                 ?.takeIf { it == MULTIMEDIA_FOLDER || it == SAVES_FOLDER },
                             previewBytes = null,
-                            timestamp = currentIsoTimestamp()
+                            timestamp = java.time.Instant.ofEpochSecond(cursor.getLong(dateCol)).toString()
                         )
                     )
                 }
@@ -283,7 +290,7 @@ actual fun scanExistingTransferFiles(directoryOrHint: String): List<TransferredF
                         savedPath = f.absolutePath,
                         storageCategory = f.parentFile?.name?.takeIf { it == MULTIMEDIA_FOLDER || it == SAVES_FOLDER },
                         previewBytes = null,
-                        timestamp = currentIsoTimestamp()
+                        timestamp = java.time.Instant.ofEpochMilli(f.lastModified()).toString()
                     )
                 )
             }
@@ -310,7 +317,7 @@ actual fun scanExistingTransferFiles(directoryOrHint: String): List<TransferredF
                         savedPath = f.absolutePath,
                         storageCategory = f.parentFile?.name?.takeIf { it == MULTIMEDIA_FOLDER || it == SAVES_FOLDER },
                         previewBytes = null,
-                        timestamp = currentIsoTimestamp()
+                        timestamp = java.time.Instant.ofEpochMilli(f.lastModified()).toString()
                     )
                 )
             }
@@ -331,7 +338,7 @@ private fun scanConfiguredStorageFolder(): List<TransferredFileRecord> {
     val out = mutableListOf<TransferredFileRecord>()
     runCatching {
         val treeUri = android.net.Uri.parse(configuredUri)
-        val docId = android.provider.DocumentsContract.getTreeDocumentId(treeUri)
+        val docId = com.cremacloud.core.configuredWorkspaceDocumentId() ?: android.provider.DocumentsContract.getTreeDocumentId(treeUri)
         val projection = arrayOf(
             android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
@@ -383,4 +390,16 @@ actual fun createTestTransferClient(): TestTransferClientBridge = HttpTestTransf
 
 actual fun LocalServerEngine.testTransferServerBridge(): TestTransferServerBridge? {
     return (this as? EmbeddedLocalServer)?.testTransferStore
+}
+
+internal fun prepareAndroidWorkspace(ctx: android.content.Context, tree: android.net.Uri, selectedWorkspace: Boolean): String {
+    val contractId = android.provider.DocumentsContract.getTreeDocumentId(tree)
+    val selected = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, contractId)
+    val root = if (selectedWorkspace) selected else checkNotNull(transferSubfolder(ctx, tree, selected, "CreamCloud")) {
+        "No se pudo crear CreamCloud en la carpeta seleccionada."
+    }
+    listOf("Saves", "Cuentas", "Multimedia").forEach { name ->
+        checkNotNull(transferSubfolder(ctx, tree, root, name)) { "No se pudo crear $name." }
+    }
+    return android.provider.DocumentsContract.getDocumentId(root)
 }

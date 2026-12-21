@@ -10,6 +10,8 @@ import com.cremacloud.testtransfer.PickedTestFile
 import com.cremacloud.testtransfer.TestTransferServerStore
 import com.cremacloud.testtransfer.TransferDirection
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import java.io.IOException
 import java.net.DatagramSocket
 import java.nio.charset.StandardCharsets
@@ -22,6 +24,111 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class LocalServerIntegrationTest {
+
+    @Test
+    fun usbAndLanRolesShareOnlyTheCurrentRequestResult(): Unit = runBlocking {
+        val tabletOrPhone = DeviceType.ANDROID_CEMU
+        for ((host, clientType) in listOf(DeviceType.WINDOWS_CEMU to tabletOrPhone, tabletOrPhone to DeviceType.WINDOWS_CEMU)) {
+            val root = Files.createTempDirectory("cream-current-probe").toFile()
+            val server = EmbeddedLocalServer()
+            val transport = HttpLocalClient()
+            val bridge = HttpTestTransferClient()
+            try {
+                server.start(0, -1, "Host", host, root.absolutePath)
+                val url = "http://127.0.0.1:" + server.state.value.port
+                transport.ping(url)
+                transport.sendTestPacket(url, "Cliente", clientType, "Test", 64)
+                val ip = server.verifiedPeers.value.single().peerIp
+                val request = com.cremacloud.core.DockProbeStatus(com.cremacloud.core.DockProbePhase.RUNNING, measureHere = true, requestId = "request-1")
+                assertTrue(server.publishDockProbe(ip, request))
+                assertEquals(request, bridge.checkMutualVerification(url).dockProbe)
+                val stale = com.cremacloud.core.DockProbeStatus(com.cremacloud.core.DockProbePhase.STABLE, 5, requestId = "old-request")
+                assertTrue(!bridge.publishDockProbe(url, "Cliente", clientType.wireValue, stale))
+                val result = stale.copy(latencyMs = 14L, requestId = request.requestId)
+                assertTrue(bridge.publishDockProbe(url, "Cliente", clientType.wireValue, result))
+                assertEquals(result, server.verifiedPeers.value.single().dockProbe)
+                val second = request.copy(measureHere = false, requestId = "request-2")
+                assertTrue(bridge.publishDockProbe(url, "Cliente", clientType.wireValue, second))
+                assertTrue(!bridge.publishDockProbe(url, "Cliente", clientType.wireValue, result))
+                val failed = com.cremacloud.core.DockProbeStatus(com.cremacloud.core.DockProbePhase.TIMED_OUT, requestId = "request-2")
+                assertTrue(bridge.publishDockProbe(url, "Cliente", clientType.wireValue, failed))
+                assertEquals(failed, bridge.checkMutualVerification(url).dockProbe)
+                assertTrue(server.closePeer(ip))
+                assertTrue(!bridge.publishDockProbe(url, "Cliente", clientType.wireValue, result))
+            } finally {
+                server.stop()
+                root.deleteRecursively()
+            }
+        }
+    }
+
+    @Test
+    fun explicitCloseReportsIdentityAndStopsVerificationWithoutStoppingServer(): Unit = runBlocking {
+        val root = Files.createTempDirectory("cream-close-peer").toFile()
+        val server = EmbeddedLocalServer()
+        val transport = HttpLocalClient()
+        val bridge = HttpTestTransferClient()
+        try {
+            server.start(0, -1, "PC", DeviceType.WINDOWS_CEMU, root.absolutePath)
+            val url = "http://127.0.0.1:" + server.state.value.port
+            suspend fun connect() {
+                transport.ping(url)
+                transport.sendTestPacket(url, "Samsung", DeviceType.ANDROID_CEMU, "Test", 64)
+            }
+            connect()
+            val peer = server.verifiedPeers.value.single()
+            assertTrue(server.closePeer(peer.peerIp))
+            assertTrue(server.state.value.isRunning)
+            val ended = bridge.checkMutualVerification(url)
+            assertTrue(ended.closedByServer)
+            assertTrue(!ended.mutualVerified)
+            assertEquals("PC", ended.serverName)
+            assertTrue(server.verifiedPeers.value.isEmpty())
+
+            connect()
+            assertTrue(!bridge.checkMutualVerification(url).closedByServer)
+            val event = kotlinx.coroutines.CoroutineScope(coroutineContext).async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                kotlinx.coroutines.withTimeout(2_000) { server.peerDisconnects.first() }
+            }
+            assertTrue(bridge.notifyDisconnect(url))
+            val notice = event.await()
+            assertEquals("Samsung", notice.peer.peerName)
+            assertEquals(DeviceType.ANDROID_CEMU, notice.peer.peerDeviceType)
+            assertTrue(notice.intentional)
+        } finally {
+            server.stop()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun dockMeasurementIsSharedOnlyWithTheVerifiedDevice(): Unit = runBlocking {
+        val root = Files.createTempDirectory("cream-dock-probe").toFile()
+        val server = EmbeddedLocalServer()
+        val transport = HttpLocalClient()
+        val bridge = HttpTestTransferClient()
+        val running = com.cremacloud.core.DockProbeStatus(com.cremacloud.core.DockProbePhase.RUNNING, measureHere = true)
+        val measured = com.cremacloud.core.DockProbeStatus(com.cremacloud.core.DockProbePhase.STABLE, 18)
+        try {
+            server.start(0, -1, "PC", DeviceType.WINDOWS_CEMU, root.absolutePath)
+            val url = "http://127.0.0.1:" + server.state.value.port
+            assertTrue(!bridge.publishDockProbe(url, "Samsung", DeviceType.ANDROID_CEMU.wireValue, measured))
+            transport.ping(url)
+            transport.sendTestPacket(url, "Samsung", DeviceType.ANDROID_CEMU, "Test", 64)
+            val peerIp = server.verifiedPeers.value.single().peerIp
+            assertTrue(server.publishDockProbe(peerIp, running))
+            assertEquals(running, bridge.checkMutualVerification(url).dockProbe)
+            assertTrue(!bridge.publishDockProbe(url, "Otro equipo", DeviceType.ANDROID_CEMU.wireValue, measured))
+            assertTrue(bridge.publishDockProbe(url, "Samsung", DeviceType.ANDROID_CEMU.wireValue, measured))
+            assertEquals(measured, server.verifiedPeers.value.single().dockProbe)
+            assertEquals(measured, bridge.checkMutualVerification(url).dockProbe)
+            bridge.notifyDisconnect(url)
+            assertNull(bridge.checkMutualVerification(url).dockProbe)
+        } finally {
+            server.stop()
+            root.deleteRecursively()
+        }
+    }
 
     @Test
     fun discoversWiiUIdentityWithoutUdpOrVerifyingConnection(): Unit = runBlocking {

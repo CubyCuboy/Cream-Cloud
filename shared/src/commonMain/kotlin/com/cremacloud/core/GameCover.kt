@@ -13,6 +13,33 @@ enum class GameSystem(val key: String, val labelEs: String, val artPath: String)
     N3DS("3ds", "Nintendo 3DS", "3ds")
 }
 
+// DS remains readable for previously downloaded files, but is no longer offered in the UI.
+internal val visibleCoverSystems = listOf(GameSystem.WIIU, GameSystem.WII, GameSystem.N3DS)
+internal fun GameSystem.coverMenuSystem(): GameSystem = if (this in visibleCoverSystems) this else GameSystem.WIIU
+
+internal data class CoverPlatformStorage(val system: GameSystem, val titles: Int, val coverFiles: Int, val icons: Int, val coverBytes: Long)
+
+internal fun coverStorageBreakdown(items: List<DownloadedCover>): List<CoverPlatformStorage> {
+    val groups = items.groupBy { it.system }
+    return GameSystem.entries.filter { it in visibleCoverSystems || groups[it].orEmpty().isNotEmpty() }.map { system ->
+        val records = groups[system].orEmpty()
+        val files = linkedMapOf<String, Long>()
+        fun file(path: String, bytes: Int) {
+            if (path.isNotBlank()) files[path] = maxOf(files[path] ?: 0L, bytes.coerceAtLeast(0).toLong())
+        }
+        records.forEach { record ->
+            file(record.originalPath, record.originalBytes)
+            file(record.path, record.bytes)
+            record.variants.forEach { file(it.path, it.bytes) }
+        }
+        CoverPlatformStorage(system, records.distinctBy { it.titleId.trim().uppercase() }.size, files.size,
+            records.mapNotNull { it.iconPath?.takeIf(String::isNotBlank) }.distinct().size, files.values.sum())
+    }
+}
+
+internal data class CoverPreviewStorage(val files: Int, val bytes: Long)
+internal expect fun coverPreviewStorage(): CoverPreviewStorage
+
 /** Entrada de catálogo: código (Title ID) + nombre del juego. */
 data class GameTitle(
     val titleId: String,

@@ -2,6 +2,8 @@ package com.cremacloud.core
 
 import androidx.compose.runtime.Composable
 import com.cremacloud.network.EmbeddedLocalServer
+import com.cremacloud.testtransfer.TestTransferServerStore
+import com.cremacloud.testtransfer.TransferHistory
 import com.cremacloud.network.HttpLocalClient
 import com.cremacloud.network.NetworkHelpers
 import java.awt.Desktop
@@ -40,7 +42,8 @@ actual fun getPlatformInfo(): PlatformInfo {
 
 actual fun getLocalLanAddresses(): List<String> = NetworkHelpers.enumerateLocalLanIpv4Addresses()
 
-actual fun createLocalServerEngine(): LocalServerEngine = EmbeddedLocalServer()
+actual fun createLocalServerEngine(): LocalServerEngine =
+    EmbeddedLocalServer(TestTransferServerStore(recordHistory = TransferHistory::recordOnServer))
 
 actual fun createLocalClientTransport(): LocalClientTransport = HttpLocalClient()
 
@@ -105,7 +108,7 @@ actual fun showDesktopNotification(title: String, message: String, onClick: (() 
     DesktopTrayNotifier.show(title, message, onClick)
 }
 
-actual fun notifyAndroid(title: String, message: String) = Unit
+actual fun notifyAndroid(title: String, message: String, deviceType: DeviceType?) = Unit
 
 actual fun notifyArrivalVibration() = Unit
 
@@ -219,3 +222,32 @@ actual fun getConfiguredStorageFolderLabel(): String? {
     val path = configuredStorageFolderPathJvm() ?: return null
     return File(path).name.ifBlank { path }
 }
+
+private fun defaultWorkspaceParent(): File {
+    val fallback = File(System.getProperty("user.home"), "Documents")
+    if (!System.getProperty("os.name", "").startsWith("Windows", ignoreCase = true)) return fallback
+    // Use the system Documents location, including a redirected folder, without opening a chooser.
+    return runCatching { javax.swing.filechooser.FileSystemView.getFileSystemView().defaultDirectory }
+        .getOrNull()?.takeIf { it.isAbsolute } ?: fallback
+}
+
+internal actual fun needsLocalFirstRunConfirmation(): Boolean = false
+internal actual fun markLocalFirstRunConfirmed() = Unit
+
+internal actual fun firstRunStoragePath(): String? {
+    val base = configuredStorageFolderPathJvm()?.let(::File)
+        ?: defaultWorkspaceParent()
+    return (if (base.name.equals("CreamCloud", true)) base else base.resolve("CreamCloud")).absolutePath
+}
+
+internal actual suspend fun prepareFirstRunStorage(): String =
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val root = File(checkNotNull(firstRunStoragePath()))
+        fun ensure(dir: File) = check(dir.isDirectory || dir.mkdirs() || dir.isDirectory) {
+            "No se pudo preparar la carpeta ${dir.name}."
+        }
+        ensure(root)
+        listOf("Recibidos", "Enviados", "Saves", "Cuentas", "Multimedia").forEach { ensure(root.resolve(it)) }
+        File(ensureDataFolder(), CONFIGURED_FOLDER_FILE).writeText(root.absolutePath)
+        root.absolutePath
+    }

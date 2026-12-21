@@ -7,6 +7,8 @@ import android.os.Environment
 import androidx.compose.runtime.Composable
 import androidx.core.content.ContextCompat
 import com.cremacloud.network.EmbeddedLocalServer
+import com.cremacloud.testtransfer.TestTransferServerStore
+import com.cremacloud.testtransfer.TransferHistory
 import com.cremacloud.network.HttpLocalClient
 import com.cremacloud.network.NetworkHelpers
 import java.io.File
@@ -61,7 +63,8 @@ actual fun getPlatformInfo(): PlatformInfo {
 
 actual fun getLocalLanAddresses(): List<String> = NetworkHelpers.enumerateLocalLanIpv4Addresses()
 
-actual fun createLocalServerEngine(): LocalServerEngine = EmbeddedLocalServer()
+actual fun createLocalServerEngine(): LocalServerEngine =
+    EmbeddedLocalServer(TestTransferServerStore(recordHistory = TransferHistory::recordOnServer))
 
 actual fun createLocalClientTransport(): LocalClientTransport = HttpLocalClient()
 
@@ -160,3 +163,4 @@ actual fun stopBackgroundService() {
     val ctx = CremaAndroidContext.appContext() ?: return
     runCatching { ctx.stopService(Intent(ctx, ConnectionForegroundService::class.java)) }
 }
+

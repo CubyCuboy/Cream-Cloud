@@ -2,10 +2,12 @@ package com.cremacloud.ui
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.flow.first
 import com.cremacloud.core.CremaProtocol
 import com.cremacloud.core.DeviceType
 import com.cremacloud.core.DiscoveredServer
 import com.cremacloud.core.GameSystem
+import com.cremacloud.core.coverMenuSystem
 import com.cremacloud.core.GameTitle
 import com.cremacloud.core.GameSeedCatalog
 import com.cremacloud.core.CoverOption
@@ -65,6 +67,7 @@ import com.cremacloud.testtransfer.PickedTestFile
 import com.cremacloud.testtransfer.OutboxFileSummary
 import com.cremacloud.testtransfer.TestTransferClientBridge
 import com.cremacloud.testtransfer.TransferDirection
+import com.cremacloud.testtransfer.TransferHistory
 import com.cremacloud.testtransfer.TransferredFileRecord
 import com.cremacloud.testtransfer.createTestTransferClient
 import com.cremacloud.testtransfer.getClientDownloadsDirectory
@@ -78,6 +81,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlin.time.TimeSource
+import com.cremacloud.core.DockProbeStatus
+import com.cremacloud.core.DockProbePhase
+import com.cremacloud.core.USB_PC_REVERSE_DEVICE_PORT
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -121,13 +131,15 @@ data class ClientUiState(
     // MÓDULO ACTIVO DE PRUEBA: campos de transferencia de archivos
     // (se reemplazarán con la sincronización real de guardados).
     val isTransferringFile: Boolean = false,
+    val transferProgress: Float = 0f,
     val downloadingFilename: String? = null,
     val serverOutbox: List<OutboxFileSummary> = emptyList(),
     val clientTransferredFiles: List<TransferredFileRecord> = emptyList(),
     val transferBanner: String? = null,
     val remoteDeviceType: DeviceType? = null,
     val remoteDeviceName: String? = null,
-    val mutualVerified: Boolean = false
+    val mutualVerified: Boolean = false,
+    val dockProbe: DockProbeStatus? = null
 ) {
     val isConnectionVerified: Boolean get() = pingPassed && packetPassed
     // Con la verificación mutua basta: si un lado ya superó la prueba y lo reportó,
@@ -145,7 +157,8 @@ enum class Screen {
     TRANSFER,
     CONFIG,
     COVERS,
-    SETTINGS
+    SETTINGS,
+    EMULATOR
 }
 
 enum class UiMode { SIMPLE, ADVANCED }
@@ -168,7 +181,10 @@ data class AutoTestUiState(
     val success: Boolean = false,
     val steps: List<String> = emptyList(),
     val currentStep: Int = -1,
-    val error: String? = null
+    val error: String? = null,
+    val noticeEligible: Boolean = false,
+    val target: String? = null,
+    val measurement: DockDeviceTestResult? = null
 )
 
 data class LastConnectionInfo(
@@ -283,7 +299,7 @@ class CremaCloudViewModel(
     val coverStatus: StateFlow<String?> = _coverStatus.asStateFlow()
 
     fun setCoversSystem(system: GameSystem) {
-        _coversSystem.value = system
+        _coversSystem.value = system.coverMenuSystem()
         searchCovers()
         refreshCoverCatalog()
     }
@@ -353,7 +369,7 @@ class CremaCloudViewModel(
         }
     }
 
-    private suspend fun downloadCoversForSaves(filenames: List<String>) {
+    internal suspend fun downloadCoversForSaves(filenames: List<String>) {
         if (!smartCoverDownload.value || filenames.isEmpty()) return
         val catalog = GameSystem.entries.flatMap { system ->
             GameSeedCatalog.titlesFor(system) + offlineCoverTitles(system) + extendedCatalogs[system].orEmpty()
@@ -592,6 +608,8 @@ class CremaCloudViewModel(
     val serverOutboxFiles: StateFlow<List<OutboxFileSummary>> =
         serverTransferBridge?.outboxFiles ?: MutableStateFlow(emptyList())
 
+    val transferHistory = TransferHistory.records
+
     private val _deviceNameInput = MutableStateFlow(loadPersistedDeviceName() ?: platformInfo.defaultDeviceName)
     val deviceNameInput: StateFlow<String> = _deviceNameInput.asStateFlow()
 
@@ -620,11 +638,7 @@ class CremaCloudViewModel(
     val portInput: StateFlow<String> = _portInput.asStateFlow()
 
     private val _clientState = MutableStateFlow(
-        ClientUiState(
-            targetAddress = getLocalLanAddresses().firstOrNull()
-                ?.let { "$it:${CremaProtocol.DEFAULT_HTTP_PORT}" }
-                ?: "127.0.0.1:${CremaProtocol.DEFAULT_HTTP_PORT}"
-        )
+        ClientUiState(targetAddress = "")
     )
     val clientState: StateFlow<ClientUiState> =
         combine(_clientState, _hiddenHistoryIds) { s, hidden ->
@@ -656,6 +670,13 @@ class CremaCloudViewModel(
         manuallyDisconnected = false
         viewModelScope.launch {
             if (serverState.value.isRunning) {
+                val peers = serverEngine.verifiedPeers.value.filter { it.isReady }
+                peers.forEach {
+                    if (serverEngine.closePeer(it.peerIp))
+                        announceDisconnect(it.peerName, it.peerDeviceType, isUsbConnectionTarget(it.peerIp), true)
+                }
+                if (peers.isNotEmpty()) delay(1_450)
+                if (peers.any { isUsbConnectionTarget(it.peerIp) }) closeOwnedUsbTunnels()
                 serverEngine.stop()
                 refreshBackgroundService()
                 return@launch
@@ -732,6 +753,7 @@ class CremaCloudViewModel(
                 pingPassed = false,
                 packetPassed = false,
                 mutualVerified = false,
+                dockProbe = null,
                 verifiedServerLabel = null,
                 remoteDeviceType = null,
                 remoteDeviceName = null,
@@ -746,7 +768,9 @@ class CremaCloudViewModel(
     }
 
     fun useUsbLoopbackTarget() {
-        val port = usbState.value.activeForwardLocalPort ?: CremaProtocol.DEFAULT_HTTP_PORT
+        if (_clientState.value.let { isUsbConnectionTarget(it.targetAddress) && (it.isConnectionVerified || it.canTransferFiles) }) return
+        val port = usbState.value.activeForwardLocalPort ?: if (platformInfo.deviceType.isAndroid)
+            USB_PC_REVERSE_DEVICE_PORT else CremaProtocol.DEFAULT_HTTP_PORT
         updateTargetAddress("127.0.0.1:$port")
         _clientState.update {
             it.copy(
@@ -780,16 +804,88 @@ class CremaCloudViewModel(
      * aceptar, una de las dos partes verifica la conexión y ambos quedan listos.
      */
     fun acceptDiscoveredServer(server: DiscoveredServer) {
-        selectDiscoveredServer(server)
-        runAutoTest()
+        connectLan(server.baseUrl)
+    }
+
+    private val lanSearchVisible = MutableStateFlow(false)
+
+    private fun liveLanBranches(): List<LanBranch> =
+        lanBranches(_clientState.value.forLan(), serverEngine.verifiedPeers.value, serverEngine.state.value.isRunning)
+
+    private val lanChecks by lazy { LanCheckCoordinator(viewModelScope) }
+
+    internal val lanConnections by lazy {
+        combine(clientState, verifiedPeers, serverState, lanSearchVisible, lanChecks.checks) {
+                client, peers, server, searching, checks ->
+            val linked = lanBranches(client.forLan(), peers, server.isRunning)
+            LanConnectionSnapshot(
+                linked, client.discoveredServers.filterNot { isUsbConnectionTarget(it.baseUrl) },
+                searching, linked.associate { it.key to presentLanCheck(checks[it.key], it.sharedProbe) }
+            )
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, LanConnectionSnapshot()).also { state ->
+            viewModelScope.launch { state.collect { connected -> lanChecks.retain(connected.linked.map { it.key }.toSet()) } }
+        }
+    }
+
+    private var lanBatch: Job? = null
+
+    internal val lanActions by lazy {
+        LanConnectionActions(
+            connect = ::connectLan, connectFound = ::acceptDiscoveredServer,
+            discover = ::discoverLanServers, cancelDiscovery = ::cancelLanDiscovery,
+            toggleServer = ::toggleServer, disconnect = { closeDockConnection(it) },
+            probeMany = { branches ->
+                if (lanBatch?.isActive != true) lanBatch = viewModelScope.launch {
+                    branches.distinctBy { it.key }.forEach { probeLanBranch(it) }
+                }
+            },
+            cancelProbes = {
+                lanBatch?.cancel()
+                lanBatch = null
+                viewModelScope.launch { lanChecks.cancel() }
+            }
+        )
+    }
+
+    private fun connectLan(address: String) {
+        val target = address.trim()
+        if (target.isBlank() || isUsbConnectionTarget(target) || _clientState.value.isSending) return
+        cancelLanDiscovery()
+        updateTargetAddress(target)
+        runConnectionTest(automaticUsb = false, lanOnly = true)
+    }
+
+    private suspend fun probeLanBranch(branch: LanBranch): DockDeviceTestResult {
+        val current = liveLanBranches().firstOrNull { it.key == branch.key } ?: return DockDeviceTestResult.Unavailable
+        val target = current.probeTarget ?: return DockDeviceTestResult.Unavailable
+        return lanChecks.request(current.key, current.sharedProbe, isLive = {
+            liveLanBranches().any { it.key == current.key && it.probeTarget == target }
+        }) {
+            testVerifiedDeviceLink(DockDevice(target, current.name, usb = false, active = true,
+                type = current.type, testable = true))
+        }
+    }
+
+    private var lanDiscovery: Job? = null
+    private var lanDiscoverySequence = 0
+
+    fun cancelLanDiscovery() {
+        lanSearchVisible.value = false
+        lanDiscoverySequence++
+        lanDiscovery?.cancel()
+        lanDiscovery = null
+        _clientState.update { it.copy(isDiscovering = false) }
     }
 
     fun discoverLanServers() {
+        lanSearchVisible.value = true
         if (_clientState.value.isDiscovering) return
-        viewModelScope.launch {
+        val sequence = ++lanDiscoverySequence
+        lanDiscovery = viewModelScope.launch {
             _clientState.update {
                 it.copy(
                     isDiscovering = true,
+                    discoveredServers = emptyList(),
                     statusBanner = "Buscando servidores Crema Cloud en la red local...",
                     isErrorBanner = false
                 )
@@ -800,6 +896,8 @@ class CremaCloudViewModel(
                     timeoutMs = 1400
                 ).filterNot { isLocalIdentity(it.baseUrl, it.deviceName, it.deviceType) }
             }
+            ensureActive()
+            if (sequence != lanDiscoverySequence) return@launch
             result.fold(
                 onSuccess = { servers ->
                     val banner = if (servers.isEmpty()) {
@@ -827,6 +925,136 @@ class CremaCloudViewModel(
                 }
             )
         }
+    }
+
+    private suspend fun publishRemoteDockProbe(target: String, status: DockProbeStatus): Boolean =
+        try {
+            withTimeoutOrNull(850L) {
+                testTransferClient.publishDockProbe(target, _deviceNameInput.value.ifBlank { platformInfo.defaultDeviceName },
+                    platformInfo.deviceType.wireValue, status)
+            } == true
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { false }
+
+    private fun newProbeRequest() = kotlin.random.Random.nextLong().toString()
+
+    private suspend fun awaitPeerDockProbe(target: String): DockDeviceTestResult {
+        val existing = serverEngine.verifiedPeers.value.firstOrNull { it.peerIp == target && it.isReady }
+            ?: return DockDeviceTestResult.Unavailable
+        val pending = existing.dockProbe?.takeIf { it.phase == DockProbePhase.RUNNING }
+        val requestId = if (pending != null) pending.requestId else newProbeRequest()
+        val opened = pending == null && serverEngine.publishDockProbe(
+            target, DockProbeStatus(DockProbePhase.RUNNING, measureHere = true, requestId = requestId))
+        if (pending == null && !opened) return DockDeviceTestResult.Unavailable
+        var result: DockDeviceTestResult = DockDeviceTestResult.Unavailable
+        try {
+            val state = withTimeoutOrNull(8_000L) {
+                serverEngine.verifiedPeers.first { rows ->
+                    val now = rows.firstOrNull { it.peerIp == target && it.isReady && it.verifiedAt == existing.verifiedAt }
+                    now?.dockProbe?.let { it.requestId == requestId && it.phase == DockProbePhase.RUNNING } != true
+                }
+            }
+            result = if (state == null) DockDeviceTestResult.TimedOut else state
+                .firstOrNull { it.peerIp == target && it.isReady && it.verifiedAt == existing.verifiedAt }
+                ?.dockProbe?.takeIf { it.requestId == requestId }?.toTestResult() ?: DockDeviceTestResult.Unavailable
+            return result
+        } finally {
+            if (opened) serverEngine.publishDockProbe(target, result.toDockProbe().copy(requestId = requestId))
+        }
+    }
+
+    internal suspend fun testDockDevice(device: DockDevice): DockDeviceTestResult {
+        if (device.usb) return testVerifiedDeviceLink(device)
+        val branch = liveLanBranches().firstOrNull { it.probeTarget == device.address && it.type == device.type }
+            ?: return DockDeviceTestResult.Unavailable
+        return probeLanBranch(branch)
+    }
+
+    private suspend fun testVerifiedDeviceLink(device: DockDevice): DockDeviceTestResult {
+        if (!device.testable) return DockDeviceTestResult.Unavailable
+        val target = device.address
+        val outgoing = _clientState.value.let { it.targetAddress.trim() == target && it.canTransferFiles }
+        if (!outgoing) return awaitPeerDockProbe(target)
+        val requestId = newProbeRequest()
+        val started = TimeSource.Monotonic.markNow()
+        var result: DockDeviceTestResult = DockDeviceTestResult.Unavailable
+        try {
+            publishRemoteDockProbe(target, DockProbeStatus(DockProbePhase.RUNNING, requestId = requestId))
+            result = withTimeoutOrNull(5_800L) {
+                dockDeviceTestResult(List(3) { probeVerifiedLink(target, device.usb) })
+            } ?: DockDeviceTestResult.TimedOut
+            delay((DockTestDisplayMs - started.elapsedNow().inWholeMilliseconds).coerceAtLeast(0L))
+        } finally {
+            if (_clientState.value.targetAddress.trim() == target && _clientState.value.canTransferFiles) {
+                val report = result.toDockProbe().copy(requestId = requestId)
+                _clientState.update { it.copy(dockProbe = report) }
+                viewModelScope.launch { publishRemoteDockProbe(target, report) }
+            }
+        }
+        if (result == DockDeviceTestResult.Unavailable || result == DockDeviceTestResult.NoResponse ||
+            result == DockDeviceTestResult.TimedOut) {
+            val reciprocal = serverEngine.verifiedPeers.value.singleOrNull {
+                it.isReady && it.peerDeviceType == device.type && it.peerDeviceType.displayName(it.peerName) == device.name &&
+                    isUsbConnectionTarget(it.peerIp) == device.usb
+            }
+            if (reciprocal != null) return awaitPeerDockProbe(reciprocal.peerIp)
+        }
+        return result
+    }
+
+    private var assistedProbe: Pair<String, String?>? = null
+    private fun receiveDockProbe(target: String, status: DockProbeStatus?) {
+        val current = _clientState.value
+        val session = target to status?.requestId
+        val alreadyMeasured = status?.phase == DockProbePhase.RUNNING && assistedProbe == session &&
+            current.dockProbe?.let { it.requestId == status.requestId && it.phase != DockProbePhase.RUNNING } == true
+        if (!alreadyMeasured && status != null)
+            _clientState.update { if (it.targetAddress == target) it.copy(dockProbe = status) else it }
+        if (status?.measureHere != true) {
+            if (status?.phase != DockProbePhase.RUNNING) assistedProbe = null
+            return
+        }
+        if (status.phase != DockProbePhase.RUNNING || assistedProbe == session) return
+        assistedProbe = session
+        val revision = connectionRevision
+        viewModelScope.launch {
+            val started = TimeSource.Monotonic.markNow()
+            val result = withTimeoutOrNull(4_900L) {
+                dockDeviceTestResult(List(3) { probeVerifiedLink(target, isUsbConnectionTarget(target)) })
+            } ?: DockDeviceTestResult.TimedOut
+            delay((DockTestDisplayMs - started.elapsedNow().inWholeMilliseconds).coerceAtLeast(0L))
+            if (revision == connectionRevision && _clientState.value.targetAddress == target && _clientState.value.canTransferFiles) {
+                val report = result.toDockProbe().copy(requestId = status.requestId)
+                _clientState.update { it.copy(dockProbe = report) }
+                repeat(2) {
+                    if (publishRemoteDockProbe(target, report)) return@launch
+                    delay(160)
+                }
+            }
+        }
+    }
+
+    private suspend fun probeVerifiedLink(target: String, usb: Boolean): LanProbeResult {
+        fun isActive(state: ClientUiState): Boolean = if (!usb) activeLanProbeTarget(state) == target else
+            isUsbConnectionTarget(target) && state.targetAddress.trim() == target &&
+                state.canTransferFiles && state.verifiedServerLabel != null && state.remoteDeviceType != null
+        val before = _clientState.value
+        if (!isActive(before)) return LanProbeResult.Unavailable
+        val revision = connectionRevision
+        val pong = try {
+            withTimeoutOrNull(2_000L) { clientTransport.pingForQuality(target) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        if (revision != connectionRevision || !isActive(_clientState.value))
+            return LanProbeResult.Unavailable
+        if (pong == null) return LanProbeResult.NoResponse
+        if (pong.deviceType != before.remoteDeviceType ||
+            (if (usb && before.remoteDeviceName != null) pong.deviceName != before.remoteDeviceName
+                else pong.deviceType.displayName(pong.deviceName) != before.verifiedServerLabel)) return LanProbeResult.Unavailable
+        return LanProbeResult.Measured(pong.roundTripMs.coerceAtLeast(0L))
     }
 
     fun pingTarget() {
@@ -1033,18 +1261,24 @@ class CremaCloudViewModel(
     private val _currentTheme = MutableStateFlow(CremaAppTheme.WIIU_CLASICO)
     val currentTheme: StateFlow<CremaAppTheme> = _currentTheme.asStateFlow()
 
-    fun setTheme(theme: CremaAppTheme) {
-        _currentTheme.value = theme
-        viewModelScope.launch { persistTheme(theme.storageValue) }
-    }
-
     /** Estilo de botones (Sólido / Frutiger Aero), persistido. */
     private val _buttonStyle = MutableStateFlow(ButtonStyle.SOLIDO)
     val buttonStyle: StateFlow<ButtonStyle> = _buttonStyle.asStateFlow()
 
-    fun setButtonStyle(style: ButtonStyle) {
+    internal fun applyAppearance(theme: CremaAppTheme, style: ButtonStyle) {
+        if (theme == _currentTheme.value && style == _buttonStyle.value) return
+        _currentTheme.value = theme
         _buttonStyle.value = style
-        viewModelScope.launch { persistButtonStyle(style.storageValue) }
+        viewModelScope.launch { persistAppearance(theme, style) }
+    }
+
+    /** Modo privado (Ocultar IPs por defecto para streaming). */
+    private val _privateMode = MutableStateFlow(false)
+    val privateMode: StateFlow<Boolean> = _privateMode.asStateFlow()
+
+    fun setPrivateMode(enabled: Boolean) {
+        _privateMode.value = enabled
+        viewModelScope.launch { persistPrivateMode(enabled) }
     }
 
     private val _receivePolicy = MutableStateFlow(ReceivePolicy(alwaysAccept = loadPersistedReceiveAlways()))
@@ -1061,6 +1295,14 @@ class CremaCloudViewModel(
 
     private val _storageFolderLabel = MutableStateFlow(getConfiguredStorageFolderLabel())
     val storageFolderLabel: StateFlow<String?> = _storageFolderLabel.asStateFlow()
+
+    internal fun applyCompletedSetup(choices: SetupChoices) {
+        _currentTheme.value = choices.theme
+        _buttonStyle.value = choices.style
+        _storageFolderLabel.value = getConfiguredStorageFolderLabel()
+        openHome()
+        scanSavesForCovers()
+    }
 
     fun pickStorageFolder() {
         pickStorageFolderForApp { ok, label ->
@@ -1118,6 +1360,7 @@ class CremaCloudViewModel(
                 serverOutbox = emptyList(),
                 transferBanner = null,
                 mutualVerified = false,
+                dockProbe = null,
                 statusBanner = message,
                 isErrorBanner = false
             )
@@ -1127,26 +1370,97 @@ class CremaCloudViewModel(
         refreshBackgroundService()
     }
 
-    /** Cierra el enlace actual y detiene el servidor si estaba activo. */
-    fun finalizeConnection() {
+    private val _lastDisconnected = MutableStateFlow<DisconnectedDevice?>(null)
+    internal val lastDisconnected = _lastDisconnected.asStateFlow()
+    private var disconnectSequence = 0L
+    private var lastDisconnectAt: TimeSource.Monotonic.ValueTimeMark? = null
+    private var closingDockLink = false
+
+    private fun announceDisconnect(name: String, type: DeviceType?, usb: Boolean, intentional: Boolean) {
+        val label = name.replace(Regex("[\\r\\n]+"), " ").trim().take(120).ifBlank { "Otro dispositivo" }
+        val previous = _lastDisconnected.value
+        if (previous?.name == label && previous.type == type && previous.usb == usb &&
+            (lastDisconnectAt?.elapsedNow()?.inWholeMilliseconds ?: Long.MAX_VALUE) < 2_000L) return
+        lastDisconnectAt = TimeSource.Monotonic.markNow()
+        val event = DisconnectedDevice(++disconnectSequence, label, type, usb, intentional)
+        _lastDisconnected.value = event
+        viewModelScope.launch {
+            recordDeviceDisconnect(event)
+            notifyAndroid("Dispositivo desconectado", event.message, event.type)
+            showDesktopNotification("Dispositivo desconectado", event.message, null)
+        }
+    }
+
+    private suspend fun closeOwnedUsbTunnels(serial: String? = null) {
+        val bridge = usbBridge ?: return
+        val state = bridge.state.value
+        listOfNotNull(state.activeForwardSerial, state.activeReverseSerial).distinct()
+            .filter { serial == null || it == serial }
+            .forEach { bridge.clearTunnels(it) }
+    }
+
+    private fun clearClosedClientConnection() {
         manuallyDisconnected = true
         _connectionRecovery.value = null
         connectionRevision++
         hasConnectedBefore = false
-        val previous = _clientState.value
-        resetClientConnection("Conexión cerrada.")
+        resetClientConnection("Dispositivo desconectado.")
+        _autoTest.value = AutoTestUiState()
+    }
+
+    fun finalizeConnection() {
+        val client = _clientState.value
+        val target = client.targetAddress.trim().takeIf { client.canTransferFiles || client.isConnectionVerified }
+            ?: serverEngine.verifiedPeers.value.firstOrNull { it.isReady }?.peerIp
+        if (!target.isNullOrBlank()) closeDockConnection(target)
+    }
+
+    internal fun closeDockConnection(address: String, serial: String? = null) =
+        closeDockLinks(isUsbConnectionTarget(address), address, serial)
+
+    internal fun closeAllDockConnections(usb: Boolean) = closeDockLinks(usb)
+
+    private fun closeDockLinks(usb: Boolean, onlyAddress: String? = null, serial: String? = null) {
+        if (closingDockLink) return
+        val client = _clientState.value
+        val plan = planDockClosure(client, serverEngine.verifiedPeers.value, usb, onlyAddress)
+        val bridgeState = usbState.value
+        val ownsUsb = usb && (bridgeState.activeForwardSerial != null || bridgeState.activeReverseSerial != null)
+        if (plan.outgoing == null && plan.incoming.isEmpty() && (!ownsUsb || onlyAddress != null)) return
+        closingDockLink = true
+        if (plan.outgoing != null) clearClosedClientConnection()
+        else if (usb && !client.canTransferFiles && !client.isConnectionVerified) manuallyDisconnected = true
+
+        val directName = client.verifiedServerLabel ?: client.remoteDeviceName
+        if (plan.outgoing != null) announceDisconnect(directName.orEmpty(), client.remoteDeviceType, usb, true)
+        plan.incoming.filterNot {
+            plan.outgoing != null && it.peerDeviceType == client.remoteDeviceType &&
+                it.peerDeviceType.displayName(it.peerName) == directName
+        }.forEach { announceDisconnect(it.peerName, it.peerDeviceType, usb, true) }
         viewModelScope.launch {
-            if (previous.targetAddress.isNotBlank() &&
-                !isLocalIdentity(previous.targetAddress,
-                    serverEngine.state.value.deviceName, platformInfo.deviceType)
-            ) {
-                runCatching { testTransferClient.notifyDisconnect(previous.targetAddress.trim()) }
+            try {
+                val published = plan.incoming.map { serverEngine.closePeer(it.peerIp) }.any { it }
+                val delivered = plan.outgoing?.let { address ->
+                    try { withTimeoutOrNull(1_100L) { testTransferClient.notifyDisconnect(address) } == true }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { false }
+                } ?: false
+                // Give connected clients a heartbeat to read the close before the cable route is removed.
+                if (usb && published && (!delivered || plan.incoming.size > 1)) delay(1_450)
+                if (usb) {
+                    if (onlyAddress == null) closeOwnedUsbTunnels()
+                    else {
+                        val mappedSerials = if (serial != null) listOf(serial) else listOfNotNull(
+                            bridgeState.activeForwardSerial.takeIf { plan.outgoing != null },
+                            bridgeState.activeReverseSerial.takeIf { plan.incoming.isNotEmpty() }
+                        ).distinct()
+                        mappedSerials.forEach { closeOwnedUsbTunnels(it) }
+                    }
+                }
+            } finally {
+                closingDockLink = false
+                refreshBackgroundService()
             }
-        }
-        viewModelScope.launch {
-            serverEngine.clearConnections()
-            if (serverEngine.state.value.isRunning) serverEngine.stop()
-            refreshBackgroundService()
         }
     }
 
@@ -1200,20 +1514,38 @@ class CremaCloudViewModel(
         val port = _portInput.value.toIntOrNull()?.takeIf { it in 1024..65535 }
             ?: CremaProtocol.DEFAULT_HTTP_PORT
         viewModelScope.launch {
-            bridge.setupReverseTunnel(serial, port)
+            bridge.setupReverseTunnel(serial, port, USB_PC_REVERSE_DEVICE_PORT)
         }
     }
 
-    fun setupUsbPcToAndroid(serial: String) {
+    fun setupUsbPcToAndroid(serial: String) = configurePcUsb(serial, testAfter = false)
+
+    fun testDetectedUsbDevice(serial: String) {
+        val attached = usbState.value.devices.filter { it.state == "device" && com.cremacloud.core.isPhysicalUsbSerial(it.serial) }
+        if (attached.none { it.serial == serial }) return
+        val peer = serverEngine.verifiedPeers.value.singleOrNull {
+            it.isReady && isUsbConnectionTarget(it.peerIp) && it.peerDeviceType.isAndroid
+        }
+        if (attached.size == 1 && peer != null && !_clientState.value.canTransferFiles && !_autoTest.value.running) {
+            viewModelScope.launch {
+                _autoTest.value = AutoTestUiState(visible = true, running = true, target = peer.peerIp)
+                val result = testDockDevice(DockDevice(peer.peerIp, peer.peerName, usb = true, active = true,
+                    type = peer.peerDeviceType, testable = true))
+                _autoTest.value = AutoTestUiState(visible = true, success = result is DockDeviceTestResult.Measured,
+                    target = peer.peerIp, measurement = result)
+            }
+        } else configurePcUsb(serial, testAfter = true)
+    }
+
+    private fun configurePcUsb(serial: String, testAfter: Boolean) {
         val bridge = usbBridge ?: return
         val remotePort = _portInput.value.toIntOrNull()?.takeIf { it in 1024..65535 }
             ?: CremaProtocol.DEFAULT_HTTP_PORT
-        val localPort = if (serverState.value.isRunning && serverState.value.port == remotePort) {
-            18765
-        } else {
-            remotePort
-        }
+        val localPort = if (remotePort == 18765) 18767 else 18765
         viewModelScope.launch {
+            ensureLocalServerStarted()
+            if (bridge.state.value.activeReversePort == null)
+                bridge.setupReverseTunnel(serial, serverEngine.state.value.port, USB_PC_REVERSE_DEVICE_PORT)
             val res = bridge.setupForwardTunnel(serial, localPort = localPort, remotePort = remotePort)
             if (res.isSuccess) {
                 updateTargetAddress("127.0.0.1:$localPort")
@@ -1223,15 +1555,20 @@ class CremaCloudViewModel(
                         isErrorBanner = false
                     )
                 }
+                if (testAfter) runAutoTest()
             }
         }
     }
 
     fun clearUsbTunnels(serial: String) {
-        val bridge = usbBridge ?: return
-        viewModelScope.launch {
-            bridge.clearTunnels(serial)
-        }
+        val owner = usbState.value
+        if (serial != owner.activeForwardSerial && serial != owner.activeReverseSerial) return
+        val client = _clientState.value
+        val target = client.targetAddress.trim().takeIf {
+            isUsbConnectionTarget(it) && (client.canTransferFiles || client.isConnectionVerified)
+        } ?: serverEngine.verifiedPeers.value.firstOrNull { it.isReady && isUsbConnectionTarget(it.peerIp) }?.peerIp
+        if (target != null) closeDockConnection(target, serial)
+        else viewModelScope.launch { closeOwnedUsbTunnels(serial) }
     }
 
     /**
@@ -1266,20 +1603,51 @@ class CremaCloudViewModel(
         ensureLocalServerStarted()
         bridge.refreshDevices()
         val current = bridge.state.value
-        val authorized = current.devices.firstOrNull { it.state == "device" }
+        val authorized = current.devices.firstOrNull { it.state == "device" && com.cremacloud.core.isPhysicalUsbSerial(it.serial) }
         if (authorized != null && current.activeReversePort == null) {
             val port = _portInput.value.toIntOrNull()?.takeIf { it in 1024..65535 }
                 ?: CremaProtocol.DEFAULT_HTTP_PORT
-            bridge.setupReverseTunnel(authorized.serial, port)
+            bridge.setupReverseTunnel(authorized.serial, port, USB_PC_REVERSE_DEVICE_PORT)
         }
     }
 
     // --- MÓDULO ACTIVO DE PRUEBA: Intercambio de archivos e imágenes ---
 
+    private var workspaceUsbTick = 0
+    internal fun refreshWorkspaceUsb() {
+        if (++workspaceUsbTick % 5 != 1 || manuallyDisconnected) return
+        val bridge = usbBridge
+        if (bridge != null) {
+            if (!bridge.state.value.isBusy && (bridge.state.value.adbAvailable || _screen.value == Screen.LOCAL_USB))
+                viewModelScope.launch { bridge.refreshDevices() }
+            return
+        }
+        val before = _clientState.value
+        if (!platformInfo.deviceType.isAndroid || before.canTransferFiles || before.isConnectionVerified ||
+            before.isSending || before.isTransferringFile || before.isDiscovering ||
+            (before.targetAddress.isNotBlank() && !isUsbConnectionTarget(before.targetAddress))) return
+        val revision = connectionRevision
+        viewModelScope.launch {
+            for (port in listOf(USB_PC_REVERSE_DEVICE_PORT, CremaProtocol.DEFAULT_HTTP_PORT)) {
+                val target = "127.0.0.1:$port"
+                val pong = try { withTimeoutOrNull(480L) { clientTransport.pingForQuality(target) } }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { null }
+                if (revision != connectionRevision || manuallyDisconnected) return@launch
+                if (pong?.deviceType != DeviceType.WINDOWS_CEMU) continue
+                updateTargetAddress(target)
+                runConnectionTest(automaticUsb = true)
+                break
+            }
+        }
+    }
+
     fun refreshMutualVerification() {
         if (manuallyDisconnected || verificationPollRunning) return
         val target = _clientState.value.targetAddress.trim()
         if (target.isEmpty()) return
+        if (platformInfo.deviceType.isAndroid && !isUsbConnectionTarget(target) &&
+            !_clientState.value.isConnectionVerified && !_clientState.value.canTransferFiles) return
         val revision = connectionRevision
         verificationPollRunning = true
         viewModelScope.launch {
@@ -1289,8 +1657,17 @@ class CremaCloudViewModel(
                 val current = _clientState.value
                 val type = status?.serverDeviceType?.let { DeviceType.fromWire(it) }
                 val isSelf = isLocalIdentity(target, status?.serverName, type)
+                if (status?.closedByServer == true && !isSelf && (current.mutualVerified || current.isConnectionVerified)) {
+                    val usb = isUsbConnectionTarget(target)
+                    announceDisconnect(current.verifiedServerLabel ?: status.serverName.orEmpty(), current.remoteDeviceType ?: type, usb, true)
+                    clearClosedClientConnection()
+                    if (usb) closeOwnedUsbTunnels()
+                    return@launch
+                }
                 if (status?.mutualVerified != true || isSelf) {
                     if (current.mutualVerified || current.isConnectionVerified) {
+                        if (!isSelf) announceDisconnect(current.verifiedServerLabel ?: current.remoteDeviceName.orEmpty(),
+                            current.remoteDeviceType, isUsbConnectionTarget(target), false)
                         connectionRevision++
                         _connectionRecovery.value = ConnectionRecovery(target, current.verifiedServerLabel)
                         resetClientConnection("Se perdió la conexión con el otro dispositivo.")
@@ -1314,6 +1691,7 @@ class CremaCloudViewModel(
                 }
                 hasConnectedBefore = true
                 _connectionRecovery.value = null
+                receiveDockProbe(target, status.dockProbe)
                 refreshBackgroundService()
             } finally {
                 verificationPollRunning = false
@@ -1326,7 +1704,10 @@ class CremaCloudViewModel(
      * ahora se perdió, reintenta ping + paquete en silencio. Si una de las dos
      * partes vuelve a verificar, se re-habilita canTransferFiles.
      */
-    fun autoRecoverConnection() = recoverClientConnection(prepareUsb = false)
+    fun autoRecoverConnection() {
+        if (platformInfo.deviceType.isAndroid && !isUsbConnectionTarget(_clientState.value.targetAddress)) return
+        recoverClientConnection(prepareUsb = false)
+    }
 
     fun resumeConnection() = recoverClientConnection(prepareUsb = true)
 
@@ -1391,9 +1772,11 @@ class CremaCloudViewModel(
         }
     }
 
-    fun clearTransferHistory() {
+    internal fun clearTransferHistory(backupIds: List<String> = emptyList()) {
         val cur = _clientState.value
         val idsToHide = buildSet {
+            addAll(transferHistory.value.map { it.id })
+            addAll(backupIds)
             addAll(cur.clientTransferredFiles.map { it.id })
             addAll(cur.sentHistory.map { it.id })
             addAll((serverTransferBridge?.receivedFiles?.value ?: emptyList()).map { it.id })
@@ -1432,7 +1815,15 @@ class CremaCloudViewModel(
         }
 
     fun rescanSharedFolder() {
-        val found = scanStoredTransfers()
+        viewModelScope.launch {
+            val found = withContext(Dispatchers.IO) { scanStoredTransfers() }
+            val savedPaths = transferHistory.value.mapNotNull { it.savedPath }.toSet()
+            found.filterNot { it.savedPath in savedPaths }.forEach { TransferHistory.record(it) }
+            updateAfterRescan(found)
+        }
+    }
+
+    private fun updateAfterRescan(found: List<TransferredFileRecord>) {
         viewModelScope.launch { downloadCoversForSaves(found.map { it.filename }) }
         val existing = _clientState.value.clientTransferredFiles
         val existingPaths = existing.mapNotNull { it.savedPath }.toSet()
@@ -1487,6 +1878,33 @@ class CremaCloudViewModel(
         return ok
     }
 
+    private val _lanDownloadSample = MutableStateFlow<com.cremacloud.core.TransferSample?>(null)
+    internal val lanDownloadSample = _lanDownloadSample.asStateFlow()
+    private val _lanUploadActivity = MutableStateFlow<DockTransferActivity?>(null)
+    internal val lanUploadActivity = _lanUploadActivity.asStateFlow()
+
+    private suspend fun uploadWithDock(
+        baseUrl: String, senderName: String, senderDeviceType: String, file: PickedTestFile
+    ): TransferredFileRecord {
+        val destination = _clientState.value.takeIf { it.targetAddress.trim() == baseUrl }
+            ?.verifiedServerLabel?.takeIf { it.isNotBlank() }
+            ?: if (directWiiUFromHost() == baseUrl) "Wii U" else "Equipo conectado"
+        val link = if (isUsbConnectionTarget(baseUrl)) "USB" else "LAN"
+        val activity = DockTransferActivity(file.filename, "Este dispositivo", hideLanAddresses(destination), link, "Enviando")
+        _lanUploadActivity.value = activity
+        try {
+            return testTransferClient.uploadFile(baseUrl, senderName, senderDeviceType, file) { sample ->
+                _lanUploadActivity.update { current ->
+                    if (current?.key == activity.key) current.copy(
+                        sample = sample, status = if (sample.fraction == 1f) "Esperando confirmación" else "Enviando"
+                    ) else current
+                }
+            }
+        } finally {
+            _lanUploadActivity.update { current -> if (current?.key == activity.key) null else current }
+        }
+    }
+
     private fun directWiiUFromHost(): String? =
         verifiedPeers.value.filter { it.isReady }.singleOrNull()
             ?.takeIf { it.peerDeviceType == DeviceType.WIIU_APP }
@@ -1506,11 +1924,12 @@ class CremaCloudViewModel(
             _clientState.update { it.copy(transferBanner = "Respaldo disponible para recibir.") }
             return
         }
-        val receipt = testTransferClient.uploadFile(
+        val receipt = uploadWithDock(
             target, _deviceNameInput.value.ifBlank { platformInfo.defaultDeviceName },
             platformInfo.deviceType.wireValue, file
         )
         check(receipt.sha256Valid) { "El receptor no pudo verificar el respaldo." }
+        TransferHistory.record(receipt)
         _clientState.update { it.copy(clientTransferredFiles = (listOf(receipt) + it.clientTransferredFiles).take(30)) }
     }
 
@@ -1528,7 +1947,7 @@ class CremaCloudViewModel(
             }
             _clientState.update { it.copy(transferBanner = "Subiendo ${picked.filename} (${picked.bytes.size} B)...") }
             val result = runCatching {
-                testTransferClient.uploadFile(
+                uploadWithDock(
                     baseUrl = target,
                     senderName = _deviceNameInput.value.ifBlank { platformInfo.defaultDeviceName },
                     senderDeviceType = platformInfo.deviceType.wireValue,
@@ -1537,6 +1956,7 @@ class CremaCloudViewModel(
             }
             result.fold(
                 onSuccess = { rec ->
+                    TransferHistory.record(rec)
                     _clientState.update {
                         it.copy(
                             isTransferringFile = false,
@@ -1582,6 +2002,7 @@ class CremaCloudViewModel(
         if (!state.canTransferFiles || target.isEmpty() || state.isTransferringFile) return
 
         val revision = connectionRevision
+        _lanDownloadSample.value = null
         _clientState.update {
             it.copy(
                 isTransferringFile = true,
@@ -1594,10 +2015,13 @@ class CremaCloudViewModel(
                 testTransferClient.downloadOutboxFile(
                     baseUrl = target,
                     item = item,
-                    targetDir = getClientDownloadsDirectory()
+                    targetDir = getClientDownloadsDirectory(),
+                    onProgress = { sample -> if (revision == connectionRevision) _lanDownloadSample.value = sample }
                 ).copy(peerDeviceType = state.remoteDeviceType?.wireValue, peerDeviceName = state.remoteDeviceName)
             }
+            result.getOrNull()?.let { TransferHistory.record(it) }
             if (revision != connectionRevision) return@launch
+            _lanDownloadSample.value = null
             result.fold(
                 onSuccess = { rec ->
                     _clientState.update {
@@ -1642,11 +2066,12 @@ class CremaCloudViewModel(
                 val wiiu = directWiiUFromHost()
                 if (wiiu == null) withContext(Dispatchers.IO) { bridge.stageFileForClients(picked) }
                 else {
-                    val receipt = testTransferClient.uploadFile(
+                    val receipt = uploadWithDock(
                         wiiu, _deviceNameInput.value.ifBlank { platformInfo.defaultDeviceName },
                         platformInfo.deviceType.wireValue, picked
                     )
                     check(receipt.sha256Valid) { "La Wii U no confirmó el archivo." }
+                    TransferHistory.record(receipt)
                     _clientState.update { it.copy(clientTransferredFiles = (listOf(receipt) + it.clientTransferredFiles).take(30)) }
                 }
                 _clientState.update { it.copy(transferBanner = "Compartido: ${picked.filename}.") }
@@ -1661,18 +2086,20 @@ class CremaCloudViewModel(
     }
 
     private val _screen =
-        MutableStateFlow(StartupDestination.fromWire(loadPersistedStartupDestination()).toScreen())
+        MutableStateFlow(Screen.MODE_SELECT)
     val screen: StateFlow<Screen> = _screen.asStateFlow()
 
     private val _autoTest = MutableStateFlow(AutoTestUiState())
     val autoTest: StateFlow<AutoTestUiState> = _autoTest.asStateFlow()
 
     init {
+        viewModelScope.launch { TransferHistory.restore { scanStoredTransfers() } }
         viewModelScope.launch {
             try {
                 val (theme, style) = loadPersistedAppearance()
                 _currentTheme.value = theme
                 _buttonStyle.value = style
+                _privateMode.value = privateModePreference.first()
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -1707,18 +2134,18 @@ class CremaCloudViewModel(
             }
         }
         viewModelScope.launch {
-            serverEngine.remoteDisconnects.collect { peerIp ->
-                val target = _clientState.value.targetAddress.trim()
-                val host = target.substringAfter("://").substringBefore('/').substringBeforeLast(':')
-                val samePeer = host == peerIp ||
-                    (host in setOf("127.0.0.1", "localhost", "[::1]") &&
-                        peerIp in setOf("127.0.0.1", "::1", "0:0:0:0:0:0:0:1"))
-                if (samePeer) {
+            serverEngine.peerDisconnects?.collect { event ->
+                val peer = event.peer
+                val usb = isUsbConnectionTarget(peer.peerIp)
+                val current = _clientState.value
+                val samePeer = current.remoteDeviceType == peer.peerDeviceType &&
+                    current.verifiedServerLabel == peer.peerDeviceType.displayName(peer.peerName) &&
+                    isUsbConnectionTarget(current.targetAddress) == usb
+                announceDisconnect(peer.peerName, peer.peerDeviceType, usb, event.intentional)
+                if (samePeer && event.intentional) clearClosedClientConnection()
+                if (usb && event.intentional) {
                     manuallyDisconnected = true
-                    connectionRevision++
-                    hasConnectedBefore = false
-                    _connectionRecovery.value = null
-                    resetClientConnection("El otro dispositivo cerró la conexión.")
+                    closeOwnedUsbTunnels()
                 }
             }
         }
@@ -1741,12 +2168,14 @@ class CremaCloudViewModel(
         StartupDestination.DEFAULT -> Screen.MODE_SELECT
     }
 
-    fun runAutoTest() {
+    fun runAutoTest() = runConnectionTest(automaticUsb = false)
+
+    private fun runConnectionTest(automaticUsb: Boolean, lanOnly: Boolean = false) {
         manuallyDisconnected = false
         if (_autoTest.value.running) return
         val state = _clientState.value
         val address = state.targetAddress.trim()
-        val lan = _screen.value == Screen.LOCAL_LAN
+        val lan = lanOnly || (!automaticUsb && _screen.value == Screen.LOCAL_LAN)
         if (lan && (address.isBlank() || isUsbConnectionTarget(address))) {
             _clientState.update { it.copy(statusBanner = "Selecciona un dispositivo LAN o escribe su IP.", isErrorBanner = true) }
             return
@@ -1754,10 +2183,16 @@ class CremaCloudViewModel(
         val target = address.ifEmpty { "127.0.0.1:${CremaProtocol.DEFAULT_HTTP_PORT}" }
         val usb = isUsbConnectionTarget(target)
         val steps = listOf("Ping inicial", "Paquete 64 B", "Paquete 4 KB", "Paquete 64 KB", "Ping final")
+        val detectedBeforeTest = state.remoteDeviceType != null ||
+            state.discoveredServers.any { it.baseUrl == target || it.host == target } ||
+            (usb && usbState.value.devices.any { it.state == "device" && com.cremacloud.core.isPhysicalUsbSerial(it.serial) })
 
         val revision = connectionRevision
         viewModelScope.launch {
-            _autoTest.value = AutoTestUiState(visible = true, running = true, steps = steps, currentStep = 0)
+            val started = TimeSource.Monotonic.markNow()
+            val samples = mutableListOf<LanProbeResult>()
+            _autoTest.value = AutoTestUiState(visible = true, running = true, steps = steps, currentStep = 0,
+                noticeEligible = detectedBeforeTest, target = target)
             _clientState.update { it.copy(isSending = true, statusBanner = "Prueba automática iniciada contra $target...", isErrorBanner = false) }
 
             val fail = { msg: String ->
@@ -1787,11 +2222,15 @@ class CremaCloudViewModel(
                 return@launch
             }
             val remote = ping1.getOrThrow()
-            if (isLocalIdentity(target, remote.deviceName, remote.deviceType)) {
+            samples += LanProbeResult.Measured(remote.roundTripMs)
+            if (isLocalIdentity(target, remote.deviceName, remote.deviceType) ||
+                (usb && if (platformInfo.deviceType.isAndroid) remote.deviceType != DeviceType.WINDOWS_CEMU
+                    else !remote.deviceType.isAndroid)) {
                 fail(if (usb) "El destino apunta a este dispositivo. Comprueba la dirección del túnel USB."
                 else "El destino apunta a este dispositivo. Selecciona otro equipo en la red.")
                 return@launch
             }
+            _autoTest.update { it.copy(noticeEligible = true) }
             _clientState.update { it.copy(statusBanner = "Ping inicial OK. Enviando paquetes de varios tamaños...") }
 
             val sizes = listOf(64, 4096, 65536)
@@ -1813,6 +2252,7 @@ class CremaCloudViewModel(
                     else "Falló el paquete de $s B. Comprueba la conexión LAN y vuelve a probar.")
                     return@launch
                 }
+                samples += LanProbeResult.Measured(ackNow.roundTripMs)
                 val record = SentPacketRecord(
                     id = ackNow.packetId,
                     targetUrl = target,
@@ -1835,14 +2275,25 @@ class CremaCloudViewModel(
                 return@launch
             }
 
+            val finalPing = ping2.getOrThrow()
+            if (finalPing.deviceName != remote.deviceName || finalPing.deviceType != remote.deviceType) {
+                fail("El equipo cambió durante la prueba.")
+                return@launch
+            }
+            samples += LanProbeResult.Measured(finalPing.roundTripMs)
+            if (usb) delay((DockTestDisplayMs - started.elapsedNow().inWholeMilliseconds).coerceAtLeast(0L))
+            if (revision != connectionRevision) return@launch
+            val measurement = dockDeviceTestResult(samples)
             val serverLabel = remote.deviceType.displayName(remote.deviceName)
-            _autoTest.value = AutoTestUiState(visible = true, running = false, success = true, steps = steps, currentStep = steps.size)
+            _autoTest.value = AutoTestUiState(visible = true, running = false, success = true, steps = steps,
+                currentStep = steps.size, target = target, measurement = measurement)
             _clientState.update {
                 it.copy(
                     isSending = false,
                     pingPassed = true,
                     packetPassed = true,
                     verifiedServerLabel = serverLabel,
+                    dockProbe = measurement.toDockProbe(),
                     remoteDeviceType = remote.deviceType,
                     remoteDeviceName = remote.deviceName,
                     statusBanner = "✓ Conexión verificada con $serverLabel: 2 pings + paquetes de 64 B, 4 KB y 64 KB correctos.",
@@ -1850,7 +2301,6 @@ class CremaCloudViewModel(
                 )
             }
             refreshServerOutbox()
-            refreshMutualVerification()
             recordConnectionAttempt(true, null)
 
             // Avisa al otro lado que este dispositivo ya superó su prueba.
@@ -1864,12 +2314,20 @@ class CremaCloudViewModel(
                         senderDeviceType = platformInfo.deviceType.wireValue
                     )
                 }
+                if (revision == connectionRevision) {
+                    publishRemoteDockProbe(target, measurement.toDockProbe())
+                    refreshMutualVerification()
+                }
             }
         }
     }
 
     fun dismissAutoTest() {
         _autoTest.value = AutoTestUiState()
+    }
+
+    fun openHome() {
+        _screen.value = Screen.MODE_SELECT
     }
 
     fun selectLocal() {
@@ -1924,11 +2382,25 @@ class CremaCloudViewModel(
         _screen.value = when (_screen.value) {
             Screen.CLOUD, Screen.LOCAL_TRANSPORT, Screen.CONFIG -> Screen.MODE_SELECT
             Screen.GOOGLE_DRIVE -> driveReturnScreen
-            Screen.COVERS, Screen.SETTINGS -> Screen.CONFIG
+            Screen.COVERS -> coverReturnScreen
+            Screen.SETTINGS -> Screen.CONFIG
+            Screen.EMULATOR -> emulatorReturnScreen
             Screen.LOCAL_USB, Screen.LOCAL_LAN -> connectionReturnScreen
             Screen.TRANSFER -> transferReturnScreen
             else -> Screen.MODE_SELECT
         }
+    }
+
+    private var emulatorReturnScreen: Screen = Screen.CONFIG
+
+    fun openEmulator() {
+        val current = _screen.value
+        if (current == Screen.EMULATOR) return
+        emulatorReturnScreen = when (current) {
+            Screen.MODE_SELECT, Screen.CONFIG -> Screen.CONFIG
+            else -> current
+        }
+        _screen.value = Screen.EMULATOR
     }
 
     fun openConfig() {
@@ -1939,8 +2411,11 @@ class CremaCloudViewModel(
         _screen.value = Screen.SETTINGS
     }
 
+    private var coverReturnScreen = Screen.CONFIG
+
     fun openCovers(system: GameSystem? = null, query: String? = null) {
-        if (system != null) _coversSystem.value = system
+        if (_screen.value != Screen.COVERS) coverReturnScreen = _screen.value
+        if (system != null) _coversSystem.value = system.coverMenuSystem()
         if (query != null) _coversQuery.value = query
         searchCovers()
         refreshCoverCatalog()

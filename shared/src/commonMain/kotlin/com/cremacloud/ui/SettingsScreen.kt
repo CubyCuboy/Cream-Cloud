@@ -1,7 +1,7 @@
 package com.cremacloud.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -23,43 +23,60 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
  * Pantalla de Ajustes: selección de tema y estilo de botones,
- * ambos con cambio en caliente y persistidos.
+ * con una vista previa local y guardado al salir.
  */
-internal const val CREAM_CLOUD_VERSION = "0.7 Beta"
+internal val CREAM_CLOUD_VERSION: String
+    get() = com.cremacloud.updates.runningAppVersion() ?: "Sin determinar"
 
 @Composable
 fun SettingsScreen(
     viewModel: CremaCloudViewModel,
     launcherIconSettings: (@Composable () -> Unit)? = null
 ) {
-    val currentTheme by viewModel.currentTheme.collectAsState()
-    val currentButtonStyle by viewModel.buttonStyle.collectAsState()
-
+    val savedTheme by viewModel.currentTheme.collectAsState()
+    val savedStyle by viewModel.buttonStyle.collectAsState()
+    var themeDraft by rememberSaveable { mutableStateOf(savedTheme.storageValue) }
+    var styleDraft by rememberSaveable { mutableStateOf(savedStyle.storageValue) }
+    val currentTheme = CremaAppTheme.fromStored(themeDraft)
+    val currentButtonStyle = ButtonStyle.fromStored(styleDraft)
+    DisposableEffect(viewModel) {
+        onDispose {
+            viewModel.applyAppearance(CremaAppTheme.fromStored(themeDraft), ButtonStyle.fromStored(styleDraft))
+        }
+    }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 840.dp
-        Column(
-            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                .padding(horizontal = 4.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Text("Cream Cloud · $CREAM_CLOUD_VERSION", style = MaterialTheme.typography.labelLarge)
-            launcherIconSettings?.invoke()
+        Column(Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            AppearanceSample(currentTheme, currentButtonStyle)
+            Column(
+                modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+            Text("La app aplica el cambio al salir.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            launcherIconSettings?.let { controls -> SettingsCard("Icono de CreamCloud") { controls() } }
             SettingsCard("Estilo de botones") {
                 ButtonStyle.entries.forEach { style ->
                     StyleOptionCard(
                         style = style,
                         selected = style == currentButtonStyle,
-                        onClick = { viewModel.setButtonStyle(style) }
+                        onClick = { styleDraft = style.storageValue }
                     )
                 }
             }
@@ -72,7 +89,7 @@ fun SettingsScreen(
                                     ThemeOptionCard(
                                         theme = theme,
                                         selected = theme == currentTheme,
-                                        onClick = { viewModel.setTheme(theme) }
+                                        onClick = { themeDraft = theme.storageValue }
                                     )
                                 }
                             }
@@ -84,7 +101,7 @@ fun SettingsScreen(
                         ThemeOptionCard(
                             theme = theme,
                             selected = theme == currentTheme,
-                            onClick = { viewModel.setTheme(theme) }
+                            onClick = { themeDraft = theme.storageValue }
                         )
                     }
                 }
@@ -92,9 +109,50 @@ fun SettingsScreen(
         }
     }
 }
+    }
+
+/** Only this sample consumes the draft theme. The controls and app shell keep their saved theme. */
+@Composable
+internal fun AppearanceSample(theme: CremaAppTheme, style: ButtonStyle) {
+    CremaAppTheme(theme = theme, buttonStyle = style) {
+        val colors = MaterialTheme.colorScheme
+        val shape = RoundedCornerShape(18.dp)
+        GlassSurface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = shape,
+            containerColor = colors.surface,
+            borderColor = colors.outlineVariant,
+            elevation = 5.dp,
+            effectTint = colors.primary
+        ) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Vista previa", color = colors.onSurface, style = MaterialTheme.typography.titleSmall)
+                        Text("${theme.displayName} · ${style.displayName}", color = colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    Row {
+                        ThemeSwatch(colors.primary)
+                        ThemeSwatch(colors.secondary)
+                    }
+                }
+                GlassSurface(
+                    modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp),
+                    containerColor = colors.primaryContainer, borderColor = colors.primary.copy(alpha = .7f),
+                    elevation = 2.dp, effectTint = colors.primary
+                ) {
+                    Text("Así se verán los controles", Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                        color = colors.onPrimaryContainer, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+    }
+}
 
 @Composable
-private fun ThemeOptionCard(
+internal fun ThemeOptionCard(
     theme: CremaAppTheme,
     selected: Boolean,
     onClick: () -> Unit
@@ -106,7 +164,7 @@ private fun ThemeOptionCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .clickable(onClick = onClick),
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
         shape = shape,
         containerColor = if (selected) {
             scheme.primaryContainer.copy(alpha = 0.55f)
@@ -147,7 +205,7 @@ private fun ThemeOptionCard(
 }
 
 @Composable
-private fun StyleOptionCard(
+internal fun StyleOptionCard(
     style: ButtonStyle,
     selected: Boolean,
     onClick: () -> Unit
@@ -159,7 +217,7 @@ private fun StyleOptionCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .clickable(onClick = onClick),
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
         shape = shape,
         containerColor = if (selected) {
             primary.copy(alpha = 0.18f)

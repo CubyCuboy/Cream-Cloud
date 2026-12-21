@@ -15,7 +15,9 @@ internal fun transferFolder(filename: String, bytes: ByteArray): String =
     if (filename.endsWith(".zip", true) && containsWiiUSave(bytes)) SAVES_FOLDER else MULTIMEDIA_FOLDER
 
 // Read ZIP entry names from the central directory. Classification never inflates received content.
-private fun containsWiiUSave(bytes: ByteArray): Boolean {
+private fun containsWiiUSave(bytes: ByteArray) = zipContains(bytes, saveEntry::matches)
+
+internal fun zipContains(bytes: ByteArray, matches: (String) -> Boolean): Boolean {
     val reader = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
     fun word(offset: Int) = reader.getShort(offset).toInt() and 0xffff
     val footer = (bytes.size - 22 downTo maxOf(0, bytes.size - 65_557)).firstOrNull {
@@ -34,7 +36,7 @@ private fun containsWiiUSave(bytes: ByteArray): Boolean {
         if (length in 1..1024) {
             val name = bytes.decodeToString(position + 46, position + 46 + length)
             found = found || (!name.endsWith('/') && !name.contains('\\') &&
-                name.split('/').none { it.isEmpty() || it == "." || it == ".." } && saveEntry.matches(name))
+                name.split('/').none { it.isEmpty() || it == "." || it == ".." } && matches(name))
         }
         position = next.toInt()
     }

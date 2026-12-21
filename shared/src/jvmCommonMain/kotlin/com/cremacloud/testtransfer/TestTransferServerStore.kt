@@ -22,6 +22,7 @@ import java.util.concurrent.ConcurrentHashMap
 // MÓDULO ACTIVO DE PRUEBA: implementación temporal del intercambio de archivos/imágenes.
 
 internal class TestTransferServerStore(
+    private val recordHistory: (TransferredFileRecord) -> Unit = {},
     private val publishIncoming: (bytes: ByteArray, internalPath: String, filename: String, mime: String) -> String? =
         { bytes, path, name, mime ->
             val category = File(path).parentFile?.name ?: MULTIMEDIA_FOLDER
@@ -66,9 +67,22 @@ internal class TestTransferServerStore(
             createdAt = NetworkHelpers.currentIsoUtc()
         )
         outboxPayloads[id] = summary to destFile
+        recordHistory(summary.asHistoryEntry(TransferDirection.STAGED_ON_SERVER))
         _outboxFiles.update { current -> (listOf(summary) + current).take(30) }
         return summary
     }
+
+    private fun OutboxFileSummary.asHistoryEntry(
+        direction: TransferDirection,
+        transport: PeerTransport? = null
+    ) = TransferredFileRecord(
+        id, filename, mimeType, sizeBytes, sha256, true, direction, "Red local",
+        null, null, createdAt, transport = transport
+    )
+
+    private fun transportFor(remoteIp: String): PeerTransport =
+        if (remoteIp.startsWith("127.") || remoteIp == "localhost" || remoteIp == "::1") PeerTransport.USB
+        else PeerTransport.LAN
 
     override fun clearAll() {
         _receivedFiles.value = emptyList()
@@ -117,6 +131,7 @@ internal class TestTransferServerStore(
                     contentType = summary.mimeType,
                     body = bytes
                 )
+                recordHistory(summary.asHistoryEntry(TransferDirection.SENT_TO_SERVER, transportFor(remoteIp)))
                 return true
             }
 
@@ -192,11 +207,7 @@ internal class TestTransferServerStore(
         remoteIp: String,
         actualSha: String,
         sha256Verified: Boolean = true,
-        transport: PeerTransport = if (remoteIp.startsWith("127.") || remoteIp == "localhost" || remoteIp == "::1") {
-            PeerTransport.USB
-        } else {
-            PeerTransport.LAN
-        }
+        transport: PeerTransport = transportFor(remoteIp)
     ): StoredFile {
         if (mime == LanSaveTree.MIME) {
             check(sha256Verified) { "Falta verificar el respaldo." }
@@ -214,6 +225,7 @@ internal class TestTransferServerStore(
                 transport = transport, savedPath = folder.absolutePath, storageCategory = SAVES_FOLDER, previewBytes = null,
                 timestamp = NetworkHelpers.currentIsoUtc()
             )
+            recordHistory(record)
             _receivedFiles.update { (listOf(record) + it.filter { previous -> previous.id != record.id }).take(50) }
             return StoredFile(record, folder.absolutePath)
         }
@@ -247,6 +259,7 @@ internal class TestTransferServerStore(
             previewBytes = preview,
             timestamp = NetworkHelpers.currentIsoUtc()
         )
+        recordHistory(record)
         _receivedFiles.update { current -> (listOf(record) + current).take(50) }
 
         return StoredFile(record, destFile.absolutePath)

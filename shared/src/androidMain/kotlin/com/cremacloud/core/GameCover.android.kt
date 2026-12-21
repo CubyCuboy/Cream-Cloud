@@ -117,32 +117,60 @@ internal actual fun downloadGameCoverVariants(
 
 actual fun listDownloadedCovers(): List<DownloadedCover> {
     val root = File(CremaAndroidContext.storageRootPath(), "covers")
-    if (!root.isDirectory) return emptyList()
     val out = mutableListOf<DownloadedCover>()
-    GameSystem.entries.forEach { system ->
-        val dir = File(root, system.key)
-        if (!dir.isDirectory) return@forEach
-        dir.listFiles()
-            ?.filter { it.extension.equals("png", ignoreCase = true) && !it.name.endsWith("_icon.png", ignoreCase = true) }
-            ?.forEach { f ->
-                val tid = f.name.removeSuffix(".png")
-                val coverName = runCatching {
-                    val meta = File(dir, "$tid.json")
-                    if (meta.isFile) JsonCodec.parseObject(meta.readText()).stringOrNull("name") else null
-                }.getOrNull()
-                val iconFile = File(dir, "${tid}_icon.png")
-                val iconPath = if (iconFile.isFile) iconFile.absolutePath else null
-                out.add(
-                    DownloadedCover(
-                        titleId = tid,
-                        name = coverName,
-                        system = system,
-                        path = f.absolutePath,
-                        bytes = f.length().toInt().coerceAtLeast(0),
-                        iconPath = iconPath
+    if (root.isDirectory) {
+        GameSystem.entries.forEach { system ->
+            val dir = File(root, system.key)
+            if (!dir.isDirectory) return@forEach
+            dir.listFiles()
+                ?.filter { it.extension.equals("png", ignoreCase = true) && !it.name.endsWith("_icon.png", ignoreCase = true) }
+                ?.forEach { f ->
+                    val tid = f.name.removeSuffix(".png")
+                    val coverName = runCatching {
+                        val meta = File(dir, "$tid.json")
+                        if (meta.isFile) JsonCodec.parseObject(meta.readText()).stringOrNull("name") else null
+                    }.getOrNull()
+                    val iconFile = File(dir, "${tid}_icon.png")
+                    val iconPath = if (iconFile.isFile) iconFile.absolutePath else null
+                    out.add(
+                        DownloadedCover(
+                            titleId = tid,
+                            name = coverName,
+                            system = system,
+                            path = f.absolutePath,
+                            bytes = f.length().toInt().coerceAtLeast(0),
+                            iconPath = iconPath
+                        )
                     )
-                )
+                }
+        }
+    }
+    val respectiveDirs = listOfNotNull(
+        File(CremaAndroidContext.storageRootPath(), "Recibidos"),
+        File(CremaAndroidContext.storageRootPath(), "CemuSaves"),
+        File(CremaAndroidContext.storageRootPath(), "saviocons"),
+        android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)?.let { File(it, "CremaCloud") }
+    )
+    respectiveDirs.forEach { respDir ->
+        if (respDir.isDirectory) {
+            respDir.walkTopDown().maxDepth(3).forEach { f ->
+                if (f.isFile && f.extension.equals("png", ignoreCase = true) && !f.name.endsWith("_icon.png", ignoreCase = true)) {
+                    val tid = f.name.removeSuffix(".png").take(16)
+                    if (out.none { it.path == f.absolutePath }) {
+                        out.add(
+                            DownloadedCover(
+                                titleId = tid,
+                                name = f.nameWithoutExtension,
+                                system = GameSystem.WIIU,
+                                path = f.absolutePath,
+                                bytes = f.length().toInt().coerceAtLeast(0),
+                                iconPath = null
+                            )
+                        )
+                    }
+                }
             }
+        }
     }
     return mergeCoverVariants(root, out)
 }
@@ -178,6 +206,8 @@ internal actual fun downloadCoverOption(title: GameTitle, option: RemoteCoverOpt
 }
 
 private fun coverPreviewDirectory(): File? = CremaAndroidContext.appContext()?.cacheDir?.resolve("cover-previews")
+
+internal actual fun coverPreviewStorage(): CoverPreviewStorage = coverThumbnailCacheStats(coverPreviewDirectory())
 
 internal actual fun coverPreviewCacheBytes(): Long = coverThumbnailCacheBytes(coverPreviewDirectory())
 

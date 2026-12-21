@@ -64,17 +64,18 @@ class DesktopAdbUsbBridge : UsbBridge {
         }
     }
 
-    override suspend fun setupReverseTunnel(serial: String, port: Int): Result<String> =
+    override suspend fun setupReverseTunnel(serial: String, port: Int, devicePort: Int): Result<String> =
         withContext(Dispatchers.IO) {
             val adbExe = findAdbExecutable()
                 ?: return@withContext Result.failure(IllegalStateException("No se encontró adb.exe"))
             _state.update { it.copy(isBusy = true) }
-            val res = runAdb(adbExe, listOf("-s", serial, "reverse", "tcp:$port", "tcp:$port"))
+            val res = runAdb(adbExe, listOf("-s", serial, "reverse", "tcp:$devicePort", "tcp:$port"))
             if (res.exitCode == 0) {
-                val msg = "Túnel USB activo (Android → PC): en Android usa 127.0.0.1:$port"
+                val msg = "Túnel USB activo (Android → PC): en Android usa 127.0.0.1:$devicePort"
                 _state.update {
                     it.copy(
-                        activeReversePort = port,
+                        activeReversePort = devicePort,
+                        activeReverseSerial = serial,
                         statusMessage = msg,
                         isBusy = false
                     )
@@ -101,6 +102,7 @@ class DesktopAdbUsbBridge : UsbBridge {
             _state.update {
                 it.copy(
                     activeForwardLocalPort = localPort,
+                    activeForwardSerial = serial,
                     activeForwardRemotePort = remotePort,
                     statusMessage = msg,
                     isBusy = false
@@ -118,16 +120,22 @@ class DesktopAdbUsbBridge : UsbBridge {
         val adbExe = findAdbExecutable()
             ?: return@withContext Result.failure(IllegalStateException("No se encontró adb.exe"))
         _state.update { it.copy(isBusy = true) }
-        runAdb(adbExe, listOf("-s", serial, "reverse", "--remove-all"))
-        runAdb(adbExe, listOf("-s", serial, "forward", "--remove-all"))
+        val before = _state.value
+        val reverse = before.activeReversePort.takeIf { before.activeReverseSerial == serial }
+        val forward = before.activeForwardLocalPort.takeIf { before.activeForwardSerial == serial }
+        if (reverse != null) runAdb(adbExe, listOf("-s", serial, "reverse", "--remove", "tcp:$reverse"))
+        if (forward != null) runAdb(adbExe, listOf("-s", serial, "forward", "--remove", "tcp:$forward"))
         val msg = "Túneles USB cerrados."
         _state.update {
+            val removeReverse = reverse != null && it.activeReverseSerial == serial && it.activeReversePort == reverse
+            val removeForward = forward != null && it.activeForwardSerial == serial && it.activeForwardLocalPort == forward
             it.copy(
-                activeReversePort = null,
-                activeForwardLocalPort = null,
-                activeForwardRemotePort = null,
-                statusMessage = msg,
-                isBusy = false
+                activeReversePort = it.activeReversePort.takeUnless { removeReverse },
+                activeReverseSerial = it.activeReverseSerial.takeUnless { removeReverse },
+                activeForwardLocalPort = it.activeForwardLocalPort.takeUnless { removeForward },
+                activeForwardRemotePort = it.activeForwardRemotePort.takeUnless { removeForward },
+                activeForwardSerial = it.activeForwardSerial.takeUnless { removeForward },
+                statusMessage = msg, isBusy = false
             )
         }
         Result.success(msg)

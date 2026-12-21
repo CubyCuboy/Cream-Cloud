@@ -1,6 +1,10 @@
 package com.cremacloud.ui
 
-import androidx.compose.animation.Crossfade
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalRippleConfiguration
+import androidx.compose.material3.RippleConfiguration
+import androidx.compose.material.ripple.RippleAlpha
+
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -178,22 +182,26 @@ internal fun CremaAppTheme.colorScheme(): ColorScheme = when (this) {
 }
 
 /**
- * Aplica el tema seleccionado (con transición suave), las formas redondeadas
+ * Aplica el tema seleccionado sin remontar el contenido, las formas redondeadas
  * estilo Wii U y el estilo de botones elegido (Sólido / Frutiger Aero).
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CremaAppTheme(
     theme: CremaAppTheme,
     buttonStyle: ButtonStyle = ButtonStyle.SOLIDO,
     content: @Composable () -> Unit
 ) {
-    CompositionLocalProvider(LocalButtonStyle provides buttonStyle) {
-        Crossfade(targetState = theme, label = "themeTransition") { current ->
-            MaterialTheme(
-                colorScheme = current.colorScheme(),
-                shapes = CremaShapes,
-                content = content
-            )
-        }
+    val colors = theme.colorScheme()
+    val feedback = RippleConfiguration(
+        color = colors.primary,
+        rippleAlpha = RippleAlpha(draggedAlpha = .10f, focusedAlpha = .13f, hoveredAlpha = .09f, pressedAlpha = .14f)
+    )
+    CompositionLocalProvider(LocalButtonStyle provides buttonStyle, LocalRippleConfiguration provides feedback) {
+        MaterialTheme(
+            colorScheme = colors,
+            shapes = CremaShapes,
+            content = content
+        )
     }
 }

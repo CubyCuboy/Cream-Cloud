@@ -166,22 +166,42 @@ data class SentPacketRecord(
     val timestamp: String
 )
 
+enum class DockProbePhase { RUNNING, STABLE, WEAK, FAILED, UNAVAILABLE, TIMED_OUT }
+data class DockProbeStatus(
+    val phase: DockProbePhase, val latencyMs: Long? = null,
+    val measureHere: Boolean = false, val requestId: String? = null
+)
+
+internal fun acceptsDockProbe(previous: DockProbeStatus?, next: DockProbeStatus): Boolean {
+    // Legacy status is still readable, but cannot overwrite an identified in-flight session.
+    if (previous?.requestId == null) return next.requestId == null || next.phase == DockProbePhase.RUNNING
+    if (previous.requestId == next.requestId) return previous.phase == DockProbePhase.RUNNING ||
+        next.phase != DockProbePhase.RUNNING && previous.phase == next.phase
+    if (next.requestId == null) return previous.phase != DockProbePhase.RUNNING
+    return next.phase == DockProbePhase.RUNNING && previous.phase != DockProbePhase.RUNNING
+}
+
 data class VerifiedPeer(
     val peerIp: String,
     val peerName: String,
     val peerDeviceType: DeviceType,
     val pingVerified: Boolean,
     val packetVerified: Boolean,
-    val verifiedAt: String
+    val verifiedAt: String,
+    val dockProbe: DockProbeStatus? = null
 ) {
     val isReady: Boolean get() = pingVerified && packetVerified
 }
+
+data class PeerDisconnect(val peer: VerifiedPeer, val intentional: Boolean)
 
 interface LocalServerEngine {
     val state: StateFlow<LocalServerState>
     val receivedPackets: StateFlow<List<ReceivedTestPacket>>
     val verifiedPeers: StateFlow<List<VerifiedPeer>>
     val remoteDisconnects: SharedFlow<String>
+    val peerDisconnects: SharedFlow<PeerDisconnect>? get() = null
+    fun closePeer(peerIp: String): Boolean = false
 
     suspend fun start(
         port: Int = CremaProtocol.DEFAULT_HTTP_PORT,
@@ -194,12 +214,14 @@ interface LocalServerEngine {
     suspend fun stop()
     fun clearPackets()
     fun clearConnections()
+    fun publishDockProbe(peerIp: String, status: DockProbeStatus): Boolean = false
     fun refreshLocalAddresses()
     fun updateDeviceName(name: String)
 }
 
 interface LocalClientTransport {
     suspend fun ping(baseUrl: String): PingResponse
+    suspend fun pingForQuality(baseUrl: String): PingResponse = ping(baseUrl)
 
     suspend fun sendTestPacket(
         baseUrl: String,

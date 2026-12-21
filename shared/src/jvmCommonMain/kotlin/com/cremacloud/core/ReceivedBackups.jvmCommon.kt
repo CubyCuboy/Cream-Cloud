@@ -49,7 +49,8 @@ internal actual object ReceivedBackups {
         } }
         return ReceivedBackup(dir.name, meta.getProperty("name"), meta.getProperty("source"),
             meta.getProperty("transport"), meta.getProperty("receivedAt"), meta.getProperty("originalAt"),
-            games, meta.getProperty("issue"))
+            games, meta.getProperty("issue"),
+            File(dir, "slot-note.txt").takeIf { it.isFile }?.readText())
     }
 
     actual suspend fun ingestLan(record: TransferredFileRecord): Boolean = withContext(Dispatchers.IO) {
@@ -73,25 +74,126 @@ internal actual object ReceivedBackups {
             result
         }
         val actual = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-        if (actual != key || inspectZip(bytes).isEmpty()) return@withContext false
+        if (actual != key || (!AccountBackups.isAccountZip(bytes) && inspectZip(bytes).isEmpty())) return@withContext false
         add(record.filename, bytes, record.peerDeviceName ?: record.peerName,
             record.transport?.labelEs ?: "Red local", record.timestamp)
         marker.createNewFile()
         true
     }
 
-    fun receiveTree(name: String, bytes: ByteArray, source: String, transport: String, at: String? = null,
-                    receiptRoot: File = root()): Pair<ReceivedBackup, File> {
-        val entries = LanSaveTree.decode(bytes)
-        val id = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+    private fun writeReceipt(
+        temp: File, paths: List<String>, name: String, source: String, transport: String, at: String?
+    ) {
         val games = linkedMapOf<String, Pair<String, MutableMap<String, BackupProfile>>>()
-        for (entry in entries) if (!entry.directory) {
-            val (game, label, high, low, profile) = LanSaveTree.savePath.matchEntire(entry.path)!!.destructured
+        for (path in paths) {
+            val (game, label, high, low, profile) = LanSaveTree.savePath.matchEntire(path)!!.destructured
             val profileId = profile.lowercase()
             val profileName = if (profileId == "common") "Datos compartidos" else label.replace(suffix, "")
             games.getOrPut((high + low).lowercase()) { game to linkedMapOf() }.second
                 .putIfAbsent(profileId, BackupProfile(profileId, profileName))
         }
+        val meta = Properties().apply {
+            setProperty("name", name)
+            setProperty("source", source)
+            setProperty("transport", transport)
+            setProperty("receivedAt", Instant.now().toString())
+            at?.let { setProperty("originalAt", it) }
+            setProperty("games", games.size.toString())
+            games.entries.forEachIndexed { i, (id, data) ->
+                setProperty("$i.id", id)
+                setProperty("$i.name", data.first)
+                setProperty("$i.profiles", data.second.size.toString())
+                data.second.values.forEachIndexed { j, profile ->
+                    setProperty("$i.$j.id", profile.id)
+                    setProperty("$i.$j.name", profile.name)
+                }
+            }
+        }
+        File(temp, "receipt.properties").outputStream().use { meta.store(it, null) }
+    }
+
+    // Offline profiles stream directly to the receipt, independently of the LAN packet limit.
+    internal fun receiveProfile(
+        name: String, source: String, items: List<SaveItem>, receiptRoot: File = root()
+    ): ReceivedBackup = synchronized(folderWrites) {
+        check(receiptRoot.isDirectory || receiptRoot.mkdirs())
+        val temp = Files.createTempDirectory(receiptRoot.toPath(), ".receiving-").toFile()
+        try {
+            val files = File(temp, "files")
+            val hashes = sortedMapOf<String, String>()
+            val names = hashSetOf<String>()
+            for (entry in items) {
+                check(names.add(entry.path.lowercase())) { "Ruta de partida repetida." }
+                val file = File(files, entry.path)
+                check(file.canonicalPath.startsWith(files.canonicalPath + File.separator))
+                if (entry.directory) {
+                    check(file.isDirectory || file.mkdirs())
+                } else {
+                    check(file.parentFile?.let { it.isDirectory || it.mkdirs() } == true && file.createNewFile())
+                    hashes[entry.path] = file.outputStream().use { out ->
+                        checkNotNull(entry.open).invoke().saveDigest(out)
+                    }
+                }
+            }
+            check(hashes.isNotEmpty())
+            val id = profileDigest(hashes)
+            check(profileDigest(localItems(files)) == id) { "No se pudo verificar el respaldo de partidas." }
+            val target = File(receiptRoot, id)
+            if (target.isDirectory) {
+                check(profileDigest(localItems(File(target, "files"))) == id) { "La copia guardada ha cambiado." }
+            } else {
+                File(temp, "profile.sha256").writeText(id)
+                writeReceipt(temp, items.filterNot { it.directory }.map { it.path }, name, source,
+                    "Extraído del emulador", null)
+                Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            }
+            read(target)
+        } finally {
+            temp.deleteRecursively()
+        }
+    }
+
+    private fun profileDigest(hashes: Map<String, String>): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        for ((path, hash) in hashes) digest.update("$hash $path\n".encodeToByteArray())
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun profileDigest(items: List<SaveItem>): String = profileDigest(
+        items.filterNot { it.directory }.associate { it.path to checkNotNull(it.open).invoke().saveDigest() }.toSortedMap()
+    )
+
+    private fun localItems(files: File): List<SaveItem> = buildList {
+        fun visit(dir: CemuEntry, prefix: String, depth: Int) {
+            check(depth <= 41)
+            for (item in dir.saveChildren()) {
+                val path = prefix + item.name
+                if (depth >= 8) add(SaveItem(path, if (item.directory) null else item::input))
+                else check(item.directory)
+                if (item.directory) visit(item, "$path/", depth + 1)
+            }
+        }
+        check(files.isDirectory && !Files.isSymbolicLink(files.toPath()))
+        visit(LocalCemuEntry(files), "", 0)
+    }
+
+    internal suspend fun saveItems(id: String, receiptRoot: File = root()): List<SaveItem> {
+        require(idPattern.matches(id))
+        val target = File(receiptRoot, id)
+        check(!Files.isSymbolicLink(target.toPath()))
+        val files = File(target, "files")
+        if (!files.isDirectory) return LanSaveTree.decode(tree(id, null, emptySet())).map { it.saveItem() }
+        val items = localItems(files)
+        if (File(target, "profile.sha256").isFile) {
+            check(profileDigest(items) == id) { "El contenido del respaldo ha cambiado." }
+        }
+        return items
+    }
+
+    fun receiveTree(name: String, bytes: ByteArray, source: String, transport: String, at: String? = null,
+                    receiptRoot: File = root()): Pair<ReceivedBackup, File> {
+        val entries = LanSaveTree.decode(bytes)
+        val id = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
         val target = File(receiptRoot, id)
         val contents = File(target, "files")
         return synchronized(folderWrites) {
@@ -100,24 +202,7 @@ internal actual object ReceivedBackups {
                 val temp = Files.createTempDirectory(receiptRoot.toPath(), ".receiving-").toFile()
                 try {
                     LanSaveTree.writeFolder(entries, File(temp, "files"))
-                    val meta = Properties().apply {
-                        setProperty("name", name)
-                        setProperty("source", source)
-                        setProperty("transport", transport)
-                        setProperty("receivedAt", Instant.now().toString())
-                        at?.let { setProperty("originalAt", it) }
-                        setProperty("games", games.size.toString())
-                        games.entries.forEachIndexed { i, (id, data) ->
-                            setProperty("$i.id", id)
-                            setProperty("$i.name", data.first)
-                            setProperty("$i.profiles", data.second.size.toString())
-                            data.second.values.forEachIndexed { j, profile ->
-                                setProperty("$i.$j.id", profile.id)
-                                setProperty("$i.$j.name", profile.name)
-                            }
-                        }
-                    }
-                    File(temp, "receipt.properties").outputStream().use { meta.store(it, null) }
+                    writeReceipt(temp, entries.filterNot { it.directory }.map { it.path }, name, source, transport, at)
                     Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
                 } finally {
                     temp.deleteRecursively()
@@ -130,6 +215,22 @@ internal actual object ReceivedBackups {
 
     actual suspend fun addTree(name: String, bytes: ByteArray, source: String, transport: String, originalAt: String?) =
         withContext(Dispatchers.IO) { receiveTree(name, bytes, source, transport, originalAt).first }
+
+    private fun writeDecoration(id: String, name: String, bytes: ByteArray) {
+        val dir = folder(id)
+        check(dir.isDirectory) { "No se encontró el respaldo." }
+        val temporary = Files.createTempFile(dir.toPath(), ".detalle-", ".tmp")
+        try {
+            Files.write(temporary, bytes)
+            Files.move(temporary, dir.resolve(name).toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            Files.deleteIfExists(temporary)
+        }
+    }
+
+    actual suspend fun setNote(id: String, note: String): Unit = withContext(Dispatchers.IO) {
+        lock.withLock { writeDecoration(id, "slot-note.txt", note.take(MAX_DRIVE_SLOT_NOTE).encodeToByteArray()) }
+    }
 
     actual suspend fun list(): List<ReceivedBackup> = withContext(Dispatchers.IO) {
         lock.withLock {
@@ -146,10 +247,11 @@ internal actual object ReceivedBackups {
         if (tree.mimeType == LanSaveTree.MIME)
             return@withContext receiveTree(tree.filename, tree.bytes, source, transport, originalAt).first
         val id = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-        lock.withLock {
+        val isAccount = AccountBackups.isAccountZip(bytes)
+        val backup = lock.withLock {
             val target = folder(id)
             if (target.isDirectory) return@withLock read(target)
-            val result = runCatching { inspectZip(bytes) }
+            val result = runCatching { if (isAccount) emptyList() else inspectZip(bytes) }
             val games = result.getOrDefault(emptyList())
             check(root().isDirectory || root().mkdirs()) { "No se pudo crear Recibidos." }
             val temp = Files.createTempDirectory(root().toPath(), ".receiving-").toFile()
@@ -161,8 +263,10 @@ internal actual object ReceivedBackups {
                     setProperty("transport", transport)
                     setProperty("receivedAt", Instant.now().toString())
                     originalAt?.let { setProperty("originalAt", it) }
-                    (result.exceptionOrNull()?.message ?: if (games.isEmpty()) "ZIP sin partidas Wii U identificables." else null)
-                        ?.let { setProperty("issue", it) }
+                    if (!isAccount) {
+                        (result.exceptionOrNull()?.message ?: if (games.isEmpty()) "ZIP sin partidas Wii U identificables." else null)
+                            ?.let { setProperty("issue", it) }
+                    }
                     setProperty("games", games.size.toString())
                     games.forEachIndexed { i, game ->
                         setProperty("$i.id", game.id)
@@ -181,6 +285,7 @@ internal actual object ReceivedBackups {
                 temp.deleteRecursively()
             }
         }
+        backup
     }
 
     actual suspend fun remove(id: String): Unit = withContext(Dispatchers.IO) {
@@ -191,9 +296,12 @@ internal actual object ReceivedBackups {
                 if (discarded.exists()) check(discarded.deleteRecursively()) { "No se pudo limpiar el archivo anterior." }
                 Files.move(dir.toPath(), discarded.toPath(), StandardCopyOption.ATOMIC_MOVE)
                 discarded.deleteRecursively()
+                onlineCacheRoot()?.resolve(id)?.deleteRecursively()
             }
         }
     }
+
+    internal fun archiveFile(id: String) = File(folder(id), "backup.zip")
 
     actual suspend fun bytes(id: String): ByteArray = withContext(Dispatchers.IO) {
         lock.withLock {

@@ -31,7 +31,7 @@ expect fun persistStartupDestination(value: String)
 expect fun updateConnectionNotification(info: ConnectionNotificationInfo?)
 expect fun setConnectionCloseHandler(handler: (() -> Unit)?)
 expect fun showDesktopNotification(title: String, message: String, onClick: (() -> Unit)?)
-expect fun notifyAndroid(title: String, message: String)
+expect fun notifyAndroid(title: String, message: String, deviceType: DeviceType? = null)
 expect fun notifyArrivalVibration()
 expect fun openStorageFolder(label: String, path: String): Boolean
 expect fun deleteSavedFile(path: String): Boolean
@@ -51,3 +51,7 @@ expect fun stopBackgroundService()
 
 expect fun pickStorageFolderForApp(onResult: (ok: Boolean, label: String?) -> Unit)
 expect fun getConfiguredStorageFolderLabel(): String?
+internal expect fun firstRunStoragePath(): String?
+internal expect fun needsLocalFirstRunConfirmation(): Boolean
+internal expect fun markLocalFirstRunConfirmed()
+internal expect suspend fun prepareFirstRunStorage(): String

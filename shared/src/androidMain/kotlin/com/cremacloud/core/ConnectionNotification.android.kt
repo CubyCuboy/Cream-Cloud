@@ -43,7 +43,14 @@ object ConnectionNotificationController {
         }
     }
 
-    fun showPlain(context: Context, title: String, message: String) {
+    const val TRANSFER_TAG = "creamcloud.transfer"
+
+    fun clearTransfers(context: Context) {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.activeNotifications.filter { it.tag == TRANSFER_TAG }.forEach { manager.cancel(it.tag, it.id) }
+    }
+
+    fun showPlain(context: Context, title: String, message: String, deviceType: DeviceType? = null) {
         ensureChannel(context)
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -59,7 +66,8 @@ object ConnectionNotificationController {
             .setOnlyAlertOnce(true)
             .setAutoCancel(true)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
-        nm.notify((System.currentTimeMillis() % 10000).toInt(), builder.build())
+        if (deviceType != null) builder.setLargeIcon(disconnectedDeviceIcon(deviceType))
+        nm.notify(TRANSFER_TAG, (System.currentTimeMillis() % 10000).toInt(), builder.build())
     }
 
     fun update(context: Context, info: ConnectionNotificationInfo?) {
@@ -138,9 +146,41 @@ actual fun setConnectionCloseHandler(handler: (() -> Unit)?) {
 
 actual fun showDesktopNotification(title: String, message: String, onClick: (() -> Unit)?) = Unit
 
-actual fun notifyAndroid(title: String, message: String) {
+private fun disconnectedDeviceIcon(type: DeviceType): android.graphics.Bitmap {
+    val bitmap = android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(bitmap)
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.rgb(229, 246, 242)
+        strokeWidth = 3.5f
+        strokeCap = android.graphics.Paint.Cap.ROUND
+    }
+    canvas.drawRoundRect(1f, 1f, 63f, 63f, 15f, 15f, paint)
+    paint.color = android.graphics.Color.rgb(26, 80, 77)
+    paint.style = android.graphics.Paint.Style.STROKE
+    when (type) {
+        DeviceType.WINDOWS_CEMU -> {
+            canvas.drawRoundRect(11f, 15f, 53f, 42f, 3f, 3f, paint)
+            canvas.drawLine(32f, 43f, 32f, 51f, paint)
+            canvas.drawLine(23f, 51f, 41f, 51f, paint)
+        }
+        DeviceType.WIIU_PLUGIN, DeviceType.WIIU_APP -> {
+            canvas.drawRoundRect(8f, 20f, 56f, 46f, 7f, 7f, paint)
+            canvas.drawRect(21f, 25f, 43f, 41f, paint)
+            canvas.drawCircle(14f, 32f, 1.8f, paint)
+            canvas.drawCircle(50f, 33f, 1.8f, paint)
+        }
+        DeviceType.ANDROID_CEMU, DeviceType.ANDROID_TABLET -> {
+            val tablet = type == DeviceType.ANDROID_TABLET
+            canvas.drawRoundRect(if (tablet) 13f else 19f, 10f, if (tablet) 51f else 45f, 54f, 5f, 5f, paint)
+            canvas.drawLine(29f, 48f, 35f, 48f, paint)
+        }
+    }
+    return bitmap
+}
+
+actual fun notifyAndroid(title: String, message: String, deviceType: DeviceType?) {
     val ctx = CremaAndroidContext.appContext() ?: return
-    ConnectionNotificationController.showPlain(ctx, title, message)
+    ConnectionNotificationController.showPlain(ctx, title, message, deviceType)
 }
 
 @android.annotation.SuppressLint("MissingPermission")
@@ -307,24 +347,22 @@ actual fun pickStorageFolderForApp(onResult: (ok: Boolean, label: String?) -> Un
             return@request
         }
         val ctx = CremaAndroidContext.appContext()
-        if (ctx != null) {
-            runCatching {
-                ctx.contentResolver.takePersistableUriPermission(
-                    android.net.Uri.parse(uri),
-                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                        android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                )
+        val accepted = ctx != null && runCatching {
+            val tree = android.net.Uri.parse(uri)
+            val flags = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            ctx.contentResolver.takePersistableUriPermission(tree, flags)
+            val dir = File(CremaAndroidContext.storageRootPath())
+            check(dir.isDirectory || dir.mkdirs())
+            val savedUri = File(dir, STORAGE_FOLDER_URI_FILE)
+            val marker = File(dir, "workspace_root_document.txt")
+            if (!savedUri.isFile || savedUri.readText() != uri) {
+                if (marker.isFile && !marker.delete()) error("No se pudo actualizar la carpeta.")
             }
-            runCatching {
-                val dir = File(CremaAndroidContext.storageRootPath())
-                dir.mkdirs()
-                File(dir, STORAGE_FOLDER_URI_FILE).writeText(uri)
-                if (label != null) {
-                    File(dir, STORAGE_FOLDER_LABEL_FILE).writeText(label)
-                }
-            }
-        }
-        onResult(true, label)
+            savedUri.writeText(uri)
+            File(dir, STORAGE_FOLDER_LABEL_FILE).writeText(label ?: "Carpeta autorizada")
+        }.isSuccess
+        onResult(accepted, label.takeIf { accepted })
     }
 }
 
@@ -358,3 +396,44 @@ actual fun deleteSavedFile(path: String): Boolean {
     }
     return runCatching { java.io.File(path).delete() }.getOrDefault(false)
 }
+
+private const val LOCAL_FIRST_RUN_CONFIRMATION = "creamcloud-local-setup-v1"
+
+internal actual fun needsLocalFirstRunConfirmation(): Boolean {
+    val context = CremaAndroidContext.appContext() ?: return false
+    if (File(context.noBackupFilesDir, LOCAL_FIRST_RUN_CONFIRMATION).isFile) return false
+    val info = runCatching { context.packageManager.getPackageInfo(context.packageName, 0) }.getOrNull()
+        ?: return false
+    // Android may restore preferences on an install with no local document grant.
+    // A real package update keeps the pre-existing behavior for installations in use.
+    return info.firstInstallTime == info.lastUpdateTime
+}
+
+internal actual fun markLocalFirstRunConfirmed() {
+    val context = checkNotNull(CremaAndroidContext.appContext())
+    val marker = File(context.noBackupFilesDir, LOCAL_FIRST_RUN_CONFIRMATION)
+    check(marker.isFile || marker.createNewFile()) { "No se pudo conservar la confirmación de este dispositivo." }
+}
+
+internal actual fun firstRunStoragePath(): String? = getConfiguredStorageFolderLabel()?.let {
+    if (it.equals("CreamCloud", true) || it.endsWith("/CreamCloud")) it else "$it/CreamCloud"
+}
+
+internal actual suspend fun prepareFirstRunStorage(): String =
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val ctx = checkNotNull(CremaAndroidContext.appContext())
+        val tree = android.net.Uri.parse(checkNotNull(getConfiguredStorageFolderUri()) { "Elige una carpeta." })
+        check(ctx.contentResolver.persistedUriPermissions.any { it.uri == tree && it.isReadPermission && it.isWritePermission }) {
+            "Vuelve a autorizar la carpeta con permiso de lectura y escritura."
+        }
+        val label = checkNotNull(firstRunStoragePath())
+        val id = com.cremacloud.testtransfer.prepareAndroidWorkspace(ctx, tree, label.equals("CreamCloud", true))
+        val dir = File(CremaAndroidContext.storageRootPath())
+        File(dir, "workspace_root_document.txt").writeText(id)
+        File(dir, STORAGE_FOLDER_LABEL_FILE).writeText(label)
+        label
+    }
+
+internal fun configuredWorkspaceDocumentId(): String? = runCatching {
+    File(CremaAndroidContext.storageRootPath(), "workspace_root_document.txt").takeIf { it.isFile }?.readText()?.trim()?.ifBlank { null }
+}.getOrNull()

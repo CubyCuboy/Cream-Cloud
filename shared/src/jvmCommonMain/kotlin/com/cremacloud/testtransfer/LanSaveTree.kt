@@ -21,7 +21,7 @@ internal object LanSaveTree {
 
     class Entry(val path: String, val directory: Boolean, val bytes: ByteArray, val offset: Int, val size: Int)
 
-    private fun validPath(path: String): Boolean = path.length in 1..1023 && path.split('/').all { part ->
+    internal fun validPath(path: String): Boolean = path.length in 1..1023 && path.split('/').all { part ->
         part.isNotEmpty() && part != "." && part != ".." && part.length <= 255 &&
             !part.endsWith('.') && !part.endsWith(' ') && !reserved.matches(part) &&
             part.none { it.isISOControl() || it in "\\\":*?<>|" }
@@ -118,11 +118,19 @@ internal object LanSaveTree {
 
     fun forTransfer(file: PickedTestFile): PickedTestFile {
         if (file.mimeType == MIME) {
-            decode(file.bytes)
-            return file
+            val entries = decode(file.bytes)
+            val name = saveName(file.filename, entries.first().path)
+            return if (name == file.filename) file else PickedTestFile(name, MIME, file.bytes, file.sourceUri)
         }
         if (transferFolder(file.filename, file.bytes) != SAVES_FOLDER) return file
-        return PickedTestFile(file.filename.dropLast(4), MIME, fromZip(file.bytes), file.sourceUri)
+        val tree = fromZip(file.bytes)
+        val name = file.filename.dropLast(4).trim().ifBlank { saveName("", decode(tree).first().path) }
+        return PickedTestFile(name, MIME, tree, file.sourceUri)
+    }
+
+    private fun saveName(filename: String, path: String): String {
+        val title = path.substringBefore('/').trim()
+        return filename.trim().ifBlank { title.ifBlank { "Partida Wii U" } }
     }
 
     fun writeFolder(entries: List<Entry>, directory: File) {
