@@ -35,7 +35,8 @@ import androidx.compose.ui.unit.sp
  * Pantalla de Ajustes: selección de tema y estilo de botones,
  * ambos con cambio en caliente y persistidos.
  */
-internal const val CREAM_CLOUD_VERSION = "0.7 Beta"
+internal val CREAM_CLOUD_VERSION: String
+    get() = com.cremacloud.updates.runningAppVersion() ?: "0.7 Beta"
 
 @Composable
 fun SettingsScreen(

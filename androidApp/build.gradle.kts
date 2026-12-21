@@ -85,8 +85,8 @@ android {
         applicationId = "com.cremacloud"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 2
-        versionName = "0.7 Beta"
+        versionCode = 4
+        versionName = "1.0.1"
     }
     packaging {
         resources {
