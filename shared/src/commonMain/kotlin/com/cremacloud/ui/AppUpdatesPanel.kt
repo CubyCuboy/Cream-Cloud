@@ -26,7 +26,8 @@ import com.cremacloud.updates.downloadAppUpdate
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun AppUpdatesPanel() {
+internal fun AppUpdatesPanel(mobile: Boolean) {
+    if (!mobile) return
     val target = UpdateTarget.ANDROID
     var checking by remember(target) { mutableStateOf(false) }
     var result by remember(target) { mutableStateOf<UpdateCheck?>(null) }

@@ -1,12 +1,14 @@
 package com.cremacloud.ui
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.LocalIndication
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
@@ -38,6 +40,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.cremacloud.core.WorkspaceCue
 
 /**
  * Estilo de botones de la app (opción global, se cambia en caliente).
@@ -100,16 +103,21 @@ private fun BoxScope.InnerTopHighlight(shape: Shape, alpha: Float = 0.30f) {
 }
 
 /** Oscurecimiento al presionar (efecto táctil del gel). */
+internal fun aeroButtonStateLayer(ink: Color, pressed: Boolean, hovered: Boolean, focused: Boolean): Color =
+    ink.copy(alpha = when {
+        pressed -> .16f
+        hovered || focused -> .09f
+        else -> 0f
+    })
+
 @Composable
-private fun BoxScope.PressedOverlay(shape: Shape, visible: Boolean) {
-    if (visible) {
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .clip(shape)
-                .background(Color.Black.copy(alpha = 0.14f))
-        )
-    }
+private fun BoxScope.AeroButtonOverlay(shape: Shape, input: MutableInteractionSource, ink: Color) {
+    val pressed by input.collectIsPressedAsState()
+    val hovered by input.collectIsHoveredAsState()
+    val focused by input.collectIsFocusedAsState()
+    val layer by animateColorAsState(aeroButtonStateLayer(ink, pressed, hovered, focused), label = "Aero button state")
+    Box(Modifier.matchParentSize().clip(shape).background(layer))
+    if (focused) Box(Modifier.matchParentSize().border(2.dp, ink.copy(alpha = .7f), shape))
 }
 
 @Composable
@@ -152,7 +160,7 @@ private fun FrutigerFilledButton(
             )
             .clickable(
                 interactionSource = interactionSource,
-                indication = LocalIndication.current,
+                indication = null,
                 enabled = enabled,
                 role = Role.Button,
                 onClick = onClick
@@ -161,7 +169,7 @@ private fun FrutigerFilledButton(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
-        PressedOverlay(shape, pressed)
+        AeroButtonOverlay(shape, interactionSource, MaterialTheme.colorScheme.primaryContainer)
         CompositionLocalProvider(LocalContentColor provides Color.White) {
             Row(
                 modifier = Modifier.offset(y = if (pressed) 1.dp else 0.dp),
@@ -208,7 +216,7 @@ private fun FrutigerOutlinedButton(
             .border(BorderStroke(1.dp, primary.copy(alpha = 0.75f)), shape)
             .clickable(
                 interactionSource = interactionSource,
-                indication = LocalIndication.current,
+                indication = null,
                 enabled = enabled,
                 role = Role.Button,
                 onClick = onClick
@@ -217,7 +225,7 @@ private fun FrutigerOutlinedButton(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
-        PressedOverlay(shape, pressed)
+        AeroButtonOverlay(shape, interactionSource, MaterialTheme.colorScheme.primary)
         CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ProvideTextStyle(MaterialTheme.typography.labelLarge) { content() }
@@ -252,7 +260,7 @@ private fun FrutigerTextButton(
             .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.30f)), shape)
             .clickable(
                 interactionSource = interactionSource,
-                indication = LocalIndication.current,
+                indication = null,
                 enabled = enabled,
                 role = Role.Button,
                 onClick = onClick
@@ -261,7 +269,7 @@ private fun FrutigerTextButton(
             .padding(horizontal = 12.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {
-        PressedOverlay(shape, pressed)
+        AeroButtonOverlay(shape, interactionSource, MaterialTheme.colorScheme.primary)
         CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ProvideTextStyle(MaterialTheme.typography.labelLarge) { content() }
@@ -343,29 +351,31 @@ fun GlassSurface(
  * el acabado gel / vidrio Aero.
  */
 @Composable
-fun Button(
+internal fun Button(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     shape: Shape? = null,
     colors: androidx.compose.material3.ButtonColors = ButtonDefaults.buttonColors(),
+    cue: WorkspaceCue? = WorkspaceCue.ACCEPT,
     content: @Composable RowScope.() -> Unit
 ) {
+    val action = workspaceSoundAction(cue, onClick)
     val style = LocalButtonStyle.current
     val effectiveShape = shape ?: when (style) {
         ButtonStyle.SOLIDO -> CremaShapes.medium
         ButtonStyle.FRUTIGER -> CremaShapes.extraLarge
     }
     when (style) {
-        ButtonStyle.SOLIDO -> androidx.compose.material3.Button(
-            onClick = onClick,
+        ButtonStyle.SOLIDO -> FeedbackMaterialButton(
+            cue = null, onClick = action,
             modifier = modifier,
             enabled = enabled,
             shape = effectiveShape,
             colors = colors,
             content = content
         )
-        ButtonStyle.FRUTIGER -> FrutigerFilledButton(onClick, modifier, enabled, effectiveShape, content)
+        ButtonStyle.FRUTIGER -> FrutigerFilledButton(action, modifier, enabled, effectiveShape, content)
     }
 }
 
@@ -373,27 +383,29 @@ fun Button(
  * Botón contorneado. Sólido delega en Material 3; Frutiger usa glass outline.
  */
 @Composable
-fun OutlinedButton(
+internal fun OutlinedButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     shape: Shape? = null,
+    cue: WorkspaceCue? = WorkspaceCue.KEY,
     content: @Composable RowScope.() -> Unit
 ) {
+    val action = workspaceSoundAction(cue, onClick)
     val style = LocalButtonStyle.current
     val effectiveShape = shape ?: when (style) {
         ButtonStyle.SOLIDO -> CremaShapes.medium
         ButtonStyle.FRUTIGER -> CremaShapes.large
     }
     when (style) {
-        ButtonStyle.SOLIDO -> androidx.compose.material3.OutlinedButton(
-            onClick = onClick,
+        ButtonStyle.SOLIDO -> FeedbackMaterialOutlinedButton(
+            cue = null, onClick = action,
             modifier = modifier,
             enabled = enabled,
             shape = effectiveShape,
             content = content
         )
-        ButtonStyle.FRUTIGER -> FrutigerOutlinedButton(onClick, modifier, enabled, effectiveShape, content)
+        ButtonStyle.FRUTIGER -> FrutigerOutlinedButton(action, modifier, enabled, effectiveShape, content)
     }
 }
 
@@ -401,19 +413,21 @@ fun OutlinedButton(
  * Botón de texto. Sólido delega en Material 3; Frutiger usa píldora gel.
  */
 @Composable
-fun TextButton(
+internal fun TextButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    cue: WorkspaceCue? = WorkspaceCue.KEY,
     content: @Composable RowScope.() -> Unit
 ) {
+    val action = workspaceSoundAction(cue, onClick)
     when (LocalButtonStyle.current) {
-        ButtonStyle.SOLIDO -> androidx.compose.material3.TextButton(
-            onClick = onClick,
+        ButtonStyle.SOLIDO -> FeedbackMaterialTextButton(
+            cue = null, onClick = action,
             modifier = modifier,
             enabled = enabled,
             content = content
         )
-        ButtonStyle.FRUTIGER -> FrutigerTextButton(onClick, modifier, enabled, content)
+        ButtonStyle.FRUTIGER -> FrutigerTextButton(action, modifier, enabled, content)
     }
 }

@@ -26,7 +26,8 @@ class HttpTestTransferClient(
         baseUrl: String,
         senderName: String,
         senderDeviceType: String,
-        file: PickedTestFile
+        file: PickedTestFile,
+        onProgress: (com.cremacloud.core.TransferSample) -> Unit
     ): TransferredFileRecord = withContext(Dispatchers.IO) {
         val payload = LanSaveTree.forTransfer(file)
         val normalized = NetworkHelpers.normalizeBaseUrl(baseUrl)
@@ -37,7 +38,7 @@ class HttpTestTransferClient(
         val conn = (URI.create("$normalized/api/v1/test-files/upload").toURL().openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = connectTimeoutMs
-            readTimeout = readTimeoutMs
+            readTimeout = maxOf(readTimeoutMs, 110_000) // Wii U allows 90 seconds to confirm
             useCaches = false
             doOutput = true
             setRequestProperty("Content-Type", payload.mimeType.ifBlank { "application/octet-stream" })
@@ -50,7 +51,16 @@ class HttpTestTransferClient(
         }
 
         val (code, respBytes) = try {
-            conn.outputStream.use { it.write(payload.bytes) }
+            conn.outputStream.use { stream ->
+                val meter = com.cremacloud.core.TransferMeter()
+                var sent = 0
+                while (sent < payload.bytes.size) {
+                    val step = minOf(64 * 1024, payload.bytes.size - sent)
+                    stream.write(payload.bytes, sent, step)
+                    sent += step
+                    meter.sample(sent.toLong(), payload.bytes.size.toLong(), sent == payload.bytes.size)?.let(onProgress)
+                }
+            }
             val status = conn.responseCode
             val stream = if (status in 200..399) conn.inputStream else conn.errorStream
             status to (stream?.use { it.readBytes() } ?: ByteArray(0))
@@ -122,7 +132,8 @@ class HttpTestTransferClient(
     override suspend fun downloadOutboxFile(
         baseUrl: String,
         item: OutboxFileSummary,
-        targetDir: String
+        targetDir: String,
+        onProgress: (com.cremacloud.core.TransferSample) -> Unit
     ): TransferredFileRecord = withContext(Dispatchers.IO) {
         val normalized = NetworkHelpers.normalizeBaseUrl(baseUrl)
         val conn = (URI.create("$normalized/api/v1/test-files/outbox/${item.id}").toURL().openConnection() as HttpURLConnection).apply {
@@ -133,8 +144,22 @@ class HttpTestTransferClient(
         }
         val (code, bytes) = try {
             val status = conn.responseCode
-            val stream = if (status in 200..399) conn.inputStream else conn.errorStream
-            status to (stream?.use { it.readBytes() } ?: ByteArray(0))
+            val bytes = if (status !in 200..299) ByteArray(0) else conn.inputStream.use { stream ->
+                val total = conn.getHeaderField("Content-Length")?.toLongOrNull()?.takeIf { it > 0 }
+                    ?: item.sizeBytes.toLong().takeIf { it > 0 }
+                val meter = com.cremacloud.core.TransferMeter()
+                val output = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val count = stream.read(buffer)
+                    if (count < 0) break
+                    output.write(buffer, 0, count)
+                    meter.sample(output.size().toLong(), total)?.let(onProgress)
+                }
+                meter.sample(output.size().toLong(), total, force = true)?.let(onProgress)
+                output.toByteArray()
+            }
+            status to bytes
         } finally {
             conn.disconnect()
         }
@@ -223,40 +248,38 @@ class HttpTestTransferClient(
             MutualVerificationStatus(
                 mutualVerified = obj.boolOrNull("mutual_verified") ?: false,
                 serverName = obj.stringOrNull("server_name"),
-                serverDeviceType = obj.stringOrNull("server_device_type")
+                serverDeviceType = obj.stringOrNull("server_device_type"),
+                dockProbe = com.cremacloud.core.DockProbePhase.entries.firstOrNull {
+                    it.name == obj.stringOrNull("dock_probe_phase")
+                }?.let { com.cremacloud.core.DockProbeStatus(it, obj.longOrNull("dock_probe_ms")?.takeIf { ms -> ms in 0L..60_000L }, obj.boolOrNull("dock_measure_here") == true, obj.stringOrNull("dock_request_id")) },
+                closedByServer = obj.boolOrNull("closed_by_server") == true
             )
         }
 
-    override suspend fun reportVerification(
-        baseUrl: String,
-        senderName: String,
-        senderDeviceType: String
-    ): Boolean = withContext(Dispatchers.IO) {
-        val normalized = NetworkHelpers.normalizeBaseUrl(baseUrl)
-        val body = JsonCodec.stringify(
-            jsonObjectOf(
-                "success" to true,
-                "name" to senderName.ifBlank { "CremaClient" },
-                "type" to senderDeviceType
-            )
-        ).toByteArray(StandardCharsets.UTF_8)
+    override suspend fun reportVerification(baseUrl: String, senderName: String, senderDeviceType: String): Boolean =
+        sendVerification(baseUrl, jsonObjectOf("success" to true, "name" to senderName.ifBlank { "CremaClient" },
+            "type" to senderDeviceType))
 
+    override suspend fun publishDockProbe(baseUrl: String, senderName: String, senderType: String,
+        status: com.cremacloud.core.DockProbeStatus): Boolean =
+        sendVerification(baseUrl, jsonObjectOf("name" to senderName, "type" to senderType,
+            "dock_probe_phase" to status.phase.name, "dock_probe_ms" to status.latencyMs, "dock_request_id" to status.requestId))
+
+    private suspend fun sendVerification(baseUrl: String, fields: JsonValue.Obj): Boolean = withContext(Dispatchers.IO) {
+        val normalized = NetworkHelpers.normalizeBaseUrl(baseUrl)
+        val body = JsonCodec.stringify(fields).toByteArray(StandardCharsets.UTF_8)
         val conn = (URI.create("$normalized/api/v1/verify-report").toURL().openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = connectTimeoutMs
             readTimeout = readTimeoutMs
-            useCaches = false
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
             setFixedLengthStreamingMode(body.size)
         }
         try {
             conn.outputStream.use { it.write(body) }
-            val code = conn.responseCode
-            code in 200..299
-        } finally {
-            conn.disconnect()
-        }
+            conn.responseCode in 200..299
+        } finally { conn.disconnect() }
     }
 
     override suspend fun clearRemoteHistory(baseUrl: String): Boolean = withContext(Dispatchers.IO) {

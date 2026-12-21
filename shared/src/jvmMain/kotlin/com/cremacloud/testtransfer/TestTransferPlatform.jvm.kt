@@ -106,16 +106,20 @@ actual fun scanExistingTransferFiles(directoryOrHint: String): List<TransferredF
                     sha256 = "",
                     sha256Valid = false,
                     direction = TransferDirection.DOWNLOADED_FROM_SERVER,
-                    peerName = "local",
+                    peerName = if (dir.name == "Drive") "Google Drive" else "local",
+                    transport = PeerTransport.DRIVE.takeIf { dir.name == "Drive" },
                     savedPath = f.absolutePath,
                     storageCategory = f.parentFile?.name?.takeIf { it == MULTIMEDIA_FOLDER || it == SAVES_FOLDER },
                     previewBytes = null,
-                    timestamp = currentIsoTimestamp()
+                    timestamp = java.time.Instant.ofEpochMilli(f.lastModified()).toString()
                 )
             )
         }
     }
-    runCatching { transferDirectories(File(directoryOrHint)).forEach(::scanDir) }
+    runCatching {
+        val root = File(directoryOrHint)
+        (transferDirectories(root) + root.resolve("Drive")).forEach(::scanDir)
+    }
     // También escanea la carpeta de destino elegida por el usuario.
     com.cremacloud.core.configuredStorageFolderPathJvm()?.let { path ->
         runCatching { transferDirectories(File(path)).forEach(::scanDir) }

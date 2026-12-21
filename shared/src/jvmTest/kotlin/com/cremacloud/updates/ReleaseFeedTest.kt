@@ -27,11 +27,17 @@ class ReleaseFeedTest {
         assertEquals(UpdateCheck.NoChannel, ReleaseFeed.parse("schema=1", UpdateTarget.ANDROID, 3))
     }
 
-    @Test fun android101FindsAndRecognizesItsBuild() {
-        val android = feed.replace("0.8.1","1.0.1")
-        val update = assertIs<UpdateCheck.Available>(ReleaseFeed.parse(android, UpdateTarget.ANDROID, 3))
-        assertEquals("1.0.1", update.release.version)
-        assertEquals(UpdateCheck.Current, ReleaseFeed.parse(android, UpdateTarget.ANDROID, 4))
+    @Test fun selectsOnlyAndroidBetasWithManifest() {
+        val list = """
+            [
+              {"tag_name":"wiiu-v99.1.1-beta.1","draft":false,"prerelease":true,"assets":[{"name":"creamcloud-updates.properties"}]},
+              {"tag_name":"android-v1.0.1-beta.2","draft":false,"prerelease":true,"assets":[{"name":"creamcloud-updates.properties"}]},
+              {"tag_name":"android-v1.0.1-beta.10","draft":false,"prerelease":true,"assets":[{"name":"creamcloud-updates.properties"}]},
+              {"tag_name":"android-v3.0.1-beta.1","draft":false,"prerelease":true,"assets":[]},
+              {"tag_name":"android-v4.0.1-beta.1","draft":true,"prerelease":true,"assets":[{"name":"creamcloud-updates.properties"}]}
+            ]
+        """.trimIndent()
+        assertEquals("android-v1.0.1-beta.10", ReleaseFeed.newestAndroidTag(list))
     }
 
     @Test fun verifyBeforeSaving() {

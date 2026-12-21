@@ -11,9 +11,12 @@ private val thumbnailMaxAge = TimeUnit.DAYS.toMillis(30)
 private val thumbnailCacheLock = Any()
 private var thumbnailCacheGeneration = 0L
 
-internal fun coverThumbnailCacheBytes(directory: File?): Long = synchronized(thumbnailCacheLock) {
-    thumbnailCacheFiles(directory).sumOf(File::length)
+internal fun coverThumbnailCacheStats(directory: File?): CoverPreviewStorage = synchronized(thumbnailCacheLock) {
+    val files = thumbnailCacheFiles(directory)
+    CoverPreviewStorage(files.size, files.sumOf(File::length))
 }
+
+internal fun coverThumbnailCacheBytes(directory: File?): Long = coverThumbnailCacheStats(directory).bytes
 
 internal fun clearCoverThumbnailCache(directory: File?): Long = synchronized(thumbnailCacheLock) {
     thumbnailCacheGeneration++
@@ -55,7 +58,7 @@ internal fun <T : Any> loadCachedCoverThumbnail(
         synchronized(thumbnailCacheLock) {
             if (generation != thumbnailCacheGeneration) return preview
             runCatching {
-                val parent = file.parentFile
+                val parent = file.parentFile ?: return@runCatching
                 if (parent.isDirectory || parent.mkdirs()) {
                     val temp = File.createTempFile("cover-", ".tmp", parent)
                     try {

@@ -42,6 +42,11 @@ class ConnectionForegroundService : Service() {
         return START_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        ConnectionNotificationController.clearTransfers(this)
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         scope.cancel()
         super.onDestroy()
@@ -114,7 +119,7 @@ class ConnectionForegroundService : Service() {
             .apply { if (contentPi != null) setContentIntent(contentPi) }
             .build()
         val nm = getSystemService(NOTIFICATION_SERVICE) as android.app.NotificationManager
-        nm.notify(item.id.hashCode() and 0x7fffffff, notification)
+        nm.notify(ConnectionNotificationController.TRANSFER_TAG, item.id.hashCode() and 0x7fffffff, notification)
     }
 
     private fun buildBackgroundNotification(): Notification {

@@ -6,7 +6,7 @@ internal data class BackupProfile(val id: String, val name: String)
 internal data class BackupGame(val id: String, val name: String, val profiles: List<BackupProfile>)
 internal data class ReceivedBackup(
     val id: String, val name: String, val source: String, val transport: String,
-    val receivedAt: String, val originalAt: String?, val games: List<BackupGame>, val issue: String?
+    val receivedAt: String, val originalAt: String?, val games: List<BackupGame>, val issue: String?, val note: String? = null
 )
 
 internal expect val canShareReceivedBackup: Boolean
@@ -14,6 +14,7 @@ internal expect fun shareReceivedBackup(path: String): Boolean
 
 internal expect object ReceivedBackups {
     suspend fun addTree(name: String, bytes: ByteArray, source: String, transport: String, originalAt: String?): ReceivedBackup
+    suspend fun setNote(id: String, note: String)
     suspend fun list(): List<ReceivedBackup>
     suspend fun ingestLan(record: com.cremacloud.testtransfer.TransferredFileRecord): Boolean
     suspend fun add(name: String, bytes: ByteArray, source: String, transport: String, originalAt: String?): ReceivedBackup

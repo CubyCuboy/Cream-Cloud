@@ -12,7 +12,8 @@ internal data class UpdateRelease(
     val notes: String,
     val file: String,
     val bytes: Long,
-    val sha256: String
+    val sha256: String,
+    val tag: String = ""
 )
 
 internal sealed interface UpdateCheck {

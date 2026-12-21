@@ -65,7 +65,7 @@ internal actual object GoogleDrive {
         var page: String? = null
         do {
             val next = page?.let { "&pageToken=${encode(it)}" }.orEmpty()
-            val fields = "nextPageToken,files(id,name,mimeType,createdTime,appProperties,capabilities(canDownload,canRename,canModifyContent,canTrash))"
+            val fields = "nextPageToken,files(id,name,mimeType,createdTime,description,appProperties,capabilities(canDownload,canRename,canModifyContent,canTrash))"
             val result = json(get("$DRIVE/drive/v3/files?q=${encode(query)}" +
                 "&fields=${encode(fields)}&orderBy=folder,name_natural&pageSize=100$next", token))
             result.arrayOrNull("files")?.items.orEmpty().forEach {
@@ -85,7 +85,8 @@ internal actual object GoogleDrive {
                     uploadedFrom = file.objOrNull("appProperties")?.stringOrNull("uploadedFrom"),
                     uploadedAt = file.objOrNull("appProperties")?.stringOrNull("uploadedAt")
                         ?: file.stringOrNull("createdTime"),
-                    kind = kind
+                    kind = kind,
+                    note = file.stringOrNull("description")?.takeIf { it.isNotBlank() }
                 )
             }
             page = result.stringOrNull("nextPageToken")
@@ -106,7 +107,7 @@ internal actual object GoogleDrive {
     }
 
     actual suspend fun placeSaveFolder(token: String, parent: String, name: String, titleId: String,
-                                       device: String, timestamp: String, bytes: ByteArray): String {
+                                       device: String, timestamp: String, bytes: ByteArray, note: String?): String {
         val entries = LanSaveTree.decode(LanSaveTree.fromZip(bytes))
         val properties = mapOf("kind" to "pending", "titleId" to titleId,
             "uploadedFrom" to device.take(24), "uploadedAt" to timestamp)
@@ -135,7 +136,8 @@ internal actual object GoogleDrive {
                 }
             }
             writeMetadata("$DRIVE/drive/v3/files/${encode(root)}", token, "PATCH",
-                jsonObjectOf("name" to name, "appProperties" to (properties + ("kind" to "save"))))
+                jsonObjectOf("name" to name, "appProperties" to (properties + ("kind" to "save")),
+                    "description" to note.orEmpty()))
             return root
         } catch (e: Exception) {
             withContext(NonCancellable) { runCatching { trash(token, root) } }
@@ -257,8 +259,9 @@ internal actual object GoogleDrive {
         }
     }
 
-    actual suspend fun download(token: String, id: String): ByteArray =
-        get("$DRIVE/drive/v3/files/${encode(id)}?alt=media", token, MAX_DRIVE_FILE_BYTES)
+    actual suspend fun download(token: String, id: String, onProgress: (TransferSample) -> Unit): ByteArray =
+        checked(request("$DRIVE/drive/v3/files/${encode(id)}?alt=media", token,
+            limit = MAX_DRIVE_FILE_BYTES, onDownloadProgress = onProgress))
 
     private suspend fun get(url: String, token: String, limit: Int = 1024 * 1024): ByteArray =
         checked(request(url, token = token, limit = limit))
@@ -302,7 +305,8 @@ internal actual object GoogleDrive {
         body: ByteArray? = null,
         limit: Int = 1024 * 1024,
         method: String = if (body == null) "GET" else "POST",
-        streamingBody: RequestBody? = null
+        streamingBody: RequestBody? = null,
+        onDownloadProgress: ((TransferSample) -> Unit)? = null
     ): Pair<Int, ByteArray> = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(url)
             .header("Authorization", "Bearer $token")
@@ -310,15 +314,19 @@ internal actual object GoogleDrive {
             .build()
         client.newCall(request).execute().use { response ->
             val output = ByteArrayOutputStream()
+            val downloadTotal = response.body?.contentLength()?.takeIf { it > 0 }
+            val measure = if (onDownloadProgress != null && response.isSuccessful) TransferMeter() else null
             response.body?.byteStream()?.let { stream ->
                 val buffer = ByteArray(8192)
                 var count = stream.read(buffer)
                 while (count != -1) {
                     check(output.size() + count <= limit) { "La respuesta supera el tamaño permitido." }
                     output.write(buffer, 0, count)
+                    measure?.sample(output.size().toLong(), downloadTotal)?.let { onDownloadProgress?.invoke(it) }
                     count = stream.read(buffer)
                 }
             }
+            measure?.sample(output.size().toLong(), downloadTotal, force = true)?.let { onDownloadProgress?.invoke(it) }
             response.code to output.toByteArray()
         }
     }

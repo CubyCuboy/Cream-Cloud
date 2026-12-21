@@ -31,6 +31,9 @@ class HttpLocalClient(
     private val readTimeoutMs: Int = 8000
 ) : LocalClientTransport {
 
+    override suspend fun pingForQuality(baseUrl: String): PingResponse =
+        HttpLocalClient(connectTimeoutMs = 700, readTimeoutMs = 900).ping(baseUrl)
+
     override suspend fun ping(baseUrl: String): PingResponse = withContext(Dispatchers.IO) {
         val normalized = NetworkHelpers.normalizeBaseUrl(baseUrl)
         val startedNs = System.nanoTime()

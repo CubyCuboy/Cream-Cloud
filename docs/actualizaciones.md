@@ -1,7 +1,7 @@
 # Actualizaciones de CreamCloud para Android
 
 En Ajustes > Actualizaciones, Android puede consultar el canal de pruebas en
-GitHub Releases (etiqueta creamcloud-preview) y mostrar la versión publicada.
+GitHub Releases (etiquetas Android con formato android-vX.Y.Z-beta.N) y mostrar la versión publicada.
 La descarga verifica el tamaño y la huella SHA-256 del archivo antes de guardarlo;
 no instala el APK ni reemplaza la verificación de la firma de Android.
 

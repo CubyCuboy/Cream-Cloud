@@ -53,6 +53,7 @@ import com.cremacloud.core.DeviceType
 import com.cremacloud.core.notifyAndroid
 import com.cremacloud.core.showDesktopNotification
 import com.cremacloud.testtransfer.OutboxFileSummary
+import com.cremacloud.core.GoogleDrive
 import com.cremacloud.testtransfer.PeerTransport
 import com.cremacloud.testtransfer.TransferDirection
 import com.cremacloud.testtransfer.TransferredFileRecord
@@ -280,6 +281,16 @@ fun TransferredFileCard(
     val canOpen = remember { canOpenSavedFile() }
     val originType = record.originDeviceType()
     val sourceColor = deviceAccent(originType)
+    val savedPath = record.savedPath
+    val open: (() -> Unit)? = if (canOpen && savedPath != null) {
+        {
+            if (!openSavedFile(savedPath)) {
+                val message = "No hay una aplicación asociada a ${record.filename} (${record.mimeType})."
+                notifyAndroid("No se pudo abrir el archivo", message)
+                showDesktopNotification("No se pudo abrir el archivo", message, null)
+            }
+        }
+    } else null
 
     AnimatedVisibility(
         visible = true,
@@ -294,9 +305,9 @@ fun TransferredFileCard(
                 .fillMaxWidth()
                 .animateContentSize()
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(Modifier.padding(horizontal = 11.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(
-                    modifier = Modifier.padding(10.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -339,7 +350,13 @@ fun TransferredFileCard(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = if (showTechnical) record.direction.labelEs else record.storageCategory ?: "Archivo",
+                                text = when {
+                                    record.direction == TransferDirection.STAGED_ON_SERVER -> "Compartido para descarga"
+                                    record.transport == PeerTransport.DRIVE -> if (record.direction == TransferDirection.SENT_TO_SERVER) "Subido" else "Descargado"
+                                    showTechnical && record.direction == TransferDirection.SENT_TO_SERVER -> "Enviado"
+                                    showTechnical -> record.direction.labelEs
+                                    else -> record.storageCategory ?: "Archivo"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.primary
@@ -354,56 +371,20 @@ fun TransferredFileCard(
                             )
                         }
                         Text(
-                            text = if (showTechnical) {
-                                "${formatByteSize(record.sizeBytes)} · ${if (record.sha256Valid) "SHA-256 verificado" else "Sin verificación"} · ${record.timestamp}"
-                            } else {
-                                formatByteSize(record.sizeBytes)
+                            text = buildString {
+                                append(formatByteSize(record.sizeBytes))
+                                append(" · ")
+                                append(GoogleDrive.formatUploadTime(record.timestamp))
+                                if (showTechnical && record.transport != PeerTransport.DRIVE) {
+                                    append(if (record.sha256Valid) " · SHA-256 verificado" else " · Sin verificación")
+                                }
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    if (canOpen && record.savedPath != null) {
-                        Button(
-                            onClick = {
-                                val opened = openSavedFile(record.savedPath)
-                                if (!opened) {
-                                    notifyAndroid(
-                                        "No se pudo abrir el archivo",
-                                        "'${record.filename}' — ninguna aplicación instalada puede abrir este formato (${record.mimeType})."
-                                    )
-                                    showDesktopNotification(
-                                        "No se pudo abrir el archivo",
-                                        "'${record.filename}' — no hay ninguna aplicación asociada a este formato.",
-                                        null
-                                    )
-                                }
-                            },
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text("Abrir")
-                        }
-                    }
                 }
-                if (onRemoveFromHistory != null || onDeleteFile != null) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 10.dp, end = 10.dp, bottom = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        onRemoveFromHistory?.let {
-                            TextButton(onClick = it, modifier = Modifier.weight(1f)) {
-                                Text("Quitar de vista", style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                        onDeleteFile?.let {
-                            TextButton(onClick = it, modifier = Modifier.weight(1f)) {
-                                Text("Eliminar por completo", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
-                            }
-                        }
-                    }
-                }
+                TransferRecordActions(onPrimary = open, onHide = onRemoveFromHistory, onDelete = onDeleteFile)
             }
         }
     }
@@ -424,6 +405,11 @@ private fun TransportBadge(transport: PeerTransport?) {
             transport.shortLabel,
             MaterialTheme.colorScheme.tertiaryContainer,
             MaterialTheme.colorScheme.onTertiaryContainer
+        )
+        PeerTransport.DRIVE -> Triple(
+            transport.shortLabel,
+            MaterialTheme.colorScheme.primaryContainer,
+            MaterialTheme.colorScheme.onPrimaryContainer
         )
         PeerTransport.LAN -> Triple(
             transport.shortLabel,
@@ -491,104 +477,10 @@ fun DeviceGlyph(
     modifier: Modifier = Modifier,
     tint: Color = MaterialTheme.colorScheme.onSurfaceVariant
 ) {
-    Canvas(modifier = modifier) {
-        val stroke = size.minDimension * 0.08f
-        when (deviceType) {
-            DeviceType.ANDROID_CEMU, DeviceType.ANDROID_TABLET -> {
-                val w = size.width * if (deviceType == DeviceType.ANDROID_TABLET) 0.78f else 0.52f
-                val h = size.height * 0.85f
-                val x = (size.width - w) / 2
-                val y = (size.height - h) / 2
-                drawRoundRect(
-                    color = tint,
-                    topLeft = Offset(x, y),
-                    size = Size(w, h),
-                    cornerRadius = CornerRadius(w * 0.2f),
-                    style = Stroke(width = stroke)
-                )
-                drawCircle(
-                    color = tint,
-                    radius = stroke * 0.8f,
-                    center = Offset(size.width / 2, y + h * 0.88f)
-                )
-            }
-            DeviceType.WINDOWS_CEMU -> {
-                val w = size.width * 0.85f
-                val h = size.height * 0.6f
-                val x = (size.width - w) / 2
-                val y = size.height * 0.12f
-                drawRoundRect(
-                    color = tint,
-                    topLeft = Offset(x, y),
-                    size = Size(w, h),
-                    cornerRadius = CornerRadius(w * 0.08f),
-                    style = Stroke(width = stroke)
-                )
-                drawLine(
-                    color = tint,
-                    start = Offset(size.width * 0.25f, y + h + stroke * 1.5f),
-                    end = Offset(size.width * 0.75f, y + h + stroke * 1.5f),
-                    strokeWidth = stroke
-                )
-            }
-            DeviceType.WIIU_PLUGIN -> {
-                val w = size.width * 0.9f
-                val h = size.height * 0.55f
-                val x = (size.width - w) / 2
-                val y = (size.height - h) / 2
-                drawRoundRect(
-                    color = tint,
-                    topLeft = Offset(x, y),
-                    size = Size(w, h),
-                    cornerRadius = CornerRadius(w * 0.12f),
-                    style = Stroke(width = stroke)
-                )
-                // Conector tipo "caja" de plugin
-                drawLine(
-                    color = tint,
-                    start = Offset(x + w * 0.5f, y),
-                    end = Offset(x + w * 0.5f, y + h * 0.35f),
-                    strokeWidth = stroke
-                )
-                drawCircle(
-                    color = tint,
-                    radius = stroke * 0.8f,
-                    center = Offset(x + w * 0.5f, y + h * 0.45f)
-                )
-            }
-            DeviceType.WIIU_APP -> {
-                // GamePad de Wii U: pantalla central + botones laterales
-                val w = size.width * 0.9f
-                val h = size.height * 0.6f
-                val x = (size.width - w) / 2
-                val y = (size.height - h) / 2
-                drawRoundRect(
-                    color = tint,
-                    topLeft = Offset(x, y),
-                    size = Size(w, h),
-                    cornerRadius = CornerRadius(w * 0.18f),
-                    style = Stroke(width = stroke)
-                )
-                // Pantalla
-                drawRoundRect(
-                    color = tint,
-                    topLeft = Offset(x + w * 0.25f, y + h * 0.15f),
-                    size = Size(w * 0.5f, h * 0.4f),
-                    cornerRadius = CornerRadius(w * 0.03f),
-                    style = Stroke(width = stroke * 0.75f)
-                )
-                // Botones
-                drawCircle(
-                    color = tint,
-                    radius = stroke * 1.1f,
-                    center = Offset(x + w * 0.25f, y + h * 0.75f)
-                )
-                drawCircle(
-                    color = tint,
-                    radius = stroke * 1.1f,
-                    center = Offset(x + w * 0.75f, y + h * 0.75f)
-                )
-            }
-        }
+    when (deviceType) {
+        DeviceType.WIIU_APP, DeviceType.WIIU_PLUGIN -> WiiUWordmark(modifier, tint)
+        DeviceType.WINDOWS_CEMU -> InteriorGlyph(InteriorIcon.PC, modifier, tint)
+        DeviceType.ANDROID_CEMU -> InteriorGlyph(InteriorIcon.CELULAR, modifier, tint)
+        DeviceType.ANDROID_TABLET -> InteriorGlyph(InteriorIcon.TABLET, modifier, tint)
     }
 }

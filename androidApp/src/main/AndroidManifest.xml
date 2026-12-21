@@ -18,6 +18,8 @@
     <!-- Permite ver (y abrir) exploradores de archivos y apps que manejan
          carpetas/documentos en Android 11+ (visibilidad de paquetes). -->
     <queries>
+        <package android:name="info.cemu.cemu" />
+        <package android:name="dev.dfd.fractal" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:mimeType="vnd.android.document/directory" />
