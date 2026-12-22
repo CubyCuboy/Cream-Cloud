@@ -1,0 +1,108 @@
+"""Exercise the native update input path without touching GitHub, the SD, or a console."""
+from pathlib import Path
+from locale_fixture import tx, spanish_c, EN
+import os
+import shutil
+import subprocess
+import tempfile
+
+base=Path(__file__).resolve().parents[1]
+s=(base/"main.c").read_text(encoding="utf-8")
+start=s.index("static bool update_staging(")
+end=s.index("int main(int argc",start)
+router=s[start:end]
+assert 'update_init(sd ? WHBGetSdCardMountPath() : NULL);' in s
+assert s.index("    update_shutdown();") < s.index("    if (network) curl_global_cleanup();")
+assert 'dirty|=update_input(hit,buttons,&network,&ac,busy);' in s
+assert 'index==UI_UPDATE_SETTINGS_TILE?UI_UPDATE_PAGE:' in s
+assert 'phase==UPDATE_AVAILABLE) audio_play(SOUND_RESULTS)' in s
+assert 'update_staging(update_view()->phase)' in s
+fixture=r"""
+#include <stdbool.h>
+#include <stdint.h>
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "update.h"
+enum { UI_NONE=-1, UI_BACK=-2, UI_UPDATE_CHECK=-203, UI_UPDATE_INSTALL,
+       UI_UPDATE_CANCEL, UI_UPDATE_EXIT, UI_UPDATE_NOTES_UP, UI_UPDATE_NOTES_DOWN,UI_UPDATE_NOTES_FULL };
+enum { UI_UPDATE_SETTINGS_TILE=8, UI_UPDATE_PAGE=16 };
+enum { VPAD_BUTTON_A=1, VPAD_BUTTON_B=2,
+       VPAD_BUTTON_LEFT=4, VPAD_BUTTON_RIGHT=8, VPAD_BUTTON_UP=16, VPAD_BUTTON_DOWN=32,VPAD_BUTTON_X=64 };
+enum { SOUND_BACK,SOUND_MOVE,SOUND_ERROR,SOUND_START,SOUND_OPEN,SOUND_ACCEPT };
+static struct {
+    bool update_confirm,update_notes_full;
+    size_t settings_selected,update_scroll;
+    unsigned settings_page;
+    char settings_notice[160];
+} view={.settings_page=UI_UPDATE_PAGE};
+static UpdateView fake;
+static bool system_exit,link_success=true;
+static int checks,installs,cancels,protected_home,cue;
+static const UpdateView *mock_update_view(void){return &fake;}
+static bool mock_update_check(void){++checks;fake.phase=UPDATE_CHECKING;return true;}
+static bool mock_update_install(void){++installs;fake.phase=UPDATE_DOWNLOADING;return true;}
+static bool mock_update_cancel(void){++cancels;fake.phase=UPDATE_IDLE;return true;}
+#define update_view mock_update_view
+#define update_check mock_update_check
+#define update_install mock_update_install
+#define update_cancel mock_update_cancel
+static void home_menu_protect(void){++protected_home;}
+static void audio_play(int c){cue=c;}
+static bool start_network(bool *ac){*ac=true;return link_success;}
+static size_t ui_update_notes_limit(void){return 4;}
+static size_t ui_update_full_limit(void){return 12;}
+#define ui_update_primary(v) ((v)->update_confirm?((v)->settings_selected?UI_UPDATE_INSTALL:UI_UPDATE_CANCEL): \
+ fake.phase==UPDATE_AVAILABLE?UI_UPDATE_INSTALL:fake.phase==UPDATE_READY?UI_UPDATE_EXIT: \
+ fake.phase==UPDATE_DOWNLOADING||fake.phase==UPDATE_CHECKING?UI_UPDATE_CANCEL: \
+ fake.phase==UPDATE_INSTALLING||fake.phase==UPDATE_VERIFYING?UI_NONE:UI_UPDATE_CHECK)
+"""+router+r"""
+int main(void) {
+    bool net=false,ac=false;
+    link_success=false;
+    assert(update_input(UI_NONE,VPAD_BUTTON_A,&net,&ac,false));
+    assert(ac && checks==0 && !net && cue==SOUND_ERROR && view.settings_notice[0]);
+    link_success=true;
+    assert(update_input(UI_UPDATE_CHECK,0,&net,&ac,false));
+    assert(net && checks==1 && fake.phase==UPDATE_CHECKING);
+    assert(update_input(UI_BACK,0,&net,&ac,false) && cancels==1 && fake.phase==UPDATE_IDLE);
+    fake.phase=UPDATE_AVAILABLE;
+    for(unsigned i=0;i<8;++i)update_input(UI_UPDATE_NOTES_DOWN,0,&net,&ac,false);
+    assert(view.update_scroll==4);
+    update_input(UI_NONE,VPAD_BUTTON_UP,&net,&ac,false);
+    assert(view.update_scroll==3);
+    update_input(UI_NONE,VPAD_BUTTON_A,&net,&ac,false);
+    assert(view.update_confirm && view.settings_selected==0 && installs==0);
+    update_input(UI_NONE,VPAD_BUTTON_A,&net,&ac,false);
+    assert(!view.update_confirm && installs==0);
+    update_input(UI_UPDATE_INSTALL,0,&net,&ac,false);
+    update_input(UI_NONE,VPAD_BUTTON_RIGHT,&net,&ac,false);
+    assert(view.update_confirm && view.settings_selected==1 && installs==0);
+    update_input(UI_NONE,VPAD_BUTTON_A,&net,&ac,false);
+    assert(!view.update_confirm && installs==1 && protected_home==1 && fake.phase==UPDATE_DOWNLOADING);
+    fake.phase=UPDATE_VERIFYING;
+    update_input(UI_BACK,0,&net,&ac,false);
+    assert(cancels==1 && !system_exit && view.settings_page==UI_UPDATE_PAGE);
+    fake.phase=UPDATE_INSTALLING;
+    update_input(UI_UPDATE_CANCEL,0,&net,&ac,false);
+    assert(cancels==1 && !system_exit);
+    fake.phase=UPDATE_READY;
+    update_input(UI_UPDATE_EXIT,0,&net,&ac,true);
+    assert(!system_exit && view.settings_notice[0]);
+    update_input(UI_UPDATE_EXIT,0,&net,&ac,false);
+    assert(system_exit);
+    system_exit=false;
+    update_input(UI_BACK,0,&net,&ac,false);
+    assert(!system_exit && view.settings_page==0 && view.settings_selected==UI_UPDATE_SETTINGS_TILE);
+    return 0;
+}
+"""
+with tempfile.TemporaryDirectory() as tmp:
+    tmp=Path(tmp)
+    (tmp/"check.c").write_text(spanish_c(fixture),encoding="utf8")
+    shutil.copyfile(base/"update.h",tmp/"update.h")
+    exe="check.exe" if os.name=="nt" else "check"
+    cmd=["cl","/nologo","/std:c11","/utf-8","check.c"] if shutil.which("cl") else ["cc","-std=c11","check.c","-o",exe]
+    subprocess.run(cmd,cwd=tmp,check=True)
+    subprocess.run([str(tmp/exe)],cwd=tmp,check=True)
+print("Updater: offline, two-step consent, cancel, notes and protected exit passed.")

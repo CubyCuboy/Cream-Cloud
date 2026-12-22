@@ -1,0 +1,403 @@
+"""Host tests for native notch ownership and paired gallery input/render geometry."""
+from pathlib import Path
+import os
+import shutil
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+ui = (root / "ui.c").read_text(encoding="utf-8")
+media = (root / "media.c").read_text(encoding="utf-8")
+main = (root / "main.c").read_text(encoding="utf-8")
+header = (root / "media.h").read_text(encoding="utf-8")
+ui_header=(root / "ui.h").read_text(encoding="utf-8")
+saves=(root / "saves.c").read_text(encoding="utf-8")
+
+def line(src, prefix):
+    return next(s for s in src.splitlines() if s.startswith(prefix))
+
+def function(src, prefix):
+    start = src.index(prefix)
+    end = src.index("\n}", start)
+    return src[start:end + 2] + "\n"
+
+source = """
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <assert.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+typedef struct { int x, y, w, h; } Rect;
+enum { WIDTH = 854, HEIGHT=480, DOCK_TOP=49 };
+enum { DOCK_LINKS, DOCK_TRANSFERS, DOCK_DOWNLOADS, DOCK_ALERTS };
+typedef struct { bool downloading, transfer, linked, detail, pending, slot_source, restoring, upload_prompt; unsigned page; size_t count; char transfer_result[32]; } DriveView;
+enum { DRIVE_CLOUD=1, DRIVE_RECEIVED=2 };
+typedef enum { QUEUED, PACKING, UPLOADING, SENT, OFFERED, SEND_REJECTED, SEND_FAILED, SEND_CANCELLED, RECONNECTING } SendState;
+static size_t lan_receive_count(void){return 1;}
+typedef struct { SendState state; } SendRow;
+typedef struct { size_t count; SendRow rows[8]; } QueueView;
+typedef struct { bool sent_open, queue_open, lan_incoming, offer_pending, notch_demo; int lan_receive_progress; int dock_tab; unsigned activity_tab; const QueueView *queue; } UiView;
+static DriveView drive;
+static const DriveView *drive_view(void) { return &drive; }
+static size_t selected;
+typedef struct {
+    uint64_t last_shift;
+    char query[41], rename[241], lan_ip[41];
+    unsigned upload_prompt_step, shift_mode;
+    bool lan_ip_open, drive_rename_open, numeric_keys, save_search;
+    size_t key_selected;
+} SearchView;
+static uint64_t OSGetSystemTime(void) { return 1000; }
+#define OSMillisecondsToTicks(ms) (ms)
+""" + "\n".join([
+    line(header,'enum { MEDIA_GRID_PAGE'),
+    function(ui,'static Rect dock_live_tab('),
+    function(ui,'static Rect dock_shoulder('),
+    line(ui,'static const Rect notch_bell'),
+    line(ui,'static const Rect dock_details_large'),
+    ui_header[ui_header.index('enum { DOCK_PEER_TEST'):ui_header.index('};',ui_header.index('enum { DOCK_PEER_TEST'))+2],
+    function(ui,'static Rect dock_link_button('),
+    line(ui,'static Rect dock_peer_card'),
+    line(ui,'static const Rect notch_toggle'),
+    function(ui,'static Rect notch_surface('),
+    line(ui,'enum { NOTCH_MOTION_MS'),
+    function(ui,'static int notch_height_at('),
+    line(ui,'static Rect photo_card'),
+    line(ui,'static Rect cloud_library_row'),
+    line(ui,'enum { PROTO_SAVE_SLOTS'),
+    line(ui,'static Rect proto_save_card'),
+    line(ui,'static const Rect proto_save_search'),
+    line(ui,'static const Rect proto_save_accounts'),
+    line(ui_header,'enum { UI_KEY_LAYER'),
+    function(ui,'static bool key_visible(').replace('UiView','SearchView'),
+    function(ui,'static char key_char(').replace('UiView','SearchView'),
+    function(ui,'bool ui_edit_query(').replace('UiView','SearchView'),
+
+    line(ui,'static Rect proto_media_cell'),
+    line(ui,'static Rect proto_media_filter'),
+    line(ui,'static Rect sd_proto_row'),
+    line(ui,'static Rect proto_settings_tile'),
+    '#include "appearance_theme.h"',
+    '#include "input_preferences.h"',
+    line(ui_header,'enum { UI_INPUT_SETTINGS_PAGE'),
+    line(ui_header,'enum { UI_UPDATE_PAGE'),
+    line(ui_header,'enum { UI_NOTCH_PREVIEW_PAGE'),
+    line(ui,'enum { CONNECTION_OPTIONS'),
+    line(ui,'static const unsigned proto_settings_order'),
+    line(ui,'static Rect controller_tile'),
+    line(ui,'static const Rect touch_pref_card'),
+    line(ui,'static Rect input_effect_card'),
+    line(ui,'static const Rect appearance_resolution'),
+    line(ui,'static const Rect appearance_light'),
+    line(ui,'static const Rect appearance_save_grid'),
+    line(ui,'static const Rect appearance_clock'),
+    line(ui,'static const Rect player_card'),
+    ui[ui.index('static const Rect player_controls[]'):ui.index('static Rect theme_card(')],
+
+    function(ui,'size_t ui_settings_move('),
+    line(ui,'static Rect proto_nav_row'),
+    line(ui,'static const Rect proto_nav_toggle'),
+    ui[ui.index('static Rect notch_setting_row'):ui.index('static const Rect demo_prev')],
+    line(ui,'static const Rect cloud_library_buttons'),
+    line(ui,'static const Rect sd_proto_back'),
+    line(ui,'static const Rect sd_proto_scan'),
+    line(ui,'static const Rect sd_proto_gallery'),
+    function(ui,'static Rect gallery_film('),
+    line(ui,'static const Rect gallery_back'),
+    line(ui,'static const Rect gallery_upload'),
+    function(ui,'static Rect gallery_full_film('),
+    line(ui,'static const Rect save_panel_prev'),
+    line(ui,'static const Rect proto_save_modal'),
+    line(ui,'static const Rect proto_save_feature'),
+    line(ui,'static Rect proto_action_row'),
+    line(ui_header,'enum { SAVE_CONTEXT_LAYERS'),
+    line(ui_header,'enum { UI_ROCKOLA_ROWS'),
+    ui_header[ui_header.index('enum { UI_LOCAL'):ui_header.index('};',ui_header.index('enum { UI_LOCAL'))+2],
+    line(saves,'typedef struct { uint64_t id; unsigned visits'),
+    function(saves,'static bool parse_game_preference('),
+    function(ui,'unsigned ui_save_actions('),
+    function(ui,'static size_t proto_save_first('),
+    line(ui_header,'enum { HISTORY_RECEIVED'),
+    function(ui,'static bool history_has_send('),
+    function(ui,'static size_t history_local_pending('),
+    function(ui,'static size_t history_tab_count('),
+    function(ui,'size_t ui_history_count('),
+    function(ui,'size_t ui_history_send_index('),
+    line(ui,'static const Rect cloud_library_details'),
+    line(ui,'static const Rect cloud_library_files'),
+    function(ui,'static bool cloud_library_layout('),
+    function(ui,'static Rect gallery_fit('),
+    line(media,'size_t media_first_visible('),
+    function(ui,'static const DriveView *notch_drive('),
+    function(ui,'size_t ui_queue_live_rows('),
+]) + (
+    function(ui,'static PadButton pad_button(') + function(ui,'static size_t shortcut_buttons(')
+) + r"""
+static bool disjoint(Rect a, Rect b) {
+    return a.x+a.w<=b.x || b.x+b.w<=a.x || a.y+a.h<=b.y || b.y+b.h<=a.y;
+}
+int main(void) {
+    assert(disjoint(notch_bell,notch_toggle));
+    PadButton keys[2]; const char *caption; char join;
+    assert(shortcut_buttons("Y Analizar SD",keys,&caption,&join)==1 && keys[0]==PAD_Y && !strcmp(caption,"Analizar SD"));
+    assert(shortcut_buttons("R  Archivos",keys,&caption,&join)==1 && keys[0]==PAD_R && !strcmp(caption,"Archivos"));
+    assert(shortcut_buttons("L",keys,&caption,&join)==1 && keys[0]==PAD_L && !*caption);
+    assert(shortcut_buttons("B  Cerrar",keys,&caption,&join)==1 && keys[0]==PAD_B && !strcmp(caption,"Cerrar"));
+    assert(shortcut_buttons("L / R  Cambiar",keys,&caption,&join)==2 && keys[0]==PAD_L && keys[1]==PAD_R && join=='/');
+assert(input_remote_shortcut(keys,2,join)==0 && !strcmp(caption,"Cambiar"));
+assert(shortcut_buttons("L/R  Guardados",keys,&caption,&join)==2 && keys[0]==PAD_L && keys[1]==PAD_R && join=='/');
+assert(input_remote_shortcut(keys,2,join)==0 && !strcmp(caption,"Guardados"));
+assert(shortcut_buttons("ZL + +  Restaurar",keys,&caption,&join)==2 && join=='+');
+assert(input_remote_shortcut(keys,2,join)==0 && !strcmp(caption,"Restaurar"));
+assert(shortcut_buttons("A / R  Elegir",keys,&caption,&join)==2);
+assert(input_remote_shortcut(keys,2,join)==1 && keys[0]==PAD_A && !strcmp(caption,"Elegir"));
+assert(input_remote_has_button(PAD_LEFT) && input_remote_has_button(PAD_Y) && !input_remote_has_button(PAD_ZR));
+
+    assert(shortcut_buttons("Abrir galeria",keys,&caption,&join)==0);
+    assert(disjoint(proto_save_search,proto_save_favs) && disjoint(proto_save_favs,proto_save_accounts));
+    assert(proto_save_search.y==proto_save_favs.y && proto_save_favs.y==proto_save_accounts.y);
+    assert(proto_save_search.w>=140 && proto_save_accounts.x+proto_save_accounts.w<=WIDTH);
+    SearchView search={.save_search=true};
+    assert(ui_edit_query(&search,0) && !strcmp(search.query,"q"));
+    assert(ui_edit_query(&search,UI_KEY_SHIFT) && search.shift_mode==1);
+    assert(ui_edit_query(&search,0) && search.shift_mode==0 && !strcmp(search.query,"qQ"));
+    assert(ui_edit_query(&search,UI_KEY_SHIFT));
+    assert(ui_edit_query(&search,UI_KEY_SHIFT) && search.shift_mode==2);
+    assert(ui_edit_query(&search,UI_KEY_SHIFT) && !search.shift_mode);
+    assert(ui_edit_query(&search,UI_KEY_SPACE) && !strcmp(search.query,"qQ "));
+    assert(ui_edit_query(&search,UI_KEY_ERASE) && !strcmp(search.query,"qQ"));
+    memcpy(search.query, "q\xC3\xB1", 4);
+    assert(ui_edit_query(&search,UI_KEY_ERASE) && !strcmp(search.query,"q"));
+    ui_edit_query(&search,UI_KEY_SUBMIT);
+    assert(!search.save_search);
+
+    for(unsigned i=DOCK_SESSION_CLOSE;i<=DOCK_SESSION_STOP;++i){
+        Rect action=dock_link_button(i);
+        assert(action.h>=32 && action.w>=165 && disjoint(dock_details_large,action));
+        for(unsigned j=0;j<i;++j)assert(disjoint(action,dock_link_button(j)));
+    }
+    assert(dock_peer_card(0,1).h>dock_peer_card(0,2).h);
+    for(unsigned count=1;count<=5;++count)for(unsigned i=0;i<count&&i<2;++i){
+        Rect peer=dock_peer_card(i,count);
+        for(unsigned j=0;j<6;++j)assert(disjoint(peer,dock_link_button(j)));
+        if(i)assert(disjoint(peer,dock_peer_card(i-1,count)));
+    }
+    const Rect collapsed = notch_surface(false,0), expanded = notch_surface(false,120), detailed = notch_surface(true,416);
+    assert(collapsed.x>expanded.x && collapsed.w<expanded.w && collapsed.h==DOCK_TOP);
+    assert(expanded.y==0 && expanded.h==DOCK_TOP+120);
+    assert(detailed.y==0 && detailed.h<=HEIGHT && detailed.w>=expanded.w);
+    assert(notch_toggle.y+notch_toggle.h<DOCK_TOP);
+    assert(ui_settings_move(2,0,0,1)==3 && ui_settings_move(2,2,0,1)==3);
+    assert(ui_settings_move(2,3,0,-1)==1 && ui_settings_move(2,5,0,1)==6);
+    assert(ui_settings_move(2,6,1,0)==7 && ui_settings_move(2,7,0,-1)==5);
+    assert(ui_settings_move(2,3,1,0)==3);
+    assert(ui_settings_move(2,2,1,0)==8 && ui_settings_move(2,8,1,0)==0);
+    assert(ui_settings_move(2,8,-1,0)==2 && ui_settings_move(2,8,0,1)==3);
+    assert(ui_settings_move(11,8,0,-1)==6 && ui_settings_move(11,6,0,1)==8);
+    for (int i=0;i<9;++i) {
+        assert(disjoint(player_controls[i],player_art));
+        assert(disjoint(player_controls[i],sound_back));
+        if(i<3 || i==8)assert(player_controls[i].x>=player_card.x && player_controls[i].y>=player_card.y &&
+            player_controls[i].x+player_controls[i].w<=player_card.x+player_card.w &&
+            player_controls[i].y+player_controls[i].h<=player_card.y+player_card.h);
+        else assert(disjoint(player_controls[i],player_card));
+        for(int j=0;j<i;++j)assert(disjoint(player_controls[i],player_controls[j]));
+    }
+    assert(disjoint(proto_nav_toggle,proto_nav_row(7)));
+    assert(proto_nav_toggle.y+proto_nav_toggle.h<=HEIGHT);
+    assert(UI_NAV_TOGGLE<UI_NAV0-7);
+    assert(notch_height_at(0,160,0)==0 && notch_height_at(0,160,232)==160);
+    assert(notch_height_at(416,0,0)==416 && notch_height_at(416,0,232)==0);
+    for(unsigned ms=1;ms<=232;++ms) {
+        assert(notch_height_at(0,160,ms)>=notch_height_at(0,160,ms-1));
+        assert(notch_height_at(416,0,ms)<=notch_height_at(416,0,ms-1));
+    }
+    assert(disjoint(sd_proto_scan,sd_proto_back));
+    assert(disjoint(sd_proto_scan,sd_proto_gallery));
+    for(unsigned i=0;i<3;++i) {
+        assert(gallery_full_film(i).y>=410 && gallery_full_film(i).y+gallery_full_film(i).h<=HEIGHT);
+        assert(gallery_film(i).y>=355 && gallery_film(i).y+gallery_film(i).h<gallery_back.y);
+        assert(disjoint(gallery_film(i),gallery_send) && disjoint(gallery_film(i),gallery_upload));
+        if(i)assert(disjoint(gallery_film(i-1),gallery_film(i)));
+    }
+    assert(gallery_film(1).w>gallery_film(0).w && gallery_film(1).h>gallery_film(0).h);
+    assert(gallery_film(1).x+gallery_film(1).w/2==WIDTH/2);
+    assert(gallery_back.y>=440 && gallery_back.y+gallery_back.h<=480);
+    assert(gallery_back.y==gallery_send.y && gallery_send.y==gallery_upload.y);
+    assert(disjoint(gallery_back,gallery_send) && disjoint(gallery_send,gallery_upload));
+    assert(sd_proto_scan.y>=440 && sd_proto_scan.y+sd_proto_scan.h<=480);
+    assert(disjoint(cloud_library_details,cloud_library_files));
+    for(unsigned i=0;i<3;++i) {
+        assert(disjoint(cloud_library_buttons[i],cloud_library_files));
+        assert(disjoint(cloud_library_buttons[i],cloud_library_details));
+        for(unsigned j=i+1;j<3;++j)assert(disjoint(proto_media_filter(i),proto_media_filter(j)));
+    }
+    for(unsigned i=0;i<MEDIA_GRID_PAGE;++i) {
+        Rect w=proto_media_cell(i);
+        assert(w.x>=167 && w.x+w.w<=840 && w.y>=164 && w.y+w.h<=398);
+        for(unsigned j=i+1;j<MEDIA_GRID_PAGE;++j)assert(disjoint(w,proto_media_cell(j)));
+    }
+    for(unsigned i=0;i<7;++i) {
+        assert(disjoint(sd_proto_meter,sd_proto_row(i)));
+        assert(disjoint(sd_proto_back,sd_proto_row(i)));
+        for(unsigned j=i+1;j<7;++j) {
+            assert(disjoint(sd_proto_row(i),sd_proto_row(j)));
+            assert(disjoint(proto_settings_tile(i),proto_settings_tile(j)));
+        }
+    }
+    for(unsigned i=0;i<8;++i)for(unsigned j=i+1;j<8;++j){
+        assert(disjoint(notch_setting_row(i),notch_setting_row(j)));
+        assert(disjoint(proto_settings_tile(i),proto_settings_tile(j)));
+    }
+    assert(disjoint(save_panel_prev,proto_save_back));
+    assert(disjoint(save_panel_prev,proto_save_modal));
+    assert(disjoint(proto_save_feature,proto_action_row(0)));
+    assert(proto_save_feature.x>=proto_save_modal.x && proto_save_feature.y>=proto_save_modal.y);
+    assert(proto_action_row(3).y+proto_action_row(3).h<=proto_save_modal.y+proto_save_modal.h);
+    assert(proto_save_feature.w>220 && proto_save_feature.h>220);
+    for(unsigned i=0;i<8;++i){
+        assert(proto_nav_row(i).x+proto_nav_row(i).w<proto_save_card(0).x);
+        assert(proto_nav_row(i).y>=49 && proto_nav_row(i).y+proto_nav_row(i).h<=480);
+        if(i)assert(disjoint(proto_nav_row(i),proto_nav_row(i-1)));
+    }
+    assert(ui_settings_move(0,0,1,0)==6);
+    assert(ui_settings_move(0,6,0,1)==3);
+    assert(ui_settings_move(0,3,-1,0)==2);
+    assert(ui_settings_move(0,1,0,1)==4);
+    assert(ui_settings_move(0,5,0,-1)==UI_INPUT_SETTINGS_TILE);
+    assert(ui_settings_move(0,4,1,0)==5);
+    assert(ui_settings_move(0,UI_INPUT_SETTINGS_TILE,0,-1)==3);
+    assert(ui_settings_move(0,UI_INPUT_SETTINGS_TILE,0,1)==5);
+    assert(ui_settings_move(0,UI_UPDATE_SETTINGS_TILE,0,-1)==5);
+    assert(ui_settings_move(0,4,0,1)==UI_LANGUAGE_SETTINGS_TILE);
+    assert(ui_settings_move(0,UI_LANGUAGE_SETTINGS_TILE,1,0)==UI_UPDATE_SETTINGS_TILE);
+    assert(ui_settings_move(0,UI_LANGUAGE_SETTINGS_TILE,0,-1)==4);
+    assert(ui_settings_move(0,UI_UPDATE_SETTINGS_TILE,-1,0)==UI_LANGUAGE_SETTINGS_TILE);
+    assert(ui_settings_move(5,0,1,0)==2 && ui_settings_move(5,2,-1,0)==0);
+    assert(ui_settings_move(5,1,0,1)==4 && ui_settings_move(5,4,1,0)==3);
+    assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_WIIU,1,0)==CONTROL_XBOX);
+    assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_PS4,0,1)==CONTROL_TOUCH_OPTION);
+    assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_TOUCH_OPTION,0,-1)==CONTROL_XBOX);
+    assert(disjoint(controller_tile(0),controller_tile(1)) && disjoint(controller_tile(1),controller_tile(2)));
+    assert(disjoint(controller_tile(2),touch_pref_card));
+assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_TOUCH_OPTION,0,1)==CONTROL_POINTER_SIZE);
+assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_POINTER_SIZE,1,0)==CONTROL_POINTER_TRAIL);
+assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_POINTER_SIZE,0,1)==CONTROL_POINTER_LIGHT);
+assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_POINTER_TRAIL,0,-1)==CONTROL_TOUCH_OPTION);
+for(unsigned i=CONTROL_POINTER_SIZE;i<CONTROL_OPTION_COUNT;++i){
+    Rect effect=input_effect_card(i);
+    assert(effect.x>=168 && effect.x+effect.w<=854 && effect.y+effect.h<=432);
+    assert(disjoint(effect,touch_pref_card));
+    for(unsigned j=i+1;j<CONTROL_OPTION_COUNT;++j)assert(disjoint(effect,input_effect_card(j)));
+}
+
+    assert(ui_settings_move(1,2,0,1)==THEME_COUNT+2 && ui_settings_move(1,THEME_COUNT+2,1,0)==THEME_COUNT+1);
+    assert(ui_settings_move(1,APPEARANCE_SOLID,0,1)==APPEARANCE_DARK);
+    assert(ui_settings_move(1,APPEARANCE_AERO,0,1)==APPEARANCE_LIGHT);
+    assert(ui_settings_move(1,APPEARANCE_DARK,-1,0)==APPEARANCE_LIGHT);
+    assert(ui_settings_move(1,APPEARANCE_LIGHT,0,-1)==APPEARANCE_AERO);
+    assert(ui_settings_move(1,APPEARANCE_DARK,0,1)==APPEARANCE_SAVE_GRID);
+    assert(ui_settings_move(1,0,1,0)==APPEARANCE_SAVE_GRID && ui_settings_move(1,APPEARANCE_SAVE_GRID,0,-1)==APPEARANCE_DARK);
+    assert(ui_settings_move(1,APPEARANCE_LIGHT,0,1)==0 && ui_settings_move(1,0,0,-1)==APPEARANCE_LIGHT);
+    assert(disjoint(appearance_resolution,appearance_save_grid) && disjoint(appearance_dark,appearance_save_grid));
+    assert(disjoint(appearance_light,appearance_dark));
+    assert(disjoint(appearance_light,appearance_aero) && disjoint(appearance_light,appearance_resolution));
+    assert(ui_settings_move(1,APPEARANCE_SAVE_GRID,1,0)==APPEARANCE_CLOCK);
+    assert(ui_settings_move(1,APPEARANCE_CLOCK,-1,0)==APPEARANCE_SAVE_GRID);
+    assert(ui_settings_move(1,APPEARANCE_CLOCK,0,-1)==APPEARANCE_DARK);
+    assert(disjoint(appearance_clock,appearance_save_grid) && disjoint(appearance_clock,appearance_dark));
+    assert(ui_settings_move(11,4,1,0)==5 && ui_settings_move(11,5,0,-1)==3);
+    for(unsigned n=0;n<PROTO_SAVE_SLOTS;++n) {
+        Rect card=proto_save_card(n);
+        assert(card.x>=167 && card.x+card.w<=840 && card.y>=139 && card.y+card.h<=402);
+        for(unsigned j=n+1;j<PROTO_SAVE_SLOTS;++j)assert(disjoint(card,proto_save_card(j)));
+    }
+    for(size_t count=1;count<50;++count)for(size_t index=0;index<count;++index) {
+        size_t first=proto_save_first(index,count);
+        assert(first<=index && index<first+PROTO_SAVE_SLOTS);
+    }
+    GamePreference pin;
+    assert(parse_game_preference("01000005 3 7 1",&pin) && pin.favorite && !pin.pinned && pin.visits==3);
+    assert(parse_game_preference("01000005 3 7 0 1",&pin) && !pin.favorite && pin.pinned);
+    assert(!parse_game_preference("01000005 3",&pin));
+    assert(!parse_game_preference("0 3 7 0 1",&pin));
+    const int *actions;
+    assert(ui_save_actions(0,&actions)==4 && actions[0]==UI_SAVE_MANAGE && actions[1]==UI_COPY && actions[2]==UI_SEND_LAN && actions[3]==UI_DRIVE_UPLOAD);
+    assert(ui_save_actions(1,&actions)==1 && actions[0]==UI_SAVE_FAVORITE);
+    assert(ui_save_actions(2,&actions)==3 && actions[0]==UI_SAVE_PANEL_PROFILES && actions[1]==UI_SAVE_REVIEW && actions[2]==UI_SAVE_VERSION_HISTORY);
+
+    for(int i=0;i<4;++i){
+        Rect row=cloud_library_row(i);
+        assert(row.x>=cloud_library_files.x && row.x+row.w<=cloud_library_files.x+cloud_library_files.w);
+        assert(row.y>=cloud_library_files.y && row.y+row.h<=cloud_library_files.y+cloud_library_files.h);
+        for(int j=i+1;j<4;++j)assert(disjoint(row,cloud_library_row(j)));
+    }
+    DriveView cloud={.page=DRIVE_CLOUD,.linked=true};
+    assert(cloud_library_layout(&cloud));
+    cloud.detail=true;assert(!cloud_library_layout(&cloud));cloud.detail=false;
+    cloud.slot_source=true;assert(!cloud_library_layout(&cloud));cloud.slot_source=false;
+    cloud.linked=false;assert(!cloud_library_layout(&cloud));cloud.linked=true;
+    const Rect box={0,28,854,452};
+    const Rect wide=gallery_fit(box,1920,1080), portrait=gallery_fit(box,1080,1920);
+    const Rect square=gallery_fit(box,512,512);
+    assert(wide.w==803 && wide.h==452 && wide.y==28);
+    assert(portrait.w==254 && portrait.h==452 && portrait.x==300);
+    assert(square.w==452 && square.h==452 && square.x==201);
+    assert(gallery_fit(box,0,0).w==0);
+    for(unsigned count=1;count<=3;++count) {
+        assert(disjoint(dock_shoulder(count,false),dock_live_tab(0,count)));
+        assert(disjoint(dock_shoulder(count,true),dock_live_tab(count-1,count)));
+        for(unsigned i=0;i<count;++i)for(unsigned j=i+1;j<count;++j)
+            assert(disjoint(dock_live_tab(i,count),dock_live_tab(j,count)));
+        Rect first=dock_live_tab(0,count),last=dock_live_tab(count-1,count);
+        assert(first.x+last.x+last.w==WIDTH);
+    }
+    for(size_t i=0;i<MEDIA_GRID_PAGE;++i) {
+        Rect a=photo_card(i);
+        assert(a.x>=0 && a.x+a.w<=WIDTH && a.y>=153 && a.y+a.h<=385);
+        for(size_t j=i+1;j<MEDIA_GRID_PAGE;++j) assert(disjoint(a,photo_card(j)));
+    }
+    for(selected=0;selected<36;++selected) {
+        size_t first=media_first_visible();
+        assert(first<=selected && selected<first+MEDIA_GRID_PAGE);
+        assert(first%MEDIA_GRID_PAGE==0);
+    }
+    UiView v={.queue_open=true,.dock_tab=DOCK_TRANSFERS,.lan_incoming=true};
+    assert(ui_queue_live_rows(&v)==0);
+    drive.transfer=true; drive.downloading=true;
+    assert(ui_queue_live_rows(&v)==0);
+    v.dock_tab=DOCK_DOWNLOADS;
+    assert(ui_queue_live_rows(&v)==2);
+    drive.downloading=false; v.dock_tab=DOCK_TRANSFERS;
+    assert(ui_queue_live_rows(&v)==1);
+    QueueView queue={.count=4,.rows={{SENT},{QUEUED},{SEND_FAILED},{UPLOADING}}};
+    v.queue=&queue;v.activity_tab=HISTORY_SENT;
+    assert(ui_history_count(&v)==2 && ui_history_send_index(&v,0)==0 && ui_history_send_index(&v,1)==2);
+    v.activity_tab=HISTORY_PENDING;
+    assert(ui_history_count(&v)==4 && ui_history_send_index(&v,0)==queue.count);
+    assert(ui_history_send_index(&v,2)==1 && ui_history_send_index(&v,3)==3);
+    assert(ui_history_send_index(&v,4)==queue.count);
+    drive.page=DRIVE_RECEIVED;drive.count=3;v.activity_tab=HISTORY_RECEIVED;
+    assert(ui_history_count(&v)==3);
+    v.activity_tab=HISTORY_PENDING;v.offer_pending=true;
+    assert(ui_history_count(&v)==5 && ui_history_send_index(&v,3)==1);
+    return 0;
+}
+"""
+assert main.index("view.alerts_modal=!view.alerts_modal") < main.index("bool inbox =")
+assert "%SAVE_CONTEXT_LAYERS" in main
+assert "UI_SAVE_FAVORITES || (buttons & VPAD_BUTTON_Y)" in main
+assert "removing?SOUND_FAVORITE_REMOVE:SOUND_FAVORITE_ADD" in main
+assert "saves_game_count()?SOUND_RESULTS:SOUND_NO_RESULTS" in main
+assert main.index("size_t next = view.game_selected;") < main.index("if (saves_select_game(view.game_selected))")
+assert "view->dock_tab == DOCK_ALERTS && contains(dock_offer" in ui
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp)
+    (path / "check.c").write_text(source,encoding="utf-8")
+    name = "check.exe" if os.name=="nt" else "check"
+    args = ["cl","/nologo","/std:c11","/utf-8","/I"+str(root),"check.c"] if shutil.which("cl") else ["cc","-std=c11","-I",str(root),"check.c","-o",name]
+    subprocess.run(args,cwd=tmp,check=True)
+    subprocess.run([str(path / name)],cwd=tmp,check=True)
+print("Notch, gallery geometry, Guardados layers and compatible preferences, and Activity filters passed.")

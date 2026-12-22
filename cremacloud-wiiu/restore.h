@@ -10,12 +10,22 @@ typedef struct {
     bool pending, can_retry;
 } RestoreIncident;
 
-int restore_probe(uint64_t title, bool usb, uint32_t target, bool *has_base);
+typedef struct {
+    bool base, installed, common, target_data;
+    unsigned profiles;
+    int target_dir;
+} RestoreStorage;
+bool restore_target_ready(uint64_t title, bool usb, uint32_t target);
+/* Read-only comparison; never establishes a restoration journal or writes a save. */
+bool restore_compare(const char *zip,uint64_t title,bool usb,const RestoreMap *maps,size_t count,unsigned *same);
+bool restore_probe(uint64_t title, uint32_t target, RestoreStorage volumes[2]);
 bool restore_apply(const char *mount, const char *zip, uint64_t title, bool usb,
                    const RestoreMap *profiles, size_t count, RestoreIncident *incident);
+void restore_inspect(const char *mount, RestoreIncident *incident);
 bool restore_recover(const char *mount, RestoreIncident *incident);
 bool restore_retry(const char *mount, RestoreIncident *incident);
 bool restore_discard(const char *mount, RestoreIncident *incident);
 void restore_request_cancel(void);
 void restore_clear_cancel(void);
+unsigned restore_progress(void);
 bool restore_log(const char *mount, const RestoreIncident *incident);

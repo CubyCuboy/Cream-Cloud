@@ -1,0 +1,120 @@
+"""Execute the notification router with real public models, stable row ids and mocked effects."""
+from pathlib import Path
+import tempfile,subprocess,shutil,os
+root=Path(__file__).resolve().parents[1]
+main=(root/'main.c').read_text('utf8');ui=(root/'ui.c').read_text('utf8')
+row=ui[ui.index('NoticeRow ui_inbox_row('):ui.index('unsigned ui_alert_item_count(',ui.index('NoticeRow ui_inbox_row('))]
+gate=main[main.index('        const bool sim_alerts='):main.index('        /* Dedicated preview consumes')]
+code=r'''
+#include <assert.h>
+#include <string.h>
+#include "ui.h"
+#include "localization.h"
+enum {VPAD_BUTTON_A=1,VPAD_BUTTON_B=2,VPAD_BUTTON_UP=4,VPAD_BUTTON_DOWN=8,VPAD_BUTTON_X=16,VPAD_BUTTON_Y=32,
+VPAD_BUTTON_LEFT=64,VPAD_BUTTON_RIGHT=128};enum {SOUND_OPEN,SOUND_BACK,SOUND_ACCEPT,SOUND_ERROR};
+typedef int OutboundLink;
+static UiView view,demo;static QueueView queue_view;
+static unsigned mutations,offers,drops,execs,withdraws;static unsigned drive_ok,live_offer;
+static uint64_t painted[65];static LanServer p={.host="10.0.0.2",.port=8765,.name="Phone",.type="android"};
+static uint64_t now=12345;static bool reduced;
+static uint64_t OSGetSystemTime(void){return now;}
+#define OSMillisecondsToTicks(t) (t)
+#define OSTicksToMilliseconds(t) (t)
+bool ui_notice_reduced_motion(void){return reduced;}
+static void audio_play(int cue){(void)cue;}
+static bool same_device(const LanServer *a,const LanServer *b){return a->port==b->port&&!strcmp(a->host,b->host);}
+static void remove_transfer_issue(unsigned j){assert(j<view.issue_count);memmove(view.issues+j,view.issues+j+1,(--view.issue_count-j)*sizeof(*view.issues));}
+const LanOffer *lan_pending_offer(void){static LanOffer o;o.serial=live_offer;return live_offer?&o:NULL;}
+void lan_resolve_offer(LanPermission action){assert(action==LAN_ONCE||action==LAN_DENY);++offers;++mutations;live_offer=0;}
+bool drive_can_retry_ticket(unsigned t){return t&&t==drive_ok;}
+bool drive_retry_snapshot(unsigned t){assert(t==drive_ok);++mutations;return true;}
+bool send_queue_retry_attempt(unsigned b,size_t t,unsigned attempt){assert(b==8&&t==0&&attempt==1);++mutations;return true;}
+bool send_queue_withdraw(unsigned b,size_t t,unsigned attempt){assert(b==8&&!t&&attempt==1);++mutations;++withdraws;return true;}
+static bool issue_execute(void){++execs;++mutations;return true;}
+static bool connection_request_link(OutboundLink *l,const LanServer *s,bool h){assert(same_device(s,&p));++mutations;return true;}
+static bool connection_queue_probe(OutboundLink *l,const LanServer *s,bool h){assert(same_device(s,&p)&&!h);++mutations;return true;}
+static unsigned sim_prompt;static void demo_drop_open(unsigned id){assert(!id);++sim_prompt;}
+static void connection_request_drop(OutboundLink *l,const LanServer *s,LanServer *list,size_t *n){assert(same_device(s,&p));++mutations;++drops;}
+uint64_t ui_inbox_painted(unsigned i){return i<65?painted[i]:0;}
+const UiView *ui_inbox_model(const UiView *v){
+ if(!(v->settings_open&&v->settings_page==UI_NOTCH_PREVIEW_PAGE))return v;
+ demo.notch_demo=true;demo.issue_count=0;demo.offer_pending=false;
+ const unsigned k[]={NC_IN,NC_OUT,NC_INFO,NC_INFO,NC_SEND_FAIL,NC_RECEIVE_FAIL,NC_DRIVE,NC_LINK};
+ for(unsigned i=0;i<8;++i)if(preview_notice_visible(i,v->inbox_demo.deleted|v->inbox_demo.retried,v->demo_alert_outcome,(v->notch_preview_disconnected&1u)!=0)){
+  demo.issues[demo.issue_count++]=(TransferIssue){.serial=i+1,.notice_kind=(i<2&&v->demo_alert_outcome[i])||(v->inbox_demo.retried&(1u<<i))?NC_INFO:k[i],
+   .chosen=!!(v->inbox_demo.selected&(1u<<i)),.read=!!(v->inbox_demo.read&(1u<<i))};}
+ return &demo;
+}
+'''+row+r'''
+#include "notice_input.inc"
+static void paint(void){
+ const UiView *m=ui_inbox_model(&view);memset(painted,0,sizeof(painted));
+ for(unsigned i=0;i<m->issue_count+m->offer_pending;i++)painted[i]=ui_inbox_row(m,i).id;
+}
+static int dispatch(int hit,unsigned buttons){
+ int dirty=0;OutboundLink outbound[1];LanServer nearby[]={p},closing[8];size_t nearby_count=1,closing_count=0;
+'''+gate+r'''
+ return dirty;
+}
+static void tap(unsigned at,unsigned col){dispatch(NB_ROW-(4*at+col),0);}
+static void option(unsigned j){dispatch(NB_ACTION-j,0);}
+int main(void){
+ view.queue=&queue_view;view.queue_open=view.dock_details=true;view.dock_tab=2;
+ view.issue_count=3;
+ view.issues[0]=(TransferIssue){.serial=20,.notice_kind=NC_SEND_FAIL,.retry_batch=8,.queue_attempt=1};
+ view.issues[1]=(TransferIssue){.serial=21,.notice_kind=NC_LINK,.notice_peer=p};
+ view.issues[2]=(TransferIssue){.serial=22,.notice_kind=NC_DRIVE,.drive_ticket=14};
+ queue_view.count=1;queue_view.rows[0]=(SendRow){.batch=8,.target=0,.state=SEND_FAILED,.attempts=1};
+ view.offer_pending=true;view.offer.serial=live_offer=9;
+ dispatch(UI_DOCK_ALERTS,0);assert(view.alerts_modal&&view.queue_open&&view.dock_details);paint();
+ tap(1,NC_MENU);option(0);assert(mutations==1);
+ queue_view.rows[0].attempts=2;
+ tap(1,NC_MENU);option(0);assert(mutations==1);dispatch(UI_BACK,0);
+ tap(0,NC_DELETE);assert(!view.inbox.popup&&offers==0);
+ tap(0,NC_MENU);live_offer=10;option(1);assert(offers==0);dispatch(UI_BACK,0);
+ live_offer=9;tap(0,NC_MENU);option(0);assert(offers==1);
+ tap(2,NC_MENU);option(0);assert(mutations==3);view.links=&p;view.link_count=1;
+ tap(2,NC_MENU);option(1);assert(mutations==4);
+ tap(2,NC_MENU);option(2);assert(drops==1&&view.inbox.popup==NP_NONE); /* routed to shared, default-cancel confirmation */
+ /* Backend confirmation/cancellation verified in peer_drop_check. */
+ drive_ok=17;tap(3,NC_MENU);option(0);assert(mutations==5);dispatch(UI_BACK,0);
+ drive_ok=14;tap(3,NC_MENU);option(0);assert(mutations==6);
+ view.issues[0].read=false;
+ /* Drawn row index 1 is still id20 even after a new row came in. */
+ memmove(view.issues+1,view.issues,3*sizeof(*view.issues));view.issues[0]=(TransferIssue){.serial=31};++view.issue_count;
+ tap(1,NC_READ);assert(view.issues[1].read&&!view.issues[0].read);
+ tap(1,NC_READ);assert(!view.issues[1].read);
+ paint();dispatch(NB_FOOT-NC_ALL,0);dispatch(NB_FOOT-NC_BULK_READ,0);assert(view.offer_read&&view.issues[3].read);
+ dispatch(NB_FOOT-NC_BULK_DELETE,0);assert(view.inbox.popup==NP_DELETE&&view.issue_count==4);
+ dispatch(NB_NO,0);assert(view.issue_count==4);
+ dispatch(NB_FOOT-NC_BULK_DELETE,0);dispatch(NB_YES,0);
+ assert(view.inbox.exit_ms&&view.issue_count==4);
+ now+=96;dispatch(UI_NONE,0);assert(view.inbox.exit_frame>30&&view.issue_count==4);
+ now+=100;dispatch(UI_NONE,0);assert(!view.inbox.exit_ms&&!view.issue_count&&view.offer_pending&&offers==1&&mutations==6);
+ view.issues[0]=(TransferIssue){.notice_kind=NC_OUT,.serial=33,.retry_batch=8,.queue_attempt=1};
+ view.issue_count=1;queue_view.rows[0].state=OFFERED;queue_view.rows[0].attempts=1;
+ paint();tap(1,NC_MENU);assert(!view.inbox.popup&&withdraws==0);
+ dispatch(UI_DOCK_ALERTS,0);assert(!view.alerts_modal&&view.dock_tab==2&&view.queue_open&&view.dock_details);
+ unsigned before=mutations;
+ view.settings_open=true;view.settings_page=UI_NOTCH_PREVIEW_PAGE;view.notch_preview_level=2;
+ dispatch(UI_NOTCH_DEMO_ALERT,0);paint();
+ assert(ui_inbox_model(&view)->issue_count==6); /* offers + errors only */
+ tap(0,NC_MENU);option(1);assert(view.demo_alert_outcome[0]==SAMPLE_DENIED&&mutations==before);
+ paint();assert(painted[0]==2);tap(0,NC_MENU);assert(!view.inbox.popup&&withdraws==0);
+ tap(1,NC_MENU);option(0);assert(view.inbox_demo.retried&(1u<<4));paint();assert(painted[1]==6);
+ tap(3,NC_MENU);option(2);assert(sim_prompt==1 && mutations==before && !(view.notch_preview_disconnected&1u));
+ tap(3,NC_MENU);option(1);assert(view.notch_preview_probe&&mutations==before);
+ now+=3000;dispatch(UI_NONE,0);paint();assert(ui_inbox_model(&view)->issue_count==3);
+ reduced=true;dispatch(NB_FOOT-NC_ALL,0);dispatch(NB_FOOT-NC_BULK_DELETE,0);dispatch(NB_YES,0);
+ assert(!view.inbox.exit_ms&&ui_inbox_model(&view)->issue_count==1&&view.offer_pending&&view.issue_count==1);
+ dispatch(UI_DOCK_ALERTS,0);assert(!view.alerts_modal&&view.notch_preview_level==2);
+ return 0;
+}
+'''
+with tempfile.TemporaryDirectory() as d:
+ p=Path(d);(p/'check.c').write_text(code,'utf8');exe='check.exe' if os.name=='nt' else 'check'
+ subprocess.run(['cl','/nologo','/utf-8','/std:c11','/I'+str(root),'check.c'] if shutil.which('cl') else ['cc','-std=c11','-I'+str(root),'check.c','-o',exe],cwd=p,check=True)
+ subprocess.run([str(p/exe)],cwd=p,check=True)
+assert 'alerts_blur();if(view->drop_plan)draw_drop(view->drop_plan);else draw_alerts_modal(view);' in ui and 'if(!modal || !alerts_backdrop_ready)' in ui
+assert 'sc_open(SC_ALERTS,alerts_clip' in ui and 'row.read?NV_OPEN:NV_CLOSED' in ui
+print('Notification actions: stable IDs, per-row/bulk read and select, confirmation, pending consent, stale retry and isolated simulation passed.')

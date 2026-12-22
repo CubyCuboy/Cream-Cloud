@@ -24,7 +24,7 @@ static unsigned percentile(const unsigned *hist, unsigned n, unsigned percent)
 
 bool perf_enabled(void) { return enabled; }
 const PerfView *perf_view(void) { return &view; }
-void perf_pause(void) { previous = 0; logic = 0; }
+void perf_pause(void) { previous = 0; logic = 0; cc_runtime_pause(); }
 
 void perf_toggle(const char *mount, const char *backend)
 {
@@ -75,8 +75,9 @@ void perf_logic(OSTime start, unsigned workers)
 
 void perf_frame(OSTime start, OSTime before_present, unsigned draws, unsigned textures)
 {
-    if (!enabled) return;
     OSTime now = OSGetSystemTime();
+    cc_runtime_present(micros(now-start));
+    if (!enabled) return;
     if (!previous) { previous = now; logic = 0; return; }
     unsigned gap = micros(now - previous);
     previous = now;
@@ -111,3 +112,4 @@ void perf_frame(OSTime start, OSTime before_present, unsigned draws, unsigned te
     for (unsigned i = 0; i < n; ++i) view.trace[48-n+i] = frame[(cursor-n+i) % WINDOW];
 }
 #endif
+

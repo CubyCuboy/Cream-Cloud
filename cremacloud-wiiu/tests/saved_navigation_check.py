@@ -1,0 +1,75 @@
+"""Guardados/Cuentas navigation matches physical directional hints and touch hitboxes."""
+from pathlib import Path
+import os, shutil, subprocess, tempfile
+root=Path(__file__).resolve().parents[1]
+ui=(root/'ui.c').read_text(encoding='utf8')
+main=(root/'main.c').read_text(encoding='utf8')
+def function(prefix):
+    start=ui.index(prefix)
+    return ui[start:ui.index('\n}',start)+2]
+accounts=ui[ui.index('static void draw_save_accounts('):ui.index('static void draw_save_game_title(')]
+saves=ui[ui.index('static void draw_proto_saves('):ui.index('static void draw_saves(')]
+account_hit=ui[ui.index('        if (view->save_accounts) {',ui.index('int ui_touch(')):
+               ui.index('        if (view->account_games) {',ui.index('int ui_touch('))]
+assert 'proto_account_cloud' not in ui
+assert '"Nube"' not in accounts and 'return UI_CLOUD' not in account_hit
+for page in (accounts,saves):
+    assert 'direction_button(proto_save_prev,false)' in page
+    assert 'direction_button(proto_save_next,true)' in page
+assert 'contains(proto_save_prev,x,y)' in account_hit and 'contains(proto_save_next,x,y)' in account_hit
+assert 'contains(proto_save_accounts,x,y))return UI_SAVE_GAMES_TAB' in account_hit
+assert 'UI_PREVIOUS || (buttons & VPAD_BUTTON_LEFT)' in main
+assert 'UI_NEXT || (buttons & VPAD_BUTTON_RIGHT)' in main
+assert 'direction_button(save_layer_previous,false)' in ui and 'direction_button(save_layer_button,true)' in ui
+assert 'save_game_shoulder(save_panel_prev,false' in ui and 'save_game_shoulder(save_panel_next,true' in ui
+assert 'if ((hit == UI_PREVIOUS || (buttons & VPAD_BUTTON_L)) && next) --next;' in main
+assert 'if ((hit == UI_NEXT || (buttons & VPAD_BUTTON_R)) && next + 1 < games) ++next;' in main
+assert 'UI_ACCOUNT_ONLINE' in main and 'UI_DRIVE_UPLOAD' in main
+source=r"""
+#include <stdbool.h>
+#include <stdint.h>
+#include <assert.h>
+#include <stdio.h>
+#include "input_preferences.h"
+typedef struct{int x,y,w,h;} Rect;
+typedef struct{uint32_t surface,outline,legend;} PadColors;
+static Rect last;
+static int dx,dy,chevron_calls,button_calls;
+static PadButton last_key;
+static bool remote,chevron_forward;
+static uint32_t border=2,beige=3,cream=4,ink=5,muted=6;
+static int pad_width(PadButton b){return b==PAD_L||b==PAD_R?28:22;}
+static PadColors pad_colors(bool focused){(void)focused;return (PadColors){1,2,3};}
+static bool visible_pad_button(PadButton b){return !remote||input_remote_has_button(b);}
+static void glossy_button_state(Rect r,bool focused){(void)focused;last=r;}
+static void card(Rect r,uint32_t edge,uint32_t fill){(void)edge;(void)fill;last=r;}
+static void draw_pad_button(int x,int y,PadButton key,PadColors c){
+    (void)c;dx=x;dy=y;last_key=key;++button_calls;
+}
+static void draw_touch_chevron(int x,int y,bool forward,uint32_t c){
+    (void)c;dx=x;dy=y;chevron_forward=forward;++chevron_calls;
+}
+"""+function('static void direction_button(')+"\n"+function('static void save_game_shoulder(')+r"""
+int main(void){
+    Rect r={169,402,43,31};
+    direction_button(r,false);
+    assert(last.x==169 && last.y==402 && last.w==43 && last.h==31);
+    assert(last_key==PAD_LEFT && dx==179 && dy==406 && button_calls==1 && !chevron_calls);
+    direction_button(r,true);
+    assert(last_key==PAD_RIGHT && dx==179 && dy==406);
+    remote=true;
+    direction_button((Rect){513,139,38,34},false);
+    assert(last_key==PAD_LEFT && dx==521 && dy==145 && !chevron_calls);
+    save_game_shoulder((Rect){173,227,40,34},false,true);
+    assert(chevron_calls==1 && !chevron_forward && dx==193 && dy==244);
+    remote=false;
+    save_game_shoulder((Rect){795,227,40,34},true,true);
+    assert(last_key==PAD_R && dx==801 && dy==233);
+    puts("Guardados and Cuentas: centered D-pad hints, unchanged touch zones, matching game-context shoulder mapping and no cloud shortcut hit.");
+}
+"""
+with tempfile.TemporaryDirectory() as tmp:
+    p=Path(tmp);(p/'check.c').write_text(source,encoding='utf-8')
+    exe='check.exe' if os.name=='nt' else 'check'
+    cmd=['cl','/nologo','/std:c11','/utf-8','/I'+str(root),'check.c','/Fe:'+exe] if shutil.which('cl') else ['cc','-std=c11','-I',str(root),'check.c','-o',exe]
+    subprocess.run(cmd,cwd=p,check=True);subprocess.run([str(p/exe)],cwd=p,check=True)

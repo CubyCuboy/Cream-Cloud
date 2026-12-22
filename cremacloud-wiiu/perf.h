@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <coreinit/time.h>
+#include "runtime_health.h"
 
 #ifdef CREAM_PERF
 typedef struct {
@@ -19,6 +20,7 @@ void perf_pause(void);
 #else
 static inline void perf_logic(OSTime start, unsigned workers) {(void)start;(void)workers;}
 static inline void perf_frame(OSTime start, OSTime before_present, unsigned draws, unsigned textures)
-{(void)start;(void)before_present;(void)draws;(void)textures;}
-static inline void perf_pause(void) {}
+{(void)before_present;(void)draws;(void)textures; cc_runtime_present((uint32_t)OSTicksToMicroseconds(OSGetSystemTime()-start));}
+static inline void perf_pause(void) {cc_runtime_pause();}
 #endif
+

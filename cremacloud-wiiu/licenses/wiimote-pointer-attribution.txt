@@ -1,0 +1,5 @@
+Puntero CreamCloud Wii U — fuente de arte
+QuietPointer ComicHandArt (MIT), copyright (c) 2026 Quiet Pointer contributors.
+https://github.com/quietapps/QuietPointer/blob/main/QuietPointer/Cursor/HandCursorRenderer.swift
+Adaptado: máscara vectorial rasterizada a 2x, colores dinámicos, punto activo y efectos propios, sin código Swift ni componentes macOS.
+La licencia MIT completa está en wiimote-pointer-MIT.txt.

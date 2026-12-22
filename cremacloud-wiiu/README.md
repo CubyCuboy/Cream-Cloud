@@ -1,26 +1,27 @@
-# Cream Cloud para Wii U
+# Cream Cloud para Wii U — 0.9 Beta
 
-Instala [Aroma](https://aroma.foryour.cafe/) en la Wii U. Copia el ejecutable a la SD en `wiiu/apps/Crema Cloud/Cream Cloud.wuhb` y abre Cream Cloud desde el menú de Wii U.
+Instala [Aroma](https://aroma.foryour.cafe/) en Wii U. Copia el WUHB de la publicación a `SD:/wiiu/apps/cremacloud/`. Abre **Cream Cloud** desde el menú. No sobreescribas partidas ni cuentas; conserva una copia previa del ejecutable y los datos.
 
 ## Google Drive
 
-La configuración de OAuth es opcional para usar LAN y los archivos locales. Para vincular Drive, crea un cliente de tipo TV y dispositivos de entrada limitada en Google Cloud y habilita Google Drive API. Cream Cloud solicita el permiso `drive.file`.
-
-1. Guarda el JSON descargado de Google Cloud como `creamcloud-wiiu-oauth.json`. También puedes completar la plantilla `creamcloud-wiiu-oauth.example.json`.
-2. Copia el JSON junto al ejecutable en `wiiu/apps/Crema Cloud/` y vuelve a abrir la app. La app usa la carpeta del ejecutable si el lanzador proporciona su ruta.
-3. En Nube, elige **Vincular** y sigue las instrucciones del código o QR.
-
-El archivo OAuth y la sesión local se mantienen fuera de Git y del ejecutable distribuido.
+La configuración OAuth es opcional para LAN y archivos locales. Para vincular Drive crea un cliente de tipo TV y dispositivos de entrada limitada en Google Cloud y habilita Google Drive API. Cream Cloud solicita `drive.file`. Copia tu propio `creamcloud-wiiu-oauth.json` junto al ejecutable y elige **Nube > Vincular**. El JSON y los registros no se incluyen en Git ni en la publicación.
 
 ## Compilación
 
-Usa un entorno de devkitPro con devkitPPC, WUT, Wii U tools, CMake y las dependencias de Wii U SDL2, SDL2_ttf, libcurl y libpng. Instala los paquetes de portlibs y sus dependencias con el gestor de devkitPro. Desde la raíz del repositorio, en la terminal de devkitPro:
+Instala devkitPro (devkitPPC, WUT, Wii U tools, CMake, SDL2, SDL2_ttf, libcurl, libpng y dependencias de portlibs). Desde el repositorio, con Python 3:
 
 ```sh
-powerpc-eabi-cmake -S cremacloud-wiiu -B cremacloud-wiiu/build -DCMAKE_BUILD_TYPE=Release
+python -c 'import wave,array,sys; from pathlib import Path; w=wave.open("shared/src/commonMain/composeResources/files/wiiu_audio/coffee_time.wav","rb"); a=array.array("h",w.readframes(w.getnframes())); a.byteswap() if sys.byteorder=="little" else None; Path("cremacloud-wiiu/content/background.pcm").write_bytes(a.tobytes())'
+powerpc-eabi-cmake -S cremacloud-wiiu -B cremacloud-wiiu/build -DCMAKE_BUILD_TYPE=Release -DCREAM_LOCAL_WII_POINTER=
 cmake --build cremacloud-wiiu/build
 ```
 
-El archivo que se distribuye es `cremacloud-wiiu/build/Cream Cloud.wuhb`. Para un paquete personal puedes aportar tu propio `content/background.pcm` y activar `CREAM_BUNDLE_LOCAL_MUSIC`. El archivo debe tener el formato PCM estéreo S16LE a 24 kHz que espera el reproductor. Los MP3 de usuario se pueden añadir desde Ajustes.
+El paquete generado es `cremacloud-wiiu/build/Cream_Cloud.wuhb`. Para reproducir vídeo y audio con FFmpeg configura además `-DCREAM_FFMPEG_ROOT=<prefijo-ppc>` y `-DCREAM_FFMPEG_AUDIO=ON`. Consulta [VIDEO-WIIU.md](VIDEO-WIIU.md) y los materiales de fuente y relink de la publicación. El cursor propio redistribuible se usa por defecto; no se incluye la textura privada de Nintendo.
 
-Los avisos y licencias de componentes y recursos se encuentran junto a sus fuentes, en `third_party/` y en `content/`.
+## Pruebas y avisos
+
+Los tests de host en `tests` validan lógica y contratos, no los FPS reales del GamePad. Consulta [ACTUALIZACIONES-WIIU.md](ACTUALIZACIONES-WIIU.md) para las actualizaciones y [LOCALIZACION-WIIU.md](LOCALIZACION-WIIU.md) para idiomas. Los avisos y licencias de las dependencias están en `third_party/`, `licenses/` y `content/`.
+
+```sh
+for f in cremacloud-wiiu/tests/*_check.py; do python "$f" || exit; done
+```

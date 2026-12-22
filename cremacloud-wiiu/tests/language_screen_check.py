@@ -1,0 +1,73 @@
+"""Exercise the native language screen's real hit map, rendering and persistence."""
+from pathlib import Path
+import os, shutil, subprocess, tempfile
+root=Path(__file__).resolve().parents[1]
+ui=(root/'ui.c').read_text(encoding='utf8');main=(root/'main.c').read_text(encoding='utf8')
+def cut(s,a,b): i=s.index(a);return s[i:s.index(b,i)]
+def line(s,a):return next(x for x in s.splitlines() if x.startswith(a))
+source=r'''
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <assert.h>
+#include "localization.h"
+typedef struct {int x,y,w,h;} Rect;
+typedef struct {size_t settings_selected;unsigned settings_page;char settings_notice[120];} UiView;
+enum {UI_NONE=-4,UI_BACK=-8,UI_LANGUAGE_PAGE=18,UI_LANGUAGE_SETTINGS_TILE=9,
+      SOUND_OPEN,SOUND_ACCEPT,SOUND_KEY,ICON_GAMEPAD,ICON_LANGUAGE,ICON_CHECK,PAD_UP,PAD_DOWN};
+static unsigned muted,accent,ink,border,beige,cream;
+static bool contains(Rect r,int x,int y){return x>=r.x&&y>=r.y&&x<r.x+r.w&&y<r.y+r.h;}
+static UiView view;static bool dirty;static int cue;
+static char labels[48][160];static unsigned n;
+static void audio_play(int v){cue=v;}
+static void fit_label(int x,int y,int w,int size,uint32_t c,const char *t){
+    assert(x>=0&&y>=0&&x+w<=854&&y<480&&size>0&&n<48);
+    snprintf(labels[n++],sizeof(labels[0]),"%s",t);
+}
+static bool has(const char *s){for(unsigned i=0;i<n;++i)if(!strcmp(s,labels[i]))return true;return false;}
+#define draw_proto_shell(...) ((void)0)
+#define draw_notch(...) ((void)0)
+#define pill(...) ((void)0)
+#define action_icon(...) ((void)0)
+#define card(...) ((void)0)
+#define focus_line(...) ((void)0)
+#define shortcut_id(...) ((void)0)
+#define draw_direction_caption(...) ((void)0)
+'''
+source+=line(ui,'static const Rect proto_settings_back')+'\n'+cut(ui,'static Rect language_choice(', 'static const Rect touch_pref_card')
+source+=cut(ui,'static void draw_language_settings(', 'static void draw_controller_settings(')
+source+='static void choose(size_t index){if(0){\n'+cut(main,'                } else if (!view.settings_page && index==UI_LANGUAGE_SETTINGS_TILE)','                } else if (!view.settings_page) {')+'}}\n'
+source+=r'''
+int main(int argc,char **argv){
+    assert(argc==2);
+    cc_language_init(argv[1]);assert(cc_language_set(CC_LANG_SPANISH));
+    choose(UI_LANGUAGE_SETTINGS_TILE);assert(view.settings_page==18 && view.settings_selected==1 && cue==SOUND_OPEN);
+    assert(cc_language_mode()==CC_LANG_SPANISH); /* opening a tile must never cycle */
+    n=0;draw_language_settings(&view);assert(has("Idioma") && has("Seleccionar aquí") && has("Select here") && has("English") && has("Español"));
+    for(unsigned i=0;i<3;++i){
+        Rect r=language_choice(i);
+        assert(language_touch(r.x+1,r.y+1)==(int)i && language_touch(r.x+r.w-1,r.y+r.h-1)==(int)i);
+        assert(language_touch(r.x,r.y+r.h)==UI_NONE);
+    }
+    assert(language_touch(proto_settings_back.x+15,proto_settings_back.y+15)==UI_BACK);
+    choose(2);assert(cc_language_mode()==CC_LANG_ENGLISH && dirty && cue==SOUND_ACCEPT);
+    n=0;draw_language_settings(&view);assert(has("Language") && has("Seleccionar aquí") && has("Select here"));
+    cc_language_init(argv[1]);assert(cc_language_mode()==CC_LANG_ENGLISH);
+    choose(1);n=0;draw_language_settings(&view);assert(has("Idioma") && has("Español") && has("English"));
+    choose(0);assert(cc_language_mode()==CC_LANG_SYSTEM);cc_language_init(argv[1]);assert(cc_language_mode()==CC_LANG_SYSTEM);
+    return 0;
+}
+'''
+assert 'previous==UI_LANGUAGE_PAGE ? UI_LANGUAGE_SETTINGS_TILE' in main
+assert 'if (v->settings_page==UI_LANGUAGE_PAGE) return 3;' in ui
+with tempfile.TemporaryDirectory() as tmp:
+    d=Path(tmp);mount=d/'sd';(mount/'wiiu/apps/Cream_Cloud/confi').mkdir(parents=True)
+    (d/'language.c').write_text(source,encoding='utf8')
+    if shutil.which('cl'):
+        cmd=['cl','/nologo','/std:c11','/experimental:c11atomics','/utf-8',f'/I{root}','language.c',str(root/'localization.c')]
+    else:cmd=['cc','-std=c11','-I',str(root),'language.c',str(root/'localization.c'),'-o','language']
+    subprocess.run(cmd,cwd=d,check=True)
+    subprocess.run([str(d/('language.exe' if os.name=='nt' else 'language')),str(mount)],cwd=d,check=True)
+print('Native language screen: entry, hit targets, endonyms, live switching, selection and SD preference persistence passed.')

@@ -1,0 +1,108 @@
+"""Native Wii Remote pointer input: coordinate bounds, acquisition and loss of IR."""
+from pathlib import Path
+import os
+import shutil
+import subprocess
+import tempfile
+
+root=Path(__file__).resolve().parents[1]
+main=(root/"main.c").read_text(encoding="utf-8")
+ui=(root/"ui.c").read_text(encoding="utf-8")
+assert "KPADEnableDPD((KPADChan)channel)" in main
+assert "pad.posValid>0" in main and "pad.error!=WPAD_ERROR_NONE" in main
+assert "if(graphics && ir.clicked && !gamepad_action)" in main
+assert "if(click!=UI_REST_HOLD && click!=UI_REST_RESUME && click!=UI_REST_SLEEP" in main
+assert "click==CONTROL_TOUCH_OPTION" in main
+assert "track->seen=false" in main and "pad.trigger&arrows" in main
+assert "draw_controller_pointer(renderer,view)" in ui and "draw_controller_pointer(pad_renderer,view)" in ui
+assert "draw_pointer_os(screen,view" in ui
+assert "wiimote_owner_accept(&owner,channel,now)" in main
+assert "WIIMOTE_OWNER_TIMEOUT_MS" in (root/"wiimote_pointer.h").read_text(encoding="utf-8")
+assert "(in & WPAD_BUTTON_PLUS) buttons |= VPAD_BUTTON_ZL" not in main
+assert "external_plus_poll(channel,CC_PAD_REMOTE,(pad.trigger&WPAD_BUTTON_PLUS)!=0" in main
+assert "(pad.hold&WPAD_BUTTON_PLUS)!=0,(pad.release&WPAD_BUTTON_PLUS)!=0,now)" in main
+assert "if(remote_rest_hold.source==1)remote_rest_hold=(RestHold){0};" in main
+assert "last_external_plus_epoch!=external_plus_epoch" in main
+assert "remote_rest.short_plus && !view.resting" in main
+assert "external_plus_kind==CC_PAD_REMOTE" in main and "ui_workspace_section(&view)>=0)buttons|=VPAD_BUTTON_ZL" in main
+assert "input_remote_shortcut(buttons,count,join)" in ui
+assert "draw_wiimote_dpad(x,y,button,colors)" in ui
+assert "if(!visible_pad_button(button))return;" in ui
+assert "if(rest.enter || remote_rest.enter)" in main
+assert "ir_cup && ir.clicked && ir.held,ir_cup && ir.held" in main
+assert "ir.pressed_ms!=ir_hold_started" in main
+assert "start_multi((size_t)ir_hold_target)" in main
+assert 'button==PAD_X?"1":"2"' in ui
+assert "view->wiimote_control?PAD_PLUS:PAD_ZL" in ui
+assert "(in & WPAD_BUTTON_MINUS) buttons |= VPAD_BUTTON_MINUS" in main
+assert "SDL_RenderCopy(out,(*pose),NULL,&target)" in ui and "&grip_texture[slot]:&pointer_texture[slot]" in ui
+assert "hand_fill()" in ui and "wii_hand_mask" in ui
+
+source=r"""
+#include "wiimote_pointer.h"
+#include "wiimote_hand.h"
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+int main(void){
+    WiiRemoteOwner owner={.channel=-1};
+    assert(wiimote_owner_accept(&owner,1,100));
+    assert(!wiimote_owner_accept(&owner,0,150));
+    wiimote_owner_idle(&owner,500);
+    assert(owner.channel==1);
+    assert(wiimote_owner_accept(&owner,1,600));
+    wiimote_owner_disconnect(&owner,0);
+    assert(owner.channel==1);
+    wiimote_owner_idle(&owner,1799);
+    assert(owner.channel==1);
+    wiimote_owner_idle(&owner,1800);
+    assert(owner.channel==-1);
+    assert(wiimote_owner_accept(&owner,3,1801));
+    wiimote_owner_disconnect(&owner,3);
+    assert(wiimote_owner_accept(&owner,0,1802));
+    unsigned solid=0,edge=0,clear=0;
+    for(unsigned i=0;i<sizeof(wii_hand_mask)/sizeof(wii_hand_mask[0]);++i) {
+        const unsigned a=wii_hand_mask[i]>>8,inner=wii_hand_mask[i]&255;
+        assert(inner<=a);
+        if(a==255)++solid;else if(a)++edge;else ++clear;
+    }
+    assert(solid>1000 && edge>100 && clear>100);
+    assert((wii_hand_mask[(WII_HAND_Y*2)*(WII_HAND_W*2)+WII_HAND_X*2]>>8)>100);
+    int x=-1,y=-1;
+    assert(wiimote_pointer_xy(-1.f,-1.f,&x,&y) && x==0 && y==0);
+    assert(wiimote_pointer_xy(1.f,1.f,&x,&y) && x==853 && y==479);
+    assert(wiimote_pointer_xy(0.f,0.f,&x,&y) && x==427 && y==240);
+    assert(!wiimote_pointer_xy(NAN,0.f,&x,&y));
+    assert(!wiimote_pointer_xy(0.f,INFINITY,&x,&y));
+    assert(!wiimote_pointer_xy(1.01f,0.f,&x,&y));
+    WiiPointerTrack p={0};
+    assert(!wiimote_pointer_read(&p,20,false,0,0,true,true) && !p.cursor.clicked);
+    assert(wiimote_pointer_read(&p,40,true,0,0,true,true) && !p.cursor.clicked);
+    assert(wiimote_pointer_read(&p,60,true,0,0,false,true) && !p.cursor.clicked);
+    assert(wiimote_pointer_read(&p,80,true,0,0,false,false) && !p.cursor.clicked);
+    assert(wiimote_pointer_read(&p,100,true,0,0,true,true) && p.cursor.clicked);
+    wiimote_pointer_idle(&p,105);assert(p.cursor.visible && !p.cursor.clicked && p.cursor.held);
+    assert(p.cursor.pressed_ms==100);
+    assert(wiimote_pointer_read(&p,120,true,0,0,false,true) && !p.cursor.clicked);
+    assert(wiimote_pointer_read(&p,140,false,0,0,true,true) && !p.cursor.visible && !p.cursor.clicked);
+    assert(!p.cursor.pressed_ms && !p.cursor.held);
+    assert(wiimote_pointer_read(&p,4000,false,0,0,true,true) && !p.cursor.clicked);
+    assert(wiimote_pointer_read(&p,4020,true,0,0,true,true) && !p.cursor.clicked && !p.cursor.held);
+    assert(wiimote_pointer_read(&p,4040,true,0,0,false,false) && !p.cursor.clicked);
+    assert(wiimote_pointer_read(&p,4060,true,0,0,true,true) && p.cursor.clicked);
+    assert(wiimote_pointer_read(&p,4080,true,0,0,false,false) && !p.cursor.clicked && !p.cursor.held);
+    assert(p.cursor.pressed_ms==4060);
+    wiimote_pointer_idle(&p,4205);assert(!p.cursor.visible && !p.armed);
+    assert(wiimote_pointer_read(&p,4210,true,0,0,true,true) && !p.cursor.clicked);
+    puts("Wii Remote: 854×480 projection, press/release clicks, safe IR loss and coordinate validation passed.");
+    return 0;
+}
+"""
+with tempfile.TemporaryDirectory() as d:
+    folder=Path(d)
+    (folder/"check.c").write_text(source,encoding="utf-8")
+    exe="check.exe" if os.name=="nt" else "check"
+    cmd=["cl","/nologo","/std:c11","/utf-8","/I"+str(root),"check.c"] if shutil.which("cl") else [
+        "cc","-std=c11","-I",str(root),"check.c","-o",exe]
+    subprocess.run(cmd,cwd=folder,check=True)
+    subprocess.run([str(folder/exe)],cwd=folder,check=True)

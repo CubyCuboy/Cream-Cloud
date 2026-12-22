@@ -1,18 +1,42 @@
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 typedef enum { SOUND_KEY, SOUND_MOVE, SOUND_ACCEPT, SOUND_BACK, SOUND_START,
                SOUND_SUCCESS, SOUND_ERROR, SOUND_OPEN, SOUND_TAB, SOUND_MARK, SOUND_UNMARK,
-               SOUND_SEARCH, SOUND_RESULTS, SOUND_PROFILE, SOUND_DISCONNECT, SOUND_CUE_COUNT } SoundCue;
+               SOUND_SEARCH, SOUND_RESULTS, SOUND_PROFILE, SOUND_DISCONNECT,
+               SOUND_FAVORITE_ADD, SOUND_FAVORITE_REMOVE, SOUND_SHIFT_ON, SOUND_SHIFT_OFF,
+               SOUND_ERASE, SOUND_SPACE, SOUND_NO_RESULTS, SOUND_REST_POUR, SOUND_CUE_COUNT } SoundCue;
 void audio_init(const char *sd_mount);
 void audio_play(SoundCue cue);
+/* Idempotent continuous low-volume cue while the rest cup is being held. */
+void audio_rest_fill(bool active);
 void audio_suspend(void);
 void audio_resume(void);
 void audio_shutdown(void);
+void audio_clip_mode(bool enabled,bool playing);
+void audio_video_focus(bool enabled);
+void audio_clip_reset(void);
+bool audio_clip_ready(void);
+unsigned audio_clip_pending(void);
+size_t audio_clip_write(const int16_t *samples,size_t frames);
 
 
 size_t audio_list_tracks(void);
+bool audio_has_tracks(void);
+bool audio_music_output_available(void);
+bool audio_music_buffering(void);
+bool audio_music_read_waiting(void);
+unsigned audio_music_take_underruns(void);
+unsigned audio_music_take_recoveries(void);
+unsigned audio_music_take_callback_gaps(void);
+const char *audio_library_id(size_t index); /* Empty ID is bundled audio, NULL is no item. */
+const char *audio_library_name(size_t index);
+bool audio_library_builtin(size_t index);
+bool audio_library_current(size_t index);
+bool audio_library_select(size_t index);
+bool audio_library_remove(const char *id);
 const char *audio_track(size_t i);
 const char *audio_current(void);
 bool audio_set_music(const char *name, bool off);
@@ -24,4 +48,47 @@ bool audio_adjust(unsigned kind,int direction);
 
 bool audio_paused_music(void);
 bool audio_toggle_music(void);
+bool audio_loop_music(void);
+bool audio_music_silenced(void);
+void audio_toggle_music_loop(void);
+void audio_toggle_music_silence(void);
 bool audio_skip_track(int direction);
+enum { AUDIO_SPECTRUM_BARS=8 };
+const uint32_t *audio_music_art(unsigned *width,unsigned *height);
+const uint32_t *audio_preview_art(unsigned *width,unsigned *height);
+void audio_update_preview_art(const char *path);
+/* Nonblocking completion of requested embedded-cover decoding. */
+bool audio_cover_tick(void);
+void audio_music_spectrum(unsigned levels[AUDIO_SPECTRUM_BARS]);
+
+#include "music_picker.h"
+size_t audio_picker_open(void);
+size_t audio_picker_count(void);
+const char *audio_picker_folder(void);
+const char *audio_picker_name(size_t index);
+MusicPickerKind audio_picker_kind(size_t index);
+bool audio_picker_go_up(void);
+bool audio_picker_has_parent(void);
+bool audio_picker_enter(size_t index);
+const char *audio_picker_supported_formats(void);
+bool audio_picker_start_import(size_t index);
+/* Rockola plays an SD source temporarily and restores the exact library state. */
+bool audio_rockola_select(size_t index);
+bool audio_rockola_start(size_t index);
+bool audio_rockola_active(void);
+bool audio_rockola_builtin_active(void);
+size_t audio_rockola_count(void);
+bool audio_rockola_is_builtin(size_t index);
+const char *audio_rockola_name(size_t index);
+MusicPickerKind audio_rockola_kind(size_t index);
+bool audio_rockola_enter(size_t index);
+enum { AUDIO_ROCKOLA_FAVORITE=1, AUDIO_ROCKOLA_EXCLUDED=2 };
+unsigned audio_rockola_flags(size_t index);
+bool audio_rockola_toggle_rule(size_t index,unsigned flag);
+void audio_rockola_stop(void);
+bool audio_picker_busy(void);
+/* Read-only folder scan: 1 published, -1 failed, -2 cancelled, 0 unchanged. */
+bool audio_picker_scanning(void);
+int audio_picker_scan_tick(void);
+void audio_picker_cancel(void);
+int audio_picker_tick(void); /* 1 imported, -1 failed, -2 cancelled, 0 unchanged */

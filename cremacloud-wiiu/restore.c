@@ -1,3 +1,4 @@
+#include "file_browser.h"
 #include "restore.h"
 #include "archive.h"
 #include "saves.h"
@@ -5,15 +6,17 @@
 #include <coreinit/filesystem.h>
 #include <coreinit/filesystem_fsa.h>
 #include <coreinit/time.h>
+#include <nn/acp/title.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <stdatomic.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <zlib.h>
 
-enum { COPY_BUFFER = 16384, RESTORE_PATH = 680, JOURNAL_MAGIC = 0x43435232 };
+enum { COPY_BUFFER = 16384, RESTORE_PATH = 680, LEGACY_MAGIC = 0x43435232, JOURNAL_MAGIC = 0x43435233 };
 typedef struct {
     uint32_t magic, job;
     uint64_t title;
@@ -28,15 +31,38 @@ typedef struct {
     FSCmdBlock cmd;
     FSAClientHandle flush_client;
     RestorePlan plan;
+    ACPMetaXml meta __attribute__((aligned(64)));
+    ACPSaveDirInfo dirs[ARCHIVE_PROFILES] __attribute__((aligned(64)));
+    FSStat roots[BACKUP_PROFILES];
+    unsigned char original[COPY_BUFFER] __attribute__((aligned(64)));
+    bool staged_file[BACKUP_PROFILES];
+    uint64_t work_done, work_total;
     char base[128];
     unsigned char input[COPY_BUFFER];
     unsigned char output[COPY_BUFFER] __attribute__((aligned(64)));
 } Context;
 
 static atomic_bool stop_restore;
+static atomic_uint progress;
+
+unsigned restore_progress(void) { return atomic_load(&progress); }
+
+// 5–84% covers both writing and rereading the selected files. Reserve
+// the rest for backing up live saves, publishing destinations and flushing.
+static void advance_restore(Context *ctx, unsigned bytes)
+{
+    ctx->work_done += bytes;
+    if (!ctx->work_total) return;
+    unsigned value = 5 + (unsigned)(79 * ctx->work_done / ctx->work_total);
+    if (value <= 84 && value != restore_progress()) atomic_store(&progress, value);
+}
 
 void restore_request_cancel(void) { atomic_store(&stop_restore, true); }
-void restore_clear_cancel(void) { atomic_store(&stop_restore, false); }
+void restore_clear_cancel(void)
+{
+    atomic_store(&progress, 0);
+    atomic_store(&stop_restore, false);
+}
 static bool running(void) { return !atomic_load(&stop_restore); }
 
 static void incident_text(RestoreIncident *incident, const char *text)
@@ -67,7 +93,11 @@ static void destination(const Context *ctx, uint32_t id, char *out, size_t capac
 
 static void temporary(const Context *ctx, size_t i, char kind, char *out, size_t capacity)
 {
-    snprintf(out, capacity, "%s/.cream-%08x-%c-%u", ctx->base,
+    char root[180];
+    if (ctx->plan.magic == JOURNAL_MAGIC)
+        destination(ctx,ctx->plan.profiles[i].map.target,root,sizeof(root));
+    else snprintf(root,sizeof(root),"%s",ctx->base);
+    snprintf(out, capacity, "%s/.cream-%08x-%c-%u", root,
              (unsigned)ctx->plan.job, kind, (unsigned)i);
 }
 
@@ -82,7 +112,7 @@ static int directory(Context *ctx, const char *path)
 
 static bool make_directory(Context *ctx, const char *path)
 {
-    return FSMakeDir(&ctx->fs, &ctx->cmd, path, FS_ERROR_FLAG_ALL) == FS_STATUS_OK ||
+    return FSAMakeDir(ctx->flush_client, path, 0x666) == FS_ERROR_OK ||
            directory(ctx, path) == 1;
 }
 
@@ -166,9 +196,17 @@ static bool read_plan(const char *path, RestorePlan *plan)
     fclose(f);
     if (!ok || journal.checksum != crc32(0,(const Bytef *)&journal.plan,sizeof(journal.plan))) return false;
     memcpy(plan,&journal.plan,sizeof(*plan));
-    return plan->magic == JOURNAL_MAGIC && plan->count &&
+    return (plan->magic == JOURNAL_MAGIC || plan->magic == LEGACY_MAGIC) && plan->count &&
            plan->count <= BACKUP_PROFILES && (uint32_t)(plan->title >> 32) == 0x00050000 &&
            memchr(plan->zip, 0, sizeof(plan->zip));
+}
+
+static void set_volume(Context *ctx, bool usb)
+{
+    ctx->plan.usb = usb;
+    const RestorePlan *plan = &ctx->plan;
+    snprintf(ctx->base, sizeof(ctx->base), "/vol/storage_%s01/usr/save/%08x/%08x/user",
+             plan->usb ? "usb" : "mlc", (unsigned)(plan->title >> 32), (unsigned)plan->title);
 }
 
 static Context *open_context(const RestorePlan *plan)
@@ -176,6 +214,8 @@ static Context *open_context(const RestorePlan *plan)
     Context *ctx = aligned_alloc(64, (sizeof(Context) + 63) & ~(size_t)63);
     if (!ctx) return NULL;
     ctx->plan = *plan;
+    ctx->work_done = ctx->work_total = 0;
+    memset(ctx->staged_file, 0, sizeof(ctx->staged_file));
     FSInit();
     if (FSAddClient(&ctx->fs, FS_ERROR_FLAG_ALL) < 0) { free(ctx); return NULL; }
     FSInitCmdBlock(&ctx->cmd);
@@ -187,8 +227,7 @@ static Context *open_context(const RestorePlan *plan)
         return NULL;
     }
     archive_request_save_access(&ctx->fs,ctx->flush_client);
-    snprintf(ctx->base, sizeof(ctx->base), "/vol/storage_%s01/usr/save/%08x/%08x/user",
-             plan->usb ? "usb" : "mlc", (unsigned)(plan->title >> 32), (unsigned)plan->title);
+    set_volume(ctx, plan->usb);
     return ctx;
 }
 
@@ -205,22 +244,189 @@ static void close_context(Context *ctx)
     free(ctx);
 }
 
-int restore_probe(uint64_t title, bool usb, uint32_t target, bool *has_base)
+static bool is_botw(uint64_t title)
 {
-    RestorePlan plan = {.title=title,.usb=usb};
+    return title==0x00050000101c9300ULL || title==0x00050000101c9400ULL ||
+           title==0x00050000101c9500ULL;
+}
+
+// BOTW Wii U uses big-endian save headers. Tracker files have another format.
+static bool botw_header(FILE *zip, uint16_t method, uint32_t packed, uint32_t size)
+{
+    unsigned char header[12], block[512];
+    // 12-byte header, 8-byte records and a 4-byte end marker.
+    if (size<24 || (size-16)%8) return false;
+    if (!method) {
+        if (fread(header,1,sizeof(header),zip)!=sizeof(header)) return false;
+    } else {
+        z_stream stream={0};
+        if (inflateInit2(&stream,-MAX_WBITS)!=Z_OK) return false;
+        stream.next_out=header;
+        stream.avail_out=sizeof(header);
+        while (packed && stream.avail_out) {
+            size_t n=packed<sizeof(block) ? packed : sizeof(block);
+            if (fread(block,1,n,zip)!=n) break;
+            packed-=n;
+            stream.next_in=block;
+            stream.avail_in=n;
+            if (inflate(&stream,Z_NO_FLUSH)!=Z_OK) break;
+        }
+        bool full=!stream.avail_out;
+        inflateEnd(&stream);
+        if (!full) return false;
+    }
+    unsigned version=header[2]*256u+header[3];
+    return !header[0] && !header[1] && version>=0x24e2 && version<=0x471b &&
+           !memcmp(header+4,"\xff\xff\xff\xff\0\0\0\1",8);
+}
+
+typedef struct { unsigned data, caption, image; bool options; } BotwSlots;
+
+static bool botw_entry(BotwSlots *slots, const char *name, FILE *zip,
+                       uint16_t method, uint32_t packed, uint32_t size)
+{
+    if (!strcmp(name,"option.sav")) {
+        if (slots->options) return false;
+        slots->options=true;
+        return botw_header(zip,method,packed,size);
+    }
+    const char *base=strrchr(name,'/');
+    base=base ? base+1 : name;
+    bool image=!strcmp(base,"caption.jpg");
+    unsigned *mask=image ? &slots->image : !strcmp(base,"game_data.sav") ? &slots->data :
+                   !strcmp(base,"caption.sav") ? &slots->caption : NULL;
+    if (!mask) return true;
+    if (name[0]<'0' || name[0]>'9' || base!=name+2 || name[1]!='/') return false;
+    unsigned bit=1u<<(name[0]-'0');
+    if (*mask & bit) return false;
+    *mask|=bit;
+    return image ? size>0 : botw_header(zip,method,packed,size);
+}
+
+static bool botw_complete(const BotwSlots *slots)
+{
+    return slots->data && slots->data==slots->caption && slots->data==slots->image;
+}
+
+static bool botw_destination(Context *ctx, const char *root)
+{
+    char path[196];
+    for (unsigned i=0;i<10;++i) {
+        snprintf(path,sizeof(path),"%s/%u/game_data.sav",root,i);
+        FSStat stat;
+        if (FSGetStat(&ctx->fs,&ctx->cmd,path,&stat,FS_ERROR_FLAG_ALL)==FS_STATUS_OK &&
+            !(stat.flags & (FS_STAT_LINK|FS_STAT_DIRECTORY)) && stat.size>12) return true;
+    }
+    return false;
+}
+
+// Read only the first real entry of each registered save. Never count
+// empty profile roots, staging folders or other titles on the same disk.
+static bool profile_has_data(Context *ctx, uint32_t id)
+{
+    char path[180];
+    destination(ctx,id,path,sizeof(path));
+    if (id && is_botw(ctx->plan.title)) return botw_destination(ctx,path);
+    FSDirectoryHandle dir;
+    if (FSOpenDir(&ctx->fs,&ctx->cmd,path,&dir,FS_ERROR_FLAG_ALL) != FS_STATUS_OK) return false;
+    FSDirectoryEntry entry;
+    bool found = false;
+    while (FSReadDir(&ctx->fs,&ctx->cmd,dir,&entry,FS_ERROR_FLAG_ALL) == FS_STATUS_OK) {
+        entry.name[sizeof(entry.name)-1] = 0;
+        if (!strcmp(entry.name,".") || !strcmp(entry.name,"..") || (entry.info.flags & FS_STAT_LINK)) continue;
+        if (!strncasecmp(entry.name,".cream-",7)) continue;
+        found = true;
+        break;
+    }
+    FSCloseDir(&ctx->fs,&ctx->cmd,dir,FS_ERROR_FLAG_ALL);
+    return found;
+}
+
+// Do not register a user by fabricating saveinfo.xml. Only the game should
+// initialize its USB profile. Check the exact quoted persistent ID.
+static bool registered_usb_profile(Context *ctx, uint32_t id)
+{
+    if (!id || !ctx->plan.usb) return true;
+    char path[180], token[12];
+    snprintf(path,sizeof(path),"/vol/storage_usb01/usr/save/%08x/%08x/meta/saveinfo.xml",
+             (unsigned)(ctx->plan.title >> 32),(unsigned)ctx->plan.title);
+    snprintf(token,sizeof(token),"\"%08x\"",(unsigned)id);
+    FSFileHandle file;
+    if (FSOpenFile(&ctx->fs,&ctx->cmd,path,"r",&file,FS_ERROR_FLAG_ALL) != FS_STATUS_OK) return false;
+    // Match the persistentId attribute of an account tag, not an arbitrary
+    // quoted value elsewhere in the document. Keep partial tags across reads.
+    char tag[512];
+    size_t used = 0;
+    bool found = false, valid = true, end = false;
+    for (unsigned block=0; block<32 && valid; ++block) {
+        int n = FSReadFile(&ctx->fs,&ctx->cmd,ctx->output,1,COPY_BUFFER,file,0,FS_ERROR_FLAG_ALL);
+        if (n<=0) { end=n==0 || n==-2; break; }
+        for (int i=0;i<n && valid;++i) {
+            char ch=(char)ctx->output[i];
+            if (ch=='<') {
+                if (used) { valid=false; break; }
+            } else if (!used) continue;
+            if (!ch || used>=sizeof(tag)-1) { valid=false; break; }
+            tag[used++]=ch;
+            if (ch!='>') continue;
+            tag[used]=0;
+            used=0;
+            if (tag[1]=='!') { valid=false; break; }
+            if (strncmp(tag,"<account",8) || !strchr(" \r\n\t",tag[8])) continue;
+            char *attr=strstr(tag,"persistentId");
+            if (!attr || !strchr(" \r\n\t",attr[-1])) continue;
+            attr+=12;
+            attr+=strspn(attr," \r\n\t");
+            if (*attr!='=') continue;
+            ++attr;
+            attr+=strspn(attr," \r\n\t");
+            if (!strncasecmp(attr,token,10)) {
+                if (found) valid=false;
+                found=true;
+            }
+        }
+    }
+    FSCloseFile(&ctx->fs,&ctx->cmd,file,FS_ERROR_FLAG_ALL);
+    return found && valid && end && !used;
+}
+
+bool restore_probe(uint64_t title, uint32_t target, RestoreStorage volumes[2])
+{
+    if ((uint32_t)(title>>32)!=0x00050000 || !volumes) return false;
+    RestorePlan plan = {.title=title};
     Context *ctx = open_context(&plan);
-    *has_base = false;
-    if (!ctx) return -1;
-    int base = directory(ctx,ctx->base);
-    *has_base = base == 1;
-    int result = -1;
-    if (*has_base) {
+    if (!ctx) return false;
+    for (unsigned usb = 0; usb < 2; ++usb) {
+        set_volume(ctx,usb);
+        RestoreStorage *v = &volumes[usb];
+        *v = (RestoreStorage){.target_dir=-1};
         char path[180];
+        snprintf(path,sizeof(path),"/vol/storage_%s01/usr/title/%08x/%08x/code",
+                 usb ? "usb" : "mlc",(unsigned)(title >> 32),(unsigned)title);
+        v->installed = directory(ctx,path) == 1;
+        v->base = directory(ctx,ctx->base) == 1;
+        if (!v->base) continue;
         destination(ctx,target,path,sizeof(path));
-        result = directory(ctx,path);
+        v->target_dir = directory(ctx,path);
+        uint32_t count=0;
+        ACPDeviceType device=usb ? ACP_DEVICE_TYPE_USB : ACP_DEVICE_TYPE_MLC;
+        if (ACPGetTitleSaveDirEx(title,device,0,ctx->dirs,ARCHIVE_PROFILES,&count)!=ACP_RESULT_SUCCESS ||
+            count>ARCHIVE_PROFILES) continue;
+        for (uint32_t i=0; i<count; ++i) {
+            uint32_t id = ctx->dirs[i].persistentId;
+            bool duplicate = false;
+            for (uint32_t j=0; j<i; ++j) duplicate |= ctx->dirs[j].persistentId == id;
+            if (duplicate || (id && !profile_has_data(ctx,id))) continue;
+            if (!id) {
+                destination(ctx,0,path,sizeof(path));
+                if (directory(ctx,path)!=1) continue;
+                v->common=true;
+            } else ++v->profiles;
+            if (id==target && v->target_dir==1) v->target_data=registered_usb_profile(ctx,id);
+        }
     }
     close_context(ctx);
-    return result;
+    return true;
 }
 
 static bool flush_and_verify(Context *ctx, const char *path, uint32_t size, uint32_t crc)
@@ -233,18 +439,21 @@ static bool flush_and_verify(Context *ctx, const char *path, uint32_t size, uint
         check = crc32(check, ctx->output, n);
         read += (uint32_t)n;
         if (read > size) break;
+        advance_restore(ctx, (unsigned)n);
     }
     FSCloseFile(&ctx->fs, &ctx->cmd, handle, FS_ERROR_FLAG_ALL);
     return (n == 0 || n == FS_STATUS_END) && read == size && check == crc;
 }
 
-static bool extract_file(Context *ctx, FILE *zip, const char *path,
-                         uint16_t method, uint32_t packed, uint32_t size, uint32_t wanted)
+// A non-null comparison result selects read-only mode. Decode and verify the
+// ZIP the same way as extraction, but compare bytes instead of trusting CRCs.
+static bool transfer_file(Context *ctx, FILE *zip, const char *path, uint16_t method,
+                          uint32_t packed, uint32_t size, uint32_t wanted, bool *same)
 {
     FSStat info;
-    if (FSGetStat(&ctx->fs, &ctx->cmd, path, &info, FS_ERROR_FLAG_ALL) != FS_STATUS_NOT_FOUND) return false;
+    if (!same && FSGetStat(&ctx->fs,&ctx->cmd,path,&info,FS_ERROR_FLAG_ALL) != FS_STATUS_NOT_FOUND) return false;
     FSFileHandle handle;
-    if (FSOpenFile(&ctx->fs, &ctx->cmd, path, "w", &handle, FS_ERROR_FLAG_ALL) != FS_STATUS_OK) return false;
+    if (FSOpenFile(&ctx->fs,&ctx->cmd,path,same ? "r" : "w",&handle,FS_ERROR_FLAG_ALL) != FS_STATUS_OK) return false;
     z_stream stream = {0};
     bool initialized = method && inflateInit2(&stream, -MAX_WBITS) == Z_OK;
     bool ok = !method || initialized;
@@ -263,10 +472,17 @@ static bool extract_file(Context *ctx, FILE *zip, const char *path,
             if (z != Z_OK && z != Z_STREAM_END) { ok = false; break; }
             n = COPY_BUFFER - stream.avail_out;
         } else memcpy(ctx->output, ctx->input, n);
-        if (n > size - copied ||
-            (n && FSWriteFile(&ctx->fs, &ctx->cmd, ctx->output, 1, n, handle, 0, FS_ERROR_FLAG_ALL) != (int)n)) {
-            ok = false;
-            break;
+        if (n > size - copied) { ok=false; break; }
+        if (n && same) {
+            int read=FSReadFile(&ctx->fs,&ctx->cmd,ctx->original,1,n,handle,0,FS_ERROR_FLAG_ALL);
+            if (read!=(int)n) { ok=false; break; }
+            if (memcmp(ctx->original,ctx->output,n)) *same=false;
+        } else if (n) {
+            if (FSWriteFile(&ctx->fs,&ctx->cmd,ctx->output,1,n,handle,0,FS_ERROR_FLAG_ALL)!=(int)n) {
+                ok=false;
+                break;
+            }
+            advance_restore(ctx,(unsigned)n);
         }
         copied += (uint32_t)n;
         crc = crc32(crc, ctx->output, n);
@@ -276,10 +492,50 @@ static bool extract_file(Context *ctx, FILE *zip, const char *path,
         }
     }
     if (initialized) inflateEnd(&stream);
-    if (ok) ok = running() && copied == size && crc == wanted &&
-                 FSFlushFile(&ctx->fs, &ctx->cmd, handle, FS_ERROR_FLAG_ALL) == FS_STATUS_OK;
-    if (FSCloseFile(&ctx->fs, &ctx->cmd, handle, FS_ERROR_FLAG_ALL) != FS_STATUS_OK) ok = false;
-    return ok && flush_and_verify(ctx, path, size, wanted);
+    ok = ok && running() && copied == size && crc == wanted;
+    if (ok && same) {
+        int end=FSReadFile(&ctx->fs,&ctx->cmd,ctx->original,1,1,handle,0,FS_ERROR_FLAG_ALL);
+        ok=end==0 || end==FS_STATUS_END;
+    } else if (ok) ok=FSFlushFile(&ctx->fs,&ctx->cmd,handle,FS_ERROR_FLAG_ALL)==FS_STATUS_OK;
+    if (FSCloseFile(&ctx->fs,&ctx->cmd,handle,FS_ERROR_FLAG_ALL)!=FS_STATUS_OK) ok=false;
+    if (!ok || same) return ok;
+    if (FSAChangeMode(ctx->flush_client,path,0x666)!=FS_ERROR_OK ||
+        FSGetStat(&ctx->fs,&ctx->cmd,path,&info,FS_ERROR_FLAG_ALL)!=FS_STATUS_OK ||
+        (info.flags & (FS_STAT_LINK | FS_STAT_DIRECTORY)) || info.size!=size ||
+        (info.mode & 0x666)!=0x666) return false;
+    return flush_and_verify(ctx,path,size,wanted);
+}
+
+typedef struct {
+    const RestorePlan *plan;
+    uint64_t bytes, work;
+    BotwSlots slots[BACKUP_PROFILES];
+    bool invalid_botw;
+} RestoreEstimate;
+
+static bool measure_restore_entry(void *context, uint64_t title, uint32_t profile, const char *relative,
+                                  bool is_directory, FILE *zip, uint16_t method, uint32_t packed,
+                                  uint32_t size, uint32_t crc)
+{
+    (void)crc;
+    RestoreEstimate *estimate = context;
+    if (!running()) return false;
+    if (title == estimate->plan->title) {
+        for (size_t i = 0; i < estimate->plan->count; ++i)
+            if (estimate->plan->profiles[i].map.source == profile) {
+                if (profile && !is_directory && is_botw(title)) {
+                    long pos=ftell(zip);
+                    if (pos<0 || !botw_entry(&estimate->slots[i],relative,zip,method,packed,size) ||
+                        fseek(zip,pos,SEEK_SET)!=0) {
+                        estimate->invalid_botw=true;
+                        return false;
+                    }
+                }
+                estimate->bytes += (is_directory ? 0 : (uint64_t)size) + 4096;
+                if (!is_directory) estimate->work += 2ULL * size + 1;
+            }
+    }
+    return true;
 }
 
 static bool stage_entry(void *context, uint64_t title, uint32_t profile, const char *relative,
@@ -290,6 +546,7 @@ static bool stage_entry(void *context, uint64_t title, uint32_t profile, const c
     if (!running()) return false;
     if (title != ctx->plan.title) return true;
     if (!*relative) return is_directory;
+    if (!strncasecmp(relative,".cream-",7)) return false;
     long original = is_directory ? 0 : ftell(zip);
     if (original < 0) return false;
     for (size_t i = 0; i < ctx->plan.count; ++i) {
@@ -305,7 +562,89 @@ static bool stage_entry(void *context, uint64_t title, uint32_t profile, const c
             *c = '/';
         }
         if (is_directory ? !make_directory(ctx, path) :
-            fseek(zip, original, SEEK_SET) || !extract_file(ctx, zip, path, method, packed, size, crc)) return false;
+            fseek(zip, original, SEEK_SET) || !transfer_file(ctx, zip, path, method, packed, size, crc, NULL)) return false;
+        if (!is_directory) {
+            ctx->staged_file[i] = true;
+            advance_restore(ctx, 1);
+        }
+    }
+    return true;
+}
+
+// Keep the quota root in place. Only move children within the same quota.
+// Close the directory before renaming so a changed iterator cannot skip files.
+static int move_children(Context *ctx, const char *from, const char *to,
+                         const char *skip1, const char *skip2)
+{
+    for (;;) {
+        FSDirectoryHandle dir;
+        int rc = FSOpenDir(&ctx->fs,&ctx->cmd,from,&dir,FS_ERROR_FLAG_ALL);
+        if (rc != FS_STATUS_OK) return rc;
+        FSDirectoryEntry entry;
+        char source[RESTORE_PATH], dest[RESTORE_PATH];
+        while ((rc=FSReadDir(&ctx->fs,&ctx->cmd,dir,&entry,FS_ERROR_FLAG_ALL)) == FS_STATUS_OK) {
+            entry.name[sizeof(entry.name)-1] = 0;
+            if (!strcmp(entry.name,".") || !strcmp(entry.name,"..")) continue;
+            if ((entry.info.flags & FS_STAT_LINK) || strpbrk(entry.name,"/\\:")) {
+                rc = FS_STATUS_ACCESS_ERROR;
+                break;
+            }
+            int a = snprintf(source,sizeof(source),"%s/%s",from,entry.name);
+            int b = snprintf(dest,sizeof(dest),"%s/%s",to,entry.name);
+            if (a < 0 || b < 0 || (size_t)a >= sizeof(source) || (size_t)b >= sizeof(dest)) {
+                rc = FS_STATUS_ACCESS_ERROR;
+                break;
+            }
+            if ((skip1 && !strcmp(source,skip1)) || (skip2 && !strcmp(source,skip2))) continue;
+            break;
+        }
+        FSCloseDir(&ctx->fs,&ctx->cmd,dir,FS_ERROR_FLAG_ALL);
+        if (rc == FS_STATUS_END) return FS_STATUS_OK;
+        if (rc != FS_STATUS_OK) return rc;
+        FSStat info;
+        rc = FSGetStat(&ctx->fs,&ctx->cmd,dest,&info,FS_ERROR_FLAG_ALL);
+        if (rc != FS_STATUS_NOT_FOUND) return rc == FS_STATUS_OK ? FS_STATUS_EXISTS : rc;
+        rc = FSRename(&ctx->fs,&ctx->cmd,source,dest,FS_ERROR_FLAG_ALL);
+        if (rc != FS_STATUS_OK) return rc;
+    }
+}
+
+static bool finish_profiles(Context *ctx, bool committed)
+{
+    for (size_t i=0; i<ctx->plan.count; ++i) {
+        char root[180], next[180], before[180], saved[180];
+        destination(ctx,ctx->plan.profiles[i].map.target,root,sizeof(root));
+        int live = directory(ctx,root);
+        if (!live && !committed && !ctx->plan.profiles[i].existed) continue;
+        if (live != 1) return false;
+        temporary(ctx,i,'n',next,sizeof(next));
+        temporary(ctx,i,'b',before,sizeof(before));
+        temporary(ctx,i,'s',saved,sizeof(saved));
+        int b = directory(ctx,before), s = directory(ctx,saved), n = directory(ctx,next);
+        if (b < 0 || s < 0 || n < 0 || (b && s)) return false;
+        if (committed) {
+            if (b || !remove_tree(ctx,saved,0) || !remove_tree(ctx,next,0)) return false;
+            continue;
+        }
+        // 's' exists only after every original entry was moved aside.
+        // Reverting it to 'b' makes interrupted rollback repeatable.
+        if (s) {
+            if (!n || move_children(ctx,root,next,next,saved) != FS_STATUS_OK ||
+                !rename_directory(ctx,saved,before)) return false;
+            b = 1;
+        }
+        if (b && (move_children(ctx,before,root,NULL,NULL) != FS_STATUS_OK ||
+                  FSRemove(&ctx->fs,&ctx->cmd,before,FS_ERROR_FLAG_ALL) != FS_STATUS_OK)) return false;
+        if (!remove_tree(ctx,next,0)) return false;
+        // Never recursively delete a live profile, even after a restart.
+        if (!ctx->plan.profiles[i].existed) {
+            if (FSRemove(&ctx->fs,&ctx->cmd,root,FS_ERROR_FLAG_ALL) != FS_STATUS_OK) return false;
+        } else {
+            FSStat info;
+            if (FSGetStat(&ctx->fs,&ctx->cmd,root,&info,FS_ERROR_FLAG_ALL) != FS_STATUS_OK) return false;
+            ctx->plan.profiles[i].modified = info.modified;
+            ctx->plan.profiles[i].created = info.created;
+        }
     }
     return true;
 }
@@ -313,6 +652,7 @@ static bool stage_entry(void *context, uint64_t title, uint32_t profile, const c
 static bool return_to_previous(Context *ctx, bool committed)
 {
     if (directory(ctx, ctx->base) != 1) return false;
+    if (ctx->plan.magic == JOURNAL_MAGIC) return finish_profiles(ctx,committed);
     for (size_t i = 0; i < ctx->plan.count; ++i) {
         char target[180], before[180], staged[180];
         destination(ctx, ctx->plan.profiles[i].map.target, target, sizeof(target));
@@ -370,14 +710,19 @@ static bool finalize(const char *mount, Context *ctx, const char *journal, const
     return true;
 }
 
-bool restore_recover(const char *mount, RestoreIncident *incident)
+static bool inspect_restore(const char *mount, RestoreIncident *incident, RestorePlan *plan)
 {
-    char journal[420], committed[420], retry[420];
+    char journal[420], retry[420];
     if (!disk_path(journal, sizeof(journal), mount, "creamcloud-restauracion.pendiente")) return false;
-    disk_path(committed, sizeof(committed), mount, "creamcloud-restauracion.confirmada");
+    *incident = (RestoreIncident){0};
     disk_path(retry, sizeof(retry), mount, "creamcloud-restauracion.reintento");
     struct stat st;
     if (stat(journal, &st) != 0) {
+        if (errno != ENOENT) {
+            incident->pending = true;
+            incident_text(incident,"No se pudo comprobar la recuperación en la SD.");
+            return false;
+        }
         RestorePlan previous;
         incident->can_retry = read_plan(retry, &previous);
         if (incident->can_retry) {
@@ -386,13 +731,31 @@ bool restore_recover(const char *mount, RestoreIncident *incident)
         }
         return false;
     }
-    RestorePlan plan;
-    if (!read_plan(journal, &plan)) {
+    if (!read_plan(journal, plan)) {
         incident->pending = true;
         incident_text(incident, "No se pudo leer el registro de recuperación de la SD.");
         return false;
     }
-    describe_incident(incident,&plan);
+    describe_incident(incident,plan);
+    incident->pending = true;
+    incident_text(incident,"Restauración pendiente. Revisa el destino antes de recuperar.");
+    return true;
+}
+
+// On startup inspect the SD journal only. No FS client, USB or title writes.
+void restore_inspect(const char *mount, RestoreIncident *incident)
+{
+    RestorePlan plan;
+    inspect_restore(mount,incident,&plan);
+}
+
+bool restore_recover(const char *mount, RestoreIncident *incident)
+{
+    RestorePlan plan;
+    char journal[420], committed[420];
+    if (!inspect_restore(mount,incident,&plan) ||
+        !disk_path(journal,sizeof(journal),mount,"creamcloud-restauracion.pendiente") ||
+        !disk_path(committed,sizeof(committed),mount,"creamcloud-restauracion.confirmada")) return false;
     Context *ctx = open_context(&plan);
     if (!ctx) { incident->pending = true; incident_text(incident, "No se pudo abrir el almacenamiento para recuperar."); return false; }
     bool applied = committed_job(committed, plan.job);
@@ -402,7 +765,139 @@ bool restore_recover(const char *mount, RestoreIncident *incident)
     return ok;
 }
 
-static bool keep_previous_backup(const char *mount, const Context *ctx, const BackupInfo *archive)
+// Index one live tree at a time. Match exact, case-sensitive relative names,
+// including empty directories, and allow ZIPs which omit parent directories.
+typedef struct {
+    char *name;
+    uint32_t size;
+    bool directory, matched, explicit_entry;
+} LiveEntry;
+
+typedef struct {
+    Context *ctx;
+    RestoreMap map;
+    char root[180];
+    LiveEntry *entries;
+    size_t count, capacity, files;
+    bool same;
+} LiveTree;
+
+static int by_name(const void *a, const void *b)
+{
+    return strcmp(((const LiveEntry *)a)->name,((const LiveEntry *)b)->name);
+}
+
+// Enumerate breadth first so that the number of open handles does not
+// depend on the nesting depth. Never follow links or stale transaction data.
+static bool inventory(LiveTree *tree, const char *relative, const char *next, const char *saved)
+{
+    Context *ctx=tree->ctx;
+    char path[RESTORE_PATH];
+    int n=snprintf(path,sizeof(path),"%s%s%s",tree->root,*relative ? "/" : "",relative);
+    if (n<0 || (size_t)n>=sizeof(path)) return false;
+    FSDirectoryHandle dir;
+    if (FSOpenDir(&ctx->fs,&ctx->cmd,path,&dir,FS_ERROR_FLAG_ALL)!=FS_STATUS_OK) return false;
+    FSDirectoryEntry entry;
+    int rc=FS_STATUS_OK;
+    while (running() && (rc=FSReadDir(&ctx->fs,&ctx->cmd,dir,&entry,FS_ERROR_FLAG_ALL))==FS_STATUS_OK) {
+        if (!memchr(entry.name,0,sizeof(entry.name)) || !entry.name[0] ||
+            strpbrk(entry.name,"/\\:") || (entry.info.flags & (FS_STAT_LINK|FS_STAT_ENCRYPTED_FILE))) break;
+        if (!strcmp(entry.name,".") || !strcmp(entry.name,"..")) continue;
+        n=snprintf(path,sizeof(path),"%s%s%s",relative,*relative ? "/" : "",entry.name);
+        if (n<0 || (size_t)n+strlen(tree->root)+1>=sizeof(path)) break;
+        bool folder=(entry.info.flags & FS_STAT_DIRECTORY)!=0;
+        if (!*relative && !strncasecmp(path,".cream-",7)) {
+            if (folder && next && saved && (!strcmp(path,next) || !strcmp(path,saved))) continue;
+            break;
+        }
+        if (tree->count>=8192) break;
+        if (tree->count==tree->capacity) {
+            size_t capacity=tree->capacity ? tree->capacity*2 : 64;
+            LiveEntry *grown=realloc(tree->entries,capacity*sizeof(*grown));
+            if (!grown) break;
+            tree->entries=grown;
+            tree->capacity=capacity;
+        }
+        char *name=strdup(path);
+        if (!name) break;
+        tree->entries[tree->count++]=(LiveEntry){name,entry.info.size,folder,false,false};
+    }
+    return FSCloseDir(&ctx->fs,&ctx->cmd,dir,FS_ERROR_FLAG_ALL)==FS_STATUS_OK && rc==FS_STATUS_END;
+}
+
+static bool compare_entry(void *context, uint64_t title, uint32_t profile, const char *relative,
+                          bool folder, FILE *zip, uint16_t method, uint32_t packed, uint32_t size, uint32_t crc)
+{
+    LiveTree *tree=context;
+    if (!running()) return false;
+    if (title!=tree->ctx->plan.title || profile!=tree->map.source) return true;
+    if (!*relative) return folder;
+    if (!strncasecmp(relative,".cream-",7)) return false;
+    if (!folder) ++tree->files;
+    char path[RESTORE_PATH];
+    int n=snprintf(path,sizeof(path),"%s/%s",tree->root,relative);
+    if (n<0 || (size_t)n>=sizeof(path)) return false;
+    LiveEntry key={.name=path+strlen(tree->root)+1};
+    char *end=key.name;
+    unsigned depth=0;
+    do {
+        end=strchr(end,'/');
+        if (end) *end=0;
+        LiveEntry *item=tree->count ? bsearch(&key,tree->entries,tree->count,sizeof(*item),by_name) : NULL;
+        if (end) {
+            *end++='/';
+            if (++depth>31) return false;
+        }
+        if (!item || item->directory!=(folder || end!=NULL)) {
+            tree->same=false;
+            return true;
+        }
+        item->matched=true;
+        if (!end) {
+            if (item->explicit_entry) return false;
+            item->explicit_entry=true;
+            if (folder) return true;
+            if (item->size!=size) { tree->same=false; return true; }
+            return transfer_file(tree->ctx,zip,path,method,packed,size,crc,&tree->same);
+        }
+    } while (end);
+    return false;
+}
+
+// False means verification failed, never "different". The only entries
+// excluded during publication are the two directories owned by this job.
+static bool compare_profile(Context *ctx, const char *zip, size_t index, uint32_t source,
+                            bool publishing, bool *same)
+{
+    LiveTree tree={.ctx=ctx,.map={source,ctx->plan.profiles[index].map.target},.same=true};
+    destination(ctx,tree.map.target,tree.root,sizeof(tree.root));
+    char next[180], saved[180];
+    size_t prefix=strlen(tree.root)+1;
+    if (publishing) {
+        temporary(ctx,index,'n',next,sizeof(next));
+        temporary(ctx,index,'s',saved,sizeof(saved));
+    }
+    bool ok=inventory(&tree,"",publishing ? next+prefix : NULL,publishing ? saved+prefix : NULL);
+    for (size_t i=0;ok && i<tree.count;++i)
+        if (tree.entries[i].directory) ok=inventory(&tree,tree.entries[i].name,NULL,NULL);
+    if (ok && tree.count>1) {
+        qsort(tree.entries,tree.count,sizeof(*tree.entries),by_name);
+        for (size_t i=1;i<tree.count;++i)
+            if (!by_name(tree.entries+i-1,tree.entries+i)) { ok=false; break; }
+    }
+    if (ok) ok=backup_read(zip,NULL,compare_entry,&tree);
+    for (size_t i=0;i<tree.count;++i) {
+        if (!tree.entries[i].matched) tree.same=false;
+        free(tree.entries[i].name);
+    }
+    free(tree.entries);
+    // An empty shared root may already match. Never erase data from an
+    // empty incoming profile, even if the archive has directory markers.
+    *same=tree.same;
+    return ok && running() && (tree.files || (!source && tree.same));
+}
+
+static bool keep_previous_backup(const char *mount, Context *ctx, const BackupInfo *archive)
 {
     ArchiveProfile profiles[BACKUP_PROFILES] = {0};
     size_t count = 0;
@@ -416,8 +911,8 @@ static bool keep_previous_backup(const char *mount, const Context *ctx, const Ba
     }
     if (!count) return true;
     char temp[420], final[420], name[150];
-    snprintf(name,sizeof(name),"Antes de restaurar-%016llx-%llx.zip",
-             (unsigned long long)archive->title_id,(unsigned long long)OSGetTime());
+    snprintf(name,sizeof(name),"Antes de restaurar-%016llx-%s-%llx.zip",
+             (unsigned long long)archive->title_id,ctx->plan.usb ? "USB":"MLC",(unsigned long long)OSGetTime());
     if (!disk_path(temp,sizeof(temp),mount,".creamcloud-antes-restaurar.part") ||
         !disk_path(final,sizeof(final),mount,name)) return false;
     FILE *file = fopen(temp, "wb");
@@ -429,15 +924,104 @@ static bool keep_previous_backup(const char *mount, const Context *ctx, const Ba
     bool ok = archive_save(file,&save,profiles,count,running,true,&error,archive_detail,sizeof(archive_detail)) && fflush(file) == 0;
     if (ok && fsync(fileno(file)) != 0 && errno != ENOSYS && errno != ENOTSUP) ok = false;
     if (fclose(file) != 0) ok = false;
-    if (ok) ok = backup_read(temp,NULL,NULL,NULL) && rename(temp,final) == 0;
+    for (size_t i=0;ok && i<ctx->plan.count;++i) {
+        bool same=false;
+        ok=compare_profile(ctx,temp,i,ctx->plan.profiles[i].map.target,false,&same) && same;
+    }
+    /* Fail closed on a collision; preserve every previously published safety copy. */
+    struct stat previous;
+    if (ok) ok=stat(final,&previous)!=0 && errno==ENOENT && rename(temp,final)==0;
     if (!ok) remove(temp);
     return ok;
+}
+
+static bool local_account(uint32_t id)
+{
+    if (!id) return true;
+    uint32_t ids[12];
+    char names[12][64];
+    size_t count=saves_accounts(ids,names);
+    for (size_t i=0;i<count;++i) if (ids[i]==id) return true;
+    return false;
+}
+
+// Query the same title and volume used by the console's save inventory.
+static bool published_profiles(Context *ctx)
+{
+    SaveExport game = {.title_id=ctx->plan.title, .usb=ctx->plan.usb};
+    uint32_t count = 0;
+    ACPDeviceType device = game.usb ? ACP_DEVICE_TYPE_USB : ACP_DEVICE_TYPE_MLC;
+    if (ACPGetTitleSaveDirEx(game.title_id,device,0,ctx->dirs,ARCHIVE_PROFILES,&count) != ACP_RESULT_SUCCESS ||
+        count > ARCHIVE_PROFILES) return false;
+    for (size_t i = 0; i < ctx->plan.count; ++i) {
+        uint32_t id = ctx->plan.profiles[i].map.target;
+        bool found = false;
+        for (uint32_t j = 0; j < count; ++j)
+            if (ctx->dirs[j].persistentId == id) { found = true; break; }
+        char path[180];
+        destination(ctx,id,path,sizeof(path));
+        if (!found || !local_account(id) || directory(ctx,path)!=1 ||
+            (id && (!profile_has_data(ctx,id) || !registered_usb_profile(ctx,id)))) return false;
+    }
+    return true;
+}
+
+bool restore_target_ready(uint64_t title, bool usb, uint32_t target)
+{
+    if ((uint32_t)(title>>32)!=0x00050000 || !local_account(target) || (!target && is_botw(title))) return false;
+    RestorePlan plan={.title=title,.usb=usb,.count=1};
+    plan.profiles[0].map.target=target;
+    Context *ctx=open_context(&plan);
+    if (!ctx) return false;
+    bool ready=directory(ctx,ctx->base)==1 && published_profiles(ctx);
+    close_context(ctx);
+    return ready;
+}
+
+// The game owns these quota roots. Verify their metadata survives publication
+// without guessing ownership or editing the console's save registry.
+static bool unchanged_root(Context *ctx,size_t i)
+{
+    char root[180];
+    destination(ctx,ctx->plan.profiles[i].map.target,root,sizeof(root));
+    const FSStat *before=&ctx->roots[i];
+    FSStat after;
+    return FSGetStat(&ctx->fs,&ctx->cmd,root,&after,FS_ERROR_FLAG_ALL)==FS_STATUS_OK &&
+           after.entryId==before->entryId && after.owner==before->owner && after.group==before->group &&
+           after.mode==before->mode && after.flags==before->flags &&
+           (!(before->flags & FS_STAT_QUOTA) || before->quotaSize==after.quotaSize);
+}
+
+bool restore_compare(const char *zip,uint64_t title,bool usb,const RestoreMap *maps,size_t count,unsigned *same)
+{
+    if(!zip || !maps || !same || !count || count>BACKUP_PROFILES || (uint32_t)(title>>32)!=0x00050000)return false;
+    *same=0;
+    BackupInfo archive;
+    if(!backup_read_game(zip,title,&archive))return false;
+    RestorePlan plan={.title=title,.usb=usb,.count=count};
+    for(size_t i=0;i<count;++i) {
+        bool present=false;
+        for(size_t j=0;j<archive.count;++j)present|=archive.profiles[j].id==maps[i].source;
+        if(!present || (!maps[i].source!=!maps[i].target))return false;
+        for(size_t j=0;j<i;++j)if(maps[i].target==maps[j].target)return false;
+        plan.profiles[i].map=maps[i];
+    }
+    Context *ctx=open_context(&plan);
+    if(!ctx)return false;
+    bool ok=directory(ctx,ctx->base)==1 && published_profiles(ctx);
+    for(size_t i=0;ok && i<count;++i) {
+        bool equal=false;
+        ok=running() && compare_profile(ctx,zip,i,maps[i].source,false,&equal);
+        if(ok && equal)++*same;
+    }
+    close_context(ctx);
+    return ok && running();
 }
 
 bool restore_apply(const char *mount, const char *zip, uint64_t title, bool usb,
                    const RestoreMap *profiles, size_t count, RestoreIncident *incident)
 {
-    if (!zip || !count || count > BACKUP_PROFILES || (uint32_t)(title >> 32) != 0x00050000) {
+    if (!zip || !profiles || !count || count > BACKUP_PROFILES || (uint32_t)(title >> 32) != 0x00050000) {
         incident_text(incident,"Selecciona un juego Wii U y al menos un destino válido.");
         return false;
     }
@@ -451,10 +1035,20 @@ bool restore_apply(const char *mount, const char *zip, uint64_t title, bool usb,
         incident_text(incident, "Hay una recuperación pendiente en la SD.");
         return false;
     }
-    if (stat(committed, &st) == 0 && remove(committed) != 0) return false;
+    if (errno!=ENOENT) {
+        incident_text(incident,"No se pudo revisar el registro de la SD. Sin cambios.");
+        return false;
+    }
     BackupInfo archive;
     if (!backup_read_game(zip,title,&archive)) {
         incident_text(incident, "El ZIP no contiene el juego seleccionado.");
+        return false;
+    }
+    /* Verify received bytes before opening the live volume or writing a safety copy.
+       Incomplete/damaged archives must never initiate save publication. */
+    if (!backup_verify_game(zip,title,running)) {
+        incident_text(incident,running() ? "El respaldo tiene datos dañados o incompletos. Sin cambios." :
+                                          "Verificación cancelada. Sin cambios.");
         return false;
     }
     RestorePlan plan = {.magic = JOURNAL_MAGIC, .job = (uint32_t)OSGetSystemTime(),
@@ -476,28 +1070,131 @@ bool restore_apply(const char *mount, const char *zip, uint64_t title, bool usb,
     Context *ctx = open_context(&plan);
     if (!ctx) return false;
     if (directory(ctx,ctx->base) != 1) {
-        incident_text(incident,"No existe el guardado del juego en la memoria elegida. Revisa Consola o USB.");
+        incident_text(incident,"Inicia el juego y guarda primero en ese dispositivo.");
         close_context(ctx);
         return false;
     }
-    bool ok = flush_volume(ctx);
+    ACPDeviceType device = usb ? ACP_DEVICE_TYPE_USB : ACP_DEVICE_TYPE_MLC;
+    if (ACPGetTitleSaveMetaXml(title, &ctx->meta, device) != ACP_RESULT_SUCCESS &&
+        ACPGetTitleMetaXml(title, &ctx->meta) != ACP_RESULT_SUCCESS) {
+        incident_text(incident, "No se pudo leer la cuota del juego.");
+        close_context(ctx);
+        return false;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (!(profiles[i].target ? ctx->meta.account_save_size : ctx->meta.common_save_size)) {
+            incident_text(incident, "El juego no admite este tipo de guardado.");
+            close_context(ctx);
+            return false;
+        }
+    }
+    RestoreEstimate estimate = { .plan = &ctx->plan };
+    if (!backup_read(zip, NULL, measure_restore_entry, &estimate)) {
+        incident_text(incident,estimate.invalid_botw ?
+            "BOTW: formato o ruta incompatible con Wii U. Sin cambios." :
+            "No se pudo calcular el tamaño de la restauración.");
+        close_context(ctx);
+        return false;
+    }
+    if (is_botw(title)) {
+        for (size_t i=0;i<count;++i) {
+            if (!profiles[i].target || !botw_complete(&estimate.slots[i])) {
+                incident_text(incident,"BOTW: elige un perfil con partida completa, sin datos comunes. Sin cambios.");
+                close_context(ctx);
+                return false;
+            }
+        }
+    }
+    if (!published_profiles(ctx)) {
+        incident_text(incident,"Falta el guardado registrado de una cuenta en el destino. Sin cambios.");
+        close_context(ctx);
+        return false;
+    }
+    // Keep the journal format unchanged. Omit identical destinations from
+    // every later step, including staging, backup, rollback and retries.
+    RestoreMap changed[BACKUP_PROFILES];
+    size_t active=0;
+    atomic_store(&progress,1);
+    for (size_t i=0;i<count;++i) {
+        bool same=false;
+        if (!compare_profile(ctx,zip,i,profiles[i].source,false,&same)) {
+            incident_text(incident,running() ? "No se pudo comparar el respaldo y el destino. Sin cambios." :
+                                              "Restauración cancelada. Sin cambios.");
+            close_context(ctx);
+            return false;
+        }
+        if (!same) {
+            ctx->plan.profiles[active]=ctx->plan.profiles[i];
+            changed[active++]=profiles[i];
+        }
+        atomic_store(&progress,1+(unsigned)(2*(i+1)/count));
+    }
+    size_t skipped=count-active;
+    if (!active) {
+        close_context(ctx);
+        if (incident->can_retry && (remove(retry)==0 || errno==ENOENT)) incident->can_retry=false;
+        incident_text(incident,"El contenido ya coincide. No se reescribió la partida.");
+        atomic_store(&progress,100);
+        return true;
+    }
+    profiles=changed;
+    ctx->plan.count=count=active;
+    if (skipped) {
+        describe_incident(incident,&ctx->plan);
+        estimate=(RestoreEstimate){.plan=&ctx->plan};
+        if (!backup_read(zip,NULL,measure_restore_entry,&estimate)) {
+            incident_text(incident,"No se pudo comprobar la selección. Sin cambios.");
+            close_context(ctx);
+            return false;
+        }
+    }
+    uint64_t free_bytes;
+    if (FSGetFreeSpaceSize(&ctx->fs, &ctx->cmd, ctx->base, &free_bytes, FS_ERROR_FLAG_ALL) != FS_STATUS_OK) {
+        incident_text(incident,"No se pudo comprobar el espacio del destino. Sin cambios.");
+        close_context(ctx);
+        return false;
+    }
+    if (estimate.bytes > free_bytes) {
+        char needed[24], available[24], message[125];
+        file_browser_size(needed, sizeof(needed), estimate.bytes);
+        file_browser_size(available, sizeof(available), free_bytes);
+        snprintf(message, sizeof(message), "Destino sin espacio: se requieren %s y hay %s libres.", needed, available);
+        incident_text(incident, message);
+        close_context(ctx);
+        return false;
+    }
+    if (sd_free_space(mount, &free_bytes) && free_bytes < 65536) {
+        incident_text(incident, "La SD no tiene espacio para el respaldo de seguridad.");
+        close_context(ctx);
+        return false;
+    }
+    bool ok=running() && (remove(committed)==0 || errno==ENOENT) && flush_volume(ctx);
     for (size_t i = 0; ok && i < count; ++i) {
         char path[180];
-        temporary(ctx, i, 'n', path, sizeof(path));
-        ok = directory(ctx, path) == 0;
-        temporary(ctx, i, 'b', path, sizeof(path));
-        ok = ok && directory(ctx, path) == 0;
         destination(ctx, profiles[i].target, path, sizeof(path));
         int previous = directory(ctx, path);
-        ok = ok && previous >= 0;
+        ok = previous == 1;
         ctx->plan.profiles[i].existed = previous == 1;
         if (previous == 1) {
             FSStat info;
             ok = ok && FSGetStat(&ctx->fs,&ctx->cmd,path,&info,FS_ERROR_FLAG_ALL) == FS_STATUS_OK;
             if (ok) {
+                ctx->roots[i]=info;
                 ctx->plan.profiles[i].modified = info.modified;
                 ctx->plan.profiles[i].created = info.created;
+                for (const char *kind="nbs"; ok && *kind; ++kind) {
+                    temporary(ctx,i,*kind,path,sizeof(path));
+                    ok = directory(ctx,path) == 0;
+                }
             }
+        }
+    }
+    if (ok) {
+        atomic_store(&progress,4);
+        if (!keep_previous_backup(mount,ctx,&archive)) {
+            incident_text(incident,"No se pudo guardar la copia previa en la SD.");
+            close_context(ctx);
+            return false;
         }
     }
     if (!ok || !save_plan(journal, &ctx->plan)) {
@@ -507,43 +1204,91 @@ bool restore_apply(const char *mount, const char *zip, uint64_t title, bool usb,
     }
     incident->pending = true;
     incident->can_retry = false;
+    const char *step = "Preparar perfil";
+    int code = 0;
+    uint32_t failed_id = 0;
+    char detail[160];
     for (size_t i = 0; ok && i < count; ++i) {
         char path[180];
-        temporary(ctx, i, 'n', path, sizeof(path));
-        ok = FSMakeDir(&ctx->fs, &ctx->cmd, path, FS_ERROR_FLAG_ALL) == FS_STATUS_OK;
+        failed_id = profiles[i].target;
+        temporary(ctx,i,'n',path,sizeof(path));
+        step = "Crear carpeta temporal";
+        code = FSAMakeDir(ctx->flush_client,path,0x666);
+        ok = code == FS_ERROR_OK;
     }
+    ctx->work_done = 0;
+    ctx->work_total = estimate.work;
+    if (ok) atomic_store(&progress, 5);
     ok = ok && backup_read(zip, NULL, stage_entry, ctx);
-    const char *failure = "Falló la extracción o verificación del ZIP. Se restauró el estado anterior.";
-    if (ok && !keep_previous_backup(mount, ctx, &archive)) {
-        ok = false;
-        failure = "No se pudo guardar la copia previa en la SD. Se conservaron las partidas.";
-    }
-    if (ok) for (size_t i = 0; i < count; ++i) {
-        if (!running()) { ok = false; break; }
-        char target[180], before[180], staged[180];
-        destination(ctx, profiles[i].target, target, sizeof(target));
-        temporary(ctx, i, 'b', before, sizeof(before));
-        temporary(ctx, i, 'n', staged, sizeof(staged));
-        if ((ctx->plan.profiles[i].existed && !rename_directory(ctx, target, before)) ||
-            !rename_directory(ctx, staged, target)) {
+    const char *failure = "No se pudo extraer o verificar la partida. Revisa el espacio del perfil.";
+    for (size_t i = 0; ok && i < count; ++i) {
+        if (profiles[i].target && !ctx->staged_file[i]) {
             ok = false;
-            failure = "Falló la escritura de un destino. Se restauró el estado anterior.";
-            break;
+            failure = "El perfil seleccionado no contiene archivos de guardado. No se aplicó la partida.";
         }
+    }
+    for (size_t i = 0; ok && i < count; ++i) {
+        if (!running()) { ok = false; break; }
+        atomic_store(&progress, 85 + (unsigned)(14 * i / count));
+        char root[180], before[180], next[180], saved[180];
+        failed_id = profiles[i].target;
+        destination(ctx,failed_id,root,sizeof(root));
+        temporary(ctx,i,'b',before,sizeof(before));
+        temporary(ctx,i,'n',next,sizeof(next));
+        temporary(ctx,i,'s',saved,sizeof(saved));
+        step = "Preparar respaldo";
+        code = FSAMakeDir(ctx->flush_client,before,0x666);
+        if (!code) {
+            step = "Apartar partida anterior";
+            code = move_children(ctx,root,before,next,before);
+        }
+        if (!code) {
+            step = "Cerrar respaldo";
+            code = FSRename(&ctx->fs,&ctx->cmd,before,saved,FS_ERROR_FLAG_ALL);
+        }
+        if (!code) {
+            step = "Instalar archivos";
+            code = move_children(ctx,next,root,NULL,NULL);
+        }
+        ok = code == 0;
+    }
+    if (code) {
+        snprintf(detail,sizeof(detail),"%s · %s %08x · FS %d",step,usb ? "USB" : "Consola",(unsigned)failed_id,code);
+        failure = detail;
     }
     if (!running()) {
         ok = false;
         failure = "Restauración cancelada. Se recuperó el estado anterior.";
     }
-    if (ok && (!flush_volume(ctx) || !persist(committed, &plan.job, sizeof(plan.job)))) {
+    if (ok) atomic_store(&progress, 99);
+    if (ok && !flush_volume(ctx)) {
+        ok = false;
+        failure = "No se pudo sincronizar el almacenamiento.";
+    }
+    if (ok && !published_profiles(ctx)) {
+        ok = false;
+        failure = "Wii U no detectó el perfil. Se revirtió la operación.";
+    }
+    for (size_t i=0;ok && i<count;++i) {
+        bool same=false;
+        if (!unchanged_root(ctx,i) || !compare_profile(ctx,zip,i,profiles[i].source,true,&same) || !same) {
+            ok=false;
+            failure="Datos o metadatos distintos en el destino. Se revirtió la operación.";
+        }
+    }
+    if (ok && !persist(committed, &plan.job, sizeof(plan.job))) {
         ok = false;
         failure = "Falló la confirmación en la SD. Se restauró el estado anterior.";
     }
+    if (!ok) atomic_store(&progress, 101); // rolling back
     bool finished = finalize(mount, ctx, journal, committed, ok, incident);
+    if (ok && finished) atomic_store(&progress, 100);
     close_context(ctx);
     if (finished) {
         if (ok) remove(retry);
-        incident_text(incident, ok ? "Restauración completada en todos los perfiles." : failure);
+        if (ok && skipped) snprintf(incident->message,sizeof(incident->message),
+            "Se restauraron %u destinos. %u ya coincidían.",(unsigned)active,(unsigned)skipped);
+        else incident_text(incident,ok ? "100% · Restauración completada." : failure);
     }
     return ok && finished;
 }
@@ -560,6 +1305,7 @@ bool restore_retry(const char *mount, RestoreIncident *incident)
     RestoreMap maps[BACKUP_PROFILES];
     for (size_t i = 0; unchanged && i < plan.count; ++i) {
         maps[i] = plan.profiles[i].map;
+        if (!local_account(maps[i].target)) { unchanged=false; break; }
         char target[180];
         destination(ctx,maps[i].target,target,sizeof(target));
         int present = directory(ctx,target);
@@ -580,7 +1326,7 @@ bool restore_retry(const char *mount, RestoreIncident *incident)
 
 bool restore_discard(const char *mount, RestoreIncident *incident)
 {
-    if (incident->pending && !restore_recover(mount, incident)) return false;
+    if (incident->pending) return false;
     char retry[420];
     if (!disk_path(retry,sizeof(retry),mount,"creamcloud-restauracion.reintento")) return false;
     if (remove(retry) != 0 && errno != ENOENT) return false;
