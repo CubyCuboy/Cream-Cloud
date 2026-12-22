@@ -1,14 +1,32 @@
+#include "home_menu.h"
+#include "archive.h"
+#include "file_browser.h"
+#include <coreinit/systeminfo.h>
+#include "cream_paths.h"
 #include "lan.h"
+#include "speedtest.h"
 #include "ui.h"
+#include "localization.h"
+#include "gesture_swipe.h"
+#include "update.h"
+#include "appearance_theme.h"
+#include "input_preferences.h"
+#include "controller_status.h"
 #include "drive.h"
 #include "media.h"
+#include "video.h"
 #include "perf.h"
+#include "runtime_health.h"
 #include "saves.h"
 #include "send_queue.h"
 #include "audio.h"
+#include "cache_sweep.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
+#include <sys/stat.h>
+#include <dirent.h>
+#include <unistd.h>
 
 #include <arpa/inet.h>
 #include <coreinit/thread.h>
@@ -36,12 +54,160 @@ static const char *device_label(const LanServer *server)
     return "LAN";
 }
 
+static void migrate_sd_entry(const char *source, const char *destination)
+{
+    struct stat old, current;
+    if (stat(source, &old) != 0) return;
+    if (stat(destination, &current) != 0) {
+        rename(source, destination);
+        return;
+    }
+    if (!S_ISDIR(old.st_mode) || !S_ISDIR(current.st_mode)) return;
+    DIR *directory = opendir(source);
+    if (!directory) return;
+    struct dirent *entry;
+    while ((entry = readdir(directory))) {
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        char from[600], to[600];
+        int a = snprintf(from, sizeof(from), "%s/%s", source, entry->d_name);
+        int b = snprintf(to, sizeof(to), "%s/%s", destination, entry->d_name);
+        if (a > 0 && b > 0 && (size_t)a < sizeof(from) && (size_t)b < sizeof(to))
+            migrate_sd_entry(from, to);
+    }
+    closedir(directory);
+    rmdir(source);
+}
+
+static void prepare_sd_layout(const char *mount)
+{
+    if (!mount) return;
+    const char *directories[] = {CREAM_APP_DIR, CREAM_SD_DIR, CREAM_CONFIG_DIR};
+    char from[360], to[360];
+    for (size_t i = 0; i < sizeof(directories) / sizeof(*directories); ++i) {
+        snprintf(to, sizeof(to), "%s%s", mount, directories[i]);
+        mkdir(to, 0777);
+    }
+    static const struct { const char *old_path, *new_path; } moves[] = {
+        {CREAM_APP_DIR "/CreamCloud SD", CREAM_SD_DIR},
+        {CREAM_APP_DIR "/Configuracion", CREAM_CONFIG_DIR},
+        {"/creamcloud-multimedia", CREAM_MEDIA_DIR},
+        {"/creamcloud-recibidos", CREAM_RECEIVED_DIR},
+        {"/creamcloud-temporal", CREAM_TEMP_DIR},
+        {"/wiiu/apps/cremacloud/cache", CREAM_CONFIG_DIR "/cache"},
+        {"/wiiu/apps/cremacloud/music", CREAM_CONFIG_DIR "/music"},
+        {"/wiiu/apps/cremacloud/host.txt", CREAM_CONFIG_DIR "/host.txt"},
+        {"/wiiu/apps/cremacloud/prueba.txt", CREAM_CONFIG_DIR "/prueba.txt"},
+        {"/wiiu/apps/cremacloud/music.cfg", CREAM_CONFIG_DIR "/music.cfg"},
+        {"/wiiu/apps/cremacloud/levels.cfg", CREAM_CONFIG_DIR "/levels.cfg"},
+        {"/wiiu/apps/cremacloud/ui.ttf", CREAM_CONFIG_DIR "/ui.ttf"},
+        {"/wiiu/apps/cremacloud/background.pcm", CREAM_CONFIG_DIR "/background.pcm"},
+        {"/cream-cloud-video.cfg", CREAM_CONFIG_DIR "/video.cfg"},
+        {"/creamcloud-lan-permisos.txt", CREAM_CONFIG_DIR "/lan-permisos.txt"},
+        {"/creamcloud-lan-reglas.txt", CREAM_CONFIG_DIR "/lan-reglas.txt"},
+        {"/creamcloud-juegos.txt", CREAM_CONFIG_DIR "/juegos.txt"},
+        {"/creamcloud-juegos.txt.previous", CREAM_CONFIG_DIR "/juegos.txt.previous"},
+        {"/.creamcloud-drive-session", CREAM_CONFIG_DIR "/drive-session"}
+    };
+    for (size_t i = 0; i < sizeof(moves) / sizeof(*moves); ++i) {
+        snprintf(from, sizeof(from), "%s%s", mount, moves[i].old_path);
+        snprintf(to, sizeof(to), "%s%s", mount, moves[i].new_path);
+        migrate_sd_entry(from, to);
+    }
+    const char *data[] = {CREAM_MEDIA_DIR, CREAM_RECEIVED_DIR, CREAM_TEMP_DIR, CREAM_BACKUP_DIR};
+    for (size_t i = 0; i < sizeof(data) / sizeof(*data); ++i) {
+        snprintf(to, sizeof(to), "%s%s", mount, data[i]);
+        mkdir(to, 0777);
+    }
+}
+
+static bool online_file(const char *path, long expected)
+{
+    struct stat info;
+    return stat(path, &info) == 0 && S_ISREG(info.st_mode) &&
+        (expected < 0 || info.st_size == expected);
+}
+
+static bool copy_online_entry(const char *source, const char *destination, unsigned depth, size_t *remaining)
+{
+    struct stat info;
+    if (depth >= 16 || stat(source, &info) != 0) return false;
+    if (S_ISREG(info.st_mode)) {
+        if (info.st_size < 0 || (uint64_t)info.st_size > *remaining) return false;
+        FILE *in = fopen(source, "rb");
+        if (!in) return false;
+        FILE *out = fopen(destination, "wb");
+        bool ok = out != NULL;
+        char buffer[4096];
+        size_t size;
+        while (ok && (size = fread(buffer, 1, sizeof(buffer), in)) != 0) {
+            if (size > *remaining) { ok = false; break; }
+            *remaining -= size;
+            ok = fwrite(buffer, 1, size, out) == size;
+        }
+        ok = ok && !ferror(in);
+        fclose(in);
+        if (out && fclose(out) != 0) ok = false;
+        if (!ok) remove(destination);
+        return ok;
+    }
+    if (!S_ISDIR(info.st_mode) || mkdir(destination, 0777) != 0) return false;
+    DIR *dir = opendir(source);
+    if (!dir) return false;
+    struct dirent *entry;
+    bool ok = true;
+    while (ok && (entry = readdir(dir))) {
+        if (entry->d_name[0] == '.') continue;
+        char from[768], to[768];
+        int a = snprintf(from, sizeof(from), "%s/%s", source, entry->d_name);
+        int b = snprintf(to, sizeof(to), "%s/%s", destination, entry->d_name);
+        ok = a > 0 && b > 0 && (size_t)a < sizeof(from) && (size_t)b < sizeof(to)
+            && copy_online_entry(from, to, depth + 1, remaining);
+    }
+    closedir(dir);
+    return ok;
+}
+
+static bool prepare_online_export(const char *mount, char *notice, size_t capacity)
+{
+    if (!mount) {
+        snprintf(notice, capacity, cc_text(CC_TX_COULD_NOT_MOUNT_THE_SD_CARD_0693));
+        return false;
+    }
+    char source[360], from[600], to[600];
+    if (!archive_dumpling_root(mount,source,true,true)) {
+        snprintf(notice, capacity, cc_text(CC_TX_FIRST_DUMP_THE_ONLINE_FILES_TO_THIS_SD_0404));
+        return false;
+    }
+    char root[400], part[450], final[450];
+    unsigned long long id = (unsigned long long)OSGetTime();
+    snprintf(root, sizeof(root), "%s" CREAM_CONFIG_DIR "/Online", mount);
+    mkdir(root, 0777);
+    snprintf(part, sizeof(part), "%s/.preparando-%llx", root, id);
+    snprintf(final, sizeof(final), "%s/Online-%llx", root, id);
+    bool ok = mkdir(part, 0777) == 0;
+    size_t remaining = 64 * 1024 * 1024;
+    const char *names[] = {"otp.bin", "seeprom.bin", "mlc01", "network_services.xml"};
+    for (size_t i = 0; ok && i < sizeof(names)/sizeof(*names); ++i) {
+        snprintf(from, sizeof(from), "%s/%s", source, names[i]);
+        if (i == 3 && !online_file(from, -1)) {
+            snprintf(from, sizeof(from), "%s" CREAM_CONFIG_DIR "/%s", mount, names[i]);
+            if (!online_file(from, -1)) continue;
+        }
+        snprintf(to, sizeof(to), "%s/%s", part, names[i]);
+        ok = copy_online_entry(from, to, 0, &remaining);
+    }
+    ok = ok && rename(part, final) == 0;
+    snprintf(notice, capacity, ok ? cc_text(CC_TX_COPY_IN_CREAM_CLOUD_CONFI_ONLINE_0316) :
+        cc_text(CC_TX_COPY_INCOMPLETE_CHECK_FREE_SPACE_ON_SD_0317));
+    return ok;
+}
+
 static bool find_manual_host(LanServer *server, char *test_path, size_t path_size)
 {
     const char *mount = WHBGetSdCardMountPath();
     char config_path[256];
-    snprintf(config_path, sizeof(config_path), "%s/wiiu/apps/cremacloud/host.txt", mount);
-    snprintf(test_path, path_size, "%s/wiiu/apps/cremacloud/prueba.txt", mount);
+    snprintf(config_path, sizeof(config_path), "%s" CREAM_CONFIG_DIR "/host.txt", mount);
+    snprintf(test_path, path_size, "%s" CREAM_CONFIG_DIR "/prueba.txt", mount);
 
     FILE *config = fopen(config_path, "r");
     if (!config) return false;
@@ -53,7 +219,7 @@ static bool find_manual_host(LanServer *server, char *test_path, size_t path_siz
     struct in_addr address;
     host[strcspn(host, "\r\n")] = '\0';
     if (inet_pton(AF_INET, host, &address) != 1) {
-        WHBLogPrint("host.txt debe contener una IPv4 valida.");
+        WHBLogPrint(cc_text(CC_TX_HOST_TXT_MUST_CONTAIN_A_VALID_IPV4_ADD_1174));
         return false;
     }
 
@@ -71,6 +237,18 @@ static void show_selected(const LanServer *servers, size_t count, size_t selecte
                  server->name, device_label(server), server->host, server->port);
 }
 
+/* Reachable discovery candidates are separate from verified/connected sessions. */
+static LanServer nearby[LAN_MAX_SERVERS],ignored_during_scan[LAN_MAX_SERVERS*2];
+static size_t nearby_count,ignored_during_scan_count;
+static bool inventory_has_host(const LanServer *a,size_t n,const char *host){
+    for(size_t i=0;i<n;++i)if(!strcmp(a[i].host,host))return true;
+    return false;
+}
+static void inventory_remove_host(LanServer *a,size_t *n,const char *host){
+    size_t out=0;
+    for(size_t i=0;i<*n;++i)if(strcmp(a[i].host,host)){if(out!=i)a[out]=a[i];++out;}
+    *n=out;
+}
 static struct {
     pthread_t thread;
     atomic_bool cancel, done;
@@ -87,7 +265,7 @@ static bool discovery_running(void)
 
 static size_t scan(LanServer *servers, const LanServer *manual)
 {
-    WHBLogPrint("Buscando servidores Cream Cloud en la red...");
+    WHBLogPrint(cc_text(CC_TX_SEARCHING_THE_NETWORK_FOR_CREAM_CLOUD_0231));
     size_t count = lan_discover(servers, discovery_running);
     WHBLogPrintf("Servidores descubiertos: %u", (unsigned)count);
     bool manual_already_listed = false;
@@ -97,9 +275,10 @@ static size_t scan(LanServer *servers, const LanServer *manual)
             break;
         }
     }
-    if (manual && !manual_already_listed && count < LAN_MAX_SERVERS)
+    /* A saved address is a convenience, not evidence of post-drop discovery. */
+    if (manual && !lan_peer_excluded(manual) && !manual_already_listed && count < LAN_MAX_SERVERS)
         servers[count++] = *manual;
-    if (!count) WHBLogPrint("Inicia el servidor LAN en PC o Android y pulsa X.");
+    if (!count) WHBLogPrint(cc_text(CC_TX_START_THE_LAN_SERVER_ON_PC_OR_ANDROID_0513));
     show_selected(servers, count, 0);
     return count;
 }
@@ -115,9 +294,11 @@ static void *scan_worker(void *unused)
 static bool start_scan(const LanServer *manual)
 {
     if (discovery.started) return false;
+    ignored_during_scan_count=0;
     discovery.manual = manual ? *manual : (LanServer){0};
     atomic_store(&discovery.cancel, false);
     atomic_store(&discovery.done, false);
+    home_menu_protect();
     discovery.started = pthread_create(&discovery.thread, NULL, scan_worker, NULL) == 0;
     return discovery.started;
 }
@@ -126,16 +307,17 @@ static bool send_file(const LanServer *server, const char *path)
 {
     FILE *file = fopen(path, "rb");
     if (!file) {
-        WHBLogPrint("No se pudo abrir prueba.txt en la SD.");
+        WHBLogPrint(cc_text(CC_TX_COULD_NOT_OPEN_PRUEBA_TXT_ON_SD_0659));
         return false;
     }
     size_t length = fread(data, 1, sizeof(data), file);
     int read_error = ferror(file);
     fclose(file);
     if (read_error || length == 0 || length > 4096) {
-        WHBLogPrint("prueba.txt debe tener entre 1 y 4096 bytes.");
+        WHBLogPrint(cc_text(CC_TX_PRUEBA_TXT_MUST_BE_BETWEEN_1_AND_4096_1181));
         return false;
     }
+    home_menu_protect();
     return lan_send_file(server, data, length);
 }
 
@@ -144,14 +326,14 @@ static bool start_network(bool *ac)
     if (!*ac) *ac = NNResult_IsSuccess(ACInitialize());
     if (*ac && NNResult_IsSuccess(ACConnect()) &&
         curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK) return true;
-    WHBLogPrint("Sin red. Revisa la conexion de Wii U y pulsa X para reintentar.");
+    WHBLogPrint(cc_text(CC_TX_OFFLINE_CHECK_THE_WII_U_CONNECTION_AND_0964));
     return false;
 }
 
 static bool start_host(char ip[16])
 {
     if (!lan_host_start()) {
-        WHBLogPrint("No se pudo abrir el host TCP 8765. Pulsa + para reintentar.");
+        WHBLogPrint(cc_text(CC_TX_COULD_NOT_OPEN_TCP_HOST_8765_PRESS_TO_0652));
         return false;
     }
     uint32_t assigned_ip = 0;
@@ -163,7 +345,7 @@ static bool start_host(char ip[16])
             return true;
         }
     }
-    WHBLogPrint("Host activo en TCP 8765. Todavia no hay una IPv4 para mostrar.");
+    WHBLogPrint(cc_text(CC_TX_HOST_ACTIVE_ON_TCP_8765_NO_IPV4_ADDRES_0497));
     return true;
 }
 
@@ -183,7 +365,7 @@ static void write_diagnostic(const char *message)
 static void stop_diagnostic(void)
 {
     if (!diagnostic) return;
-    WHBLogPrint("Fin de captura LAN.");
+    WHBLogPrint(cc_text(CC_TX_LAN_CAPTURE_ENDED_0468));
     WHBRemoveLogHandler(write_diagnostic);
     fclose(diagnostic);
     diagnostic = NULL;
@@ -225,16 +407,175 @@ static uint32_t stick_navigation(float x, float y, uint32_t *previous)
     return pressed;
 }
 
-static uint32_t controller_buttons(void)
+enum { REST_INPUT_STALE_MS = 350 };
+static bool wiimote_plus_held,wiimote_plus_pressed,wiimote_plus_released,wiimote_button_activity;
+static unsigned external_plus_kind=CC_PAD_REMOTE,external_plus_epoch;
+static int external_plus_channel=-1,external_action_channel=-1,external_pointer_channel=-1;
+static uint64_t external_plus_seen;
+static unsigned active_controller_kind=CC_PAD_GAMEPAD;
+static int active_controller_channel=-1;
+static CcBattery gamepad_battery,external_battery[4];
+static uint64_t gamepad_seen,external_seen[4],external_battery_poll[4];
+static CcRumble remote_rumble;
+static int rumble_channel=-1;
+static bool rumble_motor;
+static void controller_rumble_stop(void)
 {
-    uint32_t buttons = 0;
+    if(rumble_channel>=0 && rumble_motor)WPADControlMotor((WPADChan)rumble_channel,false);
+    rumble_motor=false;rumble_channel=-1;remote_rumble.enabled=false;
+    if(active_controller_kind==CC_PAD_GAMEPAD)VPADStopMotor(VPAD_CHAN_0);
+}
+static void controller_select(unsigned kind,int channel)
+{
+    if(kind==active_controller_kind && channel==active_controller_channel)return;
+    controller_rumble_stop();
+    active_controller_kind=kind;active_controller_channel=channel;
+}
+static void controller_external_battery(int channel,unsigned kind,bool charging,uint64_t now)
+{
+    if(external_battery[channel].kind!=kind && rumble_channel==channel)controller_rumble_stop();
+    external_seen[channel]=now;
+    if(external_battery[channel].kind!=kind || now>=external_battery_poll[channel]) {
+        const unsigned raw=WPADGetBatteryLevel((WPADChan)channel);
+        external_battery[channel]=cc_external_battery(kind,raw,charging);
+        external_battery_poll[channel]=now+2000;
+    } else external_battery[channel].charging=charging;
+}
+static void external_plus_lost(int channel)
+{
+    if(external_plus_channel==channel){external_plus_channel=-1;wiimote_plus_held=false;++external_plus_epoch;}
+}
+static void external_plus_poll(int channel,unsigned kind,bool pressed,bool held,bool released,uint64_t now)
+{
+    if(external_plus_channel==channel && external_plus_kind!=kind)external_plus_lost(channel);
+    if(external_plus_channel<0 && pressed && !wiimote_plus_released){external_plus_channel=channel;++external_plus_epoch;}
+    if(external_plus_channel!=channel)return;
+    external_plus_kind=kind;external_plus_seen=now;
+    wiimote_plus_pressed|=pressed;wiimote_plus_held=held;
+    wiimote_plus_released|=released;
+    if(released || (!held && !pressed))external_plus_channel=-1;
+}
+static void controller_rumble_tick(uint64_t now)
+{
+    if(rumble_channel<0)return;
+    if(audio_level(2)<=0 || !external_seen[rumble_channel] || now<external_seen[rumble_channel] ||
+       now-external_seen[rumble_channel]>2500){controller_rumble_stop();return;}
+    const bool motor=cc_rumble_state(&remote_rumble,now);
+    if(motor!=rumble_motor){WPADControlMotor((WPADChan)rumble_channel,motor);rumble_motor=motor;}
+    if(!remote_rumble.enabled){rumble_channel=-1;rumble_motor=false;}
+}
+static void controller_rumble_pulse(const uint8_t *pattern,unsigned bits,unsigned strength)
+{
+    if(!ProcUIInForeground())return;
+    if(bits>120)bits=120;
+    uint8_t scaled[15];
+    if(!cc_scale_motor(pattern,bits,strength,scaled)){controller_rumble_stop();return;}
+    if(active_controller_kind==CC_PAD_GAMEPAD) {
+        VPADControlMotor(VPAD_CHAN_0,scaled,bits);
+        return;
+    }
+    const int ch=active_controller_channel;
+    const uint64_t now=OSTicksToMilliseconds(OSGetSystemTime());
+    if(ch<0 || ch>=4 || !external_seen[ch] || now-external_seen[ch]>2500)return;
+    controller_rumble_stop();
+    memcpy(remote_rumble.pattern,scaled,sizeof(scaled));
+    remote_rumble.bits=bits;remote_rumble.began=now;remote_rumble.enabled=true;
+    rumble_channel=ch;controller_rumble_tick(now);
+}
+static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layout)
+{
+    uint32_t buttons=0;
+    *pointer=(WiiPointerCursor){0};
+    wiimote_plus_pressed=wiimote_plus_released=wiimote_button_activity=false;
+    external_action_channel=external_pointer_channel=-1;
     static uint32_t previous_stick[4];
-    for (int channel = 0; channel < 4; ++channel) {
+    static WiiPointerTrack tracking[4];
+    static bool ir_enabled[4];
+    static uint64_t last_read[4];
+    static WiiRemoteOwner owner={.channel=-1};
+    const uint64_t now=OSTicksToMilliseconds(OSGetSystemTime());
+    wiimote_owner_idle(&owner,now);
+    if(external_plus_channel>=0 && now-external_plus_seen>=REST_INPUT_STALE_MS)external_plus_lost(external_plus_channel);
+    for (int channel=0;channel<4;++channel) {
+        WiiPointerTrack *track=&tracking[channel];
+        wiimote_pointer_idle(track,now);
         KPADStatus pad;
-        if (KPADRead((KPADChan)channel, &pad, 1) <= 0) continue;
+        if(KPADRead((KPADChan)channel,&pad,1)<=0) {
+            if(ir_enabled[channel] && now-last_read[channel]>=1200) {
+                ir_enabled[channel]=false;
+                *track=(WiiPointerTrack){0};
+            }
+            if(owner.channel==channel && track->cursor.visible && !pointer->visible){*pointer=track->cursor;external_pointer_channel=channel;}
+            continue;
+        }
+        last_read[channel]=now;
+        if(pad.error!=WPAD_ERROR_NONE) {
+            (void)wiimote_pointer_read(track,now,false,0,0,false,false);
+            if(pad.error==WPAD_ERROR_NO_CONTROLLER) {
+                ir_enabled[channel]=false;
+                if(rumble_channel==channel)controller_rumble_stop();
+                external_plus_lost(channel);external_seen[channel]=0;external_battery[channel].valid=false;external_battery_poll[channel]=0;
+                previous_stick[channel]=0;
+                wiimote_owner_disconnect(&owner,channel);
+                *track=(WiiPointerTrack){0};
+            }
+            continue;
+        }
+        const bool remote=pad.extensionType==WPAD_EXT_CORE || pad.extensionType==WPAD_EXT_NUNCHUK ||
+            pad.extensionType==WPAD_EXT_MPLUS || pad.extensionType==WPAD_EXT_MPLUS_NUNCHUK;
+        if(remote) {
+            if(!wiimote_owner_accept(&owner,channel,now)) {
+                if(ir_enabled[channel])KPADDisableDPD((KPADChan)channel);
+                ir_enabled[channel]=false;
+                *track=(WiiPointerTrack){0};
+                continue;
+            }
+            controller_external_battery(channel,CC_PAD_REMOTE,false,now);
+            external_plus_poll(channel,CC_PAD_REMOTE,(pad.trigger&WPAD_BUTTON_PLUS)!=0,
+                (pad.hold&WPAD_BUTTON_PLUS)!=0,(pad.release&WPAD_BUTTON_PLUS)!=0,now);
+            wiimote_button_activity=pad.trigger!=0 || (pad.release&WPAD_BUTTON_PLUS)!=0;
+            if(wiimote_button_activity)external_action_channel=channel;
+        } else {
+            if(owner.channel==channel && external_plus_kind==CC_PAD_REMOTE)external_plus_lost(channel);
+            wiimote_owner_disconnect(&owner,channel);
+        }
+        if(remote && !ir_enabled[channel]) {
+            KPADEnableDPD((KPADChan)channel);
+            ir_enabled[channel]=true;
+        } else if(!remote)ir_enabled[channel]=false;
+        bool pointer_a=remote && wiimote_pointer_read(track,now,pad.posValid>0,
+            pad.pos.x,pad.pos.y,(pad.trigger&WPAD_BUTTON_A)!=0,(pad.hold&WPAD_BUTTON_A)!=0);
+        const uint32_t arrows=WPAD_BUTTON_LEFT|WPAD_BUTTON_RIGHT|WPAD_BUTTON_UP|WPAD_BUTTON_DOWN;
+        if(!remote)*track=(WiiPointerTrack){0};
+        else if(!track->cursor.visible && (pad.trigger&arrows) && !(pad.trigger&WPAD_BUTTON_A)) {
+            track->seen=false;
+            pointer_a=false;
+        }
+        bool back=false;
+        if(remote){
+            const bool point=track->cursor.visible;
+            bool zone=point && (pad.trigger&(WPAD_BUTTON_A|WPAD_BUTTON_B)) &&
+                ui_scroll_at(layout,track->cursor.x,track->cursor.y);
+            back=wiimote_scroll_chord(&track->grab,point,zone,
+                (pad.hold&WPAD_BUTTON_A)!=0,(pad.hold&WPAD_BUTTON_B)!=0,
+                (pad.trigger&WPAD_BUTTON_A)!=0,(pad.trigger&WPAD_BUTTON_B)!=0);
+            track->cursor.grabbing=track->grab.grabbing;track->cursor.grab_block=track->grab.blocked;
+            if(track->grab.blocked){track->cursor.clicked=false;track->cursor.held=false;pointer_a=true;}
+        }
+        if(track->cursor.visible && (!pointer->visible || (track->cursor.clicked && !pointer->clicked))) {
+            *pointer=track->cursor;external_pointer_channel=channel;
+        }
         if (pad.extensionType == WPAD_EXT_PRO_CONTROLLER || pad.extensionType == WPAD_EXT_CLASSIC) {
             // KPAD Pro and Classic share the same button bit assignments.
-            uint32_t in = pad.extensionType == WPAD_EXT_PRO_CONTROLLER ? pad.pro.trigger : pad.classic.trigger;
+            const bool pro=pad.extensionType==WPAD_EXT_PRO_CONTROLLER;
+            const unsigned kind=pro?CC_PAD_PRO:CC_PAD_CLASSIC;
+            controller_external_battery(channel,kind,pro && pad.pro.charging,now);
+            const uint32_t before_buttons=buttons;
+            uint32_t in = pro ? pad.pro.trigger : pad.classic.trigger;
+            const uint32_t held=pro?pad.pro.hold:pad.classic.hold;
+            const uint32_t released=pro?pad.pro.release:pad.classic.release;
+            external_plus_poll(channel,kind,(in&WPAD_PRO_BUTTON_PLUS)!=0,
+                (held&WPAD_PRO_BUTTON_PLUS)!=0,(released&WPAD_PRO_BUTTON_PLUS)!=0,now);
             float x = pad.extensionType == WPAD_EXT_PRO_CONTROLLER ? pad.pro.leftStick.x : pad.classic.leftStick.x;
             float y = pad.extensionType == WPAD_EXT_PRO_CONTROLLER ? pad.pro.leftStick.y : pad.classic.leftStick.y;
             buttons |= stick_navigation(x, y, &previous_stick[channel]);
@@ -250,24 +591,25 @@ static uint32_t controller_buttons(void)
             if (in & WPAD_PRO_BUTTON_X) buttons |= VPAD_BUTTON_X;
             if (in & WPAD_PRO_BUTTON_Y) buttons |= VPAD_BUTTON_Y;
             if (in & WPAD_PRO_BUTTON_STICK_L) buttons |= VPAD_BUTTON_STICK_L;
-            if (in & WPAD_PRO_BUTTON_PLUS) buttons |= VPAD_BUTTON_PLUS;
+            if (in & WPAD_PRO_BUTTON_STICK_R) buttons |= VPAD_BUTTON_STICK_R;
+            /* Physical + uses the same hold state as the Wii Remote. */
             if (in & WPAD_PRO_BUTTON_L) buttons |= VPAD_BUTTON_L;
             if (in & WPAD_PRO_BUTTON_R) buttons |= VPAD_BUTTON_R;
             const uint32_t reserved = WPAD_PRO_BUTTON_L | WPAD_PRO_BUTTON_DOWN | WPAD_PRO_BUTTON_MINUS;
-            uint32_t held = pad.extensionType == WPAD_EXT_PRO_CONTROLLER ? pad.pro.hold : pad.classic.hold;
             if ((held & reserved) == reserved) buttons &= ~(VPAD_BUTTON_L | VPAD_BUTTON_DOWN | VPAD_BUTTON_MINUS);
-        } else {
+            if(in || before_buttons!=buttons || (released&WPAD_PRO_BUTTON_PLUS))external_action_channel=channel;
+        } else if(remote) {
             uint32_t in = pad.trigger;
             if (in & WPAD_BUTTON_LEFT) buttons |= VPAD_BUTTON_LEFT;
             if (in & WPAD_BUTTON_RIGHT) buttons |= VPAD_BUTTON_RIGHT;
             if (in & WPAD_BUTTON_UP) buttons |= VPAD_BUTTON_UP;
             if (in & WPAD_BUTTON_DOWN) buttons |= VPAD_BUTTON_DOWN;
-            if (in & WPAD_BUTTON_A) buttons |= VPAD_BUTTON_A;
-            if (in & WPAD_BUTTON_B) buttons |= VPAD_BUTTON_B;
+            if ((in & WPAD_BUTTON_A) && !pointer_a) buttons |= VPAD_BUTTON_A;
+            if (back) buttons |= VPAD_BUTTON_B;
             if (in & WPAD_BUTTON_1) buttons |= VPAD_BUTTON_X;
             if (in & WPAD_BUTTON_2) buttons |= VPAD_BUTTON_Y;
             if (in & WPAD_BUTTON_MINUS) buttons |= VPAD_BUTTON_MINUS;
-            if (in & WPAD_BUTTON_PLUS) buttons |= VPAD_BUTTON_PLUS;
+            /* + is resolved on release or after a Rest hold, never on press. */
         }
     }
     return buttons;
@@ -281,9 +623,220 @@ static bool process_running(void)
 }
 
 static UiView view;
+/* Slice SD traversal on the owner thread. No worker ever mutates the thumbnail
+ * or save caches, and a slow card cannot monopolize a whole directory walk. */
+static CcCacheSweep maintenance;
+static unsigned maintenance_stage; /* 1 = icons/index inventory, 2 = thumbnails, 3 = approved cleanup */
+static int maintenance_group;
+static uint64_t maintenance_due,maintenance_wait,maintenance_draw;
+static bool maintenance_ok,maintenance_clear_ok,maintenance_cleaning;
+static void cache_begin(bool clear)
+{
+    cc_cache_sweep_close(&maintenance);maintenance=(CcCacheSweep){0};
+    maintenance_group=(int)view.cache_group;maintenance_stage=clear?3:1;
+    maintenance_ok=true;maintenance_clear_ok=true;maintenance_cleaning=clear;maintenance_due=maintenance_wait=maintenance_draw=0;
+    view.cache_processed=0;view.cache_reclaimed=0;view.cache_feedback_until=0;view.cache_failed=false;view.settings_notice[0]=0;
+    if(!clear){view.cache=(CacheInventory){0};view.media_cache_count=0;view.media_cache_bytes=0;}
+    view.cache_page=clear?4:5;view.settings_selected=0;
+}
+static bool cache_tick(uint64_t now)
+{
+    if(!maintenance_stage){
+        if(view.cache_feedback_until && now>=view.cache_feedback_until){view.cache_feedback_until=0;return view.settings_open && view.cache_page==1;}
+        return false;
+    }
+    if(now<maintenance_due)return false;
+    maintenance_due=now+8;
+    const int group=maintenance_stage==3?maintenance_group:CC_CACHE_INVENTORY;
+    bool media=maintenance_stage==2 || (maintenance_stage==3 && group==4);
+    if(!(media?media_cache_slice(&maintenance,group):saves_cache_slice(&maintenance,group))){
+        if(!maintenance_wait)maintenance_wait=now+1600;
+        if(now<maintenance_wait)return false;
+        maintenance.ok=false;cc_cache_sweep_close(&maintenance);
+    } else maintenance_wait=0;
+    if(maintenance_stage==3){
+        view.cache_processed=maintenance.removed;
+        view.cache_reclaimed=maintenance.freed;
+    }
+    if(!maintenance.done){
+        if(now<maintenance_draw)return false;
+        maintenance_draw=now+120;return true;
+    }
+    maintenance_ok=maintenance_ok && maintenance.ok;
+    if(maintenance_stage==3){
+        maintenance_clear_ok=maintenance_ok;maintenance_ok=true;
+        maintenance_stage=1;view.cache=(CacheInventory){0};view.media_cache_count=0;view.media_cache_bytes=0;
+    } else if(maintenance_stage==1){
+        for(unsigned i=0;i<3;++i){view.cache.counts[i]=maintenance.files[i];view.cache.bytes[i]=maintenance.bytes[i];}
+        maintenance_stage=2;
+    } else {
+        view.media_cache_count=maintenance.files[4];view.media_cache_bytes=maintenance.bytes[4];
+        view.cache.ready=maintenance_ok;
+        if(maintenance_cleaning){
+            size_t remaining=maintenance_group==4?view.media_cache_count:maintenance_group==3?
+                view.cache.counts[0]+view.cache.counts[1]:view.cache.counts[maintenance_group];
+            maintenance_ok=maintenance_ok && maintenance_clear_ok && !remaining;
+        }
+        if(view.settings_open && (view.cache_page==4 || view.cache_page==5)){
+            view.cache_page=1;view.settings_selected=maintenance_cleaning?(size_t)maintenance_group:0;
+            view.cache_failed=!maintenance_ok;
+            if(maintenance_cleaning){
+                view.cache_feedback_until=now+720;
+                snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(maintenance_ok?
+                    CC_TX_CLEANUP_COMPLETE_0576:CC_TX_CLEANUP_INCOMPLETE_CHECK_SD_OR_WAIT_FO_0577));
+                audio_play(maintenance_ok?SOUND_SUCCESS:SOUND_ERROR);
+            }
+        }
+        maintenance_stage=0;
+    }
+    maintenance=(CcCacheSweep){0};maintenance_wait=0;return true;
+}
+
+enum { REST_HOLD_MS = 3000, REST_DISPLAY_POLL_MS=160 };
+
+/* Only restore a mode this app actually acquired; HOME/exit leave the TV alone. */
+static bool rest_wake_gamepad(bool *owned)
+{
+    if(!*owned)return true;
+    VPADLcdMode mode;
+    if((VPADGetLcdMode(VPAD_CHAN_0,&mode)==0 && mode==VPAD_LCD_ON) ||
+       VPADSetLcdMode(VPAD_CHAN_0,VPAD_LCD_ON)==0) {
+        *owned=false;
+        return true;
+    }
+    return false;
+}
+typedef struct { uint64_t started_ms; unsigned source; bool settled; } RestHold;
+typedef struct { unsigned progress; bool mute_plus,short_plus,enter,filling; } RestInput;
+
+static RestInput rest_input(RestHold *hold,uint64_t now,bool allowed,
+                            bool plus_pressed,bool plus_held,bool plus_released,
+                            bool touch_pressed,bool touch_held)
+{
+    RestInput result={0};
+    /* 1 is physical +; 2 is the cup touch hold target. */
+    if(!hold->source && allowed && (plus_pressed || touch_pressed))
+        *hold=(RestHold){now,touch_pressed?2u:1u,false};
+    if(!hold->source)return result;
+    result.mute_plus=true;
+    const bool held=hold->source==1?plus_held:touch_held;
+    if(!held) {
+        result.short_plus=hold->source==1 && plus_released && !hold->settled && allowed;
+        hold->source=0;
+        return result;
+    }
+    if(!allowed)hold->settled=true;
+    if(hold->settled)return result;
+    const uint64_t elapsed=now-hold->started_ms;
+    if(elapsed>=REST_HOLD_MS) {
+        hold->settled=true;
+        result.enter=true;
+    } else {
+        result.filling=true;
+        result.progress=(unsigned)(elapsed*100/REST_HOLD_MS);
+    }
+    return result;
+}
+static char saved_search_previous[sizeof(view.query)];
+static uint64_t saved_search_feedback_after;
+
+static void open_saved_search(void)
+{
+    memcpy(saved_search_previous,view.query,sizeof(view.query));
+    saved_search_feedback_after=0;
+    view.save_search=true;
+    view.numeric_keys=false;
+    view.shift_mode=0;
+    view.last_shift=0;
+    view.key_selected=0;
+    view.save_control=0;
+    audio_play(SOUND_OPEN);
+}
+
+static void switch_saved_favorites(void)
+{
+    saves_switch_favorites(view.query);
+    saved_search_feedback_after=0;
+    view.game_selected=0;
+    audio_play(saves_favorites_only()?SOUND_FAVORITE_ADD:SOUND_FAVORITE_REMOVE);
+}
+
+static bool toggle_saved_favorite(void)
+{
+    const bool removing=saves_game_favorite(view.game_selected);
+    if (!saves_toggle_favorite(view.game_selected,view.query)) {
+        audio_play(SOUND_ERROR);
+        return false;
+    }
+    audio_play(removing?SOUND_FAVORITE_REMOVE:SOUND_FAVORITE_ADD);
+    return true;
+}
+
+static SoundCue keyboard_cue(size_t key)
+{
+    switch(key) {
+        case UI_KEY_SHIFT: return view.shift_mode?SOUND_SHIFT_ON:SOUND_SHIFT_OFF;
+        case UI_KEY_ERASE: return SOUND_ERASE;
+        case UI_KEY_SPACE: return SOUND_SPACE;
+        default: return SOUND_KEY;
+    }
+}
 static OSTime animation_start;
+
+static void transfer_toast(unsigned direction,const char *label)
+{
+    view.toast_started=(uint64_t)OSGetSystemTime();
+    view.toast_direction=direction;
+    snprintf(view.toast_title,sizeof(view.toast_title),"%s",label);
+    view.toast_message[0]=0;
+}
+static void add_transfer_issue(unsigned direction, unsigned key, const char *title, const char *message)
+{
+    static unsigned seen[ISSUE_LIMIT * 2], next_seen,serial;
+    if (key) {
+        for (unsigned i = 0; i < ISSUE_LIMIT * 2; ++i)
+            if (seen[i] == key) return;
+        seen[next_seen++ % (ISSUE_LIMIT * 2)] = key;
+    }
+    unsigned keep = view.issue_count < ISSUE_LIMIT ? view.issue_count++ : ISSUE_LIMIT - 1;
+    memmove(view.issues + 1,view.issues,keep * sizeof(view.issues[0]));
+    TransferIssue *issue = &view.issues[0];
+    *issue=(TransferIssue){0};
+    issue->serial=++serial;
+    issue->direction = direction;
+    issue->key = key;
+    snprintf(issue->title,sizeof(issue->title),"%s",title);
+    snprintf(issue->message,sizeof(issue->message),"%s",message);
+    transfer_toast(direction,title);
+    if(message && strcmp(message,title))snprintf(view.toast_message,sizeof(view.toast_message),"%s",message);
+}
+static void remove_transfer_issue(unsigned index)
+{
+    if (index >= view.issue_count) return;
+    memmove(view.issues+index,view.issues+index+1,(--view.issue_count-index)*sizeof(view.issues[0]));
+    if (view.alert_selected >= view.issue_count)
+        view.alert_selected = view.issue_count ? view.issue_count-1 : 0;
+}
+
 static LanServer visible_target;
 static QueueView queue_view;
+static bool restore_home_menu, home_menu_locked;
+
+void home_menu_protect(void)
+{
+    if (!restore_home_menu || home_menu_locked) return;
+    OSEnableHomeButtonMenu(FALSE);
+    home_menu_locked = true;
+}
+
+static void home_menu_update(bool busy)
+{
+    if (busy) home_menu_protect();
+    else if (home_menu_locked) {
+        OSEnableHomeButtonMenu(TRUE);
+        home_menu_locked = false;
+    }
+}
 
 static bool network_pump(void)
 {
@@ -298,6 +851,38 @@ static bool network_pump(void)
 static bool same_device(const LanServer *a, const LanServer *b)
 {
     return a->port == b->port && strcmp(a->host, b->host) == 0;
+}
+
+static bool nc_same_receipt(const LanNoticeObject *a,const LanNoticeObject *b){
+    return a->peer&&a->peer==b->peer&&a->sha[0]&&a->sender[0]&&!strcmp(a->sha,b->sha)
+        &&!strcmp(a->name,b->name)&&!strcmp(a->sender,b->sender);
+}
+static bool nc_heal_peer(const LanServer *p){
+    bool changed=false;
+    for(unsigned j=view.issue_count;j--;){
+        const TransferIssue *e=view.issues+j;const LanServer *other=&e->notice_peer;
+        if(e->notice_kind==NC_LINK&&p&&p->port&&same_device(other,p)&&
+           !strcmp(other->name,p->name)&&!strcmp(other->type,p->type)){
+            remove_transfer_issue(j);changed=true;
+        }
+    }return changed;
+}
+static void nc_reconcile_queue(const QueueView *q){
+    for(unsigned j=view.issue_count;j--;){
+        const TransferIssue *e=&view.issues[j];
+        if(e->notice_kind!=NC_OUT&&e->notice_kind!=NC_SEND_FAIL)continue;
+        const uint64_t key=((uint64_t)e->retry_batch<<32)|(unsigned)e->retry_target;
+        bool offered=false,retire=nc_marked(key,q->confirmed,(unsigned)q->confirmed_n);
+        for(size_t k=0;k<q->count&&!retire;++k){
+            const SendRow *r=&q->rows[k];
+            if(r->batch!=e->retry_batch||r->target!=e->retry_target)continue;
+            offered=r->state==OFFERED&&r->attempts==e->queue_attempt;
+            retire=r->state==SEND_CANCELLED||r->state==SEND_REJECTED||r->interrupted||
+                   (r->state==SEND_FAILED&&r->attempts!=e->queue_attempt);
+            break;
+        }
+        if(retire||(e->notice_kind==NC_OUT&&!offered))remove_transfer_issue(j);
+    }
 }
 
 static bool receiver(const LanServer *device)
@@ -338,13 +923,12 @@ static void collect_receivers(const LanServer *nearby, size_t count)
     if (t->selected >= t->count) t->selected = t->count ? t->count - 1 : 0;
 }
 
+static bool dock_had_live_content;
 static void notify_dock(const char *message)
 {
     if (!message || !*message) return;
-    if (view.alert_count && !strcmp(view.alerts[0],message)) return;
-    memmove(view.alerts+1,view.alerts,3*sizeof(view.alerts[0]));
-    snprintf(view.alerts[0],sizeof(view.alerts[0]),"%s",message);
-    if (view.alert_count < 4) ++view.alert_count;
+    if (view.issue_count && !strcmp(view.issues[0].message,message)) return;
+    add_transfer_issue(ISSUE_GENERAL,0,cc_source(CC_TX_NOTIFICATION_0712),message);
     view.alert_selected = 0;
     audio_play(SOUND_PROFILE);
 }
@@ -358,17 +942,7 @@ static void transfer_feedback(SoundCue cue)
     if (!ProcUIInForeground()) return;
     const uint8_t *pattern=cue==SOUND_START ? start : cue==SOUND_SUCCESS ? success : failure;
     unsigned bits=cue==SOUND_START ? 12 : cue==SOUND_SUCCESS ? 28 : cue==SOUND_ERROR ? 42 : 0;
-    int strength=audio_level(2), duty=0;
-    uint8_t scaled[15]={0};
-    if (!strength) { VPADStopMotor(VPAD_CHAN_0); return; }
-    for (unsigned i=0;i<bits;++i) {
-        uint8_t mask=0x80>>(i%8);
-        if (pattern[i/8]&mask) {
-            duty+=strength;
-            if (duty>=100) { scaled[i/8]|=mask; duty-=100; }
-        }
-    }
-    if (bits) VPADControlMotor(VPAD_CHAN_0,scaled,bits);
+    if(bits)controller_rumble_pulse(pattern,bits,(unsigned)audio_level(2));
 }
 
 static void enqueue_save(bool sd, bool local)
@@ -386,13 +960,34 @@ static void enqueue_save(bool sd, bool local)
                 ++enqueued;
             }
             queued = enqueued == total && enqueued;
+            if(queued)view.media_multi=false;
             if (enqueued && !queued) {
-                snprintf(t->message, sizeof(t->message), "%u de %u añadidos a la cola. Los demás siguen marcados.",
+                snprintf(t->message, sizeof(t->message), cc_text(CC_TX_U_OF_U_ADDED_TO_THE_QUEUE_THE_REST_REM_0025),
                          (unsigned)enqueued, (unsigned)total);
                 error = t->message;
             }
         } else queued = send_queue_add_media(t->media_path, t->media_name, t->devices, t->count, t->checked, &error);
-        if (!error) error = "Elige un archivo y un dispositivo.";
+        if (!error) error = cc_text(CC_TX_CHOOSE_A_FILE_AND_DEVICE_0398);
+    } else if (t->account) {
+        uint32_t ids[12];
+        char names[12][64];
+        size_t total = saves_accounts(ids, names);
+        const char *nets[] = {"pretendo", "protarium", "both"};
+        const char *net = nets[view.account_network % 3];
+        if (!total) {
+            queued = false;
+            error = cc_text(CC_TX_NO_ACCOUNTS_AVAILABLE_0631);
+        } else if (view.account_selected >= total) {
+            queued = send_queue_add_account(sd ? WHBGetSdCardMountPath() : NULL, "Cuentas Wii U",
+                                            ids, names, total, net,
+                                            t->devices, t->count, t->checked, local, &error);
+        } else {
+            char title[96];
+            snprintf(title, sizeof(title), "Cuenta %.48s (%08X)", names[view.account_selected], (unsigned)ids[view.account_selected]);
+            queued = send_queue_add_account(sd ? WHBGetSdCardMountPath() : NULL, title,
+                                            &ids[view.account_selected], &names[view.account_selected], 1, net,
+                                            t->devices, t->count, t->checked, local, &error);
+        }
     } else if (t->received) {
         BackupInfo selection;
         bool partial = drive_get_selection(&selection);
@@ -410,16 +1005,27 @@ static void enqueue_save(bool sd, bool local)
         view.marked = 0;
         audio_play(SOUND_START);
     } else {
-        if (error != t->message) snprintf(t->message, sizeof(t->message), "%s", error ? error : "No se pudo iniciar.");
+        if (error != t->message) snprintf(t->message, sizeof(t->message), "%s", error ? error : cc_text(CC_TX_COULD_NOT_START_0687));
         t->page = TRANSFER_RESULT;
         transfer_feedback(SOUND_ERROR);
     }
 }
 
+static bool viewing_received_file;
+static MediaItem resume_clip;
+
 static void open_section(int section)
 {
+    view.issue_actions=false;
+    viewing_received_file = false;
     view.received_images = section == UI_RECEIVED_MEDIA;
     view.connections_open = section == UI_LOCAL;
+    if(section!=UI_LOCAL) {
+        /* A stale, hidden verification panel must not lock other screens. */
+        view.target=NULL;
+        view.verification=0;
+    }
+    view.lan_ip_open = false;
     view.lan_action = 0;
     view.received_actions = view.received_picker = false;
     if ((section == UI_SAVED || section == UI_CLOUD || section == UI_RECEIVED) && !view.saved) saves_open();
@@ -430,24 +1036,268 @@ static void open_section(int section)
     }
     view.home = section == UI_HOME;
     view.history = section == UI_HISTORY;
+    if(view.history){view.activity_tab=HISTORY_RECEIVED;view.activity_cursor=0;drive_show_page(DRIVE_RECEIVED);}
+    if(section!=UI_SENT && section!=UI_RECEIVED) view.activity_return=false;
+    bool file_section = section == UI_RECEIVED || section == UI_RECEIVED_MEDIA || section == UI_GALLERY ||
+                        section == UI_SENT || section == UI_RECEIVED_INCIDENTS;
+    view.files_origin = file_section && (view.files_open || view.files_origin);
+    if (view.files_open && section != UI_FILES) file_browser_close();
+    view.files_open = section == UI_FILES;
+    view.file_delete = view.file_preview = view.file_storage = view.file_storage_focus = false;
+    view.storage_action=2;
+    if (view.files_open) {
+        view.file_storage=true;
+        view.storage_reveal=OSGetSystemTime();
+        view.files_selected = 0;
+        view.file_notice[0] = 0;
+        file_browser_open(WHBGetSdCardMountPath());
+    }
+    view.sent_open = section == UI_SENT;
+    view.issues_open = section == UI_RECEIVED_INCIDENTS || section == UI_ISSUES_IN || section == UI_ISSUES_OUT;
+    if (view.issues_open) {
+        view.issue_filter = section == UI_ISSUES_IN ? ISSUE_RECEIVED : section == UI_ISSUES_OUT ? ISSUE_SENT : ISSUE_ALL;
+        view.issue_selected = 0;
+    }
+    if (view.sent_open) {
+        view.queue_cursor = view.queue_selected = 0;
+        view.queue_detail = false;
+    }
+    if (view.account_games) {
+        view.account_games = view.multi = false;
+        view.marked = 0;
+        saves_filter_account(0, view.query);
+    }
     view.saved = section == UI_SAVED;
-    view.save_panel = false;
+    view.save_panel = view.account_panel = false;
+    view.save_accounts = false;
     view.save_control = 0;
     view.gallery = section == UI_GALLERY || section == UI_RECEIVED_MEDIA;
-    view.cloud = section == UI_CLOUD || section == UI_RECEIVED || section == UI_RECEIVED_INCIDENTS;
-    if (!view.cloud) view.drive_rename_open = false;
+    view.gallery_filter_nav=false;
+    view.cloud_inspect=false;
+    view.cloud_workspace=section==UI_CLOUD;
+    view.cloud_column=CLOUD_FOCUS_FILES;
+    view.cloud_location=DRIVE_LIB_SAVES;
+    view.cloud = section == UI_CLOUD || section == UI_RECEIVED || section == UI_ISSUES_DRIVE || section==UI_SAVE_VERSION_HISTORY;
+    if (!view.cloud) {
+        if (view.upload_prompt_step) drive_cancel_upload_prompt();
+        view.upload_prompt_step = 0;
+        view.drive_rename_open = false;
+    }
     if (section == UI_CLOUD) {
         view.cloud_source = true;
-        drive_library(false);
+        drive_library(DRIVE_LIB_SAVES);
     }
     if (section == UI_RECEIVED) drive_show_page(DRIVE_RECEIVED);
-    if (section == UI_RECEIVED_INCIDENTS) drive_show_page(DRIVE_INCIDENTS);
+    if (section == UI_ISSUES_DRIVE) drive_show_page(DRIVE_INCIDENTS);
     if (section == UI_LOCAL || section == UI_HOME) view.cloud_source = false;
+}
+
+static const TransferIssue *issue_at(size_t row)
+{
+    const bool dock=view.alerts_modal || (view.queue_open && view.dock_tab==DOCK_ALERTS);
+    if(!dock && (!view.issues_open || view.queue_open || view.settings_open))return NULL;
+    for(unsigned i=0;i<view.issue_count;++i) {
+        if(!dock && view.issue_filter && view.issues[i].direction!=view.issue_filter)continue;
+        if(!row--)return &view.issues[i];
+    }
+    return NULL;
+}
+static bool issue_open_actions(size_t row,unsigned serial)
+{
+    const TransferIssue *issue=issue_at(row);
+    if(!issue || (serial && serial!=issue->serial))return false;
+    view.issue_action=*issue;view.issue_actions=true;
+    if(view.alerts_modal)view.alerts_cursor=(unsigned)row+(view.offer_pending?1u:0u);
+    else if(view.queue_open)view.alert_selected=(unsigned)row;else view.issue_selected=(unsigned)row;
+    audio_play(SOUND_OPEN);return true;
+}
+static bool issue_execute(void)
+{
+    const TransferIssue issue=view.issue_action;
+    if(issue.media.path[0]) {
+        struct stat st;
+        if(view.resting) {
+            notify_dock(cc_source(CC_TX_EXIT_REST_MODE_TO_OPEN_THE_FILE_0914));
+            return false;
+        }
+        if(stat(issue.media.path,&st) || !S_ISREG(st.st_mode) ||
+           st.st_size<0 || (uint64_t)st.st_size!=issue.media.bytes || (int64_t)st.st_mtime!=issue.media.date){
+            notify_dock(cc_source(CC_TX_RECEIVED_FILE_NO_LONGER_AVAILABLE_0386));
+            return false;
+        }
+        if(!strcmp(media_mime(issue.media.name),"application/zip")) {
+            view.queue_open=false;open_section(UI_RECEIVED);
+            return drive_open_received_identity(&issue.media);
+        }
+        view.queue_open=false;open_section(UI_RECEIVED_MEDIA);
+        if(!media_open_received(&issue.media))return false;
+        viewing_received_file=true;view.gallery=view.received_images=view.media_detail=true;
+        view.media_info=view.media_multi=false;return true;
+    }
+    if(issue.retry_batch) {
+        for(size_t i=0;i<queue_view.count;++i){
+            const SendRow *r=&queue_view.rows[i];
+            if(r->batch==issue.retry_batch && r->target==issue.retry_target && r->state==SEND_FAILED)
+                return send_queue_retry(issue.retry_batch,issue.retry_target);
+        }
+        notify_dock(cc_source(CC_TX_THIS_TRANSFER_NO_LONGER_NEEDS_RETRYING_0432));
+    }
+    return false;
+}
+static void submit_drive_keyboard(void)
+{
+    if (view.upload_prompt_step == 1) {
+        snprintf(view.slot_name, sizeof(view.slot_name), "%.40s", view.rename);
+        view.rename[0] = 0;
+        view.upload_prompt_step = 2;
+        return;
+    }
+    if (view.upload_prompt_step == 2) drive_confirm_upload(view.slot_name, view.rename);
+    else drive_rename(view.rename);
+    view.upload_prompt_step = 0;
+    view.drive_rename_open = false;
+}
+
+static void return_to_activity(void)
+{
+    const unsigned tab=view.activity_tab;
+    const size_t cursor=view.activity_cursor;
+    open_section(UI_HISTORY);
+    view.activity_tab=tab;view.activity_cursor=cursor;
+    if(tab==HISTORY_RECEIVED)drive_show_page(DRIVE_RECEIVED);
 }
 
 static void return_to_service(void)
 {
     open_section(view.cloud_source ? UI_CLOUD : UI_HOME);
+}
+
+static bool cloud_selection_is_folder(const DriveView *d)
+{
+    return d->selected<d->count &&
+        (d->kinds[d->selected]==DRIVE_FOLDER || d->kinds[d->selected]==DRIVE_SAVE_FOLDER);
+}
+
+static void cloud_row_move(const DriveView *d,int step)
+{
+    if(step<0 && d->selected)drive_select(-1);
+    else if(step>0 && d->selected+1<d->count)drive_select(1);
+}
+
+/* Handle the modern Drive browser before the shared legacy Drive/Recibidos
+ * shortcuts. The D-pad only moves focus; a location loads on A or a tap. */
+static bool cloud_browser_input(int *input,uint32_t *keys,bool *network,bool *ac)
+{
+    if(!view.cloud || !view.cloud_workspace || view.workspace_nav || view.queue_open || view.offer_open ||
+       view.settings_open || view.delete_dialog || view.target || view.transfer.page!=TRANSFER_NONE ||
+       view.drive_rename_open || view.upload_prompt_step)return false;
+    const DriveView *d=drive_view();
+    if(d->slot_source || d->detail || d->pending || (d->page==DRIVE_CLOUD && !d->linked))return false;
+    const int hit=*input;
+    const uint32_t buttons=*keys;
+    if(hit==UI_NONE && !buttons)return false;
+    *input=UI_NONE;
+    *keys=0;
+    const bool back=hit==UI_BACK || (buttons&VPAD_BUTTON_B);
+    if(d->page!=DRIVE_CLOUD) {
+        if(back)open_section(UI_HOME);
+        return back;
+    }
+    const bool have=d->selected<d->count;
+    const bool ready=!d->busy && !d->transfer && !d->list_error;
+    if(view.cloud_inspect) {
+        if(back || (buttons&VPAD_BUTTON_ZR) || !have) {
+            view.cloud_inspect=false;
+            return true;
+        }
+        if(buttons&VPAD_BUTTON_UP)cloud_row_move(d,-1);
+        if(buttons&VPAD_BUTTON_DOWN)cloud_row_move(d,1);
+        if(ready && (hit==UI_CLOUD_DOWNLOAD || ((buttons&VPAD_BUTTON_X) && d->kinds[d->selected]==DRIVE_SAVE_FOLDER))) {
+            if(*network || (*network=start_network(ac)))drive_action();
+        } else if(ready && (hit==UI_CLOUD_INSPECT_ACTION || (buttons&VPAD_BUTTON_A))) {
+            if(cloud_selection_is_folder(d)) {
+                if(drive_open_cloud_folder()) {
+                    view.cloud_inspect=false;view.cloud_column=CLOUD_FOCUS_FILES;
+                }
+            } else if(d->kinds[d->selected]!=DRIVE_FILE && (*network || (*network=start_network(ac))))drive_action();
+        }
+        return true;
+    }
+    if(back) {
+        if(d->folder[0] && !d->transfer) {
+            drive_back();
+            view.cloud_column=CLOUD_FOCUS_FILES;
+        } else open_section(UI_HOME);
+        audio_play(SOUND_BACK);
+        return true;
+    }
+    if(buttons&VPAD_BUTTON_LEFT) {
+        if(view.cloud_column>CLOUD_FOCUS_LOCATIONS && --view.cloud_column==CLOUD_FOCUS_LOCATIONS)
+            view.cloud_location=drive_cloud_library();
+    } else if((buttons&VPAD_BUTTON_RIGHT) && view.cloud_column<CLOUD_FOCUS_DETAILS) {
+        ++view.cloud_column;
+    }
+    if(view.cloud_column==CLOUD_FOCUS_LOCATIONS) {
+        /* Follow the displayed order, not the storage IDs: Partidas, Cuentas, Multimedia. */
+        if(buttons&VPAD_BUTTON_UP) {
+            if(view.cloud_location==DRIVE_LIB_MEDIA)view.cloud_location=DRIVE_LIB_ACCOUNTS;
+            else if(view.cloud_location==DRIVE_LIB_ACCOUNTS)view.cloud_location=DRIVE_LIB_SAVES;
+        } else if(buttons&VPAD_BUTTON_DOWN) {
+            if(view.cloud_location==DRIVE_LIB_SAVES)view.cloud_location=DRIVE_LIB_ACCOUNTS;
+            else if(view.cloud_location==DRIVE_LIB_ACCOUNTS)view.cloud_location=DRIVE_LIB_MEDIA;
+        }
+    } else if(view.cloud_column==CLOUD_FOCUS_FILES) {
+        if(buttons&VPAD_BUTTON_UP)cloud_row_move(d,-1);
+        if(buttons&VPAD_BUTTON_DOWN)cloud_row_move(d,1);
+    }
+    int location=hit==UI_CLOUD_SAVES?DRIVE_LIB_SAVES:
+                 hit==UI_CLOUD_GALLERY?DRIVE_LIB_MEDIA:
+                 hit==UI_CLOUD_ACCOUNTS?DRIVE_LIB_ACCOUNTS:-1;
+    if(location<0 && (buttons&VPAD_BUTTON_A) && view.cloud_column==CLOUD_FOCUS_LOCATIONS)
+        location=(int)view.cloud_location;
+    if(location>=0) {
+        view.cloud_location=(unsigned)location;
+        view.cloud_column=CLOUD_FOCUS_FILES;
+        if(d->folder[0] || d->list_error || (unsigned)location!=drive_cloud_library())
+            drive_library((unsigned)location);
+        audio_play(SOUND_TAB);
+        return true;
+    }
+    if(have && !d->busy && !d->transfer &&
+       (hit==UI_CLOUD_INSPECT || (buttons&VPAD_BUTTON_ZR) ||
+         ((buttons&VPAD_BUTTON_A) && view.cloud_column==CLOUD_FOCUS_DETAILS))) {
+        view.cloud_inspect=true;
+        return true;
+    }
+    if(!d->busy && !d->transfer && (hit==UI_DRIVE_REFRESH || (buttons&VPAD_BUTTON_X))) {
+        if(!*network)*network=start_network(ac);
+        drive_refresh();
+        return true;
+    }
+    if(hit>=0 && (size_t)hit<d->count) {
+        view.cloud_column=CLOUD_FOCUS_FILES;
+        drive_choose((size_t)hit);
+        /* Folders open on a touch; files require A or the labeled button. */
+        if(ready && cloud_selection_is_folder(d))drive_open_cloud_folder();
+        return true;
+    }
+    if(!ready || !have)return true;
+    if(hit==UI_DRIVE_TRASH || ((buttons&VPAD_BUTTON_Y) && view.cloud_column==CLOUD_FOCUS_FILES)) {
+        if(drive_trash_available())view.delete_dialog=2;
+    } else if(hit==UI_DRIVE_RENAME || ((buttons&VPAD_BUTTON_PLUS) && view.cloud_column==CLOUD_FOCUS_FILES)) {
+        if(!drive_cloud_media() && drive_name_available()) {
+            view.drive_rename_open=true;
+            view.rename[0]=0;
+            view.numeric_keys=false;
+            view.shift_mode=0;
+            view.last_shift=0;
+            view.key_selected=0;
+        }
+    } else if(hit==UI_DRIVE || ((buttons&VPAD_BUTTON_A) && view.cloud_column==CLOUD_FOCUS_FILES)) {
+        if(cloud_selection_is_folder(d))drive_open_cloud_folder();
+        else if(d->kinds[d->selected]!=DRIVE_FILE && (*network || (*network=start_network(ac))))drive_action();
+    }
+    return true;
 }
 
 static void toggle_mark(size_t index)
@@ -460,6 +1310,62 @@ static void toggle_mark(size_t index)
     selected[index] ^= 1;
 }
 
+/* Long presses on a gallery row must never mark a different file after
+ * received-list refresh or a pointer/touch move. */
+typedef struct { char path[600];uint64_t bytes;int64_t date;size_t index; } MediaHoldToken;
+static bool gallery_can_hold(void)
+{
+    return view.gallery && !view.resting && !view.media_detail && !view.media_info &&
+        !view.media_multi && !view.gallery_filter_nav && !view.workspace_nav &&
+        !view.queue_open && !view.settings_open && !view.offer_open && !view.delete_dialog &&
+        view.transfer.page==TRANSFER_NONE && media_count()>0;
+}
+static bool gallery_hold_token(MediaHoldToken *token,size_t index)
+{
+    const MediaItem *item=media_item(index);*token=(MediaHoldToken){0};
+    if(!item || !item->path[0])return false;
+    snprintf(token->path,sizeof(token->path),"%s",item->path);
+    token->bytes=item->bytes;token->date=item->date;token->index=index;return true;
+}
+static bool gallery_hold_valid(const MediaHoldToken *token,size_t index)
+{
+    const MediaItem *item=media_item(index);
+    return gallery_can_hold() && token->path[0] && index==token->index && item &&
+        token->bytes==item->bytes && token->date==item->date && !strcmp(token->path,item->path);
+}
+static bool gallery_start_multi(const MediaHoldToken *token)
+{
+    if(!gallery_hold_valid(token,token->index))return false;
+    media_select(token->index);
+    if(!media_marked(token->index))media_toggle(token->index);
+    view.media_multi=true;
+    view.media_delete[0]=0;
+    audio_play(SOUND_MARK);
+    return true;
+}
+static uint64_t gallery_delete_signature;
+static uint64_t gallery_delete_hash(uint64_t value,const void *data,size_t length)
+{
+    const uint8_t *p=data;
+    while(length--)value=(value^*p++)*UINT64_C(1099511628211);
+    return value;
+}
+static uint64_t gallery_delete_selection_signature(void)
+{
+    if(view.media_multi && !media_mark_count())return 0;
+    uint64_t value=UINT64_C(14695981039346656037);
+    size_t total=0;
+    for(size_t i=0;i<media_count();++i) {
+        if(media_mark_count()?!media_marked(i):i!=media_selected())continue;
+        MediaItem item;
+        if(!media_screen_file(i,!view.media_multi && view.media_detail && view.gallery_pair_mode==GALLERY_DRC,&item))return 0;
+        value=gallery_delete_hash(value,item.path,strlen(item.path)+1);
+        value=gallery_delete_hash(value,&item.bytes,sizeof(item.bytes));
+        value=gallery_delete_hash(value,&item.date,sizeof(item.date));
+        ++total;
+    }
+    return total?gallery_delete_hash(value,&total,sizeof(total)):0;
+}
 static void start_multi(size_t index)
 {
     view.multi = true;
@@ -475,8 +1381,21 @@ typedef struct {
     OSTime heartbeat;
     unsigned retries, misses;
     bool manual_test, disconnected;
-    OSTime client_test_start;
+    OSTime client_test_start, probe_started, probe_ended;
+    int probe_ms, status_ms;
+    bool probe_ok, live_measured;
+    OSTime probe_reveal;
+    unsigned hosted_probe_revision;
+    char probe_request[LAN_PROBE_ID_CAP],last_probe_request[LAN_PROBE_ID_CAP];
+    OSTime probe_request_time;
 } OutboundLink;
+
+static OSTime probe_result_time(const OutboundLink *link)
+{
+    const OSTime earliest=link->probe_started+OSMillisecondsToTicks(PROBE_LEG_MS+PROBE_HOLD_MS);
+    const OSTime turn=earliest>link->probe_ended?earliest:link->probe_ended;
+    return link->probe_ok?turn+OSMillisecondsToTicks(PROBE_LEG_MS):turn;
+}
 
 static size_t slot_for(OutboundLink *links, const LanServer *device)
 {
@@ -499,6 +1418,8 @@ static struct {
     LinkOperation operation;
     LanServer device;
     const char *failure;
+    int probe_ms;
+    char assist_id[LAN_PROBE_ID_CAP],observed_id[LAN_PROBE_ID_CAP];
 } link_job;
 
 static bool link_running(void) { return !atomic_load(&link_job.cancel); }
@@ -516,30 +1437,44 @@ static void *run_link(void *unused)
         atomic_store(&link_job.done, true);
         return NULL;
     }
-    link_job.success = link_job.operation == CHECK_LINK ?
-        lan_is_verified_background(&link_job.device, link_running) :
-        lan_verify_background(&link_job.device, &link_job.failure, link_running,
-                              link_job.operation == CONNECT_LINK || link_job.operation == TEST_LINK ? link_progress : NULL);
+    if(link_job.operation==CHECK_LINK) {
+        link_job.success=lan_poll_probe_request(&link_job.device,link_job.observed_id,link_running,&link_job.probe_ms);
+    } else if (link_job.assist_id[0]) {
+        link_job.success=lan_measure_probe(&link_job.device,link_running,&link_job.probe_ms);
+        link_job.failure=link_job.success?NULL:"Sin respuesta a la prueba asistida.";
+        if(link_running()) lan_report_probe_result(&link_job.device,link_job.assist_id,link_job.probe_ms,link_running);
+    } else {
+        link_job.success=lan_verify_background(&link_job.device,&link_job.failure,link_running,
+            link_job.operation==CONNECT_LINK || link_job.operation==TEST_LINK ? link_progress : NULL,&link_job.probe_ms);
+    }
     atomic_store(&link_job.done, true);
     return NULL;
 }
 
-static bool start_link(LinkOperation operation, size_t slot, const LanServer *device)
+static bool start_link_assisted(LinkOperation operation, size_t slot, const LanServer *device,const char *assist_id)
 {
     if (link_job.active) return false;
     link_job.operation = operation;
     link_job.slot = slot;
     link_job.device = *device;
     link_job.failure = NULL;
+    snprintf(link_job.assist_id,sizeof(link_job.assist_id),"%s",assist_id?assist_id:"");
+    link_job.observed_id[0]=0;
     atomic_store(&link_job.phase,LAN_VERIFY_PING);
     atomic_store(&link_job.done, false);
     atomic_store(&link_job.cancel, false);
+    home_menu_protect();
     link_job.active = pthread_create(&link_job.thread, NULL, run_link, NULL) == 0;
     if (link_job.active && (operation == CONNECT_LINK || operation == TEST_LINK)) {
         view.verification_phase = LAN_VERIFY_PING;
         transfer_feedback(SOUND_START);
     }
     return link_job.active;
+}
+
+static bool start_link(LinkOperation operation,size_t slot,const LanServer *device)
+{
+    return start_link_assisted(operation,slot,device,NULL);
 }
 
 static void cancel_link(void)
@@ -550,41 +1485,316 @@ static void cancel_link(void)
     link_job.active = false;
 }
 
+// Shared actions: LAN, dock, and transfer destinations all use the same link state.
+static bool connection_request_link(OutboundLink *pool, const LanServer *peer, bool interrupt_heartbeat)
+{
+    if(lan_peer_excluded(peer)&&!inventory_has_host(nearby,nearby_count,peer->host))return false;
+    size_t slot=slot_for(pool,peer);
+    if (slot==CONNECTION_LIMIT) return false;
+    if (interrupt_heartbeat && link_job.active && link_job.operation==CHECK_LINK) cancel_link();
+    if (!start_link(CONNECT_LINK,slot,peer)) return false;
+    lan_allow_peer(peer);
+    pool[slot].disconnected=false;
+    return true;
+}
+static bool connection_queue_probe(OutboundLink *pool, const LanServer *peer, bool permit_reconnect)
+{
+    const size_t slot=slot_for(pool,peer);
+    if (slot==CONNECTION_LIMIT || !pool[slot].device.port) return false;
+    OutboundLink *link=&pool[slot];
+    if (link->manual_test || link->client_test_start || link->probe_reveal ||
+        (link_job.active && link_job.operation==TEST_LINK && link_job.slot==slot)) return false;
+    /* A probe never reopens an intentionally disconnected session. */
+    (void)permit_reconnect;
+    if (link->disconnected || lan_peer_excluded(peer))return false;
+    link->manual_test=true;
+    return true;
+}
+static void connection_retire_device(OutboundLink *pool,const LanServer *peer)
+{
+    if(link_job.active&&link_job.operation!=DISCONNECT_LINK&&!strcmp(link_job.device.host,peer->host))cancel_link();
+    if(view.target&&!strcmp(view.target->host,peer->host))view.target=NULL;
+    for(size_t i=0;i<CONNECTION_LIMIT;++i)
+        if(pool[i].device.port&&!strcmp(pool[i].device.host,peer->host))
+            pool[i]=(OutboundLink){0};
+    inventory_remove_host(nearby,&nearby_count,peer->host);
+    /* Don't resurrect through a scan started before this action. A later
+       explicit scan resets this list, but does not reverify or reconnect. */
+    if(discovery.started && ignored_during_scan_count<LAN_MAX_SERVERS*2 &&
+       !inventory_has_host(ignored_during_scan,ignored_during_scan_count,peer->host))
+        ignored_during_scan[ignored_during_scan_count++]=*peer;
+}
+static void connection_finish_drop(OutboundLink *pool,const LanServer *peer,LanServer *closing,size_t *count)
+{
+    /* Action callers may point directly at the slot we are about to clear. */
+    const LanServer selected=*peer;peer=&selected;
+    nc_heal_peer(peer);
+    connection_retire_device(pool,peer);
+    lan_forget_peer(peer);
+    if(!peer->client_only&&*count<LAN_MAX_SERVERS){
+        for(size_t i=0;i<*count;++i)if(same_device(&closing[i],peer))return;
+        closing[(*count)++]=*peer;
+    }
+}
+static PeerDropPlan drop_pending,drop_check;
+static void drop_collect(PeerDropPlan *p){
+    p->count=0;p->ambiguous=false;
+    if(p->sim){
+        unsigned gone=view.notch_preview_cancelled|view.notch_preview_completed;
+        unsigned scenario=view.notch_preview_scenario;
+        static const CcTextId names[]={CC_TX_TV_SCREENSHOT_PNG_0257,CC_TX_WII_U_ACCOUNT_ZIP_0334,CC_TX_SAMPLE_VIDEO_MP4_1093,
+                                      CC_TX_MARIO_KART_8_ZIP_1281,CC_TX_SAMPLE_PROFILE_ZIP_0759,CC_TX_DRC_SCREENSHOT_PNG_0256};
+        for(unsigned i=0;i<6;++i)if(!(gone&(1u<<i))&&(i%3==1?1u:0u)==p->demo_id &&
+            (scenario==4||(i<3&&scenario==3)||(i>=3&&scenario==2))){
+            uint64_t ms=view.preview_queue.elapsed[i];
+            unsigned active=preview_order_at(&view.preview_queue,i<3?0:3,0,gone,view.notch_preview_paused);
+            DropPhase phase=view.notch_preview_paused&(1u<<i)?DP_PAUSED:i!=active?DP_WAITING:DP_NORMAL;
+            drop_metrics(drop_append(p,0,i<3?DROP_RECEIVE:DROP_SEND,i,cc_text(names[i])),(int)(ms*100/preview_duration(i)),ms,phase);
+        }
+        return;
+    }
+    for(size_t i=0;i<view.connection_count;++i){const LanServer *d=&view.connections[i].device;
+        size_t j=drop_peer_index(p,d->host);if(j<p->peers_n&&(p->peers[j].port!=d->port||
+          strcmp(p->peers[j].type,d->type)||strcmp(p->peers[j].name,d->name)))p->ambiguous=true;
+    }
+    send_queue_drop_list(p);
+    size_t n=lan_receive_count();for(size_t i=0;i<n;++i){
+        LanReceiveInfo r;if(!lan_receive_at(i,&r))continue;size_t j=drop_peer_index(p,r.host);
+        if(j==p->peers_n)continue;
+        if(r.sender[0]&&p->peers[j].name[0]&&strcmp(r.sender,p->peers[j].name))p->ambiguous=true;
+        unsigned kind=view.offer_pending&&!strcmp(view.offer.address,r.host)&&!strcmp(view.offer.file,r.name)?DROP_PERMISSION:
+                      (r.key&(UINT64_C(1)<<59))?DROP_RECEIVE_LEGACY:DROP_RECEIVE;
+        drop_metrics(drop_append(p,(unsigned)j,kind,r.key,r.name),kind==DROP_PERMISSION?-1:(int)r.progress,r.elapsed_ms,
+            r.paused?DP_PAUSED:r.deferred?DP_WAITING:r.reconnecting?DP_RECONNECT:DP_NORMAL);
+    }
+}
+/* Refresh visible telemetry without silently broadening the user's reviewed
+   scope. Confirmation still checks the entire operation set under the lock. */
+static bool drop_refresh(PeerDropPlan *p){
+    if(!p->count)return false;
+    drop_check.peers_n=p->peers_n;memcpy(drop_check.peers,p->peers,p->peers_n*sizeof(p->peers[0]));
+    drop_check.sim=p->sim;drop_check.demo_id=p->demo_id;drop_collect(&drop_check);
+    bool changed=false;
+    for(size_t j=p->first;j<p->count&&j<p->first+DROP_VISIBLE;++j){
+        DropOperation *a=&p->ops[j];
+        for(size_t k=0;k<drop_check.count;++k){
+            const DropOperation *b=&drop_check.ops[k];
+            if(a->peer!=b->peer||a->kind!=b->kind||a->key!=b->key)continue;
+            changed|=a->percent!=b->percent||a->elapsed_ms/1000!=b->elapsed_ms/1000||a->phase!=b->phase;
+            drop_metrics(a,b->percent,b->elapsed_ms,b->phase);break;
+        }
+    }
+    return changed;
+}
+static void drop_open(const LanServer *peer,size_t n,bool stop,unsigned demo_id){
+    if(!peer||!n||n>DROP_PEERS||view.drop_plan)return;
+    PeerDropPlan *p=&drop_pending;p->peers_n=0;p->count=0;p->first=0;p->yes=p->changed=false;
+    p->stop_host=stop;p->sim=demo_id<PREVIEW_PEER_LIMIT;p->demo_id=demo_id;
+    for(size_t i=0;i<n;++i)if(peer[i].host[0]&&drop_peer_index(p,peer[i].host)==p->peers_n)p->peers[p->peers_n++]=peer[i];
+    if(!p->peers_n)return;
+    drop_collect(p);view.drop_plan=p;audio_play(SOUND_OPEN);
+}
+static void demo_drop_open(unsigned id){
+    if(id>=preview_peer_total(view.notch_preview_scenario)||(view.notch_preview_disconnected&(1u<<id)))return;
+    LanServer p={0};snprintf(p.host,sizeof(p.host),"192.0.2.%u",id+1);
+    snprintf(p.name,sizeof(p.name),"%s%s",cc_text(id==1?CC_TX_SAMPLE_PHONE_0620:CC_TX_SAMPLE_PC_0737),id==2?" 2":"");
+    drop_open(&p,1,false,id);
+}
+static void connection_request_drop(OutboundLink *pool,const LanServer *peer,LanServer *closing,size_t *count){
+    (void)pool;(void)closing;(void)count;drop_open(peer,1,false,PREVIEW_PEER_LIMIT);
+}
+static void drop_input(int hit,uint32_t buttons,OutboundLink *pool,LanServer *closing,size_t *closing_n,
+                       bool *lan_enabled,bool *listener_ready){
+    PeerDropPlan *p=&drop_pending;
+    if((buttons&VPAD_BUTTON_B)||hit==DROP_NO){view.drop_plan=NULL;audio_play(SOUND_BACK);return;}
+    if(buttons&VPAD_BUTTON_LEFT)p->yes=false;
+    if(buttons&VPAD_BUTTON_RIGHT)p->yes=true;
+    if(((buttons&VPAD_BUTTON_UP)||hit==DROP_PREV)&&p->first)p->first--;
+    if(((buttons&VPAD_BUTTON_DOWN)||hit==DROP_NEXT)&&p->first+DROP_VISIBLE<p->count)p->first++;
+    if(hit!=DROP_YES&&!(buttons&VPAD_BUTTON_A))return;
+    if(hit!=DROP_YES&&!p->yes){view.drop_plan=NULL;audio_play(SOUND_BACK);return;}
+    drop_check=*p;drop_collect(&drop_check);
+    if(drop_check.ambiguous||!drop_equal(p,&drop_check)||(!p->sim&&!send_queue_drop_apply(p))){
+        drop_collect(p);p->changed=true;p->first=0;p->yes=false;audio_play(SOUND_ERROR);return;
+    }
+    if(p->sim){
+        unsigned id=p->demo_id;view.notch_preview_disconnected|=1u<<id;
+        for(size_t i=0;i<p->count;++i)view.notch_preview_cancelled|=1u<<(unsigned)p->ops[i].key;
+        if(view.notch_preview_probe_peer==id)view.notch_preview_probe=0;
+        view.notch_preview_ips&=~(1u<<id);view.notch_preview_focus=-1;
+        view.notch_preview_peer=view.notch_preview_transfer=0;
+        if(!ui_notch_preview_peer_count(&view)){view.notch_preview_tab=ui_notch_preview_step(&view,1);
+            if(!ui_notch_preview_transfer_count(&view))view.notch_preview_level=0;}
+        view.notch_preview_changed=OSGetSystemTime();
+    }else{
+        /* This close was explicitly approved. Keep the operation result in
+           Activity, not a new connection/transfer error in Notifications. */
+        for(size_t i=0;i<p->peers_n;++i)connection_finish_drop(pool,&p->peers[i],closing,closing_n);
+        if(p->stop_host){lan_host_stop();*lan_enabled=*listener_ready=false;view.hosting=false;}
+    }
+    view.drop_plan=NULL;audio_play(SOUND_DISCONNECT);
+}
+#include "notice_input.inc"
+static bool update_staging(UpdatePhase phase)
+{
+    return phase==UPDATE_DOWNLOADING || phase==UPDATE_VERIFYING || phase==UPDATE_INSTALLING;
+}
+
+static bool update_input(int hit,uint32_t buttons,bool *network,bool *ac,bool other_work)
+{
+    const UpdatePhase phase=update_view()->phase;
+    const bool waiting=phase==UPDATE_CHECKING || update_staging(phase);
+    const bool safe_cancel=phase==UPDATE_CHECKING || phase==UPDATE_DOWNLOADING;
+    if(view.update_notes_full){
+        const size_t limit=ui_update_full_limit();
+        if(hit==UI_BACK || (buttons&(VPAD_BUTTON_B|VPAD_BUTTON_X))){
+            view.update_notes_full=false;view.update_scroll=0;audio_play(SOUND_BACK);
+        }else if((hit==UI_UPDATE_NOTES_UP||(buttons&VPAD_BUTTON_UP))&&view.update_scroll)--view.update_scroll;
+        else if((hit==UI_UPDATE_NOTES_DOWN||(buttons&VPAD_BUTTON_DOWN))&&view.update_scroll<limit)++view.update_scroll;
+        return hit!=UI_NONE||buttons!=0;
+    }
+    if(!view.update_confirm && update_view()->notes[0] && (hit==UI_UPDATE_NOTES_FULL || (buttons&VPAD_BUTTON_X))){
+        view.update_notes_full=true;view.update_scroll=0;audio_play(SOUND_OPEN);return true;
+    }
+    if(hit==UI_BACK || (buttons&VPAD_BUTTON_B)) {
+        if(view.update_confirm) {
+            view.update_confirm=false;
+            view.settings_selected=0;
+            audio_play(SOUND_BACK);
+        } else if(waiting) {
+            if(safe_cancel && update_cancel()) {
+                snprintf(view.settings_notice,sizeof(view.settings_notice),cc_text(CC_TX_CANCELING_0252));
+                audio_play(SOUND_BACK);
+            } else if(!safe_cancel) {
+                snprintf(view.settings_notice,sizeof(view.settings_notice),cc_text(CC_TX_WAIT_FOR_THIS_STEP_TO_COMPLETE_0434));
+            }
+        } else {
+            view.settings_page=0;
+            view.settings_selected=UI_UPDATE_SETTINGS_TILE;
+            view.settings_notice[0]=0;
+            audio_play(SOUND_BACK);
+        }
+        return true;
+    }
+    if(view.update_confirm) {
+        if(buttons&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT)) {
+            view.settings_selected=(buttons&VPAD_BUTTON_RIGHT)?1:0;
+            audio_play(SOUND_MOVE);
+        }
+    } else {
+        const size_t limit=ui_update_notes_limit();
+        if(hit==UI_UPDATE_NOTES_UP || (buttons&VPAD_BUTTON_UP)) {
+            if(view.update_scroll)--view.update_scroll;
+            return true;
+        }
+        if(hit==UI_UPDATE_NOTES_DOWN || (buttons&VPAD_BUTTON_DOWN)) {
+            if(view.update_scroll<limit)++view.update_scroll;
+            return true;
+        }
+    }
+    if(hit==UI_NONE && (buttons&VPAD_BUTTON_A))hit=ui_update_primary(&view);
+    if(hit==UI_UPDATE_CANCEL) {
+        if(view.update_confirm) {
+            view.update_confirm=false;
+            view.settings_selected=0;
+            audio_play(SOUND_BACK);
+        } else if(safe_cancel && update_cancel()) {
+            snprintf(view.settings_notice,sizeof(view.settings_notice),cc_text(CC_TX_CANCELING_0252));
+            audio_play(SOUND_BACK);
+        }
+    } else if(hit==UI_UPDATE_CHECK && !waiting && !view.update_confirm) {
+        view.settings_notice[0]=0;
+        view.update_scroll=0;
+        if(!*network)*network=start_network(ac);
+        if(!*network || !update_check()) {
+            snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",
+                *network?cc_text(CC_TX_COULD_NOT_START_SEARCH_0683):cc_text(CC_TX_OFFLINE_CHECK_THE_WII_U_CONNECTION_AND_0965));
+            audio_play(SOUND_ERROR);
+        } else audio_play(SOUND_START);
+    } else if(hit==UI_UPDATE_INSTALL && phase==UPDATE_AVAILABLE) {
+        view.settings_notice[0]=0;
+        if(!view.update_confirm) {
+            view.update_confirm=true;
+            view.settings_selected=0; /* The first A does not download; default is Cancel. */
+            audio_play(SOUND_OPEN);
+        } else {
+            view.update_confirm=false;
+            view.settings_selected=0;
+            if(update_install()) {
+                home_menu_protect();
+                audio_play(SOUND_START);
+            } else {
+                snprintf(view.settings_notice,sizeof(view.settings_notice),cc_text(CC_TX_COULD_NOT_PREPARE_THE_DOWNLOAD_CHECK_T_0695));
+                audio_play(SOUND_ERROR);
+            }
+        }
+    } else if(hit==UI_UPDATE_EXIT && phase==UPDATE_READY && !view.update_confirm) {
+        if(other_work) {
+            snprintf(view.settings_notice,sizeof(view.settings_notice),cc_text(CC_TX_WAIT_FOR_TASKS_TO_FINISH_BEFORE_EXITIN_0439));
+            audio_play(SOUND_ERROR);
+        } else {
+            /* Normal shutdown returns to Wii U Menu. No live replacement or auto-launch. */
+            audio_play(SOUND_ACCEPT);
+            system_exit=true;
+        }
+    }
+    return hit!=UI_NONE || buttons!=0;
+}
+
 int main(int argc, char **argv)
 {
     WHBProcInit();
+    restore_home_menu = OSIsHomeButtonMenuEnabled();
+    home_menu_protect();
     KPADInit();
     lan_set_pump(network_pump);
     BOOL sd = WHBMountSdCard();
+    if (sd) { prepare_sd_layout(WHBGetSdCardMountPath()); cc_runtime_init(WHBGetSdCardMountPath()); }
+    cc_language_init(sd ? WHBGetSdCardMountPath() : NULL);
+    update_init(sd ? WHBGetSdCardMountPath() : NULL);
     drive_init(sd ? WHBGetSdCardMountPath() : NULL, argc>0 ? argv[0] : NULL);
     saves_catalog_preferences(sd ? WHBGetSdCardMountPath() : NULL);
     media_init(sd ? WHBGetSdCardMountPath() : NULL);
     lan_permission_init(sd ? WHBGetSdCardMountPath() : NULL);
     const bool graphics = ui_init(sd ? WHBGetSdCardMountPath() : NULL);
-    if (graphics) audio_init(sd ? WHBGetSdCardMountPath() : NULL);
     if (!graphics) {
         WHBLogConsoleInit();
-        WHBLogPrint("X buscar | A verificar | Y guardados | + servidor | - apagar");
+        WHBLogPrint(cc_text(CC_TX_X_SEARCH_A_VERIFY_Y_SAVES_SERVER_SHUTD_1124));
     }
 
     bool touched = false, touch_started_in_saves = false, long_touch = false, dirty = true;
+    MediaHoldToken gallery_a={0};
+    OSTime gallery_a_started=0;
+    bool gallery_a_pending=false,gallery_a_long=false;
     OSTime touch_begin = 0, a_begin = 0;
     bool a_pending = false, a_long = false;
+    RestHold rest_hold={0},remote_rest_hold={0};
+    int ir_hold_target=UI_NONE,ir_hold_x=0,ir_hold_y=0;
+    uint64_t ir_hold_started=0;
+    bool vpad_plus_held=false,touch_rest_held=false;
+    bool rest_lcd_owned=false;
+    uint64_t rest_display_query=0;
+    OSTime last_vpad_read=0;
     int touch_x = 0, touch_y = 0, last_touch_x = 0, last_touch_y = 0;
+    unsigned touch_issue_serial=0;
     char own_ip[16] = {0};
     char notice[120] = "Iniciando red local…";
-    LanServer nearby[LAN_MAX_SERVERS] = {0};
-    LanServer manual = {0};
-    LanServer links[LAN_MAX_SERVERS * 2] = {0};
-    LanServer visible[QUEUE_MAX_TARGETS] = {0};
-    OutboundLink outbound[CONNECTION_LIMIT] = {0};
-    LanServer closing[LAN_MAX_SERVERS] = {0};
+    static LanServer manual = {0};
+    static LanServer links[LAN_MAX_SERVERS * 2] = {0};
+    static LanServer visible[QUEUE_MAX_TARGETS] = {0};
+    static OutboundLink outbound[CONNECTION_LIMIT] = {0};
+    static LanServer closing[LAN_MAX_SERVERS] = {0};
     size_t closing_count = 0;
     unsigned test_ok = 0, test_failed = 0;
     bool test_batch = false;
-    size_t nearby_count = 0;
-    view = (UiView){.home = true, .notice = notice, .own_ip = own_ip, .devices = visible, .links = links, .queue = &queue_view};
-    if (graphics) ui_draw(&view);
+    SoundCue lan_result_cue = SOUND_CUE_COUNT;
+    view = (UiView){.home = true,.gamepad_control=true, .notice = notice, .own_ip = own_ip, .devices = visible, .links = links, .queue = &queue_view};
+    lan_read_connection_prefs(&view.lan_private_ips,&view.lan_live_status);
+    if (graphics) {
+        ui_draw(&view);
+        audio_init(sd ? WHBGetSdCardMountPath() : NULL);
+    }
+    if (drive_view()->restore.pending) notify_dock(cc_source(CC_TX_RECOVERY_PENDING_REVIEW_NOTIFICATIONS_0863));
 
     char test_path[256] = {0};
     bool has_manual = sd && find_manual_host(&manual, test_path, sizeof(test_path));
@@ -598,18 +1808,54 @@ int main(int argc, char **argv)
     bool search = false;
     bool audio_paused = false;
     uint32_t previous_vpad_stick = 0;
+    UpdatePhase update_previous=update_view()->phase;
 
     while (process_running()) {
         if (!ProcUIInForeground()) {
+            if(!audio_paused)controller_rumble_stop();
+            const uint64_t display_now=OSTicksToMilliseconds(OSGetSystemTime());
+            if(!rest_lcd_owned || display_now>=rest_display_query) {
+                rest_display_query=display_now+REST_DISPLAY_POLL_MS;
+                if(rest_wake_gamepad(&rest_lcd_owned))view.rest_display=(RestDisplay){0};
+            }
+            rest_hold=remote_rest_hold=(RestHold){0};
+            audio_rest_fill(false);
+            ir_hold_target=UI_NONE;ir_hold_started=0;
+            touch_fx_suspend(&view.touch_fx);
+            view.controller_pointer=(WiiPointerCursor){0};
+            touched=touch_started_in_saves=false;
+            view.rest_progress=0;
+            vpad_plus_held=touch_rest_held=false;
+            video_background(true);
             if (graphics) ui_suspend();
-            if (!audio_paused) { VPADStopMotor(VPAD_CHAN_0); audio_suspend(); }
+            if (!audio_paused) audio_suspend();
             audio_paused = true;
             dirty = true;
             OSSleepTicks(OSMillisecondsToTicks(16));
             continue;
         }
+        if(cache_tick(OSTicksToMilliseconds(OSGetSystemTime())))dirty=true;
+        if(speed_tick() && view.settings_open && view.settings_page==12)dirty=true;
         if (audio_paused) audio_resume();
+        cc_runtime_tick((unsigned)video_status(), video_decoder_backend(), video_decoder_fallbacks(), video_status()==VIDEO_LOADING || video_status()==VIDEO_PLAYING,
+                        audio_clip_pending(), (unsigned)discovery.started + link_job.active +
+                        (unsigned)(queue_view.active || queue_view.pending) + (unsigned)drive_view()->busy + (unsigned)media_work_active(),
+                        OSTicksToMilliseconds(OSGetSystemTime()));
         audio_paused = false;
+        if(update_tick()) {
+            const UpdatePhase phase=update_view()->phase;
+            const bool watching=view.settings_open && view.settings_page==UI_UPDATE_PAGE;
+            if(watching && !view.queue_open && phase!=update_previous) {
+                if(phase==UPDATE_AVAILABLE) audio_play(SOUND_RESULTS);
+                else if(phase==UPDATE_CURRENT || phase==UPDATE_READY) audio_play(SOUND_SUCCESS);
+                else if(phase==UPDATE_ERROR) audio_play(SOUND_ERROR);
+                else if(phase==UPDATE_VERIFYING || phase==UPDATE_INSTALLING) audio_play(SOUND_TAB);
+                if(view.settings_notice[0])view.settings_notice[0]=0;
+            }
+            if(watching)dirty=true;
+            if(phase!=update_previous)cc_runtime_event(CC_LOG_UPDATE,phase);
+            update_previous=phase;
+        }
 #ifdef CREAM_PERF
         OSTime logic_begin = OSGetSystemTime();
 #endif
@@ -618,6 +1864,17 @@ int main(int argc, char **argv)
             next_listener_retry = OSGetSystemTime() + OSMillisecondsToTicks(2000);
         }
         lan_host_poll();
+        LanServer remote_close;
+        while(lan_take_closed_peer(&remote_close)){
+            /* Peer has already terminated its session; do not prompt or notify it again. */
+            drop_check.peers[0]=remote_close;drop_check.peers[0].port=0;drop_check.peers_n=1;drop_check.count=0;drop_check.ambiguous=false;
+            send_queue_drop_list(&drop_check);(void)send_queue_drop_apply(&drop_check);
+            connection_retire_device(outbound,&remote_close);dirty=true;
+        }
+        if (view.lan_error_until && OSGetSystemTime() >= view.lan_error_until) {
+            view.lan_error_until = 0;
+            dirty = true;
+        }
         bool receiving;
         int receive_progress=lan_progress(&receiving);
         if (view.lan_receive_progress!=receive_progress || view.lan_incoming!=receiving) {
@@ -627,18 +1884,36 @@ int main(int argc, char **argv)
         }
         const char *received_notice = lan_take_receive_notice();
         if (received_notice) {
-            notify_dock(received_notice);
-            transfer_feedback(!strncmp(received_notice,"Recibido",8) ? SOUND_SUCCESS : SOUND_ERROR);
+            const LanNoticeObject *object=lan_last_notice_object();
+            bool received=object->stored;
+            /* LAN transfer history remains in Recibidos/Enviados. The bell
+               surfaces failures only; a success heals this exact sender/file. */
+            for(unsigned j=view.issue_count;j--;){
+                TransferIssue *e=&view.issues[j];
+                if(e->notice_kind==NC_RECEIVE_FAIL && nc_same_receipt(&e->notice_object,object))
+                    remove_transfer_issue(j);
+            }
+            if(!received){
+                add_transfer_issue(ISSUE_RECEIVED,0,cc_source(CC_TX_LAN_RECEPTION_0534),received_notice);
+                view.issues[0].notice_kind=NC_RECEIVE_FAIL;view.issues[0].notice_object=*object;
+            }
+            if (!received) view.lan_error_until = OSGetSystemTime() + OSSecondsToTicks(3);
+            transfer_feedback(received ? SOUND_SUCCESS : SOUND_ERROR);
             dirty = true;
         }
         const LanOffer *offer = lan_pending_offer();
-        if (view.offer_pending != (offer != NULL)) {
+        if (view.offer_pending != (offer != NULL) || (offer && offer->serial!=view.offer.serial)) {
+            view.offer_read=view.offer_chosen=false;
             view.offer_pending = offer != NULL;
             if (offer) {
                 view.offer = *offer;
+                /* A real offer remains pending and reviewable; a simulator
+                   never opens a real consent prompt over its sample rows. */
+                view.offer_open = !view.alerts_modal && !(view.settings_open && view.settings_page==UI_NOTCH_PREVIEW_PAGE);
+                view.offer_selected = 0;
                 char incoming[128];
                 snprintf(incoming,sizeof(incoming),"Solicitud · %.45s · %.60s",offer->device,offer->file);
-                notify_dock(incoming);
+                transfer_toast(ISSUE_RECEIVED,incoming);
                 audio_play(SOUND_OPEN);
             }
             else view.offer_open = false;
@@ -658,52 +1933,86 @@ int main(int argc, char **argv)
             OutboundLink *link = &outbound[link_job.slot];
             const LinkOperation operation = link_job.operation;
             const bool checking = operation == CHECK_LINK;
+            const bool assisted = link_job.assist_id[0] != 0;
+            const OSTime probe_started = link->probe_started;
+            char previous_probe[LAN_PROBE_ID_CAP];
+            snprintf(previous_probe,sizeof(previous_probe),"%s",link->last_probe_request);
+            if(checking && link_job.success && link_job.observed_id[0] &&
+               strcmp(link_job.observed_id,link->last_probe_request) && !link->disconnected) {
+                snprintf(link->probe_request,sizeof(link->probe_request),"%s",link_job.observed_id);
+                link->probe_request_time=OSGetSystemTime();
+            }
+            if(checking && !link_job.observed_id[0]) link->probe_request[0]=0;
+            if(checking) {
+                link->live_measured=link_job.success && link_job.probe_ms>=0;
+                if(link->live_measured)link->status_ms=link_job.probe_ms;
+            }
             if (view.target && !view.verification && (operation == CONNECT_LINK || operation == TEST_LINK)) {
                 visible_target = link_job.device;
                 view.verification = link_job.success ? 1 : 2;
                 snprintf(view.verification_message, sizeof(view.verification_message), "%s",
-                         link_job.success ? "Ping y paquete verificados." : link_job.failure ? link_job.failure : "Sin respuesta.");
+                         link_job.success ? cc_text(CC_TX_PING_AND_PACKAGE_VERIFIED_0765) : link_job.failure ? link_job.failure : cc_text(CC_TX_NO_RESPONSE_0972));
                 view.activity = UI_IDLE;
                 dirty = true;
             }
             if (operation != DISCONNECT_LINK && link_job.success) {
+                if(!checking || link_job.probe_ms>=0)dirty|=nc_heal_peer(&link_job.device);
                 link->misses = 0;
                 if (!checking) {
                     lan_register_verified(&link_job.device);
                     *link = (OutboundLink){.device = link_job.device};
-                    if (operation == TEST_LINK) ++test_ok;
-                    snprintf(notice, sizeof(notice), operation == TEST_LINK ?
-                        "Ping y SHA-256 correctos en %.65s." : "Conectado con %.75s.", link->device.name);
-                    transfer_feedback(SOUND_SUCCESS);
+                    // Linking and recovering already measure a real ping. Keep that
+                    // sample for both the compact notch and the LAN map.
+                    if (operation != TEST_LINK && link_job.probe_ms>=0)
+                        *link=(OutboundLink){.device=link_job.device,.probe_ended=OSGetSystemTime(),
+                            .probe_ok=true,.probe_ms=link_job.probe_ms};
+                    snprintf(link->last_probe_request,sizeof(link->last_probe_request),"%s",previous_probe);
+                    if (operation == CONNECT_LINK) {
+                        snprintf(notice, sizeof(notice), cc_text(CC_TX_CONNECTED_TO_75S_0293), link->device.name);
+                        lan_result_cue = SOUND_SUCCESS;
+                    } else if (operation == RECOVER_LINK) {
+                        snprintf(notice, sizeof(notice), cc_text(CC_TX_CONNECTED_TO_75S_0293), link->device.name);
+                    }
                     dirty = true;
                 }
             } else if (operation == TEST_LINK || operation == CONNECT_LINK) {
-                if (operation == TEST_LINK) ++test_failed;
-                if (operation == CONNECT_LINK || link->retries) {
+                if (!assisted && (operation == CONNECT_LINK || link->retries)) {
                     link->device = link_job.device;
                     link->retries = 4;
                     lan_clear_verified(&link->device);
                 }
-                snprintf(notice, sizeof(notice), "%s Usa Probar para reconectar.",
-                         link_job.failure ? link_job.failure : "No se pudo verificar.");
-                transfer_feedback(SOUND_ERROR);
-                notify_dock(notice);
+                if (operation == CONNECT_LINK) {
+                    snprintf(notice, sizeof(notice), cc_text(CC_TX_S_USE_TEST_TO_RECONNECT_0010),
+                             link_job.failure ? link_job.failure : cc_text(CC_TX_COULD_NOT_VERIFY_0702));
+                    view.lan_error_until = OSGetSystemTime() + OSSecondsToTicks(3);
+                    lan_result_cue = SOUND_ERROR;
+                    nc_heal_peer(&link_job.device); /* replace this peer's old failure */
+                    add_transfer_issue(ISSUE_GENERAL,0,link_job.device.name,notice);view.issues[0].notice_kind=NC_LINK;view.issues[0].notice_peer=link_job.device;
+                }
                 dirty = true;
             } else if ((checking && ++link->misses >= 2) || operation == RECOVER_LINK) {
                 lan_clear_verified(&link->device);
                 ++link->retries;
                 if (link->retries == 1) transfer_feedback(SOUND_ERROR);
                 snprintf(notice, sizeof(notice), link->retries <= 3 ?
-                    "Reconectando con %.75s…" : "Sin respuesta de %.70s.", link->device.name);
+                    cc_text(CC_TX_RECONNECTING_TO_75S_0858) : cc_text(CC_TX_NO_RESPONSE_FROM_70S_0971), link->device.name);
                 dirty = true;
+            }
+            if (operation == TEST_LINK && probe_started) {
+                link->probe_started = probe_started;
+                link->probe_ended = OSGetSystemTime();
+                link->probe_ok = link_job.success;
+                link->probe_ms = link_job.probe_ms;
+                link->probe_reveal=probe_result_time(link);
             }
             if (operation == CONNECT_LINK && view.transfer.page == TRANSFER_TARGETS) {
                 snprintf(view.transfer.message,sizeof(view.transfer.message),"%s", link_job.success ?
-                    "Verificado. Pulsa A para marcar el dispositivo." :
-                    link_job.failure ? link_job.failure : "No se pudo verificar el dispositivo.");
+                    cc_text(CC_TX_VERIFIED_PRESS_A_TO_MARK_THE_DEVICE_1057) :
+                    link_job.failure ? link_job.failure : cc_text(CC_TX_COULD_NOT_VERIFY_DEVICE_0701));
             }
             if (operation != DISCONNECT_LINK)
-                link->heartbeat = OSGetSystemTime() + OSMillisecondsToTicks(link->retries ? 1800 * link->retries : HEARTBEAT_MS);
+                link->heartbeat = OSGetSystemTime() + OSMillisecondsToTicks(link->retries ? 1800 * link->retries :
+                    view.lan_live_status || !strncmp(link->device.type,"windows",7) || !strncmp(link->device.type,"android",7) ? 1500 : HEARTBEAT_MS);
         }
         if (view.target && !view.verification)
             view.animation_ms = (unsigned)OSTicksToMilliseconds(OSGetSystemTime() - animation_start);
@@ -719,75 +2028,139 @@ int main(int argc, char **argv)
                 if (!outbound[j].client_test_start && !outbound[j].manual_test && !outbound[j].disconnected &&
                     !lan_client_seen(&outbound[j].device)) { slot = j; break; }
             }
-            if (slot < CONNECTION_LIMIT) outbound[slot].device = inbound[i];
+            if (slot < CONNECTION_LIMIT) {
+                OutboundLink *link=&outbound[slot];
+                if (link->device.port && (!same_device(&link->device,&inbound[i]) ||
+                    strcmp(link->device.name,inbound[i].name) || strcmp(link->device.type,inbound[i].type)))
+                    *link=(OutboundLink){0};
+                link->device=inbound[i];
+            }
         }
         UiConnection managed[CONNECTION_LIMIT] = {0};
         size_t managed_count = 0;
         OSTime now = OSGetSystemTime();
+        if(view.settings_open&&view.settings_page==UI_NOTCH_PREVIEW_PAGE){
+            unsigned s=view.notch_preview_scenario,previous=view.notch_preview_completed;
+            preview_advance(&view.preview_queue,OSTicksToMilliseconds(now),s==4?9u:s==2?8u:s==3?1u:0u,
+                            view.notch_preview_paused,view.notch_preview_cancelled,&view.notch_preview_completed);
+            if(previous!=view.notch_preview_completed){
+                if((view.notch_preview_tab==DOCK_DOWNLOADS||view.notch_preview_tab==DOCK_TRANSFERS)&&!ui_notch_preview_transfer_count(&view)){
+                    view.notch_preview_transfer=0;view.notch_preview_focus=-1;view.notch_preview_tab=ui_notch_preview_step(&view,1);
+                    if(!ui_notch_preview_transfer_count(&view)&&!ui_notch_preview_peer_count(&view))view.notch_preview_level=0;
+                }else if(view.notch_preview_transfer>=ui_notch_preview_transfer_count(&view))view.notch_preview_transfer=0;
+                dirty=true;
+            }
+        }
         for (size_t i = 0; i < CONNECTION_LIMIT; ++i) {
             OutboundLink *link = &outbound[i];
-            if (!link->device.port) continue;
+            if (!link->device.port || link->disconnected) continue;
             bool client = link->device.client_only;
             uint64_t seen = client ? lan_client_seen(&link->device) : 0;
+            if(client && !seen){*link=(OutboundLink){0};continue;}
+            if(!client && link->retries>3 && !link->manual_test && !link->probe_reveal)continue;
             bool connected = !link->disconnected && (client ? seen != 0 : link->retries == 0);
             bool running_test = !client && link_job.active && link_job.slot == i && link_job.operation == TEST_LINK;
-            if (client && link->manual_test) {
-                link->client_test_start = now;
-                link->manual_test = false;
-                transfer_feedback(SOUND_START);
-                if (!seen) snprintf(notice, sizeof(notice), "Esperando a que %.55s vuelva a conectar.", link->device.name);
-            }
-            if (client && link->client_test_start) {
-                if (seen >= (uint64_t)link->client_test_start || now - link->client_test_start >= (OSTime)OSSecondsToTicks(14)) {
-                    if (seen >= (uint64_t)link->client_test_start) {
-                        ++test_ok;
-                        transfer_feedback(SOUND_SUCCESS);
-                        snprintf(notice, sizeof(notice), "%.65s respondió desde la app cliente.", link->device.name);
-                    } else {
-                        ++test_failed;
-                        transfer_feedback(SOUND_ERROR);
-                        snprintf(notice, sizeof(notice), "%.63s no respondió. En su app, vuelve a conectar.", link->device.name);
+            if (client && !link->disconnected) {
+                LanHostedProbe remote={0};
+                bool has_result=lan_host_probe_state(&link->device,&remote);
+                if (link->client_test_start) {
+                    const bool answered=has_result && remote.requested_by_host && remote.phase!=LAN_PROBE_RUNNING;
+                    if (answered || now-link->client_test_start>=OSSecondsToTicks(14)) {
+                        if(!answered)lan_host_probe_expire(&link->device);
+                        link->probe_ended=now;
+                        link->probe_ms=answered && remote.phase==LAN_PROBE_MEASURED?remote.ms:-1;
+                        link->probe_ok=link->probe_ms>=0;
+                        link->probe_reveal=probe_result_time(link);
+                        link->client_test_start=0;
+                        link->hosted_probe_revision=remote.revision;
+                        dirty=true;
                     }
-                    link->client_test_start = 0;
-                    dirty = true;
+                } else if (has_result && remote.revision!=link->hosted_probe_revision) {
+                    link->hosted_probe_revision=remote.revision;
+                    if(!remote.requested_by_host &&
+                       (remote.phase==LAN_PROBE_MEASURED || remote.phase==LAN_PROBE_FAILED)) {
+                        // A phone/PC running its own test reports a measured RTT.
+                        // Consume the snapshot, never infer an RTT from heartbeats.
+                        link->probe_started=0;
+                        link->probe_ended=now;
+                        link->probe_ms=remote.phase==LAN_PROBE_MEASURED?remote.ms:-1;
+                        link->probe_ok=link->probe_ms>=0;
+                        if(link->probe_ok)nc_heal_peer(&link->device);
+                        link->probe_reveal=0;
+                        dirty=true;
+                    }
                 }
             }
-            bool duplicate = client && includes_device(remaining, connected_count, &link->device);
-            for (size_t j = 0; client && j < managed_count; ++j)
-                if (!strcmp(managed[j].device.host, link->device.host)) duplicate = true;
-            if (duplicate) {
-                bool direct_ready = false;
-                for (size_t j = 0; j < connected_count; ++j)
-                    if (!strcmp(remaining[j].host, link->device.host)) direct_ready = true;
-                if (connected && !direct_ready) remaining[connected_count++] = link->device;
-                continue;
+            if (link->probe_reveal && now>=link->probe_reveal) {
+                link->probe_reveal=0;
+                if (!link->disconnected) {
+                    lan_result_cue=link->probe_ok?SOUND_SUCCESS:SOUND_ERROR;
+                    if(link->probe_ok) {
+                        nc_heal_peer(&link->device);
+                        ++test_ok;
+                        if(link->probe_ms>=0)snprintf(notice,sizeof(notice),"%.62s: %d ms.",link->device.name,link->probe_ms);
+                        else notice[0]=0;
+                    } else {
+                        ++test_failed;
+                        snprintf(notice,sizeof(notice),cc_text(CC_TX_63S_DID_NOT_RESPOND_TO_TEST_0006),link->device.name);
+                        view.lan_error_until=now+OSSecondsToTicks(3);
+                        nc_heal_peer(&link->device);
+                        add_transfer_issue(ISSUE_GENERAL,0,link->device.name,notice);view.issues[0].notice_kind=NC_LINK;view.issues[0].notice_peer=link->device;
+                    }
+                    dirty=true;
+                }
+            }
+            size_t duplicate=managed_count;
+            for (size_t j=0;client && j<managed_count;++j) {
+                const LanServer *direct=&managed[j].device;
+                if(!direct->client_only && !strcmp(direct->host,link->device.host) &&
+                    !strcmp(direct->name,link->device.name) && !strcmp(direct->type,link->device.type)) {
+                    duplicate=j;
+                    break;
+                }
+            }
+            if(duplicate<managed_count) {
+                bool direct_ready=false;
+                for(size_t j=0;j<connected_count;++j)
+                    if(same_device(&managed[duplicate].device,&remaining[j]) &&
+                        !remaining[j].client_only)direct_ready=true;
+                if(direct_ready || !connected)continue;
             }
             reconnecting |= !client && link->retries && link->retries <= 3;
             if (connected) remaining[connected_count++] = link->device;
-            managed[managed_count++] = (UiConnection){link->device,
-                running_test || link->client_test_start || link->manual_test ? "Probando…" :
-                link->disconnected ? "Desconectado" : connected ? (client ? "Cliente conectado" : "Conectado") :
-                !client && link->retries <= 3 ? "Reconectando…" : "Sin respuesta"};
+            bool probing = running_test || link->client_test_start || link->probe_reveal;
+            if(duplicate==managed_count)++managed_count;
+            managed[duplicate] = (UiConnection){
+                .device = link->device,
+                .status = probing ? "Probando…" : link->manual_test ? "En cola" :
+                    link->disconnected ? "Desconectado" : connected ? (client ? "Cliente conectado" : "Conectado") :
+                    !client && link->retries <= 3 ? "Reconectando…" : "Sin respuesta",
+                .probe_started = (probing || link->probe_ended) ? (uint64_t)link->probe_started : 0,
+                .probe_ended = (uint64_t)link->probe_ended, .probe_ms=probing?-1:link->probe_ms, .probe_ok = link->probe_ok,
+                .live_measured=view.lan_live_status && connected && link->live_measured,.status_ms=link->status_ms};
         }
         bool managed_changed = managed_count != view.connection_count;
         for (size_t i = 0; !managed_changed && i < managed_count; ++i) {
             const UiConnection *a = &view.connections[i], *b = &managed[i];
             managed_changed = !same_device(&a->device, &b->device) || strcmp(a->status, b->status) ||
                 strcmp(a->device.name, b->device.name) || strcmp(a->device.type, b->device.type) ||
-                a->device.client_only != b->device.client_only;
+                a->device.client_only != b->device.client_only || a->probe_started != b->probe_started ||
+                a->probe_ended != b->probe_ended || a->probe_ok != b->probe_ok || a->probe_ms != b->probe_ms ||
+                a->live_measured != b->live_measured || (b->live_measured && a->status_ms != b->status_ms);
         }
         if (managed_changed) {
             memcpy(view.connections, managed, managed_count * sizeof(*managed));
             view.connection_count = managed_count;
-            if (view.connection_selected >= managed_count) view.connection_selected = managed_count ? managed_count - 1 : 0;
+            const size_t visible_count=managed_count+view.count;
+            if (view.connection_selected >= visible_count) view.connection_selected = visible_count ? visible_count - 1 : 0;
             dirty = true;
         }
         if (test_batch) {
             bool pending = link_job.active && link_job.operation == TEST_LINK;
             for (size_t i = 0; i < CONNECTION_LIMIT; ++i)
-                pending |= outbound[i].manual_test || outbound[i].client_test_start != 0;
+                pending |= outbound[i].manual_test || outbound[i].client_test_start || outbound[i].probe_reveal;
             if (!pending) {
-                snprintf(notice, sizeof(notice), "Prueba terminada · %u respondieron · %u sin respuesta.", test_ok, test_failed);
+                snprintf(notice, sizeof(notice), cc_text(CC_TX_TEST_FINISHED_U_RESPONDED_U_NO_RESPONS_0800), test_ok, test_failed);
                 test_batch = false;
                 dirty = true;
             }
@@ -804,18 +2177,30 @@ int main(int argc, char **argv)
         bool active = view.hosting || connected_count || reconnecting || view.target;
         size_t old_sent = queue_view.sent, old_failed = queue_view.failed;
         if (send_queue_snapshot(&queue_view)) {
-            if (queue_view.failed > old_failed) {
-                transfer_feedback(SOUND_ERROR);
-                for (size_t i = 0; i < queue_view.count; ++i) {
-                    if (queue_view.rows[i].state != SEND_FAILED) continue;
-                    char failure[128];
-                    snprintf(failure,sizeof(failure),"Envío · %.38s · %.70s",
-                             queue_view.rows[i].game, queue_view.rows[i].error);
-                    notify_dock(failure);
-                    break;
+            nc_reconcile_queue(&queue_view);
+            for (size_t i = 0; i < queue_view.count; ++i) {
+                const SendRow *row = &queue_view.rows[i];
+                if ((row->state != SEND_FAILED && row->state!=OFFERED) || row->interrupted || !row->batch) continue;
+                unsigned key = row->batch * 65537u + (unsigned)row->target * 257u + row->attempts;
+                if(row->state==OFFERED)key^=0x80000000u;
+                char title[95];
+                snprintf(title,sizeof(title),"LAN · %.46s · %.34s",row->game,row->device);
+                add_transfer_issue(ISSUE_SENT,key,title,row->error);
+                if(view.issue_count && view.issues[0].key==key) {
+                    view.issues[0].notice_kind=row->state==OFFERED?NC_OUT:NC_SEND_FAIL;view.issues[0].queue_attempt=row->attempts;
+                    view.issues[0].retry_batch=row->batch;
+                    view.issues[0].retry_target=row->target;
                 }
             }
-            else if (queue_view.sent > old_sent) transfer_feedback(SOUND_SUCCESS);
+            if (queue_view.failed > old_failed) {
+                view.lan_error_until = OSGetSystemTime() + OSSecondsToTicks(3);
+                transfer_feedback(SOUND_ERROR);
+
+            }
+            else if (queue_view.sent > old_sent) {
+                transfer_feedback(SOUND_SUCCESS);
+                /* A named, confirmed event is drained from the media journal below. */
+            }
             if (view.queue_selected >= queue_view.count)
                 view.queue_selected = queue_view.count ? queue_view.count - 1 : 0;
             dirty = true;
@@ -827,8 +2212,9 @@ int main(int argc, char **argv)
             if (!atomic_load(&discovery.cancel)) {
                 nearby_count = discovery.count;
                 memcpy(nearby, discovery.found, nearby_count * sizeof(*nearby));
+                for(size_t j=0;j<ignored_during_scan_count;++j)inventory_remove_host(nearby,&nearby_count,ignored_during_scan[j].host);
                 if (view.transfer.page == TRANSFER_TARGETS) collect_receivers(nearby, nearby_count);
-                if (nearby_count && !view.peer) snprintf(notice, sizeof(notice), "A  Verificar dispositivo");
+                if (nearby_count && !view.peer) snprintf(notice, sizeof(notice), cc_text(CC_TX_A_VERIFY_DEVICE_0089));
             }
             if (view.activity == UI_SCANNING) view.activity = UI_IDLE;
             dirty = true;
@@ -853,31 +2239,77 @@ int main(int argc, char **argv)
             dirty = true;
         }
 
+        if(view.toast_started) {
+            static unsigned previous_toast_frame;
+            unsigned elapsed=(unsigned)OSTicksToMilliseconds(OSGetSystemTime()-view.toast_started);
+            if(elapsed>=UI_TOAST_MS) {
+                view.toast_started=0;
+                previous_toast_frame=0;
+                dirty=true;
+            } else if(elapsed<244 || elapsed>=2380) {
+                unsigned frame=elapsed/34;
+                if(frame!=previous_toast_frame){previous_toast_frame=frame;dirty=true;}
+            }
+        }
+        if (view.gallery_full && view.gallery_controls_until &&
+            (uint64_t)OSGetSystemTime() >= view.gallery_controls_until) {
+            view.gallery_controls_until = 0;
+            if (view.gallery && view.media_detail) dirty = true;
+        }
+        if (!view.gallery || !view.media_detail) view.gallery_full = false;
         VPADStatus pad;
         VPADReadError error;
-        uint32_t buttons = controller_buttons();
+        bool fresh_touch=false;
+        WiiPointerCursor ir;
+        const uint32_t external_buttons=controller_buttons(&ir,&view);
+        uint32_t buttons=external_buttons,gamepad_stick=0;
 #ifdef CREAM_PERF
         bool profile_modifier = (buttons & VPAD_BUTTON_B) != 0;
 #endif
         int hit = UI_NONE;
         bool action_plus = false;
-        if (VPADRead(VPAD_CHAN_0, &pad, 1, &error) > 0 && error == VPAD_READ_SUCCESS) {
+        const uint64_t scroll_now=OSTicksToMilliseconds(OSGetSystemTime());
+        const bool pad_sample=VPADRead(VPAD_CHAN_0, &pad, 1, &error)>0 && error==VPAD_READ_SUCCESS;
+        const uint32_t scroll_nav=VPAD_BUTTON_UP|VPAD_BUTTON_DOWN|VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT|
+            VPAD_BUTTON_L|VPAD_BUTTON_R|VPAD_BUTTON_B|VPAD_BUTTON_A|VPAD_BUTTON_ZL|VPAD_BUTTON_ZR;
+        uint32_t sc_keys=(pad_sample?pad.trigger:0)|(ir.visible?(external_buttons&~VPAD_BUTTON_A):external_buttons);
+        if(ui_scroll_frame(&view,scroll_now,(sc_keys&scroll_nav)!=0))dirty=true;
+        if(pad_sample) {
 #ifdef CREAM_PERF
             profile_modifier |= (pad.hold & VPAD_BUTTON_B) != 0;
 #endif
             action_plus = (pad.hold & VPAD_BUTTON_ZL) != 0;
-            buttons |= pad.trigger | stick_navigation(pad.leftStick.x, pad.leftStick.y, &previous_vpad_stick);
+            last_vpad_read=OSGetSystemTime();
+            gamepad_seen=OSTicksToMilliseconds(last_vpad_read);gamepad_battery=cc_gamepad_battery(pad.battery);
+            vpad_plus_held=(pad.hold & VPAD_BUTTON_PLUS)!=0;
+            touch_rest_held=false;
+            gamepad_stick=stick_navigation(pad.leftStick.x,pad.leftStick.y,&previous_vpad_stick);
+            buttons|=pad.trigger|gamepad_stick;
             const uint32_t aroma_combo = VPAD_BUTTON_L | VPAD_BUTTON_DOWN | VPAD_BUTTON_MINUS;
-            static OSTime down_repeat;
+            static OSTime down_repeat,nav_repeat;
+            static uint32_t last_nav_hold;
             OSTime input_now = OSGetSystemTime();
-            if (!(pad.hold & VPAD_BUTTON_DOWN)) down_repeat = 0;
+            const uint32_t arrows=VPAD_BUTTON_UP|VPAD_BUTTON_DOWN|VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT;
+            const bool repeat_arrows=view.settings_open||view.workspace_nav||view.cloud_workspace||ui_saved_grid_active(&view);
+            if(repeat_arrows&&!view.queue_open){
+                uint32_t held=pad.hold&arrows;
+                if(!held)held=previous_vpad_stick&arrows;
+                if(held && (held&(held-1)))held=0;
+                if(held!=last_nav_hold){nav_repeat=input_now+OSMillisecondsToTicks(350);last_nav_hold=held;}
+                else if(held&&input_now>=nav_repeat){
+                    buttons|=held;
+                    nav_repeat=input_now+OSMillisecondsToTicks(116);
+                }
+                down_repeat=0;
+            } else if (!(pad.hold & VPAD_BUTTON_DOWN)) down_repeat = 0;
             else if (pad.trigger & VPAD_BUTTON_DOWN) down_repeat = input_now + OSMillisecondsToTicks(350);
             else if (down_repeat && input_now >= down_repeat) {
                 buttons |= VPAD_BUTTON_DOWN;
                 down_repeat = input_now + OSMillisecondsToTicks(105);
             }
+            if(!repeat_arrows)last_nav_hold=0;
             if ((pad.hold & aroma_combo) == aroma_combo) buttons &= ~aroma_combo;
-            bool can_hold = view.saved && !view.queue_open && !view.settings_open &&
+            bool can_hold = !view.resting && view.saved && !view.workspace_nav && !view.save_panel && !view.account_panel && !view.queue_open && !view.settings_open &&
                             !view.save_search && !view.multi && view.transfer.page == TRANSFER_NONE;
             if (can_hold && (pad.trigger & VPAD_BUTTON_A)) {
                 a_pending = true;
@@ -898,19 +2330,95 @@ int main(int argc, char **argv)
                     }
                 }
             }
-            if (graphics && pad.tpNormal.touched) {
-                VPADTouchData touch;
+            if(gallery_can_hold() && (pad.trigger&VPAD_BUTTON_A) &&
+               gallery_hold_token(&gallery_a,media_selected())) {
+                gallery_a_pending=true;gallery_a_long=false;gallery_a_started=OSGetSystemTime();
+                buttons&=~VPAD_BUTTON_A;
+            }
+            if(gallery_a_pending) {
+                buttons&=~VPAD_BUTTON_A;
+                bool valid=gallery_hold_valid(&gallery_a,media_selected());
+                if(!(pad.hold&VPAD_BUTTON_A)) {
+                    gallery_a_pending=false;
+                    if(valid && !gallery_a_long)buttons|=VPAD_BUTTON_A;
+                } else if(!gallery_a_long && valid && OSGetSystemTime()-gallery_a_started>=OSMillisecondsToTicks(525)) {
+                    gallery_a_long=gallery_start_multi(&gallery_a);dirty|=gallery_a_long;
+                } else if(!gallery_a_long && !valid) {
+                    /* Consume eventual release after a selection/modal change. */
+                    gallery_a_long=true;
+                }
+            }
+            const bool touch_enabled=graphics && ui_touch_enabled();
+            const bool raw_touch=graphics && view.rest_display.phase==REST_DISPLAY_LIVE && pad.tpNormal.touched!=0;
+            VPADTouchData touch={0};
+            if(raw_touch && touch_enabled)
                 VPADGetTPCalibratedPointEx(VPAD_CHAN_0, VPAD_TP_854X480, &touch, &pad.tpNormal);
-                last_touch_x = touch.x;
-                last_touch_y = touch.y;
+            const bool touch_active=touch_fx_poll(&view.touch_fx,touch_enabled,raw_touch,touch.x,touch.y,
+                                                OSTicksToMilliseconds(input_now));
+            /* No deferred tap, hold or swipe can escape when touch is disabled. */
+            if(!touch_enabled || (raw_touch && !touch_active)) {
+                touched=touch_started_in_saves=false;
+                long_touch=false;
+            }
+            static MediaHoldToken touch_gallery;
+            static bool scroll_touch;
+            bool scroll_owns=false;
+            if(!touch_enabled || (raw_touch&&!touch_active)){ui_scroll_abort(1);scroll_touch=false;}
+            if(touch_active && !touched)scroll_touch=ui_scroll_begin(&view,1,touch.x,touch.y,OSTicksToMilliseconds(input_now));
+            if(scroll_touch && touch_active)scroll_owns=ui_scroll_drag(1,touch.x,touch.y,OSTicksToMilliseconds(input_now));
+            if(scroll_owns)long_touch=true; /* permanently consumes this tap, even if it moves back */
+            if(touch_active) {
+                last_touch_x=touch.x;
+                last_touch_y=touch.y;
+                int rest_touch=ui_touch(last_touch_x,last_touch_y,&view);
+                touch_rest_held=!scroll_touch && (rest_touch==UI_REST_HOLD || rest_touch==UI_REST_RESUME);
                 if (!touched) {
-                    touch_started_in_saves = view.saved || view.queue_open || view.settings_open || view.cloud;
+                    fresh_touch = true;
+                    /* Distinct tactile response, respecting the global vibration level.
+                     * A disabled touch never reaches this branch. No repeated rumble during a hold. */
+                    unsigned haptic=ui_touch_vibration();
+                    if(haptic && ProcUIInForeground()){
+                        uint8_t pattern[15]={0};
+                        const unsigned pulses=(haptic*8+99)/100;
+                        for(unsigned j=0;j<pulses;++j)pattern[0]|=0x80u>>j;
+                        VPADControlMotor(VPAD_CHAN_0,pattern,8);
+                    }
+                    /* Touch switches back to content/control focus immediately. */
+                    if(view.workspace_nav){view.workspace_nav=false;dirty=true;}
+                    buttons &= ~VPAD_BUTTON_ZL;
+                    /* Cup and on-screen + own the full contact; moving off
+                     * cancels the hold, never turns into a page tap or swipe. */
+                    touch_started_in_saves = !touch_rest_held && !view.resting && (view.saved || view.issues_open || view.gallery || view.queue_open || view.settings_open || view.cloud || view.sent_open || view.files_open);
+                    if(view.resting && view.queue_open && !touch_rest_held)touch_started_in_saves=true;
                     touch_begin = OSGetSystemTime();
                     long_touch = false;
                     touch_x = last_touch_x;
                     touch_y = last_touch_y;
-                    if (!touch_started_in_saves) hit = ui_touch(touch_x, touch_y, &view);
-                } else if (!long_touch && view.saved && !view.queue_open && !view.settings_open &&
+                    touch_issue_serial=0;
+                    if((view.queue_open && view.dock_tab==DOCK_ALERTS) || view.issues_open) {
+                        int issue_hit=ui_touch(touch_x,touch_y,&view);
+                        const TransferIssue *issue=issue_hit>=0?issue_at((size_t)issue_hit):NULL;
+                        if(issue)touch_issue_serial=issue->serial;
+                    }
+                    touch_gallery=(MediaHoldToken){0};
+                    if(gallery_can_hold()) {
+                        int initial=ui_touch(touch_x,touch_y,&view);
+                        if(initial>=0)gallery_hold_token(&touch_gallery,(size_t)initial);
+                    }
+                    if (!touch_started_in_saves && !scroll_touch) hit = ui_touch(touch_x, touch_y, &view);
+                } else if(!long_touch && touch_gallery.path[0] && gallery_can_hold() &&
+                           abs(last_touch_x-touch_x)<24 && abs(last_touch_y-touch_y)<24 &&
+                           OSGetSystemTime()-touch_begin>=OSMillisecondsToTicks(525)) {
+                    const int row=ui_touch(touch_x,touch_y,&view);
+                    if(row>=0 && (size_t)row==touch_gallery.index && gallery_start_multi(&touch_gallery))dirty=true;
+                    long_touch=true;
+                } else if(!long_touch && touch_issue_serial && !view.issue_actions &&
+                           ((view.queue_open && view.dock_tab==DOCK_ALERTS) || view.issues_open) &&
+                           abs(last_touch_x-touch_x)<22 && abs(last_touch_y-touch_y)<22 &&
+                           OSGetSystemTime()-touch_begin>=OSMillisecondsToTicks(525)) {
+                    int row=ui_touch(touch_x,touch_y,&view);
+                    if(row>=0 && issue_open_actions((size_t)row,touch_issue_serial)){long_touch=true;dirty=true;}
+                } else if (!long_touch && !view.resting && view.saved && !view.queue_open && !view.settings_open &&
                            !view.save_search && !view.multi && view.transfer.page == TRANSFER_NONE &&
                            abs(last_touch_x - touch_x) < 24 && abs(last_touch_y - touch_y) < 24 &&
                            OSGetSystemTime() - touch_begin >= (OSTime)OSMillisecondsToTicks(525)) {
@@ -923,39 +2431,445 @@ int main(int argc, char **argv)
                         dirty = true;
                     }
                 }
-            } else if (graphics && touched && !long_touch && touch_started_in_saves && (view.saved || view.queue_open || view.settings_open || view.cloud)) {
+            } else if(touched && scroll_touch && ui_scroll_release(1,OSTicksToMilliseconds(input_now),false)){
+                hit=UI_NONE;scroll_touch=false;
+            } else if(touched && scroll_touch && !long_touch && abs(last_touch_x-touch_x)<12 && abs(last_touch_y-touch_y)<12){
+                hit=ui_touch(last_touch_x,last_touch_y,&view);scroll_touch=false;
+            } else if(touched && scroll_touch && ui_saved_grid_active(&view) && !view.queue_open && !view.settings_open && !view.save_panel) {
+                /* Neither a tap nor a horizontal drag: don't open a card on a vertical gesture. */
+                hit=UI_NONE;scroll_touch=false;
+            } else if (graphics && touched && !long_touch && (!view.resting || view.queue_open) && touch_started_in_saves && (view.saved || view.issues_open || view.gallery || view.queue_open || view.settings_open || view.cloud || view.sent_open || view.files_open)) {
                 int dx = last_touch_x - touch_x;
                 int dy = last_touch_y - touch_y;
-                if ((view.cloud || view.queue_open || view.settings_open) && abs(dy)>=36 && abs(dy)>abs(dx))
+                const SwipeMove sw=swipe_move(dx,dy);
+                const MediaItem *swipe_item=view.gallery && view.media_detail?media_item(media_selected()):NULL;
+                const bool capture_swipe=swipe_item && !media_playable(swipe_item->name) && (swipe_item->capture || swipe_item->screen!=MEDIA_SCREEN_NONE || swipe_item->drc_path[0]);
+                const bool media_swipe=view.gallery && !view.resting && !view.queue_open &&
+                    !view.settings_open && !view.offer_open && !view.delete_dialog &&
+                    !view.media_info && view.transfer.page==TRANSFER_NONE &&
+                    touch_x>=(capture_swipe?0:view.media_detail || view.received_images?80:164) &&
+                    touch_y>=(capture_swipe?(view.gallery_full?49:109):view.gallery_full?98:view.media_detail?109:158) &&
+                    touch_y<=(capture_swipe?(view.gallery_full?415:366):view.gallery_full?415:view.media_detail?366:402);
+                const int start_hit=media_swipe?ui_touch(touch_x,touch_y,&view):UI_NONE;
+                const bool playback_control=start_hit==UI_VIDEO_PLAY || start_hit==UI_VIDEO_BACK ||
+                    start_hit==UI_VIDEO_FORWARD || start_hit==UI_VIDEO_RESUME || start_hit==UI_VIDEO_RESTART ||
+                    start_hit==UI_MEDIA_FULL || start_hit==UI_GALLERY_PAIR;
+                const bool demo_rows=view.settings_open&&view.settings_page==UI_NOTCH_PREVIEW_PAGE&&view.notch_preview_level;
+                if(sw.dy&&(view.queue_open||demo_rows)&&!view.offer_open&&!view.dock_close_confirm&&touch_y>=104&&touch_y<409&&touch_x>=36&&touch_x<=823
+                   &&(!view.queue_open||view.dock_tab!=DOCK_ALERTS)){
+                    unsigned tab=demo_rows?view.notch_preview_tab:view.dock_tab;
+                    size_t *cursor=tab==DOCK_LINKS?(demo_rows?&view.notch_preview_peer:&view.dock_peer):(demo_rows?&view.notch_preview_transfer:&view.dock_transfer);
+                    size_t count=tab==DOCK_LINKS?(demo_rows?ui_notch_preview_peer_count(&view):view.connection_count):(demo_rows?ui_notch_preview_transfer_count(&view):ui_dock_transfer_count(&view));
+                    *cursor=swipe_advance(*cursor,count,sw.dy,sw.steps);
+                    view.dock_transfer_focus=view.notch_preview_focus=view.dock_link_focus=-1;
+                    hit=UI_NONE;dirty=true;
+                }else if(media_swipe && !playback_control && (sw.dx || (sw.dy && !view.media_detail))) {
+                    size_t count=media_count(),selected=media_selected();
+                    const int direction=sw.dx?sw.dx:sw.dy;
+                    const size_t step=view.media_detail?1:sw.steps*(sw.dy?3u:1u);
+                    const size_t next=swipe_advance(selected,count,direction,step);
+                    if(next!=selected) {
+                        media_select(next);
+                        view.media_delete[0]=0;
+                        view.gallery_controls_until=(uint64_t)(OSGetSystemTime()+OSMillisecondsToTicks(1500));
+                        audio_play(SOUND_MOVE);
+                        dirty=true;
+                    }
+                    hit=UI_NONE;
+                } else if ((view.sent_open && !view.queue_open) && !view.queue_detail &&
+                    touch_y >= 150 && touch_y < 386 && abs(dy) >= 36 && abs(dy) > abs(dx)) {
+                    size_t count = queue_view.count + ui_queue_live_rows(&view);
+                    size_t steps = 1 + (size_t)(abs(dy) - 36) / 59;
+                    if (dy > 0) view.queue_cursor = steps > view.queue_cursor ? 0 : view.queue_cursor - steps;
+                    else if (count) {
+                        size_t next = view.queue_cursor + steps;
+                        view.queue_cursor = next < count ? next : count - 1;
+                    }
+                    dirty = true;
+                } else if(view.settings_open && !view.settings_page && !view.cache_page && !view.queue_open &&
+                          touch_x>=167 && touch_y>=142 && touch_y<430 && sw.dy) {
+                    ui_settings_scroll(&view,sw.dy);dirty=true;hit=UI_NONE;
+                } else if(view.settings_open && view.settings_page==UI_SAVE_LAYOUT_PAGE && !view.queue_open &&
+                          touch_x>=168 && touch_y>=173 && touch_y<401 && abs(dx)>42 && abs(dx)>abs(dy))
+                    hit=dx<0?UI_NEXT:UI_PREVIOUS;
+                else if ((view.cloud || view.queue_open || view.settings_open || view.files_open) && abs(dy)>=36 && abs(dy)>abs(dx))
                     buttons |= dy<0 ? VPAD_BUTTON_DOWN : VPAD_BUTTON_UP;
-                else if (view.saved && !view.queue_open && !view.save_search && view.transfer.page == TRANSFER_NONE && touch_y >= 169 && touch_y <= 348 &&
-                    (dx < -45 || dx > 45) && dy > -75 && dy < 75)
-                    hit = dx < 0 ? UI_NEXT : UI_PREVIOUS;
+                else if (view.saved && view.save_panel && !view.queue_open && touch_y >= 118 && touch_y <= 436 &&
+                         abs(dx) > 42 && abs(dx) > abs(dy)) hit = dx<0?UI_SAVE_LAYER:UI_SAVE_LAYER_PREVIOUS;
+                else if (view.saved && !view.queue_open && !view.save_search && !view.settings_open &&
+                         !view.offer_open && !view.delete_dialog && view.transfer.page == TRANSFER_NONE &&
+                         touch_x>=169 && touch_y>=139 && touch_y<=395 && sw.dx) {
+                    if(ui_saved_grid_active(&view))hit=sw.dx>0?UI_NEXT:UI_PREVIOUS;
+                    else if(!view.save_detail && !view.save_accounts && !view.account_games && !view.multi &&
+                            !view.save_panel && !view.account_panel) {
+                        const size_t old=view.game_selected;
+                        view.game_selected=swipe_advance(old,saves_game_count(),sw.dx,sw.steps);
+                        view.save_control=0;
+                        if(old!=view.game_selected){dirty=true;audio_play(SOUND_MOVE);}
+                    } else hit=sw.dx>0?UI_NEXT:UI_PREVIOUS;
+                }
                 else if (dx > -28 && dx < 28 && dy > -28 && dy < 28)
                     hit = ui_touch(touch_x, touch_y, &view);
             }
-            touched = pad.tpNormal.touched != 0;
+            if(!touch_active)scroll_touch=false;
+            touched=touch_active;
+        } else if(OSGetSystemTime()-last_vpad_read>=OSMillisecondsToTicks(REST_INPUT_STALE_MS)) {
+            gallery_a_pending=gallery_a_long=false;
+            vpad_plus_held=touch_rest_held=false;
+            if(view.touch_fx.raw){ui_scroll_abort(1);touch_fx_suspend(&view.touch_fx);touched=touch_started_in_saves=false;}
+        }
+        const bool gamepad_touch_hit=hit!=UI_NONE;
+        const bool gamepad_a=pad_sample && (pad.trigger&VPAD_BUTTON_A)!=0;
+        const bool gamepad_y=pad_sample && (pad.trigger&VPAD_BUTTON_Y)!=0;
+        const bool gamepad_plus=pad_sample && (pad.trigger&VPAD_BUTTON_PLUS)!=0;
+        const bool gamepad_plus_release=pad_sample && (pad.release&VPAD_BUTTON_PLUS)!=0;
+        const bool gamepad_action=gamepad_touch_hit || fresh_touch || gamepad_stick ||
+            (pad_sample && (pad.trigger || (pad.hold&(VPAD_BUTTON_UP|VPAD_BUTTON_DOWN|VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT|VPAD_BUTTON_PLUS)) ||
+              (view.rest_display.phase==REST_DISPLAY_LIVE && pad.tpNormal.touched)));
+        const bool ir_moved=ir.visible && (!view.controller_pointer.visible ||
+            abs(ir.x-view.controller_pointer.x)>2 || abs(ir.y-view.controller_pointer.y)>2);
+        const uint64_t controller_now=OSTicksToMilliseconds(OSGetSystemTime());
+        static uint64_t last_explicit_input;
+        const bool gamepad_live=gamepad_seen && controller_now>=gamepad_seen && controller_now-gamepad_seen<=2500;
+        const bool active_external_live=active_controller_channel>=0 && active_controller_channel<4 &&
+            external_seen[active_controller_channel] && controller_now>=external_seen[active_controller_channel] &&
+            controller_now-external_seen[active_controller_channel]<=2500;
+        if(gamepad_action){controller_select(CC_PAD_GAMEPAD,-1);last_explicit_input=controller_now;}
+        else if(ir.clicked && external_pointer_channel>=0){
+            controller_select(CC_PAD_REMOTE,external_pointer_channel);last_explicit_input=controller_now;
+        } else if(external_action_channel>=0){
+            controller_select(external_battery[external_action_channel].kind,external_action_channel);
+            last_explicit_input=controller_now;
+        } else if(ir_moved && external_pointer_channel>=0 &&
+                  controller_now-last_explicit_input>=150)controller_select(CC_PAD_REMOTE,external_pointer_channel);
+        else if((active_controller_kind==CC_PAD_GAMEPAD && !gamepad_live && gamepad_seen) ||
+                (active_controller_kind!=CC_PAD_GAMEPAD && !active_external_live)){
+            controller_select(gamepad_live?CC_PAD_GAMEPAD:CC_PAD_UNKNOWN,-1);
+        }
+        const bool gamepad_current=active_controller_kind==CC_PAD_GAMEPAD;
+        const bool remote_current=active_controller_kind==CC_PAD_REMOTE;
+        if(view.gamepad_control!=gamepad_current || view.wiimote_control!=remote_current)dirty=true;
+        view.gamepad_control=gamepad_current;view.wiimote_control=remote_current;
+        controller_rumble_tick(controller_now);
+        CcBattery reading=gamepad_current?gamepad_battery:
+            active_controller_channel>=0?external_battery[active_controller_channel]:(CcBattery){CC_PAD_UNKNOWN,0,0,false,false};
+        const uint64_t seen=gamepad_current?gamepad_seen:
+            active_controller_channel>=0?external_seen[active_controller_channel]:0;
+        if(!seen || controller_now<seen || controller_now-seen>2500)reading.valid=false;
+        if(!reading.valid)reading.charging=false;
+        if(view.controller_kind!=active_controller_kind || view.controller_battery!=reading.level ||
+            view.controller_battery_max!=reading.max || view.controller_battery_valid!=reading.valid ||
+            view.controller_charging!=reading.charging) {
+            if(view.resting)dirty=true;
+            view.controller_kind=active_controller_kind;view.controller_battery=reading.level;
+            view.controller_battery_max=reading.max;view.controller_battery_valid=reading.valid;
+            view.controller_charging=reading.valid && reading.charging;
+        }
+        static uint64_t clock_poll;
+        if(controller_now>=clock_poll){
+            clock_poll=controller_now+1000;
+            OSCalendarTime calendar={0};
+            OSTicksToCalendarTime(OSGetTime(),&calendar);
+            bool valid=calendar.tm_hour>=0 && calendar.tm_hour<24 && calendar.tm_min>=0 && calendar.tm_min<60;
+            if(view.clock_valid!=valid || (valid && (view.clock_hour!=(unsigned)calendar.tm_hour ||
+               view.clock_minute!=(unsigned)calendar.tm_min))){
+                view.clock_valid=valid;view.clock_hour=valid?(unsigned)calendar.tm_hour:0;
+                view.clock_minute=valid?(unsigned)calendar.tm_min:0;dirty=true;
+            }
+        }
+        static unsigned ir_issue_serial;
+        static int ir_issue_row;
+        static uint64_t ir_issue_started;
+        static MediaHoldToken ir_gallery;
+        static uint64_t ir_gallery_started;
+        static int ir_gallery_x,ir_gallery_y;
+        static bool ir_scroll,ir_drag,ir_defer,ir_grip;
+        static int ir_start_x,ir_start_y,ir_start_target;
+        if(gamepad_action||!ir.visible){
+            if(ir_scroll)ui_scroll_abort(2);
+            ir_scroll=ir_drag=ir_defer=ir_grip=false;
+        }else if(ir.grab_block){
+            if(ir.grabbing && !ir_grip){
+                ir_scroll=ui_scroll_begin(&view,2,ir.x,ir.y,controller_now);ir_grip=true;
+            }
+            if(ir.grabbing && ir_scroll){
+                ui_scroll_lock_pointer(2,&ir.x,&ir.y);
+                (void)ui_scroll_drag(2,ir.x,ir.y,controller_now);
+            }else if(ir_scroll){(void)ui_scroll_release(2,controller_now,false);ir_scroll=false;}
+            ir_hold_target=UI_NONE;ir_issue_serial=0;ir_gallery.path[0]=0;ir_defer=ir_drag=false;
+        }else if(ir_grip){
+            if(ir_scroll)(void)ui_scroll_release(2,controller_now,false);
+            ir_scroll=ir_defer=ir_drag=ir_grip=false;
+        }
+        const int remote_target=graphics && ir.visible && !gamepad_action && !ir.grab_block &&
+            (ir.clicked || ir.held || ir_hold_target>=0 || ir_issue_serial || ir_gallery.path[0])?
+            ui_touch(ir.x,ir.y,&view):UI_NONE;
+        if(!gamepad_action && ir.clicked && remote_target!=UI_NONE && remote_current){
+            static const uint8_t tap[]={0xff};
+            controller_rumble_pulse(tap,8,ui_touch_vibration());
+        }
+        if(ir.visible&&!gamepad_action&&ir.clicked){
+            ir_scroll=ui_scroll_begin(&view,2,ir.x,ir.y,controller_now);ir_drag=ir_defer=false;
+            ir_start_x=ir.x;ir_start_y=ir.y;ir_start_target=remote_target;
+        }
+        if(ir_scroll&&ir.visible&&ir.held){
+            if(ui_scroll_drag(2,ir.x,ir.y,controller_now)){
+                ir_drag=true;ir_defer=false;ir_hold_target=UI_NONE;ir_issue_serial=0;ir_gallery.path[0]=0;
+            }
+            buttons&=~VPAD_BUTTON_A;
+        }
+        if(ir_scroll&&ir.visible&&!ir.held&&!ir.grab_block){
+            if(ui_scroll_release(2,controller_now,false)||ir_drag){
+                ir_hold_target=UI_NONE;ir_issue_serial=0;ir_gallery.path[0]=0;hit=UI_NONE;
+            }else if(ir_defer&&abs(ir.x-ir_start_x)<12&&abs(ir.y-ir_start_y)<12){
+                int end=ui_touch(ir.x,ir.y,&view);
+                if(end==ir_start_target)hit=end;
+            }
+            ir_scroll=ir_defer=ir_drag=false;
+        }
+        const bool ir_cup=remote_target==UI_REST_HOLD || remote_target==UI_REST_RESUME;
+        const bool ir_hold_allowed=!view.resting && view.saved && !view.workspace_nav && !view.save_panel &&
+            !view.account_panel && !view.save_accounts && !view.account_games && !view.queue_open &&
+            !view.settings_open && !view.offer_open && !view.delete_dialog && !view.save_search &&
+            !view.multi && view.transfer.page==TRANSFER_NONE;
+        size_t ir_hold_count=ir_hold_allowed?(view.save_detail?saves_profile_count():saves_game_count()):0;
+        if(ir_hold_target>=0) {
+            if(!ir.visible || remote_target!=ir_hold_target || !ir_hold_count ||
+               (size_t)ir_hold_target>=ir_hold_count || ir.pressed_ms!=ir_hold_started ||
+               abs(ir.x-ir_hold_x)>=24 || abs(ir.y-ir_hold_y)>=24)ir_hold_target=UI_NONE;
+            else if(!ir.held) {
+                hit=ir_hold_target;ir_hold_target=UI_NONE;
+            } else if(OSTicksToMilliseconds(OSGetSystemTime())-ir_hold_started>=525) {
+                if(view.save_detail)view.profile_selected=(size_t)ir_hold_target;
+                else view.game_selected=(size_t)ir_hold_target;
+                start_multi((size_t)ir_hold_target);
+                ir_hold_target=UI_NONE;dirty=true;
+            }
+        }
+        if(ir_gallery.path[0]) {
+            if(gamepad_action || !ir.visible || remote_target<0 ||
+               !gallery_hold_valid(&ir_gallery,(size_t)remote_target) || ir.pressed_ms!=ir_gallery_started ||
+               abs(ir.x-ir_gallery_x)>=24 || abs(ir.y-ir_gallery_y)>=24)ir_gallery.path[0]=0;
+            else if(!ir.held){hit=(int)ir_gallery.index;ir_gallery.path[0]=0;}
+            else if(OSTicksToMilliseconds(OSGetSystemTime())-ir_gallery_started>=525) {
+                if(gallery_start_multi(&ir_gallery))dirty=true;
+                ir_gallery.path[0]=0;
+            }
+        }
+        if(ir_issue_serial) {
+            const TransferIssue *target=remote_target>=0?issue_at((size_t)remote_target):NULL;
+            if(gamepad_action || !ir.visible || !target || target->serial!=ir_issue_serial ||
+               remote_target!=ir_issue_row || ir.pressed_ms!=ir_issue_started || view.issue_actions)
+                ir_issue_serial=0;
+            else if(!ir.held){hit=ir_issue_row;ir_issue_serial=0;}
+            else if(OSTicksToMilliseconds(OSGetSystemTime())-ir_issue_started>=525) {
+                if(issue_open_actions((size_t)ir_issue_row,ir_issue_serial))dirty=true;
+                ir_issue_serial=0;
+            }
+        }
+        if(graphics && ir.clicked && !gamepad_action) {
+            const int click=remote_target;
+            /* IR shares hit-tested UI actions, not the physically present GamePad privileges. */
+            if(click!=UI_REST_HOLD && click!=UI_REST_RESUME && click!=UI_REST_SLEEP &&
+                !(view.settings_open && view.settings_page==UI_INPUT_SETTINGS_PAGE && click==CONTROL_TOUCH_OPTION)) {
+                const TransferIssue *alert=click>=0?issue_at((size_t)click):NULL;
+                if(alert && ir.held && !view.issue_actions) {
+                    ir_issue_serial=alert->serial;ir_issue_started=ir.pressed_ms;ir_issue_row=click;
+                } else if(click>=0 && ir.held && gallery_can_hold() &&
+                          gallery_hold_token(&ir_gallery,(size_t)click)) {
+                    ir_gallery_started=ir.pressed_ms;ir_gallery_x=ir.x;ir_gallery_y=ir.y;
+                } else if(click>=0 && (size_t)click<ir_hold_count && ir.held) {
+                    ir_hold_target=click;ir_hold_started=ir.pressed_ms;
+                    ir_hold_x=ir.x;ir_hold_y=ir.y;
+                } else if(ir_scroll)ir_defer=true;else hit=click;
+                if(click!=UI_NONE)buttons&=~VPAD_BUTTON_A;
+            }
+        }
+        if(gamepad_action)ir=(WiiPointerCursor){0};
+        if(ir_drag && ir_scroll && !gamepad_action)ui_scroll_lock_pointer(2,&ir.x,&ir.y);
+        ir.grabbing=ir_scroll && (ir.grabbing || ir_drag) && !gamepad_action;
+        view.controller_pointer=ir;
+        if(graphics) {
+            const uint64_t display_now=OSTicksToMilliseconds(OSGetSystemTime());
+            RestDisplay *display=&view.rest_display;
+            const RestPowerAction power=rest_power_action(display,view.resting,
+                view.queue_open || view.offer_open || view.rest_rockola,
+                gamepad_y,gamepad_touch_hit && hit==UI_REST_SLEEP);
+            const bool active_display=display->phase!=REST_DISPLAY_LIVE;
+            const bool lcd_trigger_released=pad_sample && !(pad.hold&VPAD_BUTTON_Y) && !pad.tpNormal.touched;
+            if(!view.resting && (active_display || rest_lcd_owned)) {
+                if(rest_wake_gamepad(&rest_lcd_owned))*display=(RestDisplay){0};
+                dirty=true;
+            } else if(display->phase==REST_DISPLAY_CLOSING) {
+                if(power==REST_POWER_WAKE) {
+                    rest_display_open(display,display_now);
+                    dirty=true;
+                } else if(rest_display_can_sleep(display,lcd_trigger_released)) {
+                    /* STANDBY auto-wakes from any key; OFF can only be undone by software. */
+                    if(VPADSetLcdMode(VPAD_CHAN_0,VPAD_LCD_OFF)==0) {
+                        rest_lcd_owned=true;
+                        rest_display_query=display_now;
+                        display->phase=REST_DISPLAY_ASLEEP;
+                    } else {
+                        view.rest_display_error=true;
+                        rest_display_open(display,display_now);
+                    }
+                    dirty=true;
+                } else if(display_now-display->changed_ms>=REST_DISPLAY_MAX_WAIT_MS) {
+                    view.rest_display_error=true;
+                    rest_display_open(display,display_now);
+                    dirty=true;
+                }
+            } else if(display->phase==REST_DISPLAY_ASLEEP && power==REST_POWER_WAKE) {
+                if(rest_wake_gamepad(&rest_lcd_owned)) {
+                    view.rest_display_error=false;
+                    rest_display_open(display,display_now);
+                } else view.rest_display_error=true;
+                dirty=true;
+            } else if(display->phase==REST_DISPLAY_OPENING) {
+                if(display_now-display->changed_ms>=REST_DISPLAY_OPEN_MS) {
+                    *display=(RestDisplay){0};
+                    dirty=true;
+                }
+            } else if(power==REST_POWER_SLEEP) {
+                VPADLcdMode mode;
+                view.rest_display_error=VPADGetLcdMode(VPAD_CHAN_0,&mode)!=0 || mode!=VPAD_LCD_ON;
+                if(!view.rest_display_error) {
+                    rest_display_close(display,display_now);
+                    audio_play(SOUND_BACK);
+                }
+                dirty=true;
+            }
+            if(rest_display_update_wake_hint(display,view.resting,vpad_plus_held || wiimote_plus_held || (ir_cup && ir.held),display_now))dirty=true;
+            if(power!=REST_POWER_NONE || (gamepad_y && display->phase==REST_DISPLAY_OPENING)) {
+                /* The LCD command is not an action in whichever notebook/notch panel is open. */
+                if(gamepad_y && !(external_buttons&VPAD_BUTTON_Y))buttons&=~VPAD_BUTTON_Y;
+                if(hit==UI_REST_SLEEP)hit=UI_NONE;
+            }
+        }
+        if(graphics) {
+            /* Do not take over + inside keyboards, destructive confirmations or overlays. */
+            const bool media_foreground=view.gallery && view.media_detail && !view.settings_open;
+            const bool can_rest = !view.drop_plan && !view.alerts_modal && !(view.settings_open && view.settings_page==UI_NOTCH_PREVIEW_PAGE) && view.rest_display.phase==REST_DISPLAY_LIVE && !view.rest_pour_started && !view.queue_open &&
+                !view.offer_open && !view.delete_dialog && (!view.target || media_foreground) && !view.lan_ip_open &&
+                (!view.saved || !view.save_search) && (!view.cloud || (!view.drive_rename_open && !view.upload_prompt_step)) &&
+                (!view.files_open || !view.file_delete) && (!view.settings_open || !view.music_remove) &&
+                view.transfer.page==TRANSFER_NONE && !(view.settings_open && view.settings_page==UI_UPDATE_PAGE) &&
+                (view.resting || !audio_picker_busy());
+            const OSTime rest_now=OSGetSystemTime();
+            const uint64_t rest_ms=OSTicksToMilliseconds(rest_now);
+            const RestInput rest=rest_input(&rest_hold,rest_ms,
+                can_rest && (view.resting || !action_plus),
+                gamepad_plus,vpad_plus_held,gamepad_plus_release,
+                fresh_touch && touch_rest_held,touch_rest_held);
+            static unsigned last_external_plus_epoch;
+            if(last_external_plus_epoch!=external_plus_epoch){
+                if(remote_rest_hold.source==1)remote_rest_hold=(RestHold){0};
+                last_external_plus_epoch=external_plus_epoch;
+            }
+            const RestInput remote_rest=rest_input(&remote_rest_hold,rest_ms,can_rest && !gamepad_action,
+                wiimote_plus_pressed,wiimote_plus_held,wiimote_plus_released,
+                ir_cup && ir.clicked && ir.held,ir_cup && ir.held);
+            if(rest.mute_plus || remote_rest.mute_plus)buttons &= ~VPAD_BUTTON_PLUS;
+            if(remote_rest.short_plus && !view.resting) {
+                if(external_plus_kind==CC_PAD_REMOTE) {
+                    if(ui_workspace_section(&view)>=0)buttons|=VPAD_BUTTON_ZL;
+                } else buttons|=VPAD_BUTTON_PLUS;
+            }
+            if(!remote_rest.mute_plus && wiimote_plus_pressed && external_plus_kind!=CC_PAD_REMOTE && !gamepad_action)
+                buttons|=VPAD_BUTTON_PLUS;
+            if(rest.short_plus && !view.resting)buttons |= VPAD_BUTTON_PLUS;
+            /* A single idempotent audio state covers both input sources,
+             * including the first frame at 0%, cancellation and completion. */
+            audio_rest_fill(!(rest.enter || remote_rest.enter) && (rest.filling || remote_rest.filling));
+            const unsigned hold_progress=rest.progress>remote_rest.progress?rest.progress:remote_rest.progress;
+            if(hold_progress!=view.rest_progress) {
+                view.rest_progress=hold_progress;
+                if(!ui_accelerated())dirty=true;
+            }
+            if(rest.enter || remote_rest.enter) {
+                view.rest_pour_started=rest_now;
+                view.rest_pour_switched=false;
+                view.workspace_nav=false;
+                audio_play(SOUND_REST_POUR);
+                dirty=true;
+            }
+            if(view.rest_pour_started) {
+                uint64_t elapsed=OSTicksToMilliseconds(rest_now-view.rest_pour_started);
+                if(elapsed>=450 && !view.rest_pour_switched) {
+                    view.resting=!view.resting;
+                    if(!view.resting){
+                        if(view.rest_rockola || audio_picker_scanning())audio_picker_cancel();
+                        audio_rockola_stop();view.rest_rockola=false;view.rest_volume_open=false;
+                        view.rest_volume_tap=0;view.rest_music_notice[0]=0;
+                    }
+                    if(view.resting){view.rest_started=rest_now;view.rest_display_error=false;}
+                    else if(view.gallery_full) view.gallery_controls_until=(uint64_t)(rest_now+OSMillisecondsToTicks(1500));
+                    view.rest_pour_switched=true;
+                    dirty=true;
+                }
+                if(elapsed>=900){view.rest_pour_started=0;dirty=true;}
+                buttons=0;hit=UI_NONE;
+            }
+            if(hit==UI_REST_HOLD || hit==UI_REST_RESUME)hit=UI_NONE;
         }
 
         if (!link_job.active && closing_count &&
             start_link(DISCONNECT_LINK, 0, &closing[closing_count - 1])) --closing_count;
-        if (!link_job.active) for (size_t i = 0; i < LAN_MAX_SERVERS; ++i) {
-            OutboundLink *link = &outbound[i];
-            if (!link->device.port || !link->manual_test) continue;
-            if (start_link(TEST_LINK, i, &link->device)) {
-                link->manual_test = false;
-                if (!test_batch && view.connections_open && !view.target) {
-                    visible_target = link->device;
-                    view.target = &visible_target;
-                    view.verification = 0;
-                    view.verification_message[0] = 0;
-                    animation_start = OSGetSystemTime();
-                    dirty = true;
-                }
-            }
-            break;
+        bool client_probe_active = false, probe_visual_active = false;
+        for (size_t i = 0; i < CONNECTION_LIMIT; ++i) {
+            const OutboundLink *link = &outbound[i];
+            client_probe_active |= link->client_test_start != 0;
+            if (!link->probe_started || !link->probe_ended) continue;
+            const OSTime far_end = link->probe_started + OSMillisecondsToTicks(PROBE_LEG_MS + PROBE_HOLD_MS);
+            const OSTime turnaround = far_end > link->probe_ended ? far_end : link->probe_ended;
+            probe_visual_active |= now < turnaround + OSMillisecondsToTicks(PROBE_LEG_MS + PROBE_TAIL_MS);
         }
-        if (!link_job.active && !view.target) for (size_t i = 0; i < LAN_MAX_SERVERS; ++i) {
+        if (!link_job.active && !client_probe_active && !probe_visual_active && !closing_count) {
+            for (size_t i=0;i<LAN_MAX_SERVERS;++i) {
+                OutboundLink *link=&outbound[i];
+                if(!link->probe_request[0] || !link->device.port || link->disconnected || link->retries)continue;
+                if(OSGetSystemTime()-link->probe_request_time>=OSMillisecondsToTicks(4500)) {
+                    link->probe_request[0]=0;continue;
+                }
+                if(start_link_assisted(TEST_LINK,i,&link->device,link->probe_request)) {
+                    snprintf(link->last_probe_request,sizeof(link->last_probe_request),"%s",link->probe_request);
+                    link->probe_request[0]=0;link->manual_test=false;
+                    link->probe_started=OSGetSystemTime();link->probe_ended=0;link->probe_reveal=0;link->probe_ok=false;
+                    dirty=true;
+                }
+                break;
+            }
+            for (size_t i = 0; !link_job.active && i < CONNECTION_LIMIT; ++i) {
+                OutboundLink *link = &outbound[i];
+                if (!link->device.port || link->disconnected || !link->manual_test) continue;
+                if (link->device.client_only) {
+                    if (!lan_host_probe_begin(&link->device)) {
+                        link->manual_test=false;
+                        link->probe_started=0;
+                        link->probe_ended=now;
+                        link->probe_ms=-1;
+                        link->probe_ok=false;
+                        link->probe_reveal=now;
+                        dirty=true;
+                        break;
+                    }
+                    link->client_test_start=OSGetSystemTime();
+                    client_probe_active=true;
+                    transfer_feedback(SOUND_START);
+                } else if (!start_link(TEST_LINK, i, &link->device)) {
+                    break;
+                }
+                link->manual_test = false;
+                link->probe_started = OSGetSystemTime();
+                link->probe_ended = 0;
+                link->probe_reveal = 0;
+                link->probe_ok = false;
+                dirty = true;
+                break;
+            }
+        }
+        if (!link_job.active && !client_probe_active && !view.target) for (size_t i = 0; i < LAN_MAX_SERVERS; ++i) {
             OutboundLink *link = &outbound[i];
             if (!link->device.port || link->retries > 3 || OSGetSystemTime() < link->heartbeat) continue;
             if (!start_link(link->retries ? RECOVER_LINK : CHECK_LINK, i, &link->device))
@@ -963,7 +2877,225 @@ int main(int argc, char **argv)
             break;
         }
 
-        if ((buttons & VPAD_BUTTON_PLUS) && !action_plus && !view.save_search && !view.drive_rename_open) {
+#ifdef CREAM_PERF
+        if(profile_modifier && (buttons&VPAD_BUTTON_ZR)) {
+            perf_toggle(sd?WHBGetSdCardMountPath():NULL,ui_backend());
+            dirty=true;buttons=0;hit=UI_NONE;
+        }
+#endif
+        /* Notification UI is a sibling, not a dock tab. A bell tap toggles it
+           without changing the dock's expansion, selection, or focus. */
+        if(view.drop_plan){
+            static OSTime drop_metrics_at;
+            if(hit!=UI_NONE||buttons){drop_input(hit,buttons,outbound,closing,&closing_count,&lan_enabled,&listener_ready);dirty=true;}
+            else if(!drop_metrics_at||now-drop_metrics_at>=OSMillisecondsToTicks(500)){
+                drop_metrics_at=now;dirty|=drop_refresh(&drop_pending);
+            }
+            hit=UI_NONE;buttons=0;
+        }
+        const bool sim_alerts=view.settings_open && view.settings_page==UI_NOTCH_PREVIEW_PAGE;
+        if(inbox_delete_tick(OSTicksToMilliseconds(OSGetSystemTime()),sim_alerts))dirty=true;
+        if(sim_alerts && !(view.inbox_demo.retried&(1u<<SAMPLE_ERROR_LAN)) &&
+           !view.notch_preview_probe_peer && view.notch_preview_probe &&
+           OSGetSystemTime()-view.notch_preview_probe>=OSMillisecondsToTicks(PROBE_LEG_MS*2+PROBE_HOLD_MS+PROBE_TAIL_MS)){
+            view.inbox_demo.retried|=1u<<SAMPLE_ERROR_LAN;dirty=true;
+        }
+        if(!view.offer_open && !view.delete_dialog && !view.update_confirm && !view.update_notes_full && !view.music_remove &&
+           (hit==UI_DOCK_ALERTS || (sim_alerts && hit==UI_NOTCH_DEMO_ALERT))){
+            if(view.inbox.exit_ms)inbox_delete(sim_alerts);
+            view.alerts_modal=!view.alerts_modal;
+            view.issue_actions=false;
+            if(view.alerts_modal){view.alerts_cursor=0;view.inbox=(NoticeNav){.col=NC_MENU};}
+            audio_play(view.alerts_modal?SOUND_OPEN:SOUND_BACK);dirty=true;
+            hit=UI_NONE;buttons=0;
+        }
+        if(view.alerts_modal && !view.offer_open){
+            if(hit!=UI_NONE||buttons) {
+                inbox_input(hit,buttons,sim_alerts,outbound,nearby,nearby_count,closing,&closing_count);
+                dirty=true;
+            }
+            buttons=0;hit=UI_NONE;
+        }
+        /* Dedicated preview consumes every interaction before the real notch,
+         * LAN actions, global shortcuts or queue handlers can inspect it. */
+        if(view.settings_open && view.settings_page==UI_NOTCH_PREVIEW_PAGE && !view.offer_open && !view.delete_dialog){
+            const OSTime now=OSGetSystemTime();
+            if(hit==UI_BACK || (buttons&VPAD_BUTTON_B)){
+                if(view.notch_preview_level){view.notch_preview_level=0;view.notch_preview_changed=now;}
+                else {view.settings_page=11;view.settings_selected=UI_NOTCH_PREVIEW_OPTION;view.notch_preview_pinned=false;}
+                audio_play(SOUND_BACK);dirty=true;
+            }else if(!view.notch_preview_level && (hit==UI_NOTCH_DEMO_PREV || hit==UI_NOTCH_DEMO_NEXT || (buttons&(VPAD_BUTTON_L|VPAD_BUTTON_R)))){
+                unsigned step=(hit==UI_NOTCH_DEMO_PREV||(buttons&VPAD_BUTTON_L))?NOTCH_PREVIEW_SCENARIOS-1:1;
+                memset(view.demo_alert_outcome,0,sizeof(view.demo_alert_outcome));view.inbox_demo=(NoticeDemo){0};
+                view.notch_preview_scenario=(view.notch_preview_scenario+step)%NOTCH_PREVIEW_SCENARIOS;
+                view.notch_preview_started=now;view.notch_preview_pinned=false;
+                view.notch_preview_peer=view.notch_preview_transfer=0;view.notch_preview_focus=-1;
+                view.notch_preview_paused=view.notch_preview_cancelled=view.notch_preview_priority=view.notch_preview_ips=view.notch_preview_disconnected=0;
+                view.notch_preview_probe=view.notch_preview_pinned_key=0;
+                memset(view.notch_preview_pause_tick,0,sizeof(view.notch_preview_pause_tick));
+                view.notch_preview_completed=0;preview_reset(&view.preview_queue,OSTicksToMilliseconds(view.notch_preview_started));
+                memset(view.notch_preview_pause_total,0,sizeof(view.notch_preview_pause_total));
+                view.notch_preview_tab=view.notch_preview_scenario==2?DOCK_TRANSFERS:view.notch_preview_scenario==3?DOCK_DOWNLOADS:DOCK_LINKS;
+                audio_play(SOUND_TAB);dirty=true;
+            }else if(hit==UI_NOTCH_DEMO_PLAY || (buttons&VPAD_BUTTON_MINUS)){
+                if(ui_dock_allows_expansion()){
+                    view.notch_preview_level=view.notch_preview_level?0:1;
+                    if(view.notch_preview_level&&view.notch_preview_tab==DOCK_ALERTS)view.notch_preview_tab=ui_notch_preview_step(&view,1);
+                    view.notch_preview_changed=now;
+                    audio_play(SOUND_TAB);dirty=true;
+                }
+            }else if((hit==UI_DOCK_DETAILS || ((buttons&VPAD_BUTTON_ZR)&&view.notch_preview_level)) && view.notch_preview_tab!=DOCK_ALERTS){
+                if(ui_dock_allows_expansion()){
+                    view.notch_preview_level=view.notch_preview_level==2?1:2;view.notch_preview_focus=-1;
+                    view.notch_preview_changed=now;
+                    audio_play(SOUND_TAB);dirty=true;
+                }
+            }else if(hit==UI_NOTCH_DEMO_ALERT){
+                if(ui_dock_allows_expansion()){
+                    view.alerts_modal=true;view.alerts_cursor=0;view.inbox=(NoticeNav){.col=NC_MENU};
+                    audio_play(SOUND_TAB);dirty=true;
+                }
+            }else if(hit==UI_NOTCH_DEMO_PIN || (hit<=UI_DOCK_PIN_ROW0&&hit>=UI_DOCK_PIN_ROW3) || (buttons&VPAD_BUTTON_Y)){
+                if(hit<=UI_DOCK_PIN_ROW0&&hit>=UI_DOCK_PIN_ROW3){
+                    unsigned visible=view.notch_preview_level==2?2:3;
+                    size_t first=ui_scroll_dock_base(view.notch_preview_transfer<visible?0:view.notch_preview_transfer-visible+1);
+                    view.notch_preview_transfer=first+(size_t)(UI_DOCK_PIN_ROW0-hit);
+                }
+                uint64_t key=ui_notch_preview_transfer_key(&view,hit==UI_NOTCH_DEMO_PIN||!view.notch_preview_level);
+                if(key){
+                    view.notch_preview_pinned_key=view.notch_preview_pinned_key==key?0:key;
+                    view.notch_preview_pinned=view.notch_preview_pinned_key!=0;
+                    audio_play(view.notch_preview_pinned?SOUND_MARK:SOUND_UNMARK);dirty=true;
+                }
+            }else if(hit==UI_DOCK_LINKS||hit==UI_DOCK_QUEUE||hit==UI_DOCK_DOWNLOADS){
+                unsigned old_tab=view.notch_preview_tab;
+                view.notch_preview_tab=hit==UI_DOCK_QUEUE?DOCK_TRANSFERS:hit==UI_DOCK_DOWNLOADS?DOCK_DOWNLOADS:DOCK_LINKS;
+                view.notch_preview_direction=view.notch_preview_tab<old_tab?1:-1;
+                view.notch_preview_transfer=0;view.notch_preview_focus=-1;view.notch_preview_changed=now;
+                audio_play(SOUND_TAB);dirty=true;
+            }else if(view.notch_preview_level && (hit==UI_NOTCH_DEMO_TAB_PREV||hit==UI_NOTCH_DEMO_TAB_NEXT||
+                     (buttons&(VPAD_BUTTON_L|VPAD_BUTTON_R)))){
+                view.notch_preview_direction=(hit==UI_NOTCH_DEMO_TAB_PREV||(buttons&VPAD_BUTTON_L))?-1:1;
+                view.notch_preview_tab=ui_notch_preview_step(&view,view.notch_preview_direction);
+                view.notch_preview_transfer=0;view.notch_preview_focus=-1;view.notch_preview_changed=now;
+                audio_play(SOUND_TAB);dirty=true;
+            }else if(view.notch_preview_level && view.notch_preview_tab==DOCK_LINKS){
+                size_t peers=ui_notch_preview_peer_count(&view);
+                if(!peers)view.notch_preview_peer=0;
+                else if(view.notch_preview_peer>=peers)view.notch_preview_peer=peers-1;
+                size_t first=ui_scroll_dock_base(view.notch_preview_peer<2?0:view.notch_preview_peer-1);
+                if(hit>=0&&(size_t)hit<peers){view.notch_preview_peer=(size_t)hit;view.notch_preview_focus=-1;}
+                bool detail=view.notch_preview_level==2;
+                int dx=(buttons&VPAD_BUTTON_LEFT)?-1:(buttons&VPAD_BUTTON_RIGHT)?1:0;
+                int dy=(buttons&VPAD_BUTTON_UP)?-1:(buttons&VPAD_BUTTON_DOWN)?1:0;
+                if(detail && (view.notch_preview_focus>=0 || dx>0) && (dx||dy)){
+                    if(view.notch_preview_focus==DOCK_PEER_TEST&&dx<0)view.notch_preview_focus=-1;
+                    else view.notch_preview_focus=ui_preview_peer_move(&view,view.notch_preview_focus,dx,dy);
+                }else{
+                    if(dy<0&&view.notch_preview_peer)--view.notch_preview_peer;
+                    if(dy>0&&view.notch_preview_peer+1<peers)++view.notch_preview_peer;
+                }
+                if(detail){
+                    const int starts[]={UI_DOCK_PEER_IP_ROW0,UI_DOCK_CARD_TEST0,UI_DOCK_CARD_DROP0};
+                    const int actions[]={UI_DOCK_PEER_IP,UI_TEST_LINK,UI_DROP_LINK};
+                    for(unsigned i=0;i<3;++i)if(hit<=starts[i] && hit>starts[i]-2){
+                        size_t target=first+(size_t)(starts[i]-hit);hit=UI_NONE;
+                        if(target<peers){view.notch_preview_peer=target;view.notch_preview_focus=-1;hit=actions[i];}break;
+                    }
+                    if(hit==UI_NONE && (buttons&VPAD_BUTTON_A) && view.notch_preview_focus>=0)
+                        hit=ui_preview_peer_action(&view,view.notch_preview_focus);
+                }
+                unsigned id=preview_peer_id(view.notch_preview_scenario,view.notch_preview_disconnected,view.notch_preview_peer);
+                if(detail && (hit==UI_DROP_LINK || (buttons&VPAD_BUTTON_X)) && id<PREVIEW_PEER_LIMIT &&
+                   !(view.notch_preview_disconnected&(1u<<id))){
+                    demo_drop_open(id);
+                }else if(id<PREVIEW_PEER_LIMIT && (hit==UI_DOCK_PEER_IP||(buttons&VPAD_BUTTON_STICK_R))){
+                    if(!view.lan_private_ips)view.notch_preview_ips^=1u<<id;
+                }else if(id<PREVIEW_PEER_LIMIT && (hit==UI_NOTCH_DEMO_TEST||hit==UI_TEST_LINK||
+                        (hit==UI_NONE && (buttons&VPAD_BUTTON_A))) &&
+                        (!view.notch_preview_probe||now-view.notch_preview_probe>=OSMillisecondsToTicks(PROBE_LEG_MS*2+PROBE_HOLD_MS+PROBE_TAIL_MS))){
+                    view.notch_preview_probe_peer=id;view.notch_preview_probe=now;audio_play(SOUND_SEARCH);
+                }
+                dirty=dirty||hit!=UI_NONE||buttons;
+            }else if(view.notch_preview_level&&(view.notch_preview_tab==DOCK_DOWNLOADS||view.notch_preview_tab==DOCK_TRANSFERS)){
+                size_t count=ui_notch_preview_transfer_count(&view);
+                if(hit>=0&&(size_t)hit<count){view.notch_preview_transfer=(size_t)hit;view.notch_preview_focus=-1;}
+                if(buttons&VPAD_BUTTON_UP){if(view.notch_preview_transfer)--view.notch_preview_transfer;view.notch_preview_focus=-1;}
+                if(buttons&VPAD_BUTTON_DOWN){if(view.notch_preview_transfer+1<count)++view.notch_preview_transfer;view.notch_preview_focus=-1;}
+                if(view.notch_preview_level==2 && (buttons&VPAD_BUTTON_RIGHT)){for(int i=view.notch_preview_focus+1;i<4;++i)if(ui_notch_preview_transfer_action(&view,i)!=UI_NONE){view.notch_preview_focus=i;break;}}
+                if(buttons&VPAD_BUTTON_LEFT){int i=view.notch_preview_focus-1;while(i>=0&&ui_notch_preview_transfer_action(&view,i)==UI_NONE)--i;view.notch_preview_focus=i;}
+                if((buttons&VPAD_BUTTON_A)&&view.notch_preview_focus>=0)hit=ui_notch_preview_transfer_action(&view,view.notch_preview_focus);
+                unsigned bit=ui_notch_preview_transfer_bit(&view);
+                if(bit&&hit==UI_DOCK_TRANSFER_PAUSE){
+                    view.notch_preview_paused^=bit;view.notch_preview_focus=-1;audio_play(SOUND_ACCEPT);
+                }
+                if(bit&&hit==UI_DOCK_TRANSFER_PRIORITY){
+                    unsigned i=0;while(i<6 && bit!=(1u<<i))++i;
+                    if(i<6){preview_front(&view.preview_queue,i,view.notch_preview_completed|view.notch_preview_cancelled,
+                                          &view.notch_preview_paused,&view.notch_preview_priority);
+                            view.notch_preview_transfer=0;view.notch_preview_focus=-1;audio_play(SOUND_ACCEPT);}
+                }
+                if(bit&&hit==UI_DOCK_TRANSFER_CANCEL){
+                    uint64_t key=ui_notch_preview_transfer_key(&view,false);
+                    view.notch_preview_cancelled|=bit;view.notch_preview_focus=-1;
+                    if(key==view.notch_preview_pinned_key){view.notch_preview_pinned_key=0;view.notch_preview_pinned=false;}
+                    if(view.notch_preview_transfer&&view.notch_preview_transfer+1>=count)--view.notch_preview_transfer;
+                    if(count<=1){view.notch_preview_transfer=0;view.notch_preview_tab=ui_notch_preview_step(&view,1);
+                        if(!ui_notch_preview_transfer_count(&view)&&!ui_notch_preview_peer_count(&view))view.notch_preview_level=0;}
+                    audio_play(SOUND_BACK);
+                }
+                if(hit==UI_DOCK_PIN_ROW0){
+                    uint64_t key=ui_notch_preview_transfer_key(&view,false);
+                    view.notch_preview_pinned_key=view.notch_preview_pinned_key==key?0:key;
+                    view.notch_preview_pinned=view.notch_preview_pinned_key!=0;
+                }
+                dirty=dirty||hit!=UI_NONE||buttons;
+            }else if(!view.notch_preview_level){
+                if(hit>=0 && hit<8)view.settings_selected=(unsigned)hit;
+                else if(buttons&(VPAD_BUTTON_UP|VPAD_BUTTON_DOWN|VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT)){
+                    int step=buttons&VPAD_BUTTON_UP?-2:buttons&VPAD_BUTTON_DOWN?2:buttons&VPAD_BUTTON_LEFT?-1:1;
+                    view.settings_selected=(view.settings_selected+8+step)%8;audio_play(SOUND_TAB);dirty=true;
+                }
+                if((hit>=0&&hit<8)||(buttons&VPAD_BUTTON_A)){
+                    bool ok=ui_toggle_notch_setting(sd?WHBGetSdCardMountPath():NULL,(unsigned)view.settings_selected);
+                    if(!ui_dock_allows_expansion())view.notch_preview_level=0;
+                    audio_play(ok?SOUND_ACCEPT:SOUND_KEY);dirty=true;
+                }
+            }
+            buttons=0;hit=UI_NONE;
+        }
+
+        int rail=ui_workspace_section(&view);
+        if(rail<0)view.workspace_nav=false;
+        const bool rail_touch=rail>=0 && hit<=UI_NAV0 && hit>=UI_NAV0-7;
+        if(rail>=0 && !view.update_notes_full && !sim_alerts && !view.alerts_modal && !view.update_confirm && !view.music_remove && hit!=UI_QUEUE && hit!=UI_DOCK_ALERTS && !(buttons&VPAD_BUTTON_MINUS) &&
+           (rail_touch || view.workspace_nav || (buttons&VPAD_BUTTON_ZL))) {
+            int choose=-1;
+            if(rail_touch)choose=UI_NAV0-hit;
+            else if(!view.workspace_nav){view.workspace_nav=true;view.workspace_cursor=(unsigned)rail;}
+            else if(buttons&(VPAD_BUTTON_B|VPAD_BUTTON_ZL))view.workspace_nav=false;
+            else if(buttons&VPAD_BUTTON_A)choose=(int)view.workspace_cursor;
+            else if(buttons&VPAD_BUTTON_UP)view.workspace_cursor=(view.workspace_cursor+7)%8;
+            else if(buttons&VPAD_BUTTON_DOWN)view.workspace_cursor=(view.workspace_cursor+1)%8;
+            if(choose>=0) {
+                const int sections[]={UI_HOME,UI_LOCAL,UI_CLOUD,UI_SAVED,UI_FILES,UI_GALLERY,UI_HISTORY,UI_SETTINGS};
+                view.workspace_nav=false;
+                if(choose==7) {
+                    view.settings_open=true;view.settings_page=view.cache_page=0;view.settings_selected=0;
+                    view.music_count=audio_list_tracks();
+                    view.settings_notice[0]=0;
+                } else {
+                    view.settings_open=false;
+                    open_section(sections[choose]);
+                }
+                audio_play(SOUND_TAB);
+            }
+            if(hit!=UI_NONE || buttons)dirty=true;
+            hit=UI_NONE;buttons=0;
+        }
+
+        if (!view.resting && !view.music_remove && !(view.settings_open && view.settings_page==UI_UPDATE_PAGE) &&
+            !(view.cloud_workspace && drive_view()->linked) && (buttons & VPAD_BUTTON_PLUS) && !action_plus && !view.queue_open && !view.lan_ip_open && !(view.gallery&&view.media_detail) && !view.save_search && !view.drive_rename_open) {
             view.offer_open = view.queue_open = view.settings_open = false;
             view.target = NULL;
             view.connections_open = false;
@@ -973,13 +3105,158 @@ int main(int argc, char **argv)
             hit = UI_NONE;
             buttons = 0;
         }
-        if ((buttons & VPAD_BUTTON_MINUS) && !view.offer_open) {
+        if ((buttons & VPAD_BUTTON_MINUS) && !view.offer_open && !view.update_confirm && !view.update_notes_full && !view.music_remove) {
             hit = UI_QUEUE;
             buttons &= ~VPAD_BUTTON_MINUS;
         }
+
+        if(!view.offer_open && !view.delete_dialog &&
+            (hit==UI_DOCK_PIN_HEADER || (hit<=UI_DOCK_PIN_ROW0 && hit>=UI_DOCK_PIN_ROW3))) {
+            if(ui_toggle_transfer_pin(&view,hit==UI_DOCK_PIN_HEADER?-1:UI_DOCK_PIN_ROW0-hit)) {
+                audio_play(view.notch_pinned?SOUND_MARK:SOUND_UNMARK);
+                dirty=true;
+            }
+            buttons=0;hit=UI_NONE;
+        }
+        if (!view.offer_open && !view.delete_dialog && !view.update_confirm && !view.music_remove &&
+            ((view.queue_open || ui_dock_allows_expansion()) && hit==UI_QUEUE)) {
+            view.workspace_nav = false;
+            view.dock_show_ip = false;
+            view.queue_open = !view.queue_open;
+            view.dock_close_confirm = view.dock_stop_confirm = false;
+            view.dock_link_focus=-1;
+            view.queue_detail = false;
+            view.queue_notice[0] = 0;
+            if (view.queue_open) {
+                dock_had_live_content=false;
+                view.dock_tab = ui_dock_step(&view,DOCK_ALERTS,1);
+                view.dock_details = false;
+                view.dock_focus = -1;
+                view.dock_peer = 0;
+                view.dock_transfer=0;view.dock_transfer_focus=-1;view.dock_transfer_key=ui_dock_transfer_key(&view);
+                view.queue_selected = view.queue_cursor = 0;
+                for (size_t i = 0; i < queue_view.count; ++i) {
+                    SendState state = queue_view.rows[i].state;
+                    if (state == PACKING || state == UPLOADING || state == RECONNECTING || state == QUEUED) {
+                        view.queue_selected = i;
+                        view.queue_cursor = i + ui_queue_live_rows(&view);
+                        break;
+                    }
+                }
+            }
+            audio_play(view.queue_open ? SOUND_OPEN : SOUND_BACK);
+            dirty = true;
+            buttons = 0;
+            hit = UI_NONE;
+        }
+        if(view.resting && !view.queue_open && !view.offer_open) {
+            const bool action=buttons!=0 || hit!=UI_NONE;
+            const uint64_t rest_now=OSTicksToMilliseconds(OSGetSystemTime());
+            if(view.rest_volume_tap && rest_now-view.rest_volume_tap>370) {
+                view.rest_volume_tap=0;
+                if(!view.rest_rockola && audio_has_tracks() && audio_music_output_available()) {
+                    view.rest_volume_open=!view.rest_volume_open;audio_play(SOUND_OPEN);dirty=true;
+                }
+            }
+            if(view.rest_rockola) {
+                const size_t count=audio_rockola_count();
+                if(audio_picker_busy()) {
+                    if(hit==UI_REST_ROCKOLA_CLOSE || (buttons&VPAD_BUTTON_B))audio_picker_cancel();
+                } else if(hit==UI_REST_ROCKOLA_LIBRARY || (buttons&VPAD_BUTTON_ZR)) {
+                    audio_rockola_stop();view.rest_rockola=false;
+                    view.rest_music_notice[0]=0;audio_play(SOUND_BACK);
+                } else if(hit==UI_REST_ROCKOLA_CLOSE || (buttons&VPAD_BUTTON_B)) {
+                    view.rest_rockola=false;view.rest_music_notice[0]=0;audio_play(SOUND_BACK);
+                } else if(hit==UI_REST_ROCKOLA_PARENT || (buttons&VPAD_BUTTON_L)) {
+                    if(audio_picker_has_parent() && audio_picker_go_up()){
+                        view.rest_rockola_cursor=0;view.rest_music_notice[0]=0;audio_play(SOUND_BACK);
+                    }
+                } else {
+                    const size_t first=ui_rockola_first(view.rest_rockola_cursor,count);
+                    unsigned rule=0;size_t touched=count;
+                    if(hit<=UI_REST_ROCKOLA_FAVORITE_0 && hit>UI_REST_ROCKOLA_FAVORITE_0-UI_ROCKOLA_ROWS) {
+                        touched=first+(size_t)(UI_REST_ROCKOLA_FAVORITE_0-hit);rule=AUDIO_ROCKOLA_FAVORITE;
+                    } else if(hit<=UI_REST_ROCKOLA_EXCLUDE_0 && hit>UI_REST_ROCKOLA_EXCLUDE_0-UI_ROCKOLA_ROWS) {
+                        touched=first+(size_t)(UI_REST_ROCKOLA_EXCLUDE_0-hit);rule=AUDIO_ROCKOLA_EXCLUDED;
+                    }
+                    if(touched<count)view.rest_rockola_cursor=touched;
+                    else if(rule)rule=0;
+                    if((buttons&VPAD_BUTTON_UP) && view.rest_rockola_cursor)--view.rest_rockola_cursor;
+                    if((buttons&VPAD_BUTTON_DOWN) && view.rest_rockola_cursor+1<count)++view.rest_rockola_cursor;
+                    if(hit>=0 && (size_t)hit<count)view.rest_rockola_cursor=(size_t)hit;
+                    if(!rule && (buttons&VPAD_BUTTON_X))rule=AUDIO_ROCKOLA_FAVORITE;
+                    else if(!rule && (buttons&VPAD_BUTTON_Y))rule=AUDIO_ROCKOLA_EXCLUDED;
+                    if(count && rule) {
+                        const size_t index=view.rest_rockola_cursor;
+                        if(audio_rockola_kind(index)!=MUSIC_PICK_FOLDER) {
+                            bool ok=audio_rockola_toggle_rule(index,rule);
+                            const bool enabled=(audio_rockola_flags(index)&rule)!=0;
+                            snprintf(view.rest_music_notice,sizeof(view.rest_music_notice),"%s",!ok?
+                                cc_text(CC_TX_COULD_NOT_SAVE_PREFERENCE_0677):rule==AUDIO_ROCKOLA_FAVORITE?
+                                (enabled?cc_text(CC_TX_MARKED_AS_FAVORITE_0593):cc_text(CC_TX_REMOVED_FROM_FAVORITES_0820)):
+                                (enabled?cc_text(CC_TX_TRACK_EXCLUDED_THE_FILE_IS_NOT_MODIFIE_0766):cc_text(CC_TX_TRACK_INCLUDED_AGAIN_0769)));
+                            audio_play(!ok?SOUND_ERROR:rule==AUDIO_ROCKOLA_FAVORITE?
+                                (enabled?SOUND_FAVORITE_ADD:SOUND_FAVORITE_REMOVE):SOUND_TAB);
+                        }
+                    } else if(count && (hit>=0 || (buttons&VPAD_BUTTON_A))) {
+                        const size_t index=view.rest_rockola_cursor;
+                        if(audio_rockola_kind(index)==MUSIC_PICK_FOLDER) {
+                            if(audio_rockola_enter(index)){view.rest_rockola_cursor=0;view.rest_music_notice[0]=0;audio_play(SOUND_OPEN);}
+                            else snprintf(view.rest_music_notice,sizeof(view.rest_music_notice),cc_text(CC_TX_COULD_NOT_OPEN_FOLDER_0655));
+                        } else if(audio_rockola_flags(index)&AUDIO_ROCKOLA_EXCLUDED) {
+                            snprintf(view.rest_music_notice,sizeof(view.rest_music_notice),cc_text(CC_TX_TRACK_EXCLUDED_PRESS_Y_OR_INCLUDE_TO_E_0767));
+                            audio_play(SOUND_KEY);
+                        } else {
+                            bool started=audio_rockola_select(index);
+                            snprintf(view.rest_music_notice,sizeof(view.rest_music_notice),"%s",started?
+                                cc_text(CC_TX_PREPARING_TRACK_0782):cc_text(CC_TX_COULD_NOT_OPEN_TRACK_0657));
+                            if(started){home_menu_protect();audio_play(SOUND_START);}
+                            else audio_play(SOUND_ERROR);
+                        }
+                    }
+                }
+            } else if(hit==UI_REST_ROCKOLA || (buttons&VPAD_BUTTON_B)) {
+                if(!audio_picker_busy())audio_picker_open();
+                view.rest_rockola=true;view.rest_rockola_cursor=0;view.rest_volume_open=false;
+                view.rest_volume_tap=0;view.rest_music_notice[0]=0;audio_play(SOUND_OPEN);
+            } else if(audio_has_tracks() && audio_music_output_available()) {
+                if(hit==UI_REST_MUTE || (buttons&VPAD_BUTTON_A)) {
+                    uint64_t now=OSTicksToMilliseconds(OSGetSystemTime());
+                    if(view.rest_volume_tap && now-view.rest_volume_tap<=370) {
+                        audio_toggle_music_silence();view.rest_volume_tap=0;
+                        audio_play(SOUND_TAB);
+                    } else {
+                        view.rest_volume_tap=now;
+                    }
+                } else if(view.rest_volume_open && (hit==UI_REST_VOL_DOWN || hit==UI_REST_VOL_UP ||
+                            (buttons&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT)))) {
+                    int dir=hit==UI_REST_VOL_DOWN || (buttons&VPAD_BUTTON_LEFT)?-1:1;
+                    audio_adjust(0,dir);view.rest_volume_tap=0;audio_play(SOUND_KEY);
+                } else if(hit==UI_REST_LOOP || (buttons&VPAD_BUTTON_ZR)) {
+                    audio_toggle_music_loop();view.rest_volume_tap=0;audio_play(SOUND_TAB);
+                } else if(hit==UI_REST_MUSIC || (buttons&VPAD_BUTTON_X)) {
+                    if(audio_toggle_music())audio_play(SOUND_TAB);
+                    view.rest_volume_tap=0;
+                } else if(hit==UI_REST_NEXT || hit==UI_REST_PREV || (buttons&(VPAD_BUTTON_L|VPAD_BUTTON_R))) {
+                    const int direction=hit==UI_REST_PREV || (buttons&VPAD_BUTTON_L)?-1:1;
+                    if(audio_skip_track(direction))audio_play(SOUND_TAB);
+                    view.rest_volume_tap=0;
+                } else if(action)view.rest_volume_tap=0;
+            }
+            dirty|=action;
+            hit=UI_NONE;
+            buttons=0;
+        }
+        if(view.issue_actions) {
+            if(hit==UI_ISSUE_EXECUTE || (buttons&VPAD_BUTTON_A)) {
+                bool ok=issue_execute();audio_play(ok?SOUND_ACCEPT:SOUND_ERROR);
+                view.issue_actions=false;dirty=true;
+            } else if(hit==UI_BACK || (buttons&VPAD_BUTTON_B)){view.issue_actions=false;dirty=true;}
+            hit=UI_NONE;buttons=0;
+        }
         bool inbox = ui_received_tab(&view)==0;
         if (view.offer_pending && !view.offer_open &&
-            (hit == UI_OFFER_REVIEW || (inbox && !view.queue_open && (buttons & VPAD_BUTTON_Y)) || (view.queue_open && (buttons & VPAD_BUTTON_R)))) {
+            (hit == UI_OFFER_REVIEW || (inbox && !view.queue_open && (buttons & VPAD_BUTTON_Y)) || (view.queue_open && view.dock_tab == DOCK_ALERTS && view.dock_focus < 0 && (buttons & VPAD_BUTTON_A)))) {
             view.offer_open = true;
             view.offer_selected = 0;
             dirty = true;
@@ -1019,22 +3296,20 @@ int main(int argc, char **argv)
             if (hit == UI_DRIVE_REMOVE || (buttons & VPAD_BUTTON_A)) {
                 switch (view.delete_dialog) {
                     case 1: {
-                        size_t removed = media_delete_selection();
-                        snprintf(notice,sizeof(notice),"%u archivos eliminados de la SD.",(unsigned)removed);
+                        if(!gallery_delete_signature || gallery_delete_signature!=gallery_delete_selection_signature()) {
+                            snprintf(notice,sizeof(notice),cc_text(CC_TX_SELECTION_CHANGED_CONFIRM_AGAIN_0552));
+                            audio_play(SOUND_ERROR);
+                            break;
+                        }
+                        home_menu_protect();
+                        size_t removed = media_delete_selection(view.media_detail && view.gallery_pair_mode==GALLERY_DRC);
+                        snprintf(notice,sizeof(notice),cc_text(CC_TX_U_FILES_REMOVED_FROM_SD_0022),(unsigned)removed);
                         view.media_multi = view.media_detail = view.media_info = false;
                         break;
                     }
                     case 2: drive_trash(); break;
                     case 3: drive_confirm_delete(); break;
-                    case 4:
-                        for (unsigned i=0;i<view.alert_count;++i) {
-                            if (strcmp(view.delete_notice,view.alerts[i])) continue;
-                            memmove(view.alerts+i,view.alerts+i+1,(view.alert_count-i-1)*sizeof(view.alerts[0]));
-                            --view.alert_count;
-                            if (view.alert_selected && view.alert_selected >= view.alert_count) --view.alert_selected;
-                            break;
-                        }
-                        break;
+
                 }
                 audio_play(SOUND_ACCEPT);
                 view.delete_dialog = 0;
@@ -1046,43 +3321,209 @@ int main(int argc, char **argv)
             hit = UI_NONE;
             buttons = 0;
         }
+        if(view.history && !view.queue_open && !view.settings_open) {
+            unsigned tab=view.activity_tab;
+            if(hit<=UI_HISTORY_TAB0 && hit>=UI_HISTORY_TAB2)tab=(unsigned)(UI_HISTORY_TAB0-hit);
+            else if(hit==UI_HISTORY_PREV || (buttons&VPAD_BUTTON_L))tab=(tab+HISTORY_TAB_COUNT-1)%HISTORY_TAB_COUNT;
+            else if(hit==UI_HISTORY_NEXT || (buttons&VPAD_BUTTON_R))tab=(tab+1)%HISTORY_TAB_COUNT;
+            if(tab!=view.activity_tab) {
+                view.activity_tab=tab;view.activity_cursor=0;
+                if(tab==HISTORY_RECEIVED)drive_show_page(DRIVE_RECEIVED);
+                audio_play(SOUND_TAB);dirty=true;hit=UI_NONE;buttons=0;
+            }
+            const size_t activity_count=ui_history_count(&view);
+            if(activity_count&&view.activity_cursor>=activity_count)view.activity_cursor=activity_count-1;
+            else if(!activity_count)view.activity_cursor=0;
+            if(tab==HISTORY_PENDING && (hit==UI_HISTORY_PAUSE||hit==UI_HISTORY_PRIORITY||hit==UI_HISTORY_CANCEL||
+                 (buttons&(VPAD_BUTTON_X|VPAD_BUTTON_Y|VPAD_BUTTON_ZR)))) {
+                const size_t ordinal=view.activity_cursor;
+                TransferControl action;
+                if(hit==UI_HISTORY_CANCEL||(buttons&VPAD_BUTTON_ZR))action=TRANSFER_CANCEL;
+                else if(hit==UI_HISTORY_PRIORITY||(buttons&VPAD_BUTTON_Y))action=TRANSFER_PRIORITIZE;
+                else action=ui_history_paused(&view,ordinal)?TRANSFER_RESUME:TRANSFER_PAUSE;
+                if(ui_history_control_available(&view,ordinal,action)) {
+                    const int kind=ui_history_pending_kind(&view,ordinal);
+                    bool ok=false;
+                    if(kind==HISTORY_INCOMING){LanReceiveInfo row;if(lan_receive_at(ordinal-(view.offer_pending?1u:0u),&row))ok=lan_receive_key_control(row.key,action);}
+                    else if(kind==HISTORY_CLOUD)ok=drive_transfer_control(action);
+                    else if(kind==HISTORY_SEND){
+                        const size_t i=ui_history_send_index(&view,ordinal);
+                        if(i<queue_view.count)ok=send_queue_control(queue_view.rows[i].batch,queue_view.rows[i].target,action);
+                    }
+                    audio_play(ok?SOUND_ACCEPT:SOUND_ERROR);dirty=true;
+                }
+                hit=UI_NONE;buttons=0;
+            }
+            if(view.history && (hit>=0 || (buttons&VPAD_BUTTON_A))) {
+                const size_t count=ui_history_count(&view);
+                const bool touch=hit>=0;
+                if(touch)view.activity_cursor=(size_t)hit;
+                if(count && view.activity_cursor>=count)view.activity_cursor=count-1;
+                const int kind=ui_history_pending_kind(&view,view.activity_cursor);
+                if(count&&kind==HISTORY_OFFER&&view.offer_pending) {
+                    view.offer_open=true;view.offer_selected=0;audio_play(SOUND_OPEN);
+                } else if(count&&tab==HISTORY_RECEIVED) {
+                    const size_t selected=view.activity_cursor;
+                    open_section(UI_RECEIVED);
+                    view.activity_return=true;
+                    drive_choose(selected);audio_play(SOUND_OPEN);
+                } else if(count&&(tab==HISTORY_SENT||kind==HISTORY_SEND)&&(!touch||tab==HISTORY_SENT)) {
+                    const size_t found=ui_history_send_index(&view,view.activity_cursor);
+                    if(found<queue_view.count) {
+                        open_section(UI_SENT);
+                        view.activity_return=true;
+                        view.queue_selected=found;
+                        view.queue_cursor=ui_queue_live_rows(&view)+found;
+                        view.queue_detail=true;audio_play(SOUND_OPEN);
+                    }
+                }
+                dirty=true;hit=UI_NONE;buttons=0;
+            }
+            if(view.history && (buttons&(VPAD_BUTTON_UP|VPAD_BUTTON_DOWN))) {
+                size_t count=ui_history_count(&view);
+                if(count && view.activity_cursor>=count)view.activity_cursor=count-1;
+                if((buttons&VPAD_BUTTON_UP) && view.activity_cursor)--view.activity_cursor;
+                else if((buttons&VPAD_BUTTON_DOWN) && view.activity_cursor+1<count)++view.activity_cursor;
+                dirty=true;buttons=0;
+            }
+            /* Activity tabs own shoulder navigation; no legacy gallery/sent shortcuts. */
+            if(view.history && (buttons&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT|VPAD_BUTTON_X|VPAD_BUTTON_Y)))
+                buttons&=~(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT|VPAD_BUTTON_X|VPAD_BUTTON_Y);
+        }
+        if(cloud_browser_input(&hit,&buttons,&network,&ac))dirty=true;
         if (!view.target && !view.queue_open && !view.settings_open &&
             !view.drive_rename_open && !(view.saved && view.save_search) && view.transfer.page == TRANSFER_NONE) {
             int section = UI_NONE;
             if (view.home && (buttons & (VPAD_BUTTON_LEFT | VPAD_BUTTON_RIGHT | VPAD_BUTTON_UP | VPAD_BUTTON_DOWN))) {
-                unsigned row = view.home_selected / 2, column = view.home_selected % 2;
-                if (buttons & VPAD_BUTTON_UP) row = (row + 2) % 3;
-                else if (buttons & VPAD_BUTTON_DOWN) row = (row + 1) % 3;
-                else column ^= 1;
-                view.home_selected = row * 2 + column;
+                unsigned row=view.home_selected/3,column=view.home_selected%3;
+                if(buttons&(VPAD_BUTTON_UP|VPAD_BUTTON_DOWN))row^=1;
+                else column=(column+((buttons&VPAD_BUTTON_LEFT)?2:1))%3;
+                view.home_selected=row*3+column;
                 buttons = 0;
                 dirty = true;
             }
             if (view.home && (buttons & VPAD_BUTTON_A)) {
-                const int choices[] = {UI_LOCAL, UI_CLOUD, UI_SAVED, UI_GALLERY, UI_RECEIVED, UI_SETTINGS};
+                const int choices[] = {UI_LOCAL, UI_CLOUD, UI_SAVED, UI_FILES, UI_HISTORY, UI_SETTINGS};
                 section = choices[view.home_selected];
             }
             if (hit == UI_HOME || hit == UI_HISTORY || hit == UI_RECEIVED || hit == UI_SAVED ||
                 hit == UI_GALLERY || hit == UI_LOCAL || hit == UI_CLOUD ||
-                hit == UI_RECEIVED_MEDIA || hit == UI_RECEIVED_INCIDENTS) section = hit;
+                hit == UI_RECEIVED_MEDIA || hit == UI_RECEIVED_INCIDENTS || hit == UI_SENT ||
+                hit == UI_FILES || hit == UI_ISSUES_IN || hit == UI_ISSUES_OUT ||
+                hit == UI_ISSUES_DRIVE) section = hit;
             int received_tab=ui_received_tab(&view);
             if (received_tab>=0 && (buttons & (VPAD_BUTTON_L|VPAD_BUTTON_R))) {
-                const int tabs[]={UI_RECEIVED,UI_RECEIVED_MEDIA,UI_RECEIVED_INCIDENTS};
+                const int tabs[]={UI_RECEIVED,UI_SENT,UI_RECEIVED_INCIDENTS};
                 section=tabs[(received_tab+((buttons & VPAD_BUTTON_L) ? 2 : 1))%3];
             }
-            if (received_tab<0 && !view.home && !view.history && !view.saved && !view.gallery && !view.connections_open) {
+            if (received_tab<0 && !view.home && !view.history && !view.saved && !view.gallery && !view.connections_open && !view.files_open) {
                 bool ready = view.cloud ? (drive_view()->linked || drive_view()->page == DRIVE_RECEIVED) && !drive_view()->detail && !drive_view()->pending : view.link_count != 0;
                 bool library = view.cloud && drive_view()->page == DRIVE_CLOUD;
-                if (ready && library && (buttons & (VPAD_BUTTON_RIGHT|VPAD_BUTTON_LEFT)))
-                    section = drive_cloud_media() ? UI_SAVED : UI_GALLERY;
                 if (ready && !view.cloud && (buttons & VPAD_BUTTON_L)) section = UI_SAVED;
                 if (ready && (buttons & VPAD_BUTTON_Y) && (!view.cloud || drive_view()->page != DRIVE_CLOUD)) section = UI_GALLERY;
             }
-            if ((view.history || (!view.saved && !view.gallery && !view.cloud && !view.connections_open && !view.home)) &&
+            if ((view.history || (!view.saved && !view.gallery && !view.cloud && !view.connections_open &&
+                                 !view.home && !view.sent_open && !view.files_open && !view.issues_open)) &&
                 (buttons & VPAD_BUTTON_B)) section = UI_HOME;
-            if (view.history && (buttons & VPAD_BUTTON_A)) section = UI_RECEIVED;
-            if (view.history && (buttons & VPAD_BUTTON_Y)) section = UI_GALLERY;
-            if (view.history && (buttons & VPAD_BUTTON_X)) hit = UI_QUEUE;
+            if (view.issues_open) {
+                unsigned matching[ISSUE_LIMIT], count = 0;
+                for (unsigned i = 0; i < view.issue_count; ++i)
+                    if (!view.issue_filter || view.issues[i].direction == view.issue_filter) matching[count++] = i;
+                if (view.issue_selected >= count) view.issue_selected = count ? count-1 : 0;
+                if (hit >= 0 && (unsigned)hit < count) view.issue_selected = (unsigned)hit;
+                if (view.issue_selected && (buttons & VPAD_BUTTON_UP)) --view.issue_selected;
+                if (view.issue_selected+1 < count && (buttons & VPAD_BUTTON_DOWN)) ++view.issue_selected;
+                if(count && (hit==UI_ISSUE_ACTIONS || (buttons&VPAD_BUTTON_A))) {
+                    if(issue_open_actions(view.issue_selected,0))dirty=true;
+                    hit=UI_NONE;buttons=0;
+                }
+                if (count && (hit == UI_ISSUES_CLEAR || (buttons & VPAD_BUTTON_X))) {
+                    unsigned i = matching[view.issue_selected];
+                    remove_transfer_issue(i);
+                    if (view.issue_selected && view.issue_selected >= count-1) --view.issue_selected;
+                }
+                if (hit == UI_BACK || (buttons & VPAD_BUTTON_B))
+                    section = view.issue_filter == ISSUE_SENT ? UI_SENT : UI_RECEIVED;
+                if (hit != UI_NONE || buttons) dirty = true;
+            }
+            if (view.files_open) {
+                const BrowserView *files = file_browser_view();
+                bool back = hit == UI_BACK || (buttons & VPAD_BUTTON_B);
+                bool confirm = hit == UI_FILES_OPEN || (buttons & VPAD_BUTTON_A);
+                bool redraw_files = hit != UI_NONE || buttons;
+                if (view.file_storage) {
+                    if(buttons&VPAD_BUTTON_UP)view.storage_action=0;
+                    else if(buttons&VPAD_BUTTON_DOWN) { if(!view.storage_action)view.storage_action=2; }
+                    else if(buttons&VPAD_BUTTON_LEFT) view.storage_action=view.storage_action<=1?1:view.storage_action-1;
+                    else if(buttons&VPAD_BUTTON_RIGHT) view.storage_action=view.storage_action>=3?3:view.storage_action+1;
+                    const int actions[]={UI_GALLERY,UI_BACK,UI_FILES_REFRESH,UI_FILES_STORAGE};
+                    const int storage_hit=back?UI_BACK:(buttons&VPAD_BUTTON_Y)?UI_FILES_REFRESH:
+                        (buttons&VPAD_BUTTON_R)?UI_FILES_STORAGE:confirm?actions[view.storage_action]:hit;
+                    if(storage_hit==UI_BACK)open_section(UI_HOME);
+                    else if(storage_hit==UI_GALLERY)section=UI_GALLERY;
+                    else if(storage_hit==UI_FILES_REFRESH){
+                        view.storage_action=2;
+                        if(files->scanning)file_browser_cancel_analysis();
+                        else if(!files->loading && file_browser_analyze())audio_play(SOUND_SEARCH);
+                    } else if(storage_hit==UI_FILES_STORAGE)view.file_storage=false;
+                } else if (view.file_preview) {
+                    if (back) view.file_preview = false;
+                } else if (!view.file_delete && (hit == UI_FILES_STORAGE || (buttons & VPAD_BUTTON_Y) ||
+                           (view.file_storage_focus && confirm))) {
+                    view.file_storage = true;
+                    view.storage_reveal = OSGetSystemTime();
+                } else if (view.file_delete) {
+                    if (back) view.file_delete = false;
+                    else if (confirm || hit == UI_FILES_DELETE) {
+                        const DriveView *drive = drive_view();
+                        bool busy = drive->busy || lan_transfer_active() || drive->restore.pending || drive->restore.can_retry;
+                        bool removed = !busy && file_browser_delete(view.files_selected);
+                        snprintf(view.file_notice,sizeof(view.file_notice),"%s",removed ? cc_text(CC_TX_FILE_DELETED_0183) :
+                                 busy ? cc_text(CC_TX_WAIT_FOR_THE_TRANSFER_OR_RESTORATION_T_0438) : cc_text(CC_TX_COULD_NOT_DELETE_FILE_0668));
+                        view.file_delete = false;
+                    }
+                } else if (back) {
+                    view.file_notice[0] = 0;
+                    if (file_browser_up()) view.files_selected = 0;
+                    else section = UI_HOME;
+                } else if (!files->loading) {
+                    if (view.files_selected >= files->count) view.files_selected = files->count ? files->count-1 : 0;
+                    if (hit >= 0 && (size_t)hit < files->count) {
+                        view.files_selected = (unsigned)hit;
+                        view.file_storage_focus = false;
+                    }
+                    if (buttons & VPAD_BUTTON_UP) {
+                        if (view.files_selected) --view.files_selected;
+                        else view.file_storage_focus = true;
+                    }
+                    if (buttons & VPAD_BUTTON_DOWN) {
+                        if (view.file_storage_focus) view.file_storage_focus = false;
+                        else if (view.files_selected + 1 < files->count) ++view.files_selected;
+                    }
+                    if (hit == UI_FILES_REFRESH || (buttons & VPAD_BUTTON_L)) {
+                        file_browser_refresh();
+                        view.file_notice[0] = 0;
+                    } else if (!view.file_storage_focus && files->count && view.files_selected < files->count) {
+                        const BrowserEntry *entry = &files->entries[view.files_selected];
+                        if ((hit == UI_FILES_DELETE || (buttons & VPAD_BUTTON_X)) && entry->removable) {
+                            view.file_delete = true;
+                        } else if (confirm || (hit >= 0 && entry->folder)) {
+                            if (file_browser_enter(view.files_selected)) {
+                                view.files_selected = 0;
+                                view.file_notice[0] = 0;
+                            } else if (!strncmp(media_mime(entry->name),"image/",6)) {
+                                MediaItem preview = {0};
+                                snprintf(preview.name,sizeof(preview.name),"%s",entry->name);
+                                if (file_browser_get_path(view.files_selected,preview.path,sizeof(preview.path)))
+                                    view.file_preview = media_open_received(&preview);
+                            }
+                        }
+                    }
+                }
+                if (redraw_files) dirty = true;
+                hit = UI_NONE;
+                buttons &= VPAD_BUTTON_ZR;
+            }
             if (view.cloud && drive_view()->page == DRIVE_CLOUD && drive_view()->linked &&
                 !drive_view()->detail && !drive_view()->pending &&
                 (section == UI_SAVED || section == UI_GALLERY)) {
@@ -1105,65 +3546,155 @@ int main(int argc, char **argv)
                 dirty = true;
             }
             if (view.home || view.history) {
-                if (hit != UI_QUEUE && hit != UI_SETTINGS && !(buttons & (VPAD_BUTTON_ZR | VPAD_BUTTON_ZL))) {
+                if (hit != UI_QUEUE && hit != UI_SENT && hit != UI_SETTINGS && !(buttons & (VPAD_BUTTON_ZR | VPAD_BUTTON_ZL))) {
                     buttons = 0;
                     hit = UI_NONE;
                 }
             }
         }
-        if (view.gallery && view.transfer.page == TRANSFER_NONE && !view.queue_open && !view.settings_open &&
-            hit != UI_QUEUE && hit != UI_SETTINGS && !(buttons & VPAD_BUTTON_ZR)) {
+        if (!view.resting && view.gallery && view.transfer.page == TRANSFER_NONE && !view.queue_open && !view.settings_open &&
+            hit != UI_QUEUE && hit != UI_SETTINGS) {
             size_t count = media_count(), selected = media_selected();
-            if (view.media_delete[0] && view.media_delete_revision != media_revision()) view.media_delete[0] = 0;
-            if (view.received_images) {
-                if (buttons & VPAD_BUTTON_X) hit = UI_MEDIA_TRASH;
-                if (buttons & VPAD_BUTTON_Y) hit = UI_MEDIA_INFO;
-                buttons &= ~(VPAD_BUTTON_X|VPAD_BUTTON_Y|VPAD_BUTTON_ZL);
-                if (hit == UI_MEDIA_MARK || hit == UI_MEDIA_SEND || hit == UI_MEDIA_CLOUD) hit = UI_NONE;
+            if (!view.media_detail) view.gallery_full=view.gallery_photo_zoom=false;
+            const MediaItem *playing=media_item(selected);
+            const bool pair=playing && playing->drc_path[0];
+            if(view.media_detail && !view.media_info && pair &&
+               (hit==UI_GALLERY_PAIR || (buttons&VPAD_BUTTON_DOWN))) {
+                const unsigned modes=ui_gallery_dual_outputs()?4:3;
+                view.gallery_pair_mode=(view.gallery_pair_mode+1)%modes;
+                view.gallery_controls_until=(uint64_t)(OSGetSystemTime()+OSMillisecondsToTicks(1500));
+                hit=UI_NONE;buttons=0;dirty=true;audio_play(SOUND_TAB);
             }
-            bool mark = hit == UI_MEDIA_MARK || (buttons & VPAD_BUTTON_ZL);
-            bool erase = hit == UI_MEDIA_TRASH || (buttons & VPAD_BUTTON_MINUS);
+            const bool is_video=video_supported()&&playing&&view.media_detail&&!view.media_info&&
+                media_playable(playing->name);
+            const unsigned seek_buttons=view.gallery_full ? buttons & (VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT) : 0;
+            if(is_video && (media_resume_pending() || media_resume_busy()) &&
+                (hit==UI_VIDEO_PLAY || hit==UI_VIDEO_RESUME || hit==UI_VIDEO_RESTART ||
+                 (buttons&(VPAD_BUTTON_A|VPAD_BUTTON_X)))) {
+                const VideoStatus state=video_status();
+                if(!media_resume_busy() && (state==VIDEO_PAUSED || state==VIDEO_END)) {
+                    const bool restart=hit==UI_VIDEO_RESTART || (buttons&VPAD_BUTTON_X);
+                    video_play_from(restart?0:media_resume_position());
+                    media_resume_offer(0);
+                    view.gallery_controls_until=(uint64_t)(OSGetSystemTime()+OSMillisecondsToTicks(1500));
+                }
+                hit=UI_NONE;buttons=0;dirty=true;
+            }
+            if(is_video && (hit==UI_VIDEO_PLAY || hit==UI_VIDEO_BACK || hit==UI_VIDEO_FORWARD ||
+                           (buttons & VPAD_BUTTON_A) || seek_buttons==VPAD_BUTTON_LEFT || seek_buttons==VPAD_BUTTON_RIGHT)) {
+                if(hit==UI_VIDEO_BACK || seek_buttons==VPAD_BUTTON_LEFT)video_jump(-VIDEO_SEEK_MS);
+                else if(hit==UI_VIDEO_FORWARD || seek_buttons==VPAD_BUTTON_RIGHT)video_jump(VIDEO_SEEK_MS);
+                else video_toggle();
+                view.gallery_controls_until=(uint64_t)(OSGetSystemTime()+OSMillisecondsToTicks(1500));
+                dirty=true;hit=UI_NONE;buttons=0;
+            }
+            if (view.gallery_full) {
+                if (hit != UI_NONE || buttons) {
+                    view.gallery_controls_until = (uint64_t)(OSGetSystemTime()+OSMillisecondsToTicks(1500));
+                    dirty = true;
+                }
+                if (hit == UI_MEDIA_FULL || hit == UI_BACK || (buttons & (VPAD_BUTTON_B | VPAD_BUTTON_PLUS))) {
+                    view.gallery_full = false;
+                    audio_play(SOUND_BACK);
+                } else if (count && (hit == UI_PREVIOUS || hit == UI_NEXT || (buttons & (VPAD_BUTTON_L | VPAD_BUTTON_R)))) {
+                    bool back = hit == UI_PREVIOUS || (buttons & VPAD_BUTTON_L);
+                    if (back && selected) media_select(selected-1);
+                    else if (!back && selected+1<count) media_select(selected+1);
+                }
+                hit = UI_NONE;
+                buttons = 0;
+            } else if (view.media_detail && !view.media_info && (hit == UI_MEDIA_FULL || (buttons & VPAD_BUTTON_PLUS))) {
+                unsigned w,h;
+                if (is_video || media_preview(&w,&h) || (pair && media_drc_preview(&w,&h))) {
+                    view.gallery_full = true;
+                    view.gallery_controls_until = (uint64_t)(OSGetSystemTime()+OSMillisecondsToTicks(1500));
+                    dirty = true;
+                }
+                hit = UI_NONE;
+                buttons = 0;
+            }
+
+            if (view.media_delete[0] && view.media_delete_revision != media_revision()) view.media_delete[0] = 0;
+            if(!view.media_detail && !view.media_info && !view.received_images && !view.media_multi) {
+                if(!view.gallery_filter_nav && (buttons&VPAD_BUTTON_UP) && selected<3) {
+                    view.gallery_filter_nav=true;view.gallery_filter_cursor=media_filter();
+                    buttons=0;dirty=true;
+                } else if(view.gallery_filter_nav) {
+                    if(hit>=0 || (buttons&(VPAD_BUTTON_B|VPAD_BUTTON_DOWN)))view.gallery_filter_nav=false;
+                    else if(buttons&VPAD_BUTTON_LEFT)view.gallery_filter_cursor=(view.gallery_filter_cursor+MEDIA_FILTER_COUNT-1)%MEDIA_FILTER_COUNT;
+                    else if(buttons&VPAD_BUTTON_RIGHT)view.gallery_filter_cursor=(view.gallery_filter_cursor+1)%MEDIA_FILTER_COUNT;
+                    else if(buttons&VPAD_BUTTON_A) {
+                        hit=view.gallery_filter_cursor==MEDIA_AUDIO?UI_MEDIA_FILTER_AUDIO:UI_MEDIA_FILTER_ALL-(int)view.gallery_filter_cursor;
+                        view.gallery_filter_nav=false;
+                    }
+                    if(buttons)dirty=true;
+                    buttons=0;
+                }
+            } else view.gallery_filter_nav=false;
+            bool mark = hit == UI_MEDIA_MARK && !view.media_detail;
+            bool erase = hit == UI_MEDIA_TRASH || (buttons & VPAD_BUTTON_ZR);
+            const bool selection_ready=count && (!view.media_multi || media_mark_count());
             if (hit == UI_BACK || (buttons & VPAD_BUTTON_B)) {
                 if (view.media_delete[0]) view.media_delete[0] = 0;
                 else if (view.media_info) view.media_info = false;
+                else if (viewing_received_file) open_section(UI_RECEIVED);
                 else if (view.media_detail) view.media_detail = false;
                 else if (view.media_multi) { view.media_multi = false; media_clear_marks(); }
+                else if (view.files_origin) open_section(UI_FILES);
                 else if (view.received_images) open_section(UI_HOME);
                 else return_to_service();
                 audio_play(SOUND_BACK);
-            } else if (!view.received_images && (hit == UI_MEDIA_RECEIVED || (buttons & VPAD_BUTTON_L)) && !view.media_detail) {
-                media_list(false);
+            } else if(!view.received_images && !view.media_detail && !view.media_multi &&
+                (hit==UI_MEDIA_FILTER_ALL || hit==UI_MEDIA_FILTER_PHOTOS || hit==UI_MEDIA_FILTER_VIDEOS || hit==UI_MEDIA_FILTER_AUDIO)) {
+                const unsigned filter=hit==UI_MEDIA_FILTER_AUDIO?MEDIA_AUDIO:(unsigned)(UI_MEDIA_FILTER_ALL-hit);
+                const MediaSource next_source=filter==MEDIA_ANY?MEDIA_SOURCE_ALL:media_source();
+                if(filter!=media_filter() || next_source!=media_source()) {
+                    media_list_filtered(next_source,filter);
+                    view.media_multi=false;audio_play(SOUND_TAB);
+                }
+            } else if (!view.received_images && !view.media_multi && (hit == UI_MEDIA_RECEIVED || (buttons & VPAD_BUTTON_L)) && !view.media_detail) {
+                if(media_source()!=MEDIA_SOURCE_RECEIVED)media_list_filtered(MEDIA_SOURCE_RECEIVED,media_filter());
                 view.media_multi = false;
                 audio_play(SOUND_TAB);
-            } else if (!view.received_images && (hit == UI_MEDIA_CAPTURES || (buttons & VPAD_BUTTON_R)) && !view.media_detail) {
-                media_list(true);
+            } else if (!view.received_images && !view.media_multi && (hit == UI_MEDIA_CAPTURES || (buttons & VPAD_BUTTON_R)) && !view.media_detail) {
+                if(media_source()!=MEDIA_SOURCE_CAPTURES)media_list_filtered(MEDIA_SOURCE_CAPTURES,media_filter());
                 view.media_multi = false;
                 audio_play(SOUND_TAB);
-            } else if (hit == UI_SEARCH || (!count && (buttons & VPAD_BUTTON_X))) {
-                if (view.received_images) media_list_received_images(); else media_list(media_captures());
-            } else if (count && erase) {
-                if (drive_view()->transfer) snprintf(notice,sizeof(notice),"Espera a que termine la transferencia de Drive.");
-                else view.delete_dialog = 1;
+            } else if (selection_ready && erase && !view.media_info) {
+                if (drive_view()->transfer) snprintf(notice,sizeof(notice),cc_text(CC_TX_WAIT_FOR_THE_DRIVE_TRANSFER_TO_FINISH_0437));
+                else {
+                    gallery_delete_signature=gallery_delete_selection_signature();
+                    if(gallery_delete_signature)view.delete_dialog = 1;
+                }
             } else if (count && mark) {
                 view.media_multi = true;
                 media_toggle(selected);
                 view.media_delete[0] = 0;
                 audio_play(SOUND_MARK);
             } else if (count && (hit == UI_MEDIA_INFO || (view.media_detail && (buttons & VPAD_BUTTON_A)))) {
+                view.media_detail = true;
                 view.media_info = !view.media_info;
-            } else if (count && (hit == UI_MEDIA_CLOUD || ((buttons & VPAD_BUTTON_Y) && drive_view()->linked))) {
-                if (!drive_upload_media(selected,media_mark_count() != 0))
-                    snprintf(notice,sizeof(notice),"Vincula Drive, selecciona hasta 64 archivos o espera a la subida anterior.");
-                else snprintf(notice,sizeof(notice),"Subiendo multimedia a Drive.");
-            } else if (count && (hit == UI_MEDIA_SEND || (buttons & VPAD_BUTTON_X))) {
-                const MediaItem *item = media_item(selected);
+            } else if (view.media_info) {
+                /* Details is a read-only surface; use B or Details to return to the viewer. */
+            } else if (selection_ready && (hit == UI_MEDIA_CLOUD || ((buttons & VPAD_BUTTON_Y) && drive_view()->linked))) {
+                if (!drive_upload_media(selected,media_mark_count()!=0,view.media_detail && view.gallery_pair_mode==GALLERY_DRC))
+                    snprintf(notice,sizeof(notice),cc_text(CC_TX_LINK_DRIVE_SELECT_UP_TO_64_FILES_OR_WA_1071));
+                else {
+                    snprintf(notice,sizeof(notice),cc_text(CC_TX_UPLOADING_MEDIA_TO_DRIVE_1002));
+                    if(view.media_multi){media_clear_marks();view.media_multi=false;}
+                }
+            } else if (selection_ready && (hit == UI_MEDIA_SEND || (buttons & VPAD_BUTTON_X))) {
+                MediaItem item;
+                media_screen_file(selected,view.media_detail && view.gallery_pair_mode==GALLERY_DRC,&item);
                 view.transfer = (UiTransfer){.page = TRANSFER_TARGETS, .multimedia = true, .media_many = media_mark_count() != 0};
-                snprintf(view.transfer.media_name, sizeof(view.transfer.media_name), "%s", item->name);
-                snprintf(view.transfer.media_path, sizeof(view.transfer.media_path), "%s", item->path);
+                snprintf(view.transfer.media_name, sizeof(view.transfer.media_name), "%s", item.name);
+                snprintf(view.transfer.media_path, sizeof(view.transfer.media_path), "%s", item.path);
                 collect_receivers(nearby, nearby_count);
                 audio_play(SOUND_OPEN);
             } else if (count && (hit >= 0 || hit == UI_PREVIOUS || hit == UI_NEXT ||
-                                 (buttons & (VPAD_BUTTON_A | VPAD_BUTTON_LEFT | VPAD_BUTTON_RIGHT)))) {
+                                 (buttons & (VPAD_BUTTON_A | VPAD_BUTTON_LEFT | VPAD_BUTTON_RIGHT)) ||
+                                 (!view.media_detail && (buttons & (VPAD_BUTTON_UP | VPAD_BUTTON_DOWN))) ||
+                                 (view.media_detail && (buttons & (VPAD_BUTTON_L | VPAD_BUTTON_R))))) {
                 if (hit >= 0) {
                     media_select((size_t)hit);
                     if (view.media_multi) media_toggle((size_t)hit);
@@ -1171,7 +3702,11 @@ int main(int argc, char **argv)
                 } else if (buttons & VPAD_BUTTON_A) {
                     if (view.media_multi) media_toggle(selected);
                     else view.media_detail = true;
-                } else media_select((selected + count + ((hit == UI_PREVIOUS || (buttons & VPAD_BUTTON_LEFT)) ? count - 1 : 1)) % count);
+                } else if (!view.media_detail && (buttons & VPAD_BUTTON_UP)) {
+                    if (selected >= 3) media_select(selected - 3);
+                } else if (!view.media_detail && (buttons & VPAD_BUTTON_DOWN)) {
+                    if (selected + 3 < count) media_select(selected + 3);
+                } else media_select((selected + count + ((hit == UI_PREVIOUS || (buttons & (VPAD_BUTTON_LEFT | VPAD_BUTTON_L))) ? count - 1 : 1)) % count);
                 view.media_delete[0] = 0;
                 audio_play(SOUND_MOVE);
             }
@@ -1179,77 +3714,119 @@ int main(int argc, char **argv)
             buttons = 0;
             hit = UI_NONE;
         }
-        if (view.connections_open && !view.target && !view.queue_open && !view.settings_open &&
+        if(view.lan_ip_open && !view.queue_open && !view.settings_open) {
+            int dx=!!(buttons&VPAD_BUTTON_RIGHT)-!!(buttons&VPAD_BUTTON_LEFT),dy=!!(buttons&VPAD_BUTTON_DOWN)-!!(buttons&VPAD_BUTTON_UP);
+            view.key_selected=ui_move_key(&view,dx,dy);
+            if(hit>=0 && hit<UI_KEY_COUNT)view.key_selected=(size_t)hit;
+            if(buttons&VPAD_BUTTON_Y){ui_edit_query(&view,UI_KEY_ERASE);dirty=true;}
+            if(buttons&VPAD_BUTTON_X){ui_edit_query(&view,UI_KEY_SPACE);dirty=true;}
+            if((buttons&VPAD_BUTTON_B) || ((hit>=0 || (buttons&VPAD_BUTTON_A)) && view.key_selected==UI_KEY_CLOSE)) {
+                view.lan_ip_open=false;audio_play(SOUND_BACK);
+            } else if((buttons&VPAD_BUTTON_PLUS) || ((hit>=0 || (buttons&VPAD_BUTTON_A)) && view.key_selected==UI_KEY_SUBMIT)) {
+                struct in_addr address;
+                char normalized[16]={0};
+                const char *start=view.lan_ip;
+                while(*start==' ')++start;
+                size_t digits=strlen(start);
+                while(digits && start[digits-1]==' ')--digits;
+                if(digits<sizeof(normalized)){memcpy(normalized,start,digits);normalized[digits]=0;}
+                if(digits && digits<sizeof(normalized) && inet_pton(AF_INET,normalized,&address)==1) {
+                    LanServer device={.port=LAN_DEFAULT_PORT};
+                    snprintf(device.host,sizeof(device.host),"%s",normalized);
+                    snprintf(device.name,sizeof(device.name),"%s",normalized);
+                    if(!network) network=start_network(&ac);
+                    if(network && connection_request_link(outbound,&device,false)) {
+                        view.lan_ip_open=false;
+                        snprintf(notice,sizeof(notice),cc_text(CC_TX_LINKING_S_1076),device.host);
+                    } else {snprintf(notice,sizeof(notice),cc_text(CC_TX_COULD_NOT_START_CONNECTION_0684));audio_play(SOUND_ERROR);}
+                } else {
+                    snprintf(notice,sizeof(notice),cc_text(CC_TX_ENTER_A_VALID_IPV4_ADDRESS_E_G_192_168_0431));
+                    audio_play(SOUND_ERROR);
+                }
+            } else if(hit>=0 || (buttons&VPAD_BUTTON_A)) {
+                if(view.key_selected!=UI_KEY_SHIFT && view.key_selected!=UI_KEY_LAYER)ui_edit_query(&view,view.key_selected);
+            }
+            if(hit!=UI_NONE || buttons)dirty=true;
+            hit=UI_NONE;buttons=0;
+        }
+        if (view.connections_open && !view.lan_ip_open && !view.target && !view.queue_open && !view.settings_open &&
             hit != UI_QUEUE && hit != UI_SETTINGS && !(buttons & (VPAD_BUTTON_ZR|VPAD_BUTTON_ZL))) {
             size_t count = view.connection_count, total = count + view.count;
+            if(buttons&VPAD_BUTTON_L){hit=active?UI_STOP:UI_HOST;buttons&=~VPAD_BUTTON_L;}
+            else if(buttons&VPAD_BUTTON_R){hit=UI_SEARCH;buttons&=~VPAD_BUTTON_R;}
+            bool peer_ip=(hit<=UI_LAN_PEER_IP0 && hit>UI_LAN_PEER_IP0-6);
+            bool peer_action=(hit<=UI_LAN_PEER_ACTION0 && hit>UI_LAN_PEER_ACTION0-6);
+            if(peer_ip || peer_action) {
+                const size_t row=(view.connection_selected/6)*6+(size_t)((peer_ip?UI_LAN_PEER_IP0:UI_LAN_PEER_ACTION0)-hit);
+                if(row>=total){peer_ip=false;peer_action=false;}
+                else {view.connection_selected=row;view.lan_action=0;}
+                hit=UI_NONE;dirty=true;
+            }
             if (hit >= 0 && (size_t)hit < total) { view.connection_selected = (size_t)hit; view.lan_action = 0; }
             if (view.connection_selected >= total) view.connection_selected = total ? total-1 : 0;
             if (buttons & (VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT)) {
-                unsigned step = buttons & VPAD_BUTTON_LEFT ? 4 : 1;
-                view.lan_action = (view.lan_action+step)%5;
-                if (view.lan_action == 3 && view.connection_selected >= count) view.lan_action = (view.lan_action+step)%5;
+                unsigned step = buttons & VPAD_BUTTON_LEFT ? 6 : 1;
+                view.lan_action = (view.lan_action+step)%7;
+                while ((view.lan_action==3 && view.connection_selected>=count) ||
+                       (view.lan_action==6 && view.lan_private_ips))
+                    view.lan_action=(view.lan_action+step)%7;
             }
             if (buttons & (VPAD_BUTTON_UP|VPAD_BUTTON_DOWN)) {
                 if (view.lan_action) view.lan_action = 0;
                 else if (total) view.connection_selected = (view.connection_selected + total +
                     ((buttons & VPAD_BUTTON_UP) ? total-1 : 1)) % total;
             }
-            if ((buttons & VPAD_BUTTON_A) && view.lan_action) {
-                const int actions[] = {UI_NONE,UI_SEARCH,UI_TEST_ALL,UI_DROP_LINK,active ? UI_STOP : UI_HOST};
+            if (hit==UI_NONE && (buttons & VPAD_BUTTON_A) && view.lan_action) {
+                const int actions[] = {UI_NONE,UI_SEARCH,UI_TEST_ALL,UI_DROP_LINK,active ? UI_STOP : UI_HOST,UI_LAN_IP,UI_LAN_SHOW_IP};
                 hit = actions[view.lan_action];
                 buttons &= ~VPAD_BUTTON_A;
             }
-            bool select_device = !view.lan_action && ((buttons & VPAD_BUTTON_A) || hit >= 0);
+            if(!view.lan_private_ips && (peer_ip || ((buttons&VPAD_BUTTON_Y) && !view.lan_action)) && view.connection_selected<total) {
+                const size_t row=view.connection_selected;
+                const LanServer *peer=row<count?&view.connections[row].device:&view.devices[row-count];
+                if(peer->port==view.lan_peer_ip_port && !strcmp(peer->host,view.lan_peer_ip_host)) {
+                    view.lan_peer_ip_host[0]=0;view.lan_peer_ip_port=0;
+                } else {
+                    snprintf(view.lan_peer_ip_host,sizeof(view.lan_peer_ip_host),"%.15s",peer->host);
+                    view.lan_peer_ip_port=peer->port;
+                }
+                audio_play(SOUND_TAB);dirty=true;
+            }
+            if(peer_action && view.connection_selected<count)hit=UI_DROP_LINK;
+            bool select_device = !view.lan_action && ((buttons & VPAD_BUTTON_A) ||
+                (peer_action && view.connection_selected>=count));
             if (select_device && view.connection_selected >= count && view.connection_selected < total) {
                 LanServer device = view.devices[view.connection_selected-count];
-                size_t slot = slot_for(outbound,&device);
-                if (slot < CONNECTION_LIMIT && !link_job.active && start_link(CONNECT_LINK,slot,&device)) {
-                    lan_allow_peer(&device);
-                    outbound[slot].disconnected = false;
-                    visible_target = device;
-                    view.target = &visible_target;
-                    view.verification = 0;
-                    view.verification_message[0] = 0;
-                    view.activity = UI_VERIFYING;
-                    animation_start = OSGetSystemTime();
-                } else snprintf(notice,sizeof(notice),"No se pudo iniciar la verificación.");
+                if (connection_request_link(outbound,&device,false)) {
+                    snprintf(notice,sizeof(notice),cc_text(CC_TX_LINKING_64S_1075),device.name);
+                } else snprintf(notice,sizeof(notice),cc_text(CC_TX_COULD_NOT_START_VERIFICATION_0686));
                 select_device = false;
                 dirty = true;
             }
-            if (count && !test_batch && (hit == UI_TEST_ALL || (buttons & VPAD_BUTTON_X))) {
-                test_ok = test_failed = 0;
-                for (size_t i = 0; i < count; ++i) {
-                    size_t slot = slot_for(outbound, &view.connections[i].device);
-                    if (slot < CONNECTION_LIMIT && !outbound[slot].disconnected) outbound[slot].manual_test = true;
+            if(hit==UI_LAN_IP) {
+                view.lan_ip_open=true;view.numeric_keys=true;view.shift_mode=0;view.key_selected=0;
+                notice[0]=0;audio_play(SOUND_OPEN);
+            } else if(hit==UI_LAN_SHOW_IP) {
+                if(!view.lan_private_ips) {
+                    view.lan_show_ip=!view.lan_show_ip;
+                    audio_play(SOUND_TAB);dirty=true;
                 }
+            } else if (count && !test_batch && (hit == UI_TEST_ALL || (buttons & VPAD_BUTTON_X))) {
+                test_ok = test_failed = 0;
+                for (size_t i = 0; i < count; ++i)
+                    connection_queue_probe(outbound,&view.connections[i].device,false);
                 test_batch = true;
                 audio_play(SOUND_SEARCH);
-                snprintf(notice, sizeof(notice), "Probando todas las conexiones…");
+                snprintf(notice, sizeof(notice), cc_text(CC_TX_TESTING_ALL_CONNECTIONS_0789));
             } else if (view.connection_selected < count && (hit == UI_TEST_LINK || select_device)) {
-                size_t slot = slot_for(outbound, &view.connections[view.connection_selected].device);
-                if (slot < CONNECTION_LIMIT && !outbound[slot].client_test_start &&
-                    !(link_job.active && link_job.slot == slot && link_job.operation == TEST_LINK)) {
-                    if (outbound[slot].disconnected) {
-                        lan_allow_peer(&outbound[slot].device);
-                        outbound[slot].disconnected = false;
-                    }
-                    outbound[slot].manual_test = true;
+                const LanServer *peer=&view.connections[view.connection_selected].device;
+                if (connection_queue_probe(outbound,peer,true)) {
                     audio_play(SOUND_SEARCH);
-                    snprintf(notice, sizeof(notice), "Prueba en espera para %.65s.", outbound[slot].device.name);
+                    snprintf(notice, sizeof(notice), cc_text(CC_TX_TEST_QUEUED_FOR_65S_0799), peer->name);
                 }
             } else if (view.connection_selected < count && hit == UI_DROP_LINK) {
                 LanServer device = view.connections[view.connection_selected].device;
-                if (link_job.active && link_job.operation != DISCONNECT_LINK &&
-                    !strcmp(link_job.device.host, device.host)) cancel_link();
-                if (view.target && !strcmp(view.target->host, device.host)) view.target = NULL;
-                for (size_t i = 0; i < CONNECTION_LIMIT; ++i) {
-                    if (strcmp(outbound[i].device.host, device.host)) continue;
-                    outbound[i] = (OutboundLink){.device = outbound[i].device, .retries = 4, .disconnected = true};
-                }
-                lan_forget_peer(&device);
-                audio_play(SOUND_DISCONNECT);
-                if (!device.client_only && closing_count < LAN_MAX_SERVERS) closing[closing_count++] = device;
-                snprintf(notice, sizeof(notice), "%.69s desconectado de la Wii U.", device.name);
+                connection_request_drop(outbound,&device,closing,&closing_count);
             } else if (hit == UI_BACK || (buttons & VPAD_BUTTON_B)) {
                 open_section(UI_HOME);
                 audio_play(SOUND_BACK);
@@ -1260,7 +3837,7 @@ int main(int argc, char **argv)
             if (hit != UI_SEARCH && hit != UI_STOP && hit != UI_HOST) hit = UI_NONE;
         }
 
-        if ((hit == UI_SETTINGS || (buttons & VPAD_BUTTON_ZL && !view.saved && !(view.cloud && (drive_view()->detail || drive_can_browse_save())))) && !view.queue_open) {
+        if (hit == UI_SETTINGS && !view.queue_open) {
             view.settings_open = !view.settings_open;
             if (view.settings_open) {
                 view.music_count = audio_list_tracks();
@@ -1272,207 +3849,579 @@ int main(int argc, char **argv)
             buttons = 0;
             hit = UI_NONE;
         }
-        if (view.settings_open && !view.queue_open && hit != UI_QUEUE && !(buttons & VPAD_BUTTON_ZR)) {
-            size_t elements = view.cache_page == 1 ? 4 : view.cache_page == 2 ? 1 :
-                view.cache_page == 3 ? 1 : ui_settings_count(&view);
+        if(view.settings_open && view.settings_page==3 && !view.cache_page && !view.queue_open &&
+           hit!=UI_QUEUE && !(buttons&VPAD_BUTTON_ZR)) {
+            const bool refresh=buttons || hit!=UI_NONE;
+            size_t count=audio_picker_count();
+            if(audio_picker_busy()){
+                if(hit==UI_MUSIC_ROOT || (buttons&VPAD_BUTTON_B)){
+                    audio_picker_cancel();
+                    snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",audio_picker_scanning()?
+                        cc_text(CC_TX_CANCELING_SCAN_0251):cc_text(CC_TX_CANCELING_IMPORT_0250));
+                }
+            }else if(hit==UI_MUSIC_ROOT || ((buttons&VPAD_BUTTON_B) && !audio_picker_has_parent())){
+                view.settings_page=2;view.settings_selected=7;
+                view.settings_notice[0]=0;audio_play(SOUND_BACK);
+            }else if(hit==UI_MUSIC_PARENT || (buttons&VPAD_BUTTON_B)){
+                if(audio_picker_go_up()){
+                    view.settings_selected=0;view.settings_notice[0]=0;audio_play(SOUND_BACK);
+                }else snprintf(view.settings_notice,sizeof(view.settings_notice),cc_text(CC_TX_COULD_NOT_OPEN_PARENT_FOLDER_0654));
+            }else {
+                if((buttons&VPAD_BUTTON_UP) && view.settings_selected>0)--view.settings_selected;
+                if((buttons&VPAD_BUTTON_DOWN) && view.settings_selected+1<count)++view.settings_selected;
+                if(hit>=0 && (size_t)hit<count)view.settings_selected=(size_t)hit;
+                if(count && (hit>=0 || (buttons&VPAD_BUTTON_A))){
+                    size_t index=view.settings_selected;
+                    if(audio_picker_kind(index)==MUSIC_PICK_FOLDER) {
+                        if(audio_picker_enter(index)){
+                            view.settings_selected=0;view.settings_notice[0]=0;audio_play(SOUND_OPEN);
+                        }else snprintf(view.settings_notice,sizeof(view.settings_notice),cc_text(CC_TX_COULD_NOT_OPEN_THIS_SD_FOLDER_0653));
+                    }else{
+                        const bool convert=music_picker_converts(audio_picker_kind(index));
+                        bool started=audio_picker_start_import(index);
+                        snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",!started?cc_text(CC_TX_COULD_NOT_START_IMPORT_0685):
+                            convert?cc_text(CC_TX_CONVERTING_TO_WAV_0315):cc_text(CC_TX_COPYING_TO_LIBRARY_0318));
+                        if(started){home_menu_protect();audio_play(SOUND_START);}
+                        else audio_play(SOUND_ERROR);
+                    }
+                }
+            }
+            dirty|=refresh;
+            buttons=0;hit=UI_NONE;
+        }
+        if(view.settings_open && view.settings_page==UI_SAVE_LAYOUT_PAGE && !view.cache_page &&
+           !view.queue_open && hit!=UI_QUEUE && !(buttons&VPAD_BUTTON_ZR)){
+            const bool old_grid=view.saved_preview_grid;
+            const size_t old_cursor=view.saved_preview_cursor;
+            if(hit==UI_BACK || (buttons&VPAD_BUTTON_B)) {
+                view.settings_page=1;view.settings_selected=APPEARANCE_SAVE_GRID;
+                view.settings_notice[0]=0;audio_play(SOUND_BACK);dirty=true;
+            } else if(hit==UI_SAVE_LAYOUT_APPLY || (buttons&VPAD_BUTTON_A)) {
+                const bool ok=ui_apply_saved_grid(sd?WHBGetSdCardMountPath():NULL,view.saved_preview_grid);
+                snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",
+                    ok?cc_text(CC_TX_SAVED_GAMES_LAYOUT_SAVED_1082):cc_text(CC_TX_LAYOUT_APPLIED_FOR_THIS_SESSION_ONLY_1080));
+                audio_play(ok?SOUND_ACCEPT:SOUND_KEY);dirty=true;
+            } else {
+                if(hit==UI_SAVE_LAYOUT_CAROUSEL || (buttons&VPAD_BUTTON_L))view.saved_preview_grid=false;
+                else if(hit==UI_SAVE_LAYOUT_GRID || (buttons&VPAD_BUTTON_R))view.saved_preview_grid=true;
+                if(hit>=0 && hit<UI_SAVE_LAYOUT_EXAMPLES)view.saved_preview_cursor=(size_t)hit;
+                else {
+                    const int page=hit==UI_PREVIOUS?-1:hit==UI_NEXT?1:0;
+                    const int dy=!!(buttons&VPAD_BUTTON_DOWN)-!!(buttons&VPAD_BUTTON_UP);
+                    const int dx=dy?0:!!(buttons&VPAD_BUTTON_RIGHT)-!!(buttons&VPAD_BUTTON_LEFT);
+                    view.saved_preview_cursor=ui_saved_preview_move(view.saved_preview_grid,
+                        view.saved_preview_cursor,dx,dy,page);
+                }
+                if(old_grid!=view.saved_preview_grid || old_cursor!=view.saved_preview_cursor) {
+                    if(old_grid!=view.saved_preview_grid)view.settings_notice[0]=0;
+                    audio_play(SOUND_MOVE);dirty=true;
+                }
+            }
+            buttons=0;hit=UI_NONE;
+        }
+        if(view.settings_open && view.settings_page==UI_UPDATE_PAGE && !view.queue_open &&
+           !view.offer_open && !view.delete_dialog && hit!=UI_QUEUE) {
+            const bool busy=drive_view()->busy || lan_transfer_active() || send_queue_busy() ||
+                file_browser_view()->loading || saves_background_busy() || audio_picker_busy();
+            dirty|=update_input(hit,buttons,&network,&ac,busy);
+            buttons=0;hit=UI_NONE;
+        }
+        if(view.settings_open && view.settings_page==4 && !view.cache_page && !view.queue_open &&
+           !view.offer_open && !view.delete_dialog && hit!=UI_QUEUE) {
+            if(view.music_remove) {
+                if(hit==UI_MUSIC_REMOVE_CANCEL || (buttons&VPAD_BUTTON_B)) {
+                    view.music_remove=false;audio_play(SOUND_BACK);dirty=true;
+                } else if(hit==UI_MUSIC_REMOVE_ACCEPT || (buttons&VPAD_BUTTON_A)) {
+                    const bool removed=audio_library_remove(view.music_remove_id);
+                    view.music_count=audio_list_tracks();
+                    if(view.settings_selected>=view.music_count)
+                        view.settings_selected=view.music_count?view.music_count-1:0;
+                    view.music_remove=false;view.music_remove_id[0]=0;dirty=true;
+                    snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",removed?
+                        view.music_count?cc_text(CC_TX_TRACK_REMOVED_0770):cc_text(CC_TX_LIBRARY_EMPTY_MUSIC_DISABLED_0216):
+                        cc_text(CC_TX_COULD_NOT_REMOVE_THE_TRACK_CHECK_SD_0700));
+                    audio_play(removed?SOUND_ACCEPT:SOUND_ERROR);
+                }
+            } else if(hit==UI_BACK || (buttons&VPAD_BUTTON_B)) {
+                view.settings_page=2;view.settings_selected=6;
+                view.settings_notice[0]=0;audio_play(SOUND_BACK);dirty=true;
+            } else if(hit==UI_MUSIC_ADD || (buttons&VPAD_BUTTON_Y)) {
+                audio_picker_open();view.settings_page=3;view.settings_selected=0;
+                view.settings_notice[0]=0;audio_play(SOUND_OPEN);dirty=true;
+            } else if(hit==UI_MUSIC_REMOVE || (buttons&VPAD_BUTTON_X)) {
+                if(view.settings_selected<view.music_count) {
+                    const char *id=audio_library_id(view.settings_selected);
+                    if(id) {
+                        snprintf(view.music_remove_id,sizeof(view.music_remove_id),"%s",id);
+                        view.music_remove=true;audio_play(SOUND_OPEN);dirty=true;
+                    }
+                }
+            } else {
+                if((buttons&VPAD_BUTTON_UP) && view.settings_selected) {
+                    --view.settings_selected;audio_play(SOUND_MOVE);dirty=true;
+                } else if((buttons&VPAD_BUTTON_DOWN) && view.settings_selected+1<view.music_count) {
+                    ++view.settings_selected;audio_play(SOUND_MOVE);dirty=true;
+                }
+                if(hit>=0 && (size_t)hit<view.music_count)view.settings_selected=(size_t)hit;
+                if(view.settings_selected<view.music_count && (hit>=0 || (buttons&VPAD_BUTTON_A))) {
+                    const bool chosen=audio_library_select(view.settings_selected);
+                    snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",chosen?
+                        cc_text(CC_TX_TRACK_SELECTED_0771):cc_text(CC_TX_COULD_NOT_PLAY_TRACK_0699));
+                    audio_play(chosen?SOUND_ACCEPT:SOUND_ERROR);dirty=true;
+                }
+            }
+            buttons=0;hit=UI_NONE;
+        }
+        if (view.settings_open && view.settings_page!=UI_SAVE_LAYOUT_PAGE && view.settings_page!=UI_UPDATE_PAGE &&
+            view.settings_page!=UI_NOTCH_PREVIEW_PAGE &&
+            view.settings_page!=4 &&
+            !view.queue_open && hit != UI_QUEUE && !(buttons & VPAD_BUTTON_ZR)) {
+            if(!view.cache_page && !view.lan_private_ips &&
+                (view.settings_page==5 || (view.settings_page==12 && speed_has_network())) &&
+                (hit==UI_LAN_SHOW_IP || (buttons&VPAD_BUTTON_Y))) {
+                view.lan_show_ip=!view.lan_show_ip;
+                audio_play(SOUND_KEY);dirty=true;
+                hit=UI_NONE;buttons&=~(VPAD_BUTTON_Y|VPAD_BUTTON_A);
+            }
+            if(view.settings_page==13 && !view.cache_page && !view.lan_private_ips &&
+               (hit==UI_LAN_PERMISSIONS_IP || (buttons&VPAD_BUTTON_Y))) {
+                view.lan_rules_show_ip=!view.lan_rules_show_ip;
+                audio_play(SOUND_KEY);dirty=true;
+                hit=UI_NONE;buttons&=~(VPAD_BUTTON_Y|VPAD_BUTTON_A);
+            }
+            size_t elements = view.cache_page==1?5:view.cache_page==2?1:
+                view.cache_page==3?2:view.cache_page>=4?0:ui_settings_count(&view);
+            if(view.cache_page==3 && (buttons&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT)))
+                view.settings_selected=(buttons&VPAD_BUTTON_RIGHT)?1:0;
             if (hit >= 0 && (size_t)hit < elements) view.settings_selected = (size_t)hit;
-            if (buttons & VPAD_BUTTON_UP && view.settings_selected) --view.settings_selected;
-            if (buttons & VPAD_BUTTON_DOWN) {
+            if(!view.cache_page && !view.settings_page && (hit==UI_SETTINGS_SCROLL_UP || hit==UI_SETTINGS_SCROLL_DOWN)) {
+                ui_settings_scroll(&view,hit==UI_SETTINGS_SCROLL_UP?-1:1);hit=UI_NONE;buttons=0;dirty=true;
+            }
+            if (!view.cache_page && (view.settings_page==0 || view.settings_page==1 || view.settings_page==2 ||
+                view.settings_page==5 || view.settings_page==11 || view.settings_page==UI_INPUT_SETTINGS_PAGE)) {
+                int dx=(buttons&VPAD_BUTTON_RIGHT)?1:(buttons&VPAD_BUTTON_LEFT)?-1:0;
+                int dy=(buttons&VPAD_BUTTON_DOWN)?1:(buttons&VPAD_BUTTON_UP)?-1:0;
+                if(view.settings_page==2 && (!audio_has_tracks() || !audio_music_output_available()) && (view.settings_selected<4 || view.settings_selected==8))view.settings_selected=4;
+                if(dx||dy) {
+                    const size_t next=ui_settings_move(view.settings_page,view.settings_selected,dy?0:dx,dy);
+                    if(view.settings_page!=2 || (audio_has_tracks() && audio_music_output_available()) || (next>=4 && next!=8))view.settings_selected=next;
+                }
+            } else if (buttons & VPAD_BUTTON_UP && view.settings_selected) --view.settings_selected;
+            else if (buttons & VPAD_BUTTON_DOWN) {
                 if (view.settings_selected+1<elements) ++view.settings_selected;
                 else if (elements && !view.list_edge) { view.list_edge=OSGetSystemTime(); audio_play(SOUND_KEY); }
             }
+            if(!view.cache_page && !view.settings_page)ui_settings_reveal(&view);
             bool level = view.settings_page==2 && view.settings_selected>=3 && view.settings_selected<=5;
-            if (view.settings_page==2 && !level && (buttons & (VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT))) {
-                size_t first=view.settings_selected<3 ? 0 : 6, n=first ? 2 : 3;
-                view.settings_selected=first+(view.settings_selected-first+((buttons & VPAD_BUTTON_LEFT) ? n-1 : 1))%n;
+            /* Acerca de: ←/→ cambia entre Acerca / Agradecimientos / Licencia / Términos. */
+            if (view.settings_page>=7 && view.settings_page<=10 && (buttons & (VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT))) {
+                view.settings_page = 7 + (view.settings_page - 7 +
+                    ((buttons & VPAD_BUTTON_LEFT) ? 3 : 1)) % 4;
+                view.settings_notice[0] = 0;
+                audio_play(SOUND_KEY);
             }
-            if (elements && (hit >= 0 || (buttons & VPAD_BUTTON_A) || (level && (buttons & (VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT))))) {
+            const bool connection_back=(view.settings_page==UI_LANGUAGE_PAGE || view.settings_page==5 || view.settings_page==12 || view.settings_page==13) &&
+                (hit==UI_BACK || (buttons&VPAD_BUTTON_B));
+            if (elements && !connection_back && !(view.settings_page==2 && (view.settings_selected<4 || view.settings_selected==8) && (!audio_has_tracks() || !audio_music_output_available())) &&
+                (hit >= 0 || (buttons & VPAD_BUTTON_A) || (level && (buttons & (VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT))))) {
                 size_t index = view.settings_selected;
                 if (!view.settings_page && !view.cache_page && index == 1) {
-                    view.cache_page = 1;
-                    saves_cache_inventory(&view.cache);
-                    view.settings_selected = 0;
-                    view.settings_notice[0] = 0;
-                } else if (view.cache_page == 1) {
-                    view.cache_group = index;
-                    view.cache_page = index == 3 ? 3 : 2;
-                    view.settings_selected = 0;
-                    view.settings_notice[0] = 0;
-                } else if (view.cache_page == 2) {
-                    view.cache_page = 3;
-                    view.settings_selected = 0;
-                } else if (view.cache_page == 3) {
-                    const unsigned kinds[] = {SAVE_CACHE_GAMES,SAVE_CACHE_MIIS,SAVE_CACHE_INDEX,SAVE_CACHE_IMAGES};
-                    bool ok = saves_cache_clear(kinds[view.cache_group]);
-                    saves_cache_inventory(&view.cache);
-                    view.cache_page = 1;
-                    view.settings_selected = view.cache_group;
-                    snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",ok ? "Limpieza completada." :
-                             "Limpieza incompleta. Comprueba la SD o espera a que termine la carga.");
-                    audio_play(ok ? SOUND_ACCEPT : SOUND_ERROR);
+                    cache_begin(false);audio_play(SOUND_OPEN);
+                } else if (view.cache_page==1) {
+                    view.cache_group=(unsigned)index;view.cache_page=2;view.settings_selected=0;
+                    view.settings_notice[0]=0;audio_play(SOUND_OPEN);
+                } else if(view.cache_page==2) {
+                    unsigned g=view.cache_group;
+                    view.cache_expected=g==4?view.media_cache_count:g==3?view.cache.counts[0]+view.cache.counts[1]:view.cache.counts[g];
+                    if(view.cache.ready && view.cache_expected){
+                        view.cache_page=3;view.settings_selected=0;audio_play(SOUND_KEY);
+                    } else audio_play(SOUND_KEY);
+                } else if(view.cache_page==3 && !index){
+                    view.cache_page=2;view.settings_selected=0;audio_play(SOUND_BACK);
+                } else if(view.cache_page==3 && index==1 && view.cache.ready && view.cache_expected){
+                    home_menu_protect();cache_begin(true);audio_play(SOUND_START);
+                } else if (!view.settings_page && index==UI_LANGUAGE_SETTINGS_TILE) {
+                    view.settings_page=UI_LANGUAGE_PAGE;
+                    const CcLanguageMode mode=cc_language_mode();
+                    view.settings_selected=mode==CC_LANG_SYSTEM?0:mode==CC_LANG_SPANISH?1:2;
+                    view.settings_notice[0]=0;audio_play(SOUND_OPEN);
+                } else if(view.settings_page==UI_LANGUAGE_PAGE){
+                    const CcLanguageMode mode=index==0?CC_LANG_SYSTEM:index==1?CC_LANG_SPANISH:CC_LANG_ENGLISH;
+                    bool ok=cc_language_set(mode);
+                    snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(ok?CC_TX_LANGUAGE_SAVED_0504:CC_TX_LANGUAGE_APPLIED_FOR_THIS_SESSION_ONLY_0503));
+                    audio_play(ok?SOUND_ACCEPT:SOUND_KEY);dirty=true;
                 } else if (!view.settings_page) {
-                    view.settings_page = index==0 ? 1 : index==2 ? 2 : 5;
-                    view.settings_selected=0; view.settings_notice[0]=0;
+                    view.settings_page=index==UI_UPDATE_SETTINGS_TILE?UI_UPDATE_PAGE:
+                        index==UI_INPUT_SETTINGS_TILE?UI_INPUT_SETTINGS_PAGE:
+                        index==0?1:index==2?2:index==3?5:index==4?6:index==6?11:7;
+                    if(view.settings_page==5)lan_network_info(&view.lan_network);
+                    if(view.settings_page==UI_UPDATE_PAGE) {
+                        view.update_confirm=false;
+                        view.update_scroll=0;
+                        audio_play(SOUND_OPEN);
+                    }
+                    view.settings_selected=view.settings_page==UI_INPUT_SETTINGS_PAGE?ui_controller_style():
+                        view.settings_page==2 && (!audio_has_tracks() || !audio_music_output_available())?4:0;
+                    view.settings_notice[0]=0;
+                } else if (view.settings_page>=7 && view.settings_page<=10) {
+                    /* El código QR abre el repositorio desde otro dispositivo. */
+                    snprintf(view.settings_notice,sizeof(view.settings_notice),
+                             cc_text(CC_TX_OPEN_ON_YOUR_PC_OR_PHONE_S_0114), "github.com/CubyCuboy/Cream-Cloud");
+                    audio_play(SOUND_ACCEPT);
+                } else if (view.settings_page==6) {
+                    home_menu_protect();
+                    const char *mount=sd ? WHBGetSdCardMountPath() : NULL;
+                    bool ok;
+                    if (index==1) {
+                        ok=archive_clear_online_cache(mount);
+                        snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",ok ?
+                            cc_text(CC_TX_CACHE_CLEARED_REBUILT_WHEN_YOU_EXPORT_0239) :
+                            cc_text(CC_TX_WAIT_FOR_TRANSFER_TO_FINISH_OR_CHECK_S_0435));
+                    } else ok=prepare_online_export(mount,view.settings_notice,sizeof(view.settings_notice));
+                    audio_play(ok ? SOUND_ACCEPT : SOUND_ERROR);
                 } else if (view.settings_page==5) {
-                    if (!lan_cycle_rule()) snprintf(view.settings_notice,sizeof(view.settings_notice),"No se pudo guardar la regla en la SD.");
+                    view.settings_notice[0]=0;
+                    if(index==0) {
+                        const bool ok=lan_cycle_rule();
+                        snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",ok?
+                            cc_text(CC_TX_RECEPTION_RULE_SAVED_0869):cc_text(CC_TX_COULD_NOT_SAVE_RULE_ON_SD_0678));
+                        audio_play(ok?SOUND_ACCEPT:SOUND_ERROR);
+                    } else if(index==1) {
+                        view.lan_private_ips=!view.lan_private_ips;
+                        if(view.lan_private_ips) {
+                            view.lan_show_ip=false;view.dock_show_ip=false;view.lan_rules_show_ip=false;
+                            view.lan_peer_ip_host[0]=0;view.lan_peer_ip_port=0;
+                        }
+                    } else if(index==2) view.lan_live_status=!view.lan_live_status;
+                    else if(index==3) {
+                        view.settings_page=12;view.settings_selected=0;
+                        speed_open(sd?WHBGetSdCardMountPath():NULL);
+                        lan_network_info(&view.lan_network);
+                        audio_play(SOUND_OPEN);
+                    } else if(index==4) {
+                        view.settings_page=13;view.settings_selected=0;
+                        view.lan_rule_addresses=false;view.lan_rules_show_ip=false;
+                        audio_play(SOUND_OPEN);
+                    }
+                    if(index==1 || index==2) {
+                        const bool ok=lan_save_connection_prefs(view.lan_private_ips,view.lan_live_status);
+                        snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",ok?
+                            cc_text(CC_TX_PREFERENCE_SAVED_0775):cc_text(CC_TX_APPLIED_FOR_THIS_SESSION_ONLY_COULD_NO_0172));
+                        audio_play(ok?SOUND_ACCEPT:SOUND_KEY);
+                    }
+                } else if(view.settings_page==12) {
+                    SpeedStage phase=speed_view()->stage;
+                    if(phase>=SPEED_LATENCY && phase<=SPEED_UPLOAD)speed_cancel();
+                    else {
+                        if(!network)network=start_network(&ac);
+                        if(!network || !speed_start()) {
+                            snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",
+                                network && speed_has_network()?cc_text(CC_TX_COULD_NOT_START_TEST_0549):
+                                cc_text(CC_TX_OFFLINE_LAST_MEASUREMENT_RETAINED_0962));
+                            audio_play(SOUND_ERROR);
+                        } else {
+                            lan_network_info(&view.lan_network);
+                            view.settings_notice[0]=0;
+                            audio_play(SOUND_START);
+                        }
+                    }
+                } else if(view.settings_page==UI_INPUT_SETTINGS_PAGE) {
+                    if(index==CONTROL_TOUCH_OPTION && !gamepad_a && !gamepad_touch_hit) {
+                        snprintf(view.settings_notice,sizeof(view.settings_notice),
+                            cc_text(CC_TX_TOUCH_CAN_ONLY_BE_CHANGED_FROM_THE_GAM_0988));
+                        audio_play(SOUND_KEY);
+                    } else {
+                        const bool ok=ui_select_input_option(sd?WHBGetSdCardMountPath():NULL,(unsigned)index);
+                        snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",
+                            ok?cc_text(CC_TX_PREFERENCE_SAVED_0775):cc_text(CC_TX_APPLIED_FOR_THIS_SESSION_ONLY_COULD_NO_0172));
+                        audio_play(ok?SOUND_ACCEPT:SOUND_KEY);
+                    }
+                } else if(view.settings_page==13) {
+                    LanServer peer;
+                    if(!view.lan_rule_addresses && lan_permission_group_size(index)>1) {
+                        view.lan_rule_group=index;view.lan_rule_addresses=true;view.settings_selected=0;
+                        view.settings_notice[0]=0;audio_play(SOUND_OPEN);
+                    } else if(view.lan_rule_addresses?lan_permission_group_peer(view.lan_rule_group,index,&peer):
+                                                         lan_permission_group_peer(index,0,&peer)) {
+                        const bool ok=lan_cycle_device_rule(&peer);
+                        snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",
+                            ok?cc_text(CC_TX_PERMISSION_UPDATED_0762):cc_text(CC_TX_COULD_NOT_SAVE_PERMISSION_0673));
+                        audio_play(ok?SOUND_ACCEPT:SOUND_ERROR);
+                    }
+                } else if(view.settings_page==11) {
+                    if(index==UI_NOTCH_PREVIEW_OPTION){
+                        view.settings_page=UI_NOTCH_PREVIEW_PAGE;view.settings_selected=0;
+                        memset(view.demo_alert_outcome,0,sizeof(view.demo_alert_outcome));view.inbox_demo=(NoticeDemo){0};
+                        view.notch_preview_scenario=4;view.notch_preview_level=0;view.notch_preview_tab=DOCK_LINKS;
+                        view.notch_preview_pinned=false;view.notch_preview_started=OSGetSystemTime();
+                        view.notch_preview_peer=view.notch_preview_transfer=0;view.notch_preview_focus=-1;
+                        view.notch_preview_paused=view.notch_preview_cancelled=view.notch_preview_priority=view.notch_preview_ips=view.notch_preview_disconnected=0;
+                        view.notch_preview_probe=view.notch_preview_pinned_key=0;
+                        memset(view.notch_preview_pause_tick,0,sizeof(view.notch_preview_pause_tick));
+                view.notch_preview_completed=0;preview_reset(&view.preview_queue,OSTicksToMilliseconds(view.notch_preview_started));
+                        memset(view.notch_preview_pause_total,0,sizeof(view.notch_preview_pause_total));
+                        view.notch_preview_changed=0;audio_play(SOUND_OPEN);
+                    } else {
+                    bool ok=ui_toggle_notch_setting(sd?WHBGetSdCardMountPath():NULL,(unsigned)index);
+                    snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",ok?cc_text(CC_TX_PREFERENCE_SAVED_0775):cc_text(CC_TX_APPLIED_FOR_THIS_SESSION_ONLY_0171));
+                    audio_play(ok?SOUND_ACCEPT:SOUND_KEY);
+                    }
+                } else if(view.settings_page==1 && index==APPEARANCE_SAVE_GRID) {
+                    view.settings_page=UI_SAVE_LAYOUT_PAGE;
+                    view.saved_preview_grid=ui_saved_grid_preference();
+                    view.saved_preview_cursor=0;view.settings_notice[0]=0;
+                    audio_play(SOUND_OPEN);
+                } else if (view.settings_page==1 && index) {
+                    bool ok=ui_select_appearance_choice(sd?WHBGetSdCardMountPath():NULL,index);
+                    snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",
+                        index==APPEARANCE_CLOCK ? (ok?cc_text(CC_TX_CLOCK_PREFERENCE_SAVED_0774):cc_text(CC_TX_CLOCK_APPLIED_FOR_THIS_SESSION_ONLY_0874)) :
+                        (ok?cc_text(CC_TX_THEME_SAVED_1019):cc_text(CC_TX_THEME_APPLIED_FOR_THIS_SESSION_ONLY_CH_1018)));
+                    audio_play(ok ? SOUND_ACCEPT : SOUND_KEY);
                 } else if (view.settings_page==1) {
                     bool ok=ui_toggle_tv_hd(sd ? WHBGetSdCardMountPath() : NULL);
-                    snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",ok ? "Reabre Cream Cloud para aplicar la resolución." : "No se pudo guardar la resolución.");
-                } else if (view.settings_page==3) {
-                    bool ok=audio_import(index);
-                    view.music_count=audio_list_tracks(); view.settings_page=2; view.settings_selected=7;
-                    snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",ok ? "Pista agregada a la biblioteca." : "La pista ya existe o no se pudo copiar.");
+                    snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",ok ? cc_text(CC_TX_REOPEN_CREAM_CLOUD_TO_APPLY_RESOLUTION_0840) : cc_text(CC_TX_COULD_NOT_SAVE_RESOLUTION_0679));
                 } else if (level) {
                     int direction=(buttons & VPAD_BUTTON_LEFT) ? -1 : 1;
                     if (hit>=0 || (buttons & VPAD_BUTTON_A)) direction=audio_level(index-3)==100 ? -10 : 1;
                     bool ok=audio_adjust(index-3,direction);
-                    snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",ok ? "" : "Nivel aplicado. No se pudo guardar en la SD.");
-                    if (index==5) transfer_feedback(SOUND_START); else audio_play(SOUND_KEY);
+                    snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",ok ? "" : cc_text(CC_TX_LEVEL_APPLIED_COULD_NOT_SAVE_TO_SD_0628));
+                    if(index==5) {
+                        static const uint8_t vibration_sample[]={0xff};
+                        controller_rumble_pulse(vibration_sample,8,(unsigned)audio_level(2));
+                    } else audio_play(SOUND_KEY);
+                } else if(view.settings_page==2 && index==8) {
+                    audio_toggle_music_loop();
+                    snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",audio_loop_music()?cc_text(CC_TX_REPEAT_ENABLED_0880):cc_text(CC_TX_REPEAT_DISABLED_0881));
+                    audio_play(SOUND_TAB);
                 } else if (view.settings_page==2 && index==7) {
-                    view.music_count=audio_import_choices(); view.settings_page=3; view.settings_selected=0; view.settings_notice[0]=0;
+                    audio_picker_open(); view.settings_page=3; view.settings_selected=0; view.settings_notice[0]=0;
                 } else if (view.settings_page==2 && index==6) {
-                    view.settings_page=4; view.settings_selected=0; view.settings_notice[0]=0;
+                    view.settings_page=4;view.settings_selected=0;view.music_count=audio_list_tracks();
+                    view.music_remove=false;view.settings_notice[0]=0;
                 } else {
-                    bool ok=view.settings_page==4 ? audio_set_music(index ? audio_track(index-1) : NULL,false) :
-                        index==1 ? audio_toggle_music() : audio_skip_track(index==0 ? -1 : 1);
-                    snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",ok ? "Preferencia aplicada." : "No se pudo abrir la pista.");
+                    bool ok=index==1 ? audio_toggle_music() : audio_skip_track(index==0 ? -1 : 1);
+                    snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",ok ? cc_text(CC_TX_PREFERENCE_APPLIED_0773) : cc_text(CC_TX_COULD_NOT_OPEN_TRACK_0657));
                 }
             }
             if (hit == UI_BACK || (buttons & VPAD_BUTTON_B)) {
-                if (view.settings_page) {
+                if(view.settings_page==13 && view.lan_rule_addresses) {
+                    view.lan_rule_addresses=false;view.settings_selected=view.lan_rule_group;
+                    view.settings_notice[0]=0;audio_play(SOUND_BACK);
+                } else if (view.settings_page) {
                     unsigned previous=view.settings_page;
-                    view.settings_page=previous==3 || previous==4 ? 2 : 0;
-                    view.settings_selected=previous==3 ? 7 : previous==4 ? 6 : previous==5 ? 3 : previous==2 ? 2 : 0;
+                    if(previous==12)speed_cancel();
+                    if(previous==13)view.lan_rules_show_ip=false;
+                    view.settings_page=previous==3 || previous==4 ? 2 : previous==12 || previous==13 ? 5 : 0;
+                    view.settings_selected=previous==UI_LANGUAGE_PAGE ? UI_LANGUAGE_SETTINGS_TILE :previous==UI_INPUT_SETTINGS_PAGE ? UI_INPUT_SETTINGS_TILE :
+                        previous==12 ? 3 : previous==13 ? 4 : previous==3 ? 7 : previous==4 ? 6 : previous==5 ? 3 :
+                        previous==2 ? 2 : previous==6 ? 4 : previous==11 ? 6 : (previous>=7 && previous<=10) ? 5 : 0;
                     view.music_count=audio_list_tracks(); view.settings_notice[0]=0;
                 } else if (!view.cache_page) view.settings_open = false;
                 else {
-                    view.cache_page = view.cache_page == 1 ? 0 : view.cache_page == 3 && view.cache_group < 3 ? 2 : 1;
-                    view.settings_selected = view.cache_page == 2 ? 0 :
-                                             view.cache_page == 1 ? view.cache_group : 1;
-                    view.settings_notice[0] = 0;
+                    if(view.cache_page<4){
+                        view.cache_page=view.cache_page==1?0:view.cache_page==3?2:1;
+                        view.settings_selected=view.cache_page==2?0:view.cache_page==1?view.cache_group:1;
+                        view.settings_notice[0]=0;
+                    }
                 }
             }
             if (buttons || hit != UI_NONE) dirty = true;
             buttons = 0;
             hit = UI_NONE;
         }
-#ifdef CREAM_PERF
-        if (profile_modifier && (buttons & VPAD_BUTTON_ZR)) {
-            perf_toggle(sd ? WHBGetSdCardMountPath() : NULL, ui_backend());
-            dirty = true;
-            buttons = 0;
-            hit = UI_NONE;
+        if (view.queue_open && view.dock_close_confirm) {
+            if (hit==UI_ALL || (buttons&VPAD_BUTTON_A)) {
+                if(view.connection_count){
+                    LanServer peers_to_close[CONNECTION_LIMIT];size_t n=0;
+                    for(size_t i=0;i<view.connection_count&&n<CONNECTION_LIMIT;++i)peers_to_close[n++]=view.connections[i].device;
+                    drop_open(peers_to_close,n,view.dock_stop_confirm,PREVIEW_PEER_LIMIT);
+                }else if(view.dock_stop_confirm&&view.hosting){lan_host_stop();lan_enabled=false;listener_ready=false;view.hosting=false;}
+                view.dock_close_confirm=view.dock_stop_confirm=false;
+                view.dock_link_focus=-1;
+            } else if(hit==UI_BACK || (buttons&VPAD_BUTTON_B) ||
+                      (view.dock_stop_confirm?!view.hosting:!view.connection_count)) {
+                view.dock_close_confirm=view.dock_stop_confirm=false;
+                audio_play(SOUND_BACK);
+            }
+            if(hit!=UI_NONE || buttons || !view.dock_close_confirm)dirty=true;
+            buttons=0;hit=UI_NONE;
         }
-#endif
-        if (hit == UI_QUEUE || (buttons & VPAD_BUTTON_ZR)) {
-            view.queue_open = !view.queue_open;
-            view.queue_detail = false;
-            view.queue_notice[0] = 0;
-            if (view.queue_open) {
-                view.dock_tab = DOCK_LINKS;
-                view.dock_focus = -1;
-                view.dock_peer = 0;
-                view.queue_selected = 0;
-                for (size_t i = 0; i < queue_view.count; ++i) {
-                    SendState state = queue_view.rows[i].state;
-                    if (state == PACKING || state == UPLOADING || state == QUEUED) {
-                        view.queue_selected = i;
-                        break;
-                    }
+        if(view.queue_open && view.dock_details && view.dock_tab==DOCK_LINKS &&
+           view.dock_focus<0 && view.dock_link_focus<0 && (buttons&VPAD_BUTTON_RIGHT)) {
+            view.dock_link_focus=ui_dock_link_move(&view,-1,0,0);
+            buttons&=~VPAD_BUTTON_RIGHT;
+            dirty=true;
+        }
+        if(view.queue_open && view.dock_details && view.dock_tab==DOCK_LINKS && view.dock_link_focus>=0) {
+            if(ui_dock_link_action(&view,view.dock_link_focus)==UI_NONE) {
+                view.dock_link_focus=-1;
+                dirty=true;
+            } else {
+                const int dx=(buttons&VPAD_BUTTON_LEFT)?-1:(buttons&VPAD_BUTTON_RIGHT)?1:0;
+                const int dy=(buttons&VPAD_BUTTON_UP)?-1:(buttons&VPAD_BUTTON_DOWN)?1:0;
+                if(dx || dy) {
+                    view.dock_link_focus=ui_dock_link_move(&view,view.dock_link_focus,dx,dy);
+                    buttons&=~(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT|VPAD_BUTTON_UP|VPAD_BUTTON_DOWN);
+                    dirty=true;
+                }
+                if((buttons&VPAD_BUTTON_A) && view.dock_link_focus>=0) {
+                    if(hit==UI_NONE)hit=ui_dock_link_action(&view,view.dock_link_focus);
+                    buttons&=~VPAD_BUTTON_A;
                 }
             }
-            audio_play(view.queue_open ? SOUND_OPEN : SOUND_BACK);
-            dirty = true;
-            buttons = 0;
-            hit = UI_NONE;
+        }
+        if(view.queue_open&&(view.dock_tab==DOCK_DOWNLOADS||view.dock_tab==DOCK_TRANSFERS)&&
+           !view.dock_close_confirm && !(buttons&(VPAD_BUTTON_L|VPAD_BUTTON_R|VPAD_BUTTON_ZR|VPAD_BUTTON_B)) &&
+           hit!=UI_DOCK_DETAILS&&hit!=UI_BACK&&hit!=UI_DOCK_PREVIOUS&&hit!=UI_DOCK_NEXT&&
+           hit!=UI_DOCK_LINKS&&hit!=UI_DOCK_QUEUE&&hit!=UI_DOCK_DOWNLOADS&&hit!=UI_DOCK_ALERTS){
+            size_t count=ui_dock_transfer_count(&view);
+            if(view.dock_transfer>=count){view.dock_transfer=count?count-1:0;view.dock_transfer_focus=-1;}
+            const uint64_t current_transfer=ui_dock_transfer_key(&view);
+            /* Never apply a stale row action after another transfer completes. */
+            if(current_transfer!=view.dock_transfer_key && (hit==UI_DOCK_TRANSFER_PAUSE||hit==UI_DOCK_TRANSFER_CANCEL||hit==UI_DOCK_TRANSFER_PRIORITY||(buttons&VPAD_BUTTON_A))){
+                hit=UI_NONE;buttons&=~VPAD_BUTTON_A;view.dock_transfer_focus=-1;dirty=true;
+            }
+            if(hit>=0&&(size_t)hit<count){view.dock_transfer=(size_t)hit;view.dock_transfer_focus=-1;}
+            if(buttons&VPAD_BUTTON_UP){if(view.dock_transfer)--view.dock_transfer;view.dock_transfer_focus=-1;}
+            if(buttons&VPAD_BUTTON_DOWN){if(view.dock_transfer+1<count)++view.dock_transfer;view.dock_transfer_focus=-1;}
+            if(view.dock_details&&(buttons&VPAD_BUTTON_RIGHT)){for(int i=view.dock_transfer_focus+1;i<4;++i)if(ui_dock_transfer_action(&view,i)!=UI_NONE){view.dock_transfer_focus=i;break;}}
+            if(buttons&VPAD_BUTTON_LEFT){int i=view.dock_transfer_focus-1;while(i>=0&&ui_dock_transfer_action(&view,i)==UI_NONE)--i;view.dock_transfer_focus=i;}
+            view.dock_transfer_key=ui_dock_transfer_key(&view);
+            if((buttons&VPAD_BUTTON_A)&&view.dock_transfer_focus>=0)hit=ui_dock_transfer_action(&view,view.dock_transfer_focus);
+            if(hit==UI_DOCK_TRANSFER_PAUSE||hit==UI_DOCK_TRANSFER_CANCEL||hit==UI_DOCK_TRANSFER_PRIORITY)
+                audio_play(ui_dock_transfer_control(&view,hit)?SOUND_ACCEPT:SOUND_ERROR);
+            if(hit==UI_DOCK_PIN_ROW0)ui_toggle_transfer_pin(&view,(int)(view.dock_transfer<2?view.dock_transfer:1));
+            if(hit==UI_BACK||(buttons&VPAD_BUTTON_B)){view.queue_open=false;view.dock_transfer_focus=-1;}
+            dirty=dirty||hit!=UI_NONE||buttons;
+            buttons=0;hit=UI_NONE;
         }
         if (view.queue_open && (buttons & (VPAD_BUTTON_LEFT | VPAD_BUTTON_RIGHT))) {
             int from = view.dock_focus < 0 ? (int)view.dock_tab : view.dock_focus;
-            view.dock_focus = (from + ((buttons & VPAD_BUTTON_LEFT) ? 2 : 1)) % 3;
+            view.dock_focus = (int)ui_dock_step(&view,(unsigned)from,(buttons&VPAD_BUTTON_LEFT)?-1:1);
             buttons &= ~(VPAD_BUTTON_LEFT | VPAD_BUTTON_RIGHT);
             dirty = true;
         }
-        if (view.queue_open && view.dock_focus >= 0) {
+        if (view.queue_open && view.dock_focus >= 0 && hit!=UI_DOCK_DETAILS && !(buttons&VPAD_BUTTON_ZR)) {
             if (buttons & VPAD_BUTTON_A) {
-                const int tabs[] = {UI_DOCK_LINKS,UI_DOCK_QUEUE,UI_DOCK_ALERTS};
+                const int tabs[] = {UI_DOCK_LINKS,UI_DOCK_QUEUE,UI_DOCK_DOWNLOADS,UI_DOCK_ALERTS};
                 hit = tabs[view.dock_focus];
             } else if (buttons & (VPAD_BUTTON_UP | VPAD_BUTTON_DOWN)) {
                 view.dock_focus = -1;
                 dirty = true;
             }
         }
-        if (view.queue_open && (hit == UI_DOCK_ALERTS || hit == UI_DOCK_LINKS || hit == UI_DOCK_QUEUE ||
+        if (view.queue_open && (hit == UI_DOCK_ALERTS || hit == UI_DOCK_LINKS || hit == UI_DOCK_QUEUE || hit == UI_DOCK_DOWNLOADS ||
                                 hit == UI_DOCK_PREVIOUS || hit == UI_DOCK_NEXT || (buttons & (VPAD_BUTTON_L | VPAD_BUTTON_R)))) {
-            view.dock_focus = -1;
+            view.dock_focus = view.dock_link_focus = -1;
+            view.dock_transfer=0;view.dock_transfer_focus=-1;
+            unsigned old_tab=view.dock_tab;
+            view.dock_slide_direction=(hit==UI_DOCK_PREVIOUS||(buttons&VPAD_BUTTON_L))?-1:1;
             view.dock_tab = hit == UI_DOCK_ALERTS ? DOCK_ALERTS : hit == UI_DOCK_LINKS ? DOCK_LINKS :
-                hit == UI_DOCK_QUEUE ? DOCK_TRANSFERS : (view.dock_tab + ((hit == UI_DOCK_PREVIOUS || (buttons & VPAD_BUTTON_L)) ? 2 : 1)) % 3;
+                hit == UI_DOCK_QUEUE ? DOCK_TRANSFERS : hit == UI_DOCK_DOWNLOADS ? DOCK_DOWNLOADS :
+                ui_dock_step(&view,view.dock_tab,view.dock_slide_direction);
+            if(hit==UI_DOCK_LINKS||hit==UI_DOCK_DOWNLOADS||hit==UI_DOCK_QUEUE)
+                view.dock_slide_direction=view.dock_tab<old_tab?1:-1;
+            view.dock_transfer_key=ui_dock_transfer_key(&view);
             view.queue_detail = false;
             dirty = true;
             buttons = 0;
             hit = UI_NONE;
         }
+        if(view.queue_open && view.dock_tab!=DOCK_ALERTS) {
+            unsigned tabs[3],n=ui_dock_tabs(&view,tabs);
+            bool found=false;
+            for(unsigned i=0;i<n;++i)if(tabs[i]==view.dock_tab)found=true;
+            if(!found && n){view.dock_tab=tabs[0];view.dock_focus=view.dock_link_focus=-1;view.queue_detail=false;dirty=true;}
+            if(!n && dock_had_live_content){
+                view.queue_open=false;view.dock_details=false;
+                view.dock_close_confirm=view.dock_stop_confirm=false;view.dock_link_focus=view.dock_transfer_focus=-1;
+                dock_had_live_content=false;hit=UI_NONE;buttons=0;dirty=true;
+            }
+            if(n)dock_had_live_content=true;
+            if(!n && view.dock_details){view.dock_details=false;view.dock_close_confirm=view.dock_stop_confirm=false;view.dock_link_focus=-1;dirty=true;}
+            if(n && !view.queue_detail && (hit==UI_DOCK_DETAILS || (buttons&VPAD_BUTTON_ZR))) {
+                view.dock_details=!view.dock_details;view.dock_transfer_focus=-1;view.queue_detail=false;view.dock_show_ip=false;view.dock_focus=view.dock_link_focus=-1;
+                hit=UI_NONE;buttons=0;dirty=true;
+            } else if(view.dock_details && !view.queue_detail && (hit==UI_BACK || (buttons&VPAD_BUTTON_B))) {
+                view.dock_details=false;view.dock_show_ip=false;view.dock_link_focus=-1;hit=UI_NONE;buttons=0;dirty=true;
+            }
+            if(!view.dock_details && view.dock_tab!=DOCK_LINKS) {
+                if(hit==UI_BACK || (buttons&VPAD_BUTTON_B)){view.queue_open=false;dirty=true;}
+                hit=UI_NONE;buttons=0;
+            }
+        }
         if (view.queue_open && view.dock_tab != DOCK_TRANSFERS) {
             if (view.dock_tab == DOCK_ALERTS) {
-                if (hit >= 0 && (unsigned)hit < view.alert_count) view.alert_selected = (unsigned)hit;
+                if (hit >= 0 && (unsigned)hit < view.issue_count) view.alert_selected = (unsigned)hit;
                 if ((buttons & VPAD_BUTTON_UP) && view.alert_selected) --view.alert_selected;
-                if ((buttons & VPAD_BUTTON_DOWN) && view.alert_selected + 1 < view.alert_count) ++view.alert_selected;
-                if (view.alert_count && (hit == UI_DOCK_DISMISS || (buttons & VPAD_BUTTON_X))) {
-                    view.delete_dialog = 4;
-                    snprintf(view.delete_notice,sizeof(view.delete_notice),"%s",view.alerts[view.alert_selected]);
+                if ((buttons & VPAD_BUTTON_DOWN) && view.alert_selected + 1 < view.issue_count) ++view.alert_selected;
+                if(view.issue_count && (hit==UI_ISSUE_ACTIONS || (buttons&VPAD_BUTTON_A))) {
+                    if(issue_open_actions(view.alert_selected,0))dirty=true;
                 }
+                if (hit == UI_DOCK_DISMISS || (buttons & VPAD_BUTTON_X)) remove_transfer_issue(view.alert_selected);
                 if (hit != UI_NONE || buttons) dirty = true;
             }
             if (view.dock_tab == DOCK_LINKS) {
-                if ((hit==UI_SETTINGS || (buttons & VPAD_BUTTON_A)) && view.dock_peer<view.connection_count) {
-                    bool saved=lan_cycle_device_rule(&view.connections[view.dock_peer].device);
-                    audio_play(saved ? SOUND_ACCEPT : SOUND_ERROR);
+                if(view.connection_count && view.dock_peer>=view.connection_count){view.dock_peer=view.connection_count-1;dirty=true;}
+                if(view.dock_details && (buttons&VPAD_BUTTON_STICK_R)){hit=UI_DOCK_PEER_IP;buttons&=~VPAD_BUTTON_STICK_R;}
+                if(view.dock_details){
+                    const int starts[]={UI_DOCK_PEER_IP_ROW0,UI_DOCK_CARD_TEST0,UI_DOCK_CARD_DROP0};
+                    const int actions[]={UI_DOCK_PEER_IP,UI_TEST_LINK,UI_DROP_LINK};
+                    for(unsigned i=0;i<3;++i)if(hit<=starts[i] && hit>starts[i]-2){
+                        size_t first=ui_scroll_dock_base(view.dock_peer<2?0:view.dock_peer-1);
+                        size_t target=first+(size_t)(starts[i]-hit);
+                        hit=UI_NONE;
+                        if(target<view.connection_count){view.dock_peer=target;hit=actions[i];}
+                        break;
+                    }
+                }
+                if(view.dock_details && hit==UI_DOCK_PEER_IP && view.dock_peer<view.connection_count){
+                    ui_dock_peer_ip(&view,view.dock_peer,true);dirty=true;
+                }
+                if (hit>=0 && (size_t)hit<view.connection_count) { view.dock_peer=(size_t)hit;view.dock_link_focus=-1;dirty=true; }
+                if (view.dock_details && (hit==UI_TEST_LINK || (buttons & VPAD_BUTTON_A)) && view.dock_peer<view.connection_count) {
+                    if(connection_queue_probe(outbound,&view.connections[view.dock_peer].device,true))audio_play(SOUND_SEARCH);
                     dirty=true;
                 }
-                if (hit>=0 && (size_t)hit<view.connection_count) { view.dock_peer=(size_t)hit; dirty=true; }
-                if ((hit==UI_DROP_LINK || (buttons & VPAD_BUTTON_X)) && view.dock_peer<view.connection_count) {
+                if (view.dock_details && (hit==UI_DROP_LINK || (buttons & VPAD_BUTTON_X)) && view.dock_peer<view.connection_count) {
                     LanServer device=view.connections[view.dock_peer].device;
-                    if (link_job.active && !strcmp(link_job.device.host,device.host)) cancel_link();
-                    for (size_t i=0;i<CONNECTION_LIMIT;++i)
-                        if (!strcmp(outbound[i].device.host,device.host))
-                            outbound[i]=(OutboundLink){.device=outbound[i].device,.retries=4,.disconnected=true};
-                    lan_forget_peer(&device);
-                    if (!device.client_only && closing_count<LAN_MAX_SERVERS) closing[closing_count++]=device;
-                    audio_play(SOUND_DISCONNECT); dirty=true;
+                    connection_request_drop(outbound,&device,closing,&closing_count);dirty=true;
                 }
-                if (hit==UI_ALL || (buttons & VPAD_BUTTON_Y)) {
-                    cancel_link(); view.target=NULL;
-                    for (size_t i=0;i<view.connection_count;++i) {
-                        LanServer device=view.connections[i].device;
-                        lan_forget_peer(&device);
-                        if (!device.client_only && closing_count<LAN_MAX_SERVERS) closing[closing_count++]=device;
-                    }
-                    for (size_t i=0;i<CONNECTION_LIMIT;++i) if (outbound[i].device.port)
-                        outbound[i]=(OutboundLink){.device=outbound[i].device,.retries=4,.disconnected=true};
-                    audio_play(SOUND_DISCONNECT); dirty=true;
+                if (view.dock_details && view.connection_count && (hit==UI_ALL || (buttons & VPAD_BUTTON_Y))) {
+                    view.dock_close_confirm=true;
+                    view.dock_stop_confirm=false;
+                    audio_play(SOUND_OPEN);dirty=true;
                 }
-                if (hit==UI_STOP && view.hosting) {
-                    lan_host_stop(); lan_enabled=false; listener_ready=false; view.hosting=false; dirty=true;
+                if (view.dock_details && hit==UI_STOP && view.hosting) {
+                    view.dock_close_confirm=view.dock_stop_confirm=true;
+                    audio_play(SOUND_OPEN);dirty=true;
                 }
                 if ((buttons & VPAD_BUTTON_UP) && view.dock_peer) { --view.dock_peer; dirty = true; }
-                if ((buttons & VPAD_BUTTON_DOWN) && view.dock_peer + 1 < view.connection_count) {
-                    ++view.dock_peer;
-                    dirty = true;
+                if(buttons&VPAD_BUTTON_DOWN) {
+                    if(view.dock_peer+1<view.connection_count)++view.dock_peer;
+                    else if(view.dock_details && view.connection_count)view.dock_link_focus=ui_dock_link_move(&view,-1,0,0);
+                    dirty=true;
                 }
             }
             if (hit == UI_BACK || (buttons & VPAD_BUTTON_B)) { view.queue_open = false; dirty = true; }
             buttons = 0;
             hit = UI_NONE;
         }
-        if (view.queue_open && view.dock_tab == DOCK_TRANSFERS) {
+        if (view.sent_open && !view.queue_open && !view.settings_open) {
             bool previous = (buttons & (VPAD_BUTTON_UP | VPAD_BUTTON_LEFT)) || hit == UI_PREVIOUS;
             bool next = (buttons & (VPAD_BUTTON_DOWN | VPAD_BUTTON_RIGHT)) || hit == UI_NEXT;
+            bool sent = view.sent_open && !view.queue_open;
+            size_t live = ui_queue_live_rows(&view);
+            size_t count = live + queue_view.count;
             if (!view.queue_detail) {
-                if (hit >= 0 && (size_t)hit < queue_view.count) view.queue_selected = (size_t)hit;
-                if (previous && view.queue_selected) --view.queue_selected;
-                if (next && view.queue_selected+1<queue_view.count) ++view.queue_selected;
-                else if (next && queue_view.count && !view.list_edge) { view.list_edge=OSGetSystemTime(); audio_play(SOUND_KEY); }
+                if (view.queue_cursor >= count) view.queue_cursor = count ? count - 1 : 0;
+                if (hit >= 0 && (size_t)hit < count) view.queue_cursor = (size_t)hit;
+                if (previous && view.queue_cursor) --view.queue_cursor;
+                if (next && view.queue_cursor+1<count) ++view.queue_cursor;
+                else if (next && count && !view.list_edge) { view.list_edge=OSGetSystemTime(); audio_play(SOUND_KEY); }
+                if (view.queue_cursor >= live) view.queue_selected = view.queue_cursor - live;
             }
-            if (view.queue_selected < queue_view.count) {
+            if ((view.queue_detail || view.queue_cursor >= live) && view.queue_selected < queue_view.count) {
                 const SendRow *row = &queue_view.rows[view.queue_selected];
                 if (hit == UI_QUEUE_DETAIL || (buttons & VPAD_BUTTON_A)) {
                     view.queue_detail = true;
@@ -1482,18 +4431,20 @@ int main(int argc, char **argv)
                     if (row->state == SEND_FAILED) {
                         bool ok = send_queue_retry(row->batch, row->target);
                         snprintf(view.queue_notice, sizeof(view.queue_notice), "%s",
-                                 ok ? "Reintento añadido a la cola." : "El envío ya cambió de estado.");
+                                 ok ? cc_text(CC_TX_RETRY_ADDED_TO_QUEUE_0873) : cc_text(CC_TX_TRANSFER_STATE_ALREADY_CHANGED_0390));
                     } else send_queue_cancel(row->batch, row->target);
                 }
                 if ((buttons & VPAD_BUTTON_PLUS) || hit == UI_QUEUE_LOG) {
                     bool ok = send_queue_save_log(sd ? WHBGetSdCardMountPath() : NULL, row);
                     snprintf(view.queue_notice, sizeof(view.queue_notice), "%s", ok ?
-                             "Guardado en cream-cloud-envios.log." : "No se pudo guardar el log en la SD.");
+                             cc_text(CC_TX_SAVED_IN_CREAM_CLOUD_ENVIOS_LOG_0479) : cc_text(CC_TX_COULD_NOT_SAVE_LOG_TO_SD_0672));
                     audio_play(ok ? SOUND_SUCCESS : SOUND_ERROR);
                 }
             }
             if (hit == UI_BACK || (buttons & VPAD_BUTTON_B)) {
-                if (view.queue_detail) view.queue_detail = false;
+                if(sent && view.activity_return)return_to_activity();
+                else if (view.queue_detail) view.queue_detail = false;
+                else if (sent) open_section(view.files_origin ? UI_FILES : UI_RECEIVED);
                 else view.queue_open = false;
                 view.queue_notice[0] = 0;
                 audio_play(SOUND_BACK);
@@ -1502,60 +4453,233 @@ int main(int argc, char **argv)
             buttons = 0;
             hit = UI_NONE;
         }
-        if (view.saved && view.save_panel && !view.queue_open && view.transfer.page == TRANSFER_NONE) {
+        if (view.saved && view.account_panel && !view.queue_open && view.transfer.page == TRANSFER_NONE) {
+            const int actions[] = {UI_ACCOUNT_GAMES, UI_ACCOUNT_MARKED, UI_ACCOUNT_COMPLETE, UI_ACCOUNT_ONLINE};
             if (buttons & VPAD_BUTTON_UP) view.save_panel_choice = (view.save_panel_choice + 3) % 4;
             if (buttons & VPAD_BUTTON_DOWN) view.save_panel_choice = (view.save_panel_choice + 1) % 4;
-            if (hit == UI_SAVE_PANEL_PROFILES) view.save_panel_choice = 0;
-            if (hit == UI_SEND_LAN) view.save_panel_choice = 1;
-            if (hit == UI_DRIVE_UPLOAD) view.save_panel_choice = 2;
-            if (hit == UI_BACK || (buttons & VPAD_BUTTON_B) || ((buttons & VPAD_BUTTON_A) && view.save_panel_choice == 3)) {
-                view.save_panel = false;
-                view.game_selected = saves_refresh_view_order(view.game_selected);
-            } else if (!saves_loading() && ((buttons & VPAD_BUTTON_A) || hit == UI_SAVE_PANEL_PROFILES ||
-                       hit == UI_SEND_LAN || hit == UI_DRIVE_UPLOAD)) {
-                if (!view.save_panel_choice) {
-                    view.save_detail = true;
-                    view.profile_selected = 0;
-                } else if (view.save_panel_choice == 1) {
-                    view.transfer = (UiTransfer){.page=TRANSFER_TARGETS,.all=true};
-                    collect_receivers(nearby,nearby_count);
-                } else if (!drive_view()->linked) {
-                    open_section(UI_CLOUD);
-                    drive_link_for_upload();
-                } else if (drive_upload_save(view.game_selected,0,true,NULL,NULL,false)) {
-                    open_section(UI_CLOUD);
-                    audio_play(SOUND_START);
-                } else {
-                    notify_dock("Drive · No se pudo preparar el guardado.");
-                    transfer_feedback(SOUND_ERROR);
+            int selected = buttons & VPAD_BUTTON_A ? actions[view.save_panel_choice] : hit;
+            uint32_t ids[12]; char names[12][64];
+            size_t count = saves_accounts(ids,names);
+            if (hit == UI_BACK || (buttons & VPAD_BUTTON_B)) {
+                view.account_panel = false;
+            } else if (selected <= UI_ACCOUNT_GAMES && selected >= UI_ACCOUNT_ONLINE && count) {
+                bool games = selected == UI_ACCOUNT_GAMES || (selected == UI_ACCOUNT_MARKED && !view.marked);
+                if (games && view.account_selected < count) {
+                    view.account_panel = false;
+                    if (!view.account_games) {
+                        view.account_games = true;
+                        view.save_accounts = false;
+                        view.game_selected = 0;
+                        view.marked = 0;
+                        view.query[0] = 0;
+                        saves_filter_account(ids[view.account_selected], "");
+                    }
+                } else if (!games) {
+                    view.account_panel = false;
+                    view.transfer = (UiTransfer){.page = TRANSFER_ACTIONS, .account = true, .profile_backup = true,
+                        .selection = selected == UI_ACCOUNT_MARKED, .all = selected != UI_ACCOUNT_ONLINE, .action = 2};
                 }
-                view.save_panel = false;
             }
             if (buttons || hit != UI_NONE) dirty = true;
             buttons = 0;
             hit = UI_NONE;
         }
+        if (view.saved && view.save_panel && !view.queue_open && view.transfer.page == TRANSFER_NONE) {
+            size_t games = saves_game_count();
+            size_t next = view.game_selected;
+            if (!games) view.save_panel = false;
+            else if (next >= games) next = games - 1;
+            if ((hit == UI_PREVIOUS || (buttons & VPAD_BUTTON_L)) && next) --next;
+            if ((hit == UI_NEXT || (buttons & VPAD_BUTTON_R)) && next + 1 < games) ++next;
+            if (next != view.game_selected) {
+                view.game_selected = next;
+                view.save_panel_start = OSGetSystemTime();
+                audio_play(SOUND_MOVE);
+            }
+            if(hit==UI_SAVE_LAYER || hit==UI_SAVE_LAYER_PREVIOUS || (buttons&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT))) {
+                bool back=hit==UI_SAVE_LAYER_PREVIOUS || (buttons&VPAD_BUTTON_LEFT);
+                view.save_panel_layer=(view.save_panel_layer+(back?SAVE_CONTEXT_LAYERS-1:1))%SAVE_CONTEXT_LAYERS;
+                view.save_panel_choice=0;
+                view.save_panel_start=OSGetSystemTime();
+                audio_play(SOUND_MOVE);
+            }
+            const int *actions;
+            unsigned choices=ui_save_actions(view.save_panel_layer,&actions);
+            if (buttons & VPAD_BUTTON_UP) view.save_panel_choice = (view.save_panel_choice + choices - 1) % choices;
+            if (buttons & VPAD_BUTTON_DOWN) view.save_panel_choice = (view.save_panel_choice + 1) % choices;
+            int action = buttons & VPAD_BUTTON_B ? UI_BACK :
+                buttons & VPAD_BUTTON_A ? actions[view.save_panel_choice%choices] : hit;
+            if (action == UI_BACK) {
+                view.save_panel = false;
+                view.game_selected = saves_refresh_view_order(view.game_selected);
+            } else if (games && !saves_loading()) {
+                if (action == UI_SAVE_FAVORITE) {
+                    bool favorite = toggle_saved_favorite();
+                    if (favorite && saves_favorites_only()) {
+                        view.game_selected = 0;
+                        view.save_panel = false;
+                    } else if (favorite) view.save_panel_start = OSGetSystemTime();
+                } else if(action==UI_SAVE_MANAGE || action==UI_COPY) {
+                    view.transfer=(UiTransfer){.page=action==UI_COPY?TRANSFER_ACTIONS:TRANSFER_SCOPE,.all=true};
+                    view.save_panel=false;audio_play(SOUND_OPEN);
+                } else if(action==UI_SAVE_VERSION_HISTORY) {
+                    SaveExport game;
+                    if(!drive_view()->busy && saves_export_info(view.game_selected,&game)) {
+                        open_section(UI_SAVE_VERSION_HISTORY);
+                        drive_history_game(game.title_id);
+                        view.save_panel=false;audio_play(SOUND_OPEN);
+                    }
+                } else if(action==UI_SAVE_REVIEW) {
+                    // Only open the received backups. Selection and restoration still require review.
+                    open_section(UI_RECEIVED);view.save_panel=false;audio_play(SOUND_OPEN);
+                } else if (action == UI_SAVE_PANEL_PROFILES) {
+                    if (saves_select_game(view.game_selected)) {
+                        view.save_detail = true;
+                        view.profile_selected = 0;
+                        view.save_panel = false;
+                        audio_play(SOUND_PROFILE);
+                    }
+                } else if (action == UI_SEND_LAN) {
+                    view.transfer = (UiTransfer){.page=TRANSFER_TARGETS,.all=true};
+                    collect_receivers(nearby,nearby_count);
+                    view.save_panel = false;
+                } else if (action == UI_DRIVE_UPLOAD) {
+                    view.save_panel = false;
+                    if (!drive_view()->linked) {
+                        open_section(UI_CLOUD);
+                        drive_link_for_upload();
+                    } else if (drive_upload_save(view.game_selected,0,true,NULL,NULL,false)) {
+                        open_section(UI_CLOUD);
+                        audio_play(SOUND_START);
+                    } else {
+                        notify_dock(cc_source(CC_TX_DRIVE_COULD_NOT_PREPARE_SAVE_0378));
+                        transfer_feedback(SOUND_ERROR);
+                    }
+                }
+            }
+            if (buttons || hit != UI_NONE || !games) dirty = true;
+            buttons = 0;
+            hit = UI_NONE;
+        }
         if (view.saved && !view.save_panel && !view.save_search && !view.queue_open &&
             !view.multi && view.transfer.page == TRANSFER_NONE) {
-            if (buttons & VPAD_BUTTON_DOWN) { view.save_control = 1; buttons = 0; dirty = true; }
-            if (buttons & VPAD_BUTTON_UP) { view.save_control = 0; buttons = 0; dirty = true; }
+            if (!view.save_detail && !view.account_panel &&
+                (hit == UI_SAVE_GAMES_TAB || hit == UI_SAVE_ACCOUNTS_TAB ||
+                 (buttons & (VPAD_BUTTON_L | VPAD_BUTTON_R)))) {
+                bool accounts = hit == UI_SAVE_ACCOUNTS_TAB || (buttons & VPAD_BUTTON_R);
+                if (view.account_games) {
+                    view.account_games = false;
+                    saves_filter_account(0,view.query);
+                }
+                view.save_accounts = accounts;
+                if (accounts) saves_prefetch_accounts();
+                view.save_control = 0;
+                audio_play(SOUND_OPEN);
+                buttons = 0;
+                hit = UI_NONE;
+                dirty = true;
+            } else if (view.save_accounts) {
+                uint32_t ids[12];
+                char names[12][64];
+                size_t total = saves_accounts(ids, names);
+                size_t count = total > 1 ? total + 1 : total;
+                if (view.account_selected >= count) view.account_selected = 0;
+                if (hit == UI_BACK || (buttons & VPAD_BUTTON_B)) {
+                    view.save_accounts = false;
+                    audio_play(SOUND_BACK);
+                    dirty = true;
+                } else if (hit == UI_ACCOUNT_NETWORK || (buttons & VPAD_BUTTON_Y)) {
+                    view.account_network = (view.account_network + 1) % 3;
+                    audio_play(SOUND_MOVE);
+                    dirty = true;
+                } else if (count && (hit == UI_PREVIOUS || (buttons & VPAD_BUTTON_LEFT))) {
+                    if (view.account_selected > 0) {
+                        --view.account_selected;
+                        audio_play(SOUND_MOVE);
+                        dirty = true;
+                    }
+                } else if (count && (hit == UI_NEXT || (buttons & VPAD_BUTTON_RIGHT))) {
+                    if (view.account_selected + 1 < count) {
+                        ++view.account_selected;
+                        audio_play(SOUND_MOVE);
+                        dirty = true;
+                    }
+                } else if (count && (hit >= 0 || hit == UI_TRANSFER || (buttons & (VPAD_BUTTON_A | VPAD_BUTTON_X)))) {
+                    if (hit >= 0 && (size_t)hit < count) view.account_selected = (size_t)hit;
+                    view.account_panel = true;
+                    view.save_panel_start = OSGetSystemTime();
+                    view.save_panel_choice = view.account_selected < total ? 0 : 2;
+                    audio_play(SOUND_OPEN);
+                    dirty = true;
+                }
+                buttons = 0;
+                hit = UI_NONE;
+            }
+        }
+        if (view.saved && view.account_games && !view.account_panel && !view.queue_open && view.transfer.page == TRANSFER_NONE) {
+            bool handled = true;
+            if (hit == UI_BACK || (buttons & VPAD_BUTTON_B)) {
+                view.account_games = view.multi = false;
+                view.save_accounts = true;
+                view.marked = 0;
+                saves_filter_account(0,view.query);
+            } else if (!saves_filter_busy() && (hit == UI_TRANSFER || hit == UI_COPY ||
+                       (buttons & (VPAD_BUTTON_X | VPAD_BUTTON_PLUS)))) {
+                view.account_panel = true;
+                view.save_panel_choice = view.marked ? 1 : 2;
+                view.save_panel_start = OSGetSystemTime();
+            } else if (!view.multi && saves_game_count() &&
+                       (hit == UI_MARK || hit >= 0 || (buttons & (VPAD_BUTTON_A | VPAD_BUTTON_ZL)))) {
+                if (hit >= 0 && (size_t)hit < saves_game_count()) view.game_selected = (size_t)hit;
+                start_multi(view.game_selected);
+            } else handled = false;
+            if (handled) {
+                buttons = 0;
+                hit = UI_NONE;
+                dirty = true;
+            }
+        }
+        if (view.saved && !view.account_games && !view.save_panel && !view.save_accounts && !view.save_search && !view.queue_open &&
+            !view.multi && view.transfer.page == TRANSFER_NONE) {
+            if(ui_saved_grid_active(&view)) {
+                const size_t count=saves_game_count();
+                if(count && view.game_selected>=count) { view.game_selected=count-1;dirty=true; }
+                const uint32_t arrows=buttons&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT|VPAD_BUTTON_UP|VPAD_BUTTON_DOWN);
+                if(view.save_control) {
+                    if(arrows&VPAD_BUTTON_DOWN){view.save_control=0;buttons &= ~arrows;dirty=true;}
+                } else if(arrows) {
+                    const int dx=(arrows&VPAD_BUTTON_LEFT)?-1:(arrows&VPAD_BUTTON_RIGHT)?1:0;
+                    const int dy=(arrows&VPAD_BUTTON_UP)?-1:(arrows&VPAD_BUTTON_DOWN)?1:0;
+                    const size_t previous=view.game_selected;
+                    if(dy<0 && previous%SAVE_GRID_ROWS==0)view.save_control=1;
+                    else view.game_selected=ui_save_grid_move(previous,count,dx,dy);
+                    if(view.save_control || previous!=view.game_selected){audio_play(SOUND_MOVE);dirty=true;}
+                    buttons &= ~arrows;
+                }
+            } else {
+                if (buttons & VPAD_BUTTON_DOWN) { view.save_control = 1; buttons = 0; dirty = true; }
+                if (buttons & VPAD_BUTTON_UP) { view.save_control = 0; buttons = 0; dirty = true; }
+            }
             if (view.save_control) {
-                unsigned last = view.save_detail ? 1 :
-                    saves_game_count() ? 4 : 3;
-                if (buttons & VPAD_BUTTON_LEFT) { view.save_control = view.save_control > 1 ? view.save_control-1 : last; dirty = true; }
-                if (buttons & VPAD_BUTTON_RIGHT) { view.save_control = view.save_control < last ? view.save_control+1 : 1; dirty = true; }
-                if (buttons & VPAD_BUTTON_A) {
-                    const int controls[] = {UI_SAVE_ORDER,UI_SAVE_FAVORITES,UI_SAVE_FAVORITE};
-                    if (!view.save_detail && view.save_control==last) {
-                        open_section(UI_CLOUD);
-                        audio_play(SOUND_OPEN);
-                        dirty=true;
-                    } else hit = view.save_detail ? UI_PROFILE_BACKUP : controls[view.save_control-1];
+                const unsigned last=view.save_detail?1:3;
+                if(view.save_control>last)view.save_control=last;
+                if(buttons&VPAD_BUTTON_LEFT){view.save_control=view.save_control>1?view.save_control-1:last;dirty=true;}
+                if(buttons&VPAD_BUTTON_RIGHT){view.save_control=view.save_control<last?view.save_control+1:1;dirty=true;}
+                if(buttons&VPAD_BUTTON_A) {
+                    if(view.save_detail)hit=UI_PROFILE_BACKUP;
+                    else if(view.save_control==1) {
+                        open_saved_search();dirty=true;
+                    } else if(view.save_control==2) {
+                        switch_saved_favorites();dirty=true;
+                    } else {
+                        view.save_accounts=true;view.account_selected=0;view.save_control=0;
+                        saves_prefetch_accounts();audio_play(SOUND_TAB);dirty=true;
+                    }
                 }
                 buttons &= ~(VPAD_BUTTON_A | VPAD_BUTTON_LEFT | VPAD_BUTTON_RIGHT);
             }
         }
-        if (view.saved && !view.save_panel && !view.save_search && view.transfer.page == TRANSFER_NONE) {
+        if (view.saved && !view.save_panel && !view.save_accounts && !view.save_search && view.transfer.page == TRANSFER_NONE) {
             size_t index = view.save_detail ? view.profile_selected : view.game_selected;
             size_t count = view.save_detail ? saves_profile_count() : saves_game_count();
             uint32_t id = 0;
@@ -1563,7 +4687,7 @@ int main(int argc, char **argv)
             bool backup = view.save_detail && !view.multi &&
                 hit == UI_PROFILE_BACKUP &&
                 saves_export_profile(index, &id, &name) && id;
-            if (!view.multi && count && (hit == UI_MARK || (buttons & VPAD_BUTTON_ZL))) {
+            if (!view.account_games && !view.multi && count && (hit == UI_MARK || (buttons & VPAD_BUTTON_ZL))) {
                 start_multi(index);
                 buttons = 0;
                 hit = UI_NONE;
@@ -1574,7 +4698,7 @@ int main(int argc, char **argv)
                 buttons = 0;
                 hit = UI_NONE;
                 dirty = true;
-            } else if ((view.multi && view.marked) || (!view.multi && view.save_detail && count)) {
+            } else if (!view.account_games && ((view.multi && view.marked) || (!view.multi && view.save_detail && count))) {
                 if (hit == UI_TRANSFER || (buttons & VPAD_BUTTON_X) ||
                     (view.multi && (hit == UI_COPY || (buttons & VPAD_BUTTON_PLUS)))) {
                     view.transfer = (UiTransfer){.page = view.multi ? TRANSFER_ACTIONS : TRANSFER_SCOPE,
@@ -1606,6 +4730,7 @@ int main(int argc, char **argv)
                 }
                 if (back || accept || hit == UI_ONE || hit == UI_ALL || previous || next) dirty = true;
             } else if (t->page == TRANSFER_ACTIONS) {
+                if (t->account && (buttons & VPAD_BUTTON_X)) { t->all = !t->all; dirty = true; }
                 if (previous || next) {
                     t->action = (t->action + (previous ? 2 : 1)) % 3;
                     audio_play(SOUND_MOVE);
@@ -1623,6 +4748,23 @@ int main(int argc, char **argv)
                         t->page = TRANSFER_TARGETS;
                         collect_receivers(nearby, nearby_count);
                         audio_play(SOUND_OPEN);
+                    } else if (t->account) {
+                        static const char *const networks[] = {"pretendo", "protarium", "both"};
+                        if (!drive_view()->linked) {
+                            open_section(UI_CLOUD);
+                            t->page = TRANSFER_NONE;
+                            drive_link_for_upload();
+                        } else if (drive_upload_accounts(view.account_selected, t->all,
+                                                         networks[view.account_network % 3],
+                                                         t->selection ? view.marked_games : NULL)) {
+                            open_section(UI_CLOUD);
+                            t->page = TRANSFER_NONE;
+                            audio_play(SOUND_START);
+                        } else {
+                            snprintf(t->message, sizeof(t->message), cc_text(CC_TX_COULD_NOT_PREPARE_ACCOUNT_CHECK_SD_AND_0694));
+                            t->page = TRANSFER_RESULT;
+                            audio_play(SOUND_ERROR);
+                        }
                     } else {
                         const DriveView *drive = drive_view();
                         if (!drive->linked) {
@@ -1637,7 +4779,7 @@ int main(int argc, char **argv)
                             audio_play(SOUND_START);
                         } else {
                             snprintf(t->message, sizeof(t->message), "%s", drive->busy ?
-                                "Espera a que termine la operación de Drive." : "No se pudo preparar la subida. Revisa la SD y la selección.");
+                                cc_text(CC_TX_WAIT_FOR_DRIVE_OPERATION_TO_FINISH_0436) : cc_text(CC_TX_COULD_NOT_PREPARE_UPLOAD_CHECK_SD_AND_0697));
                             t->page = TRANSFER_RESULT;
                             audio_play(SOUND_ERROR);
                         }
@@ -1666,13 +4808,10 @@ int main(int argc, char **argv)
                         t->message[0] = 0;
                         audio_play(SOUND_ACCEPT);
                     } else {
-                        const size_t slot = slot_for(outbound, device);
-                        if (slot < CONNECTION_LIMIT && !link_job.active && start_link(CONNECT_LINK, slot, device)) {
-                            lan_allow_peer(device);
-                            outbound[slot].disconnected = false;
-                            snprintf(t->message,sizeof(t->message),"Verificando %.70s…",device->name);
+                        if (connection_request_link(outbound,device,false)) {
+                            snprintf(t->message,sizeof(t->message),cc_text(CC_TX_VERIFYING_70S_1058),device->name);
                         } else snprintf(t->message,sizeof(t->message),"%s",link_job.active ?
-                            "Hay otra verificación en curso." : "No se pudo iniciar la verificación.");
+                            cc_text(CC_TX_ANOTHER_VERIFICATION_IS_IN_PROGRESS_0492) : cc_text(CC_TX_COULD_NOT_START_VERIFICATION_0686));
                     }
                     dirty = true;
                 } else if ((hit == UI_SEARCH || (buttons & VPAD_BUTTON_X)) && !discovery.started) {
@@ -1691,36 +4830,33 @@ int main(int argc, char **argv)
             buttons = 0;
             hit = UI_NONE;
         }
-        if (view.saved && !view.save_detail && !view.save_search && saves_filter_step()) {
-            audio_play(saves_game_count() ? SOUND_RESULTS : SOUND_BACK);
-            dirty = true;
+        if (!view.saved) saved_search_feedback_after=0;
+        if (view.saved && !view.save_detail && !view.save_search) {
+            if (saves_filter_step()) dirty=true;
+            if (saved_search_feedback_after && OSGetSystemTime()>=saved_search_feedback_after &&
+                !saves_loading() && !saves_filter_busy()) {
+                saved_search_feedback_after=0;
+                audio_play(saves_game_count()?SOUND_RESULTS:SOUND_NO_RESULTS);
+            }
         }
-        if (view.saved && !view.multi && !view.save_detail && !view.save_search &&
+        if (view.saved && !view.account_games && !view.multi && !view.save_detail && !view.save_search &&
             (hit == UI_FIND_GAME || (buttons & VPAD_BUTTON_X))) {
-            if (!saves_filter_busy() && !saves_game_count()) view.query[0] = 0;
-            view.save_search = true;
-            audio_play(SOUND_OPEN);
-            view.numeric_keys = false;
-            view.key_selected = 0;
+            open_saved_search();
             buttons = 0;
             hit = UI_NONE;
             dirty = true;
         }
-        if (view.saved && !view.save_search && !view.save_detail && !view.multi &&
+        if (view.saved && !view.account_games && !view.save_search && !view.save_detail && !view.multi &&
             !view.queue_open && view.transfer.page == TRANSFER_NONE) {
             if (hit == UI_SAVE_ORDER) {
                 saves_cycle_order(view.query);
                 view.game_selected = 0;
                 dirty = true;
-            } else if (hit == UI_SAVE_FAVORITES) {
-                saves_switch_favorites(view.query);
-                view.game_selected = 0;
+            } else if (hit == UI_SAVE_FAVORITES || (buttons & VPAD_BUTTON_Y)) {
+                switch_saved_favorites();
                 dirty = true;
-            } else if (hit == UI_SAVE_FAVORITE || (buttons & VPAD_BUTTON_Y)) {
-                if (saves_game_count() && !saves_toggle_favorite(view.game_selected,view.query)) {
-                    notify_dock("No se pudo guardar el favorito en la SD.");
-                    transfer_feedback(SOUND_ERROR);
-                }
+            } else if (hit == UI_SAVE_FAVORITE && saves_game_count()) {
+                if (!toggle_saved_favorite()) notify_dock(cc_source(CC_TX_COULD_NOT_SAVE_FAVORITE_ON_SD_0671));
                 if (saves_favorites_only()) view.game_selected = 0;
                 dirty = true;
             }
@@ -1735,32 +4871,53 @@ int main(int argc, char **argv)
                 view.key_selected = focus;
                 dirty = true;
             }
+            if ((hit >= 0 || (buttons & VPAD_BUTTON_A)) && view.key_selected == UI_KEY_CLOSE) {
+                hit = UI_BACK;
+                buttons &= ~VPAD_BUTTON_A;
+            }
+            const bool submit_search=!rename_slot && ((buttons & VPAD_BUTTON_PLUS) ||
+                ((hit >= 0 || (buttons & VPAD_BUTTON_A)) && view.key_selected == UI_KEY_SUBMIT));
             if (hit >= 0 || (buttons & VPAD_BUTTON_A)) {
-                bool submit = view.key_selected == UI_KEY_COUNT - 1;
+                bool submit = view.key_selected == UI_KEY_SUBMIT;
                 if (rename_slot && submit) {
-                    drive_rename(view.rename);
-                    view.drive_rename_open = false;
-                } else ui_edit_query(&view, view.key_selected);
-                audio_play(submit ? (rename_slot ? SOUND_ACCEPT : SOUND_SEARCH) : SOUND_KEY);
+                    submit_drive_keyboard();
+                } else if (ui_edit_query(&view,view.key_selected) && !submit)
+                    audio_play(keyboard_cue(view.key_selected));
+                if (submit) audio_play(rename_slot?SOUND_ACCEPT:SOUND_SEARCH);
+                dirty = true;
+            }
+            if (buttons & VPAD_BUTTON_STICK_R) {
+                ui_edit_query(&view, UI_KEY_LAYER);
+                dirty = true;
+            }
+            if (buttons & VPAD_BUTTON_X) {
+                if (ui_edit_query(&view, UI_KEY_SPACE)) audio_play(keyboard_cue(UI_KEY_SPACE));
                 dirty = true;
             }
             if (buttons & VPAD_BUTTON_Y) {
-                ui_edit_query(&view, UI_KEY_COUNT - 2);
+                if (ui_edit_query(&view, UI_KEY_SHIFT)) audio_play(keyboard_cue(UI_KEY_SHIFT));
                 dirty = true;
             }
             if (buttons & VPAD_BUTTON_B) {
-                ui_edit_query(&view, UI_KEY_COUNT - 3);
+                if (ui_edit_query(&view, UI_KEY_ERASE)) audio_play(keyboard_cue(UI_KEY_ERASE));
                 dirty = true;
             }
             if (hit == UI_BACK || (buttons & VPAD_BUTTON_PLUS)) {
-                if (rename_slot && (buttons & VPAD_BUTTON_PLUS)) drive_rename(view.rename);
-                view.save_search = view.drive_rename_open = false;
+                if (rename_slot && (buttons & VPAD_BUTTON_PLUS)) submit_drive_keyboard();
+                else {
+                    if (view.upload_prompt_step) drive_cancel_upload_prompt();
+                    view.upload_prompt_step = 0;
+                    view.save_search = view.drive_rename_open = false;
+                }
                 audio_play(rename_slot ? SOUND_BACK : SOUND_SEARCH);
                 dirty = true;
             }
             if (!rename_slot && !view.save_search) {
-                saves_set_filter(view.query);
-                view.game_selected = 0;
+                if (submit_search) {
+                    saves_set_filter(view.query);
+                    saved_search_feedback_after=OSGetSystemTime()+OSMillisecondsToTicks(200);
+                    view.game_selected=0;
+                } else memcpy(view.query,saved_search_previous,sizeof(view.query));
             }
             buttons = 0;
             hit = UI_NONE;
@@ -1768,6 +4925,12 @@ int main(int argc, char **argv)
         if (view.saved && !view.save_search && !view.save_panel) {
             const size_t entries = view.save_detail ? saves_profile_count() : saves_game_count();
             size_t *cursor = view.save_detail ? &view.profile_selected : &view.game_selected;
+            if(ui_saved_grid_active(&view) && (hit==UI_PREVIOUS || hit==UI_NEXT)) {
+                const size_t next=ui_save_grid_page(*cursor,entries,hit==UI_PREVIOUS?-1:1);
+                if(ui_scroll_saved_page(cursor,entries,hit==UI_PREVIOUS?-1:1)){audio_play(SOUND_MOVE);dirty=true;}
+                else if(next!=*cursor) { *cursor=next;audio_play(SOUND_MOVE);dirty=true; }
+                view.save_control=0;hit=UI_NONE;
+            }
             bool previous = hit == UI_PREVIOUS || (buttons & (VPAD_BUTTON_LEFT | VPAD_BUTTON_UP));
             bool next = hit == UI_NEXT || (buttons & (VPAD_BUTTON_RIGHT | VPAD_BUTTON_DOWN));
             if (entries && previous && *cursor > 0) {
@@ -1793,9 +4956,10 @@ int main(int argc, char **argv)
                 view.marked = 0;
                 dirty = true;
             } else if (!view.save_detail && entries && (hit >= 0 || (buttons & VPAD_BUTTON_A))) {
-                if (saves_select_game(view.game_selected)) {
+                if (!saves_loading() && view.game_selected < saves_game_count()) {
                     audio_play(SOUND_PROFILE);
                     view.save_panel = true;
+                    view.save_panel_layer = 0;
                     view.save_panel_choice = 0;
                     view.save_panel_start = OSGetSystemTime();
                     view.save_control = 0;
@@ -1826,6 +4990,11 @@ int main(int argc, char **argv)
             dirty = true;
         }
         if (!view.settings_open && !view.saved && !view.cloud && active && (hit == UI_STOP || (buttons & VPAD_BUTTON_MINUS))) {
+            if(view.connection_count){
+                LanServer selected[CONNECTION_LIMIT];size_t n=0;
+                for(size_t i=0;i<view.connection_count&&n<CONNECTION_LIMIT;++i)selected[n++]=view.connections[i].device;
+                drop_open(selected,n,true,PREVIEW_PEER_LIMIT);
+            }else{
             cancel_link();
             view.target = NULL;
             for (size_t i = 0; i < LAN_MAX_SERVERS && closing_count < LAN_MAX_SERVERS; ++i)
@@ -1843,8 +5012,9 @@ int main(int argc, char **argv)
             reconnecting = active = false;
             view.activity = UI_IDLE;
             own_ip[0] = 0;
-            snprintf(notice, sizeof(notice), "Conexión apagada.");
+            snprintf(notice, sizeof(notice), cc_text(CC_TX_CONNECTION_STOPPED_0300));
             audio_play(SOUND_BACK);
+            }
             dirty = true;
         } else if (!view.settings_open && !view.saved && !view.cloud && !active && (hit == UI_HOST || (buttons & VPAD_BUTTON_PLUS))) {
             if (!network) network = start_network(&ac);
@@ -1852,8 +5022,8 @@ int main(int argc, char **argv)
             if (network) listener_ready = start_host(own_ip);
             view.hosting = listener_ready;
             audio_play(listener_ready ? SOUND_START : SOUND_ERROR);
-            snprintf(notice, sizeof(notice), "%s", view.hosting ? "Servidor listo para recibir una conexión."
-                                                               : "No se pudo iniciar el servidor.");
+            snprintf(notice, sizeof(notice), "%s", view.hosting ? cc_text(CC_TX_SERVER_READY_FOR_INCOMING_CONNECTION_0928)
+                                                               : cc_text(CC_TX_COULD_NOT_START_SERVER_0682));
             dirty = true;
         } else if (!view.queue_open && !view.settings_open && !view.saved && !view.cloud &&
                    (search || hit == UI_SEARCH || ((buttons & VPAD_BUTTON_X) && !(buttons & VPAD_BUTTON_B)))) {
@@ -1861,7 +5031,7 @@ int main(int argc, char **argv)
             if (discovery.started) {
                 atomic_store(&discovery.cancel, true);
                 view.activity = UI_IDLE;
-                snprintf(notice, sizeof(notice), "Búsqueda cancelada.");
+                snprintf(notice, sizeof(notice), cc_text(CC_TX_SEARCH_CANCELED_0234));
                 audio_play(SOUND_BACK);
             } else {
                 lan_enabled = true;
@@ -1870,13 +5040,13 @@ int main(int argc, char **argv)
                     listener_ready = start_host(own_ip);
                     if (start_scan(has_manual ? &manual : NULL)) {
                         view.activity = UI_SCANNING;
-                        snprintf(notice, sizeof(notice), "Buscando dispositivos…");
+                        snprintf(notice, sizeof(notice), cc_text(CC_TX_SEARCHING_FOR_DEVICES_0226));
                         audio_play(SOUND_START);
                     } else {
-                        snprintf(notice, sizeof(notice), "No se pudo iniciar la búsqueda.");
+                        snprintf(notice, sizeof(notice), cc_text(CC_TX_COULD_NOT_START_SEARCH_0683));
                     }
                 } else {
-                    snprintf(notice, sizeof(notice), "Sin red. Pulsa X para reintentar.");
+                    snprintf(notice, sizeof(notice), cc_text(CC_TX_OFFLINE_PRESS_X_TO_RETRY_0963));
                 }
             }
             dirty = true;
@@ -1886,14 +5056,11 @@ int main(int argc, char **argv)
             LanServer target = view.devices[view.selected];
             size_t slot = slot_for(outbound, &target);
             if (includes_device(links, view.link_count, &target)) {
-                snprintf(notice, sizeof(notice), "%.80s ya está conectado.", target.name);
+                snprintf(notice, sizeof(notice), cc_text(CC_TX_80S_ALREADY_CONNECTED_0008), target.name);
             } else if (slot == CONNECTION_LIMIT) {
-                snprintf(notice, sizeof(notice), "Se alcanzó el límite de conexiones salientes.");
+                snprintf(notice, sizeof(notice), cc_text(CC_TX_OUTGOING_CONNECTION_LIMIT_REACHED_0915));
             } else if (!view.target) {
-                if (link_job.active && link_job.operation == CHECK_LINK) cancel_link();
-                if (start_link(CONNECT_LINK, slot, &target)) {
-                    lan_allow_peer(&target);
-                    outbound[slot].disconnected = false;
+                if (connection_request_link(outbound,&target,true)) {
                     visible_target = target;
                     view.target = &visible_target;
                     view.verification = 0;
@@ -1901,7 +5068,7 @@ int main(int argc, char **argv)
                     view.activity = UI_VERIFYING;
                     animation_start = OSGetSystemTime();
                 } else {
-                    snprintf(notice, sizeof(notice), link_job.active ? "Hay otra verificación en curso." : "No se pudo iniciar la conexión.");
+                    snprintf(notice, sizeof(notice), link_job.active ? cc_text(CC_TX_ANOTHER_VERIFICATION_IS_IN_PROGRESS_0492) : cc_text(CC_TX_COULD_NOT_START_CONNECTION_0684));
                 }
             }
             dirty = true;
@@ -1909,11 +5076,11 @@ int main(int argc, char **argv)
         if (graphics && (buttons & VPAD_BUTTON_B) && (buttons & VPAD_BUTTON_PLUS) && view.cloud && sd) {
             char path[256];
             snprintf(path, sizeof(path), "%s/cream-cloud-captura.bmp", WHBGetSdCardMountPath());
-            WHBLogPrint(ui_save_capture(path, &view) ? "Captura guardada." : "No se pudo guardar la captura.");
+            WHBLogPrint(ui_save_capture(path, &view) ? cc_text(CC_TX_SCREENSHOT_SAVED_0259) : cc_text(CC_TX_COULD_NOT_SAVE_SCREENSHOT_0674));
         }
         if (!view.cloud && (buttons & VPAD_BUTTON_B) && (buttons & VPAD_BUTTON_A) && view.peer && sd) {
             snprintf(notice, sizeof(notice), "%s",
-                     send_file(view.peer, test_path) ? "prueba.txt enviado." : "No se pudo enviar prueba.txt.");
+                     send_file(view.peer, test_path) ? cc_text(CC_TX_PRUEBA_TXT_SENT_1182) : cc_text(CC_TX_COULD_NOT_SEND_PRUEBA_TXT_0669));
             dirty = true;
         }
         if ((buttons & VPAD_BUTTON_B) && (buttons & VPAD_BUTTON_X)) {
@@ -1933,8 +5100,11 @@ int main(int argc, char **argv)
             const bool detail = drive->detail;
             const bool incidents = drive->page == DRIVE_INCIDENTS;
             if ((hit == UI_BACK || (buttons & VPAD_BUTTON_B)) && !detail && !drive->slot_source &&
-                !drive->busy && !drive->transfer && (drive->page != DRIVE_CLOUD || !drive->folder[0]) && !drive->pending) {
-                open_section(UI_HOME);
+                (drive->transfer || (!drive->busy && (drive->page != DRIVE_CLOUD || !drive->folder[0]))) &&
+                !drive->pending) {
+                if(drive->page==DRIVE_HISTORY)open_section(UI_SAVED);
+                else if(view.activity_return)return_to_activity();
+                else open_section(view.files_origin ? UI_FILES : UI_HOME);
                 audio_play(SOUND_BACK);
                 buttons = 0;
                 hit = UI_NONE;
@@ -1953,7 +5123,7 @@ int main(int argc, char **argv)
                     else if (accounts && (hit == UI_RECEIVED_APPLY || (buttons & VPAD_BUTTON_A)) &&
                              drive_set_target(ids[view.received_user],names[view.received_user])) {
                         drive_prepare_restore();
-                        if (drive->review) view.received_actions = view.received_picker = false;
+                        view.received_actions = view.received_picker = false;
                     }
                 } else if (view.received_actions) {
                     if (hit == UI_RECEIVED_MORE || (buttons & (VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT))) {
@@ -2007,7 +5177,7 @@ int main(int argc, char **argv)
                 drive_browse_save();
                 dirty = true;
             }
-            if (hit == UI_DRIVE_GAME || (detail && (buttons & VPAD_BUTTON_R))) {
+            if (detail && (hit == UI_DRIVE_GAME || (buttons & VPAD_BUTTON_R))) {
                 drive_next_game();
                 dirty = true;
             }
@@ -2042,22 +5212,35 @@ int main(int argc, char **argv)
                 view.drive_rename_open = true;
                 view.rename[0] = 0;
                 view.numeric_keys = false;
+                view.shift_mode = 0;
+                view.last_shift = 0;
             view.key_selected = 0;
                 buttons = 0;
                 hit = UI_NONE;
                 dirty = true;
             }
             if (hit == UI_DRIVE_TRASH || (drive->page == DRIVE_CLOUD && (buttons & VPAD_BUTTON_Y))) {
-                if (drive_name_available()) view.delete_dialog = 2;
+                if (drive_trash_available()) view.delete_dialog = 2;
                 dirty = true;
             }
-            bool received_list=!detail && (drive->page==DRIVE_RECEIVED || incidents);
+            bool received_list=!detail && (drive->page==DRIVE_RECEIVED || drive->page==DRIVE_HISTORY || incidents);
             if (hit==UI_DRIVE_PAGE || (!received_list && (buttons & VPAD_BUTTON_RIGHT) && drive->page!=DRIVE_CLOUD)) {
                 drive_page(1); dirty=true;
             }
             if (!received_list && (buttons & VPAD_BUTTON_LEFT) && drive->page!=DRIVE_CLOUD) { drive_page(-1); dirty=true; }
-            if (hit == UI_DRIVE_BACK || hit == UI_BACK || (buttons & VPAD_BUTTON_B && (detail || incidents || drive->slot_source || drive->transfer || drive->folder[0]))) {
+            if (drive->pending && (hit == UI_BACK || (buttons & VPAD_BUTTON_B))) {
+                drive_unlink();
+                hit = UI_NONE;
+                buttons &= ~VPAD_BUTTON_B;
+                dirty = true;
+            }
+            if (hit == UI_DRIVE_BACK || hit == UI_BACK || (buttons & VPAD_BUTTON_B && (detail || incidents || drive->slot_source || drive->transfer || drive->folder[0] || (drive->page==DRIVE_HISTORY && drive->busy)))) {
                 drive_back(); dirty = true;
+            }
+            if (hit == UI_DRIVE_GAME && drive->page == DRIVE_CLOUD && !detail) {
+                open_section(UI_SAVED);
+                hit = UI_NONE;
+                dirty = true;
             }
             if (hit == UI_DRIVE_TARGET) { drive_target(1); dirty = true; }
             if (hit == UI_DRIVE_CLONE_ALL || (detail && (buttons & VPAD_BUTTON_L) && (buttons & VPAD_BUTTON_X))) {
@@ -2071,7 +5254,7 @@ int main(int argc, char **argv)
                 (incidents && (buttons & VPAD_BUTTON_Y))) {
                 if (detail) view.delete_dialog = 3;
                 else if (incidents) drive_incident_discard();
-                else drive_unlink();
+                else if(drive->page!=DRIVE_HISTORY)drive_unlink();
                 dirty = true;
             }
             if (hit == UI_DRIVE_LOG || (buttons & VPAD_BUTTON_PLUS) || (incidents && (buttons & VPAD_BUTTON_X))) {
@@ -2080,8 +5263,9 @@ int main(int argc, char **argv)
                 dirty = true;
             }
             if (hit >= 0) {
+                bool already_selected=(size_t)hit==drive->selected;
                 drive_choose((size_t)hit);
-                if (!detail && drive->page == DRIVE_CLOUD && !drive->busy) hit = UI_DRIVE;
+                if (!detail && (drive->page == DRIVE_CLOUD || drive->page==DRIVE_HISTORY) && !drive->busy && already_selected) hit = UI_DRIVE;
                 dirty = true;
             }
             if ((buttons & VPAD_BUTTON_UP) || (received_list && (buttons & VPAD_BUTTON_LEFT))) { drive_select(-1); dirty = true; }
@@ -2097,7 +5281,10 @@ int main(int argc, char **argv)
             }
             if (hit == UI_DRIVE_REFRESH || (!incidents && (buttons & VPAD_BUTTON_X))) {
                 if (detail) drive_toggle_profile();
-                else drive_refresh();
+                else {
+                    if (drive->page == DRIVE_RECEIVED) drive_invalidate_received();
+                    drive_refresh();
+                }
                 dirty = true;
             }
             if (hit == UI_DRIVE || (buttons & VPAD_BUTTON_A && !(buttons & VPAD_BUTTON_B))) {
@@ -2111,67 +5298,224 @@ int main(int argc, char **argv)
             if (OSGetSystemTime()-view.list_edge >= OSMillisecondsToTicks(160)) view.list_edge=0;
             dirty=true;
         }
+        MediaSendEvent delivered;
+        while(media_take_sent_notice(&delivered)){
+            dirty=true; /* Activity journal supplies the rows, no duplicate success alert. */
+        }
         if (drive_tick()) dirty = true;
-        int upload_result = drive_take_upload_result();
-        if (upload_result) {
-            transfer_feedback(upload_result > 0 ? SOUND_SUCCESS : SOUND_ERROR);
-            if (upload_result < 0) notify_dock(drive_view()->status);
+        unsigned healed=drive_take_resolved_ticket();
+        if(healed)for(unsigned j=view.issue_count;j--;)
+            if(view.issues[j].drive_ticket==healed){remove_transfer_issue(j);dirty=true;}
+        MediaItem recent_media;
+        while(media_take_received(NULL,&recent_media))dirty=true;
+        char issue_title[95], issue_error[160];
+        unsigned issue = drive_take_issue(issue_title,sizeof(issue_title),issue_error,sizeof(issue_error));
+        if (issue) {
+            add_transfer_issue(issue,0,issue_title,issue_error);
+            view.issues[0].notice_cloud=view.issues[0].notice_error=true;view.issues[0].drive_ticket=drive_issue_ticket();
+            if(view.issues[0].drive_ticket)view.issues[0].notice_kind=NC_DRIVE;
             dirty = true;
         }
-        if (view.save_panel && OSGetSystemTime()-view.save_panel_start < OSMillisecondsToTicks(220)) dirty = true;
+        if (view.cloud && drive_view()->upload_prompt && !view.upload_prompt_step) {
+            view.upload_prompt_step = 1;
+            view.drive_rename_open = true;
+            view.rename[0] = 0;
+            view.numeric_keys = false;
+            view.shift_mode = 0;
+            view.last_shift = 0;
+            view.key_selected = 0;
+            dirty = true;
+        }
+        int upload_result = drive_take_upload_result();
+        if (upload_result) {
+            cc_runtime_event(CC_LOG_UPLOAD,upload_result);
+            transfer_feedback(upload_result > 0 ? SOUND_SUCCESS : SOUND_ERROR);
+            dirty = true;
+        }
+        if ((view.save_panel || view.account_panel) && OSGetSystemTime()-view.save_panel_start < OSMillisecondsToTicks(220)) dirty = true;
         if (view.received_actions && OSGetSystemTime()-view.received_start < OSMillisecondsToTicks(220)) dirty = true;
         if (drive_take_media() && view.cloud && view.transfer.page == TRANSFER_NONE) {
             dirty = true;
         }
-        if (media_tick() && view.gallery) dirty = true;
-        if (saves_poll_loading() && (view.saved || view.cloud)) dirty = true;
+        if (drive_take_received_media()) {
+            viewing_received_file = true;
+            view.cloud = false;
+            view.gallery = view.received_images = view.media_detail = true;
+            view.media_info = view.media_multi = false;
+            view.media_delete[0] = 0;
+            dirty = true;
+        }
+        const unsigned underruns=audio_music_take_underruns(),recoveries=audio_music_take_recoveries();
+        if(underruns)cc_runtime_event(CC_LOG_MUSIC_UNDERRUN,(int)underruns);
+        if(recoveries)cc_runtime_event(CC_LOG_MUSIC_RECOVERY,(int)recoveries);
+        const unsigned callback_gaps=audio_music_take_callback_gaps();
+        if(callback_gaps)cc_runtime_event(CC_LOG_MUSIC_CALLBACK_GAP,(int)callback_gaps);
+        static bool last_music_paused,last_music_buffering,last_music_waiting;
+        const bool music_paused_now=audio_paused_music(),music_buffering_now=audio_music_buffering(),
+                   music_waiting_now=audio_music_read_waiting();
+        if(last_music_buffering!=music_buffering_now || last_music_waiting!=music_waiting_now) {
+            if(view.resting || (view.settings_open && view.settings_page==2))dirty=true;
+            last_music_buffering=music_buffering_now;last_music_waiting=music_waiting_now;
+        }
+        if(last_music_paused!=music_paused_now) {
+            if(view.resting || (view.settings_open && view.settings_page==2))dirty=true;
+            last_music_paused=music_paused_now;
+        }
+        const int scanned_music=audio_picker_scan_tick();
+        if(scanned_music) {
+            cc_runtime_event(CC_LOG_MUSIC_SCAN,scanned_music);
+            const char *notice=scanned_music==-2?cc_text(CC_TX_SCAN_CANCELED_0566):scanned_music==-1?
+                cc_text(CC_TX_COULD_NOT_READ_THIS_FOLDER_0691):"";
+            if(view.resting) {
+                snprintf(view.rest_music_notice,sizeof(view.rest_music_notice),"%s",
+                    scanned_music==1 && audio_picker_busy()?cc_text(CC_TX_PREPARING_TRACK_0782):notice);
+                if(view.rest_rockola_cursor>=audio_rockola_count())view.rest_rockola_cursor=0;
+            } else if(view.settings_open && view.settings_page==3) {
+                snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",notice);
+                if(view.settings_selected>=audio_picker_count())view.settings_selected=0;
+            }
+            if(scanned_music<0)audio_play(scanned_music==-2?SOUND_BACK:SOUND_ERROR);
+            dirty=true;
+        }
+        const int imported=audio_picker_tick();
+        if(imported)cc_runtime_event(CC_LOG_MUSIC_IMPORT,imported);
+        if(imported && view.resting){
+            snprintf(view.rest_music_notice,sizeof(view.rest_music_notice),"%s",imported==1?
+                (audio_rockola_builtin_active()?cc_text(CC_TX_PLAYING_BUNDLED_TRACK_0889):cc_text(CC_TX_PLAYING_FROM_SD_0887)):
+                imported==-2?cc_text(CC_TX_SELECTION_CANCELED_0925):cc_text(CC_TX_TRACK_COULD_NOT_BE_PLAYED_0546));
+            if(imported==1)view.rest_rockola=false;
+            audio_play(imported==1?SOUND_SUCCESS:imported==-2?SOUND_BACK:SOUND_ERROR);
+            dirty=true;
+        } else if(imported && view.settings_open && view.settings_page==3){
+            if(imported==1){
+                view.music_count=audio_list_tracks();
+                view.settings_page=2;view.settings_selected=7;
+            }
+            snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",imported==1?cc_text(CC_TX_TRACK_ADDED_TO_LIBRARY_0768):
+                imported==-2?cc_text(CC_TX_IMPORT_CANCELED_0506):cc_text(CC_TX_COULD_NOT_IMPORT_CHECK_FORMAT_DURATION_0680));
+            audio_play(imported==1?SOUND_SUCCESS:imported==-2?SOUND_BACK:SOUND_ERROR);
+            dirty=true;
+        }
+        media_set_visible((view.gallery || view.file_preview) && !view.resting && !view.settings_open);
+        media_set_detail(view.file_preview || (view.gallery && view.media_detail && !view.media_info));
+        media_defer_preview(view.gallery && view.media_detail && !view.media_info && video_status()==VIDEO_PLAYING);
+        if (media_tick() && (view.gallery || view.file_preview)) dirty = true;
+        const MediaItem *clip=view.gallery && view.media_detail ? media_item(media_selected()) : NULL;
+        const bool has_clip=video_supported() && clip && media_playable(clip->name);
+        const bool watching_video=has_clip && !view.media_info;
+        audio_update_preview_art(has_clip && !strncmp(media_mime(clip->name),"audio/",6)?clip->path:NULL);
+        if(audio_cover_tick())dirty=true;
+        audio_video_focus(watching_video && !view.resting);
+        const bool resume_changed=has_clip?
+            strcmp(resume_clip.path,clip->path) || resume_clip.bytes!=clip->bytes || resume_clip.date!=clip->date:
+            resume_clip.path[0]!=0;
+        if(resume_changed) {
+            if(resume_clip.path[0] && !media_resume_pending() && !media_resume_busy())media_resume_store(&resume_clip,video_position(),video_duration());
+            media_resume_offer(0);
+            resume_clip=(MediaItem){0};
+            if(has_clip){resume_clip=*clip;media_resume_lookup(clip);}
+            dirty=true;
+        }
+        if(media_resume_tick() && has_clip)dirty=true;
+        video_set_path(has_clip?clip->path:NULL);
+        video_background(view.resting || view.queue_open || view.settings_open || view.alerts_modal || view.offer_open || view.media_info || view.transfer.page!=TRANSFER_NONE);
+        if(video_tick() && clip && !view.resting && !view.queue_open && !view.settings_open &&
+           !view.offer_open && ui_video_needs_redraw(&view))dirty=true;
+        if(file_browser_progress_tick() && view.files_open && view.file_storage && !view.resting &&
+            !view.queue_open && !view.settings_open && !view.offer_open)dirty=true;
+        if (file_browser_tick() && view.files_open) {
+            const BrowserView *files=file_browser_view();
+            if(!view.file_storage)++view.file_content_revision;
+            if(files->scan_result!=SD_SCAN_NONE)cc_runtime_event(CC_LOG_SD_SCAN,files->scan_result);
+            if(files->scan_result==SD_SCAN_SUCCESS)view.storage_reveal=OSGetSystemTime();
+            dirty=true;
+        }
+        if (saves_poll_loading() && (view.saved || view.cloud)) {
+            if (view.save_accounts) saves_prefetch_accounts();
+            dirty = true;
+        }
         if (saves_poll_icons() && (view.saved || view.cloud) && !saves_filter_busy()) dirty = true;
 #ifdef CREAM_PERF
         perf_logic(logic_begin, (unsigned)discovery.started + link_job.active +
                    saves_loading() + saves_thumbnails_loading() + (queue_view.active != 0));
 #endif
-        if (graphics && dirty && ui_ready()) {
-            ui_draw(&view);
+        const bool scroll_redraw=ui_scroll_draw_due(OSTicksToMilliseconds(OSGetSystemTime()));
+        if (graphics && (dirty || scroll_redraw) && ui_ready()) {
+            const uint64_t drawn_ms=OSTicksToMilliseconds(OSGetSystemTime());
+            if(dirty)ui_draw(&view);else ui_draw_scroll(&view);
+            ui_scroll_did_draw(drawn_ms);
+            rest_display_presented(&view.rest_display,drawn_ms);
+            if (lan_result_cue != SOUND_CUE_COUNT) {
+                transfer_feedback(lan_result_cue);
+                lan_result_cue=SOUND_CUE_COUNT;
+            }
             dirty = false;
         } else if (graphics && !dirty && ui_ready() && ui_animating(&view)) {
+            const uint64_t drawn_ms=OSTicksToMilliseconds(OSGetSystemTime());
             ui_animate(&view);
+            rest_display_presented(&view.rest_display,drawn_ms);
         } else if (graphics) {
             if (!dirty) ui_idle(&view);
         } else {
             WHBLogConsoleDraw();
         }
+        if (home_menu_locked)
+            home_menu_update(drive_view()->busy || lan_transfer_active() || send_queue_busy() ||
+                             media_work_active() || saves_background_busy() ||
+                             discovery.started || link_job.active || update_staging(update_view()->phase));
 #ifdef CREAM_PERF_BASELINE
         OSSleepTicks(OSMillisecondsToTicks(8));
 #else
         if (!graphics || !ui_accelerated()) OSSleepTicks(OSMillisecondsToTicks(2));
-        else if (!ui_ready()) OSSleepTicks(OSMillisecondsToTicks(1));
+        else OSSleepTicks(OSMillisecondsToTicks(1));
 #endif
     }
 
+    controller_rumble_stop();
 #ifdef CREAM_PERF
     if (perf_enabled()) perf_toggle(sd ? WHBGetSdCardMountPath() : NULL, ui_backend());
 #endif
+    for(unsigned retry=0;rest_lcd_owned && retry<4;++retry) {
+        if(rest_wake_gamepad(&rest_lcd_owned))break;
+        OSSleepTicks(OSMillisecondsToTicks(45));
+    }
     if (discovery.started) {
         atomic_store(&discovery.cancel, true);
         pthread_join(discovery.thread, NULL);
     }
     cancel_link();
+    cc_cache_sweep_close(&maintenance);
+    update_shutdown();
     send_queue_shutdown();
+    speed_shutdown();
     drive_shutdown();
+    file_browser_shutdown();
+    if(resume_clip.path[0] && !media_resume_pending() && !media_resume_busy())media_resume_store(&resume_clip,video_position(),video_duration());
+    video_shutdown();
     media_shutdown();
     saves_close();
-    lan_host_stop();
+    lan_host_stop();lan_dispose_partials();
     if (network) curl_global_cleanup();
     if (ac) ACFinalize();
     stop_diagnostic();
+    cc_runtime_shutdown();
     if (graphics) {
-        VPADStopMotor(VPAD_CHAN_0);
         audio_shutdown();
         ui_shutdown();
     }
     else WHBLogConsoleFree();
-    if (sd) WHBUnmountSdCard();
+    if (sd) {
+        // Old versions persisted ordinary notices. Leave recovery journals intact.
+        char old_notices[360];
+        const char *mount = WHBGetSdCardMountPath();
+        if (mount && *mount) {
+            int n = snprintf(old_notices,sizeof(old_notices),"%s" CREAM_CONFIG_DIR "/transfer-issues.bin",mount);
+            if (n > 0 && (size_t)n < sizeof(old_notices)) remove(old_notices);
+        }
+        WHBUnmountSdCard();
+    }
     KPADShutdown();
+    home_menu_update(false);
     WHBProcShutdown();
     return 0;
 }

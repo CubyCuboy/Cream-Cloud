@@ -1,0 +1,210 @@
+/* The inbox holds only record IDs; a sorted index never authorizes an action. */
+static int inbox_find(const UiView *m,uint64_t id){
+    if(!id)return -1;
+    unsigned n=m->issue_count+m->offer_pending;
+    for(unsigned i=0;i<n;++i)if(ui_inbox_row(m,i).id==id)return (int)i;
+    return -1;
+}
+static bool inbox_match(const LanServer *a,const LanServer *b){
+    return a&&b&&a->port&&same_device(a,b)&&!strcmp(a->name,b->name)&&!strcmp(a->type,b->type);
+}
+static const LanServer *inbox_peer(const LanServer *p,const LanServer *list,size_t n){
+    for(size_t j=0;j<n;++j)if(inbox_match(p,&list[j]))return list+j;
+    return NULL;
+}
+static void inbox_flag(bool sim,uint64_t id,bool select,bool value){
+    if(sim){
+        if(!id||id>14)return;
+        unsigned bit=1u<<(id-1),*bits=select?&view.inbox_demo.selected:&view.inbox_demo.read;
+        if(value)*bits|=bit;else *bits&=~bit;
+    }else if(nc_offer_id(id)){
+        if(view.offer_pending&&view.offer.serial==(unsigned)id)*(select?&view.offer_chosen:&view.offer_read)=value;
+    }else for(unsigned j=0;j<view.issue_count;++j)if(view.issues[j].serial==id){
+        *(select?&view.issues[j].chosen:&view.issues[j].read)=value;break;
+    }
+}
+static void inbox_delete(bool sim){
+    NoticeNav *nav=&view.inbox;
+    /* Snapshot IDs and skip outstanding consent. We never cancel a request,
+       remove a file or change the queue by deleting an inbox record. */
+    const UiView *m=ui_inbox_model(&view);
+    unsigned n=m->issue_count+m->offer_pending;
+    for(unsigned j=n;j--;){NoticeRow row=ui_inbox_row(m,j);
+        if(row.pending||!nc_marked(row.id,nav->delete_ids,nav->delete_count))continue;
+        if(sim){unsigned bit=1u<<(row.id-1);view.inbox_demo.deleted|=bit;view.inbox_demo.selected&=~bit;}
+        else if(!nc_offer_id(row.id))remove_transfer_issue(j-m->offer_pending);
+    }
+    nav->delete_count=0;nav->exit_ms=nav->exit_frame=0;nav->popup=NP_NONE;audio_play(SOUND_ACCEPT);
+}
+static void inbox_start_delete(bool sim,uint64_t ms){
+    NoticeNav *v=&view.inbox;v->popup=NP_NONE;
+    if(ui_notice_reduced_motion()){inbox_delete(sim);return;}
+    v->exit_sim=sim;v->exit_ms=ms?ms:1;v->exit_frame=1;
+}
+static bool inbox_delete_tick(uint64_t now,bool sim){
+    NoticeNav *v=&view.inbox;if(!v->exit_ms)return false;
+    if(sim!=v->exit_sim){v->exit_ms=v->delete_count=v->exit_frame=0;return true;}
+    unsigned dt=(unsigned)(now>=v->exit_ms?now-v->exit_ms:0);
+    if(dt>=192||!view.alerts_modal||ui_notice_reduced_motion()){inbox_delete(sim);return true;}
+    unsigned frame=1+((dt/16)*8);
+    if(frame==v->exit_frame)return false;v->exit_frame=frame;return true;
+}
+static unsigned inbox_capabilities(bool sim,NoticeRow row,const TransferIssue *e,
+        const LanServer *nearby,size_t count){
+    unsigned actions[3],len=nc_actions(row.kind,actions),caps=0;
+    if(sim){
+        if(row.kind==NC_LINK)return (view.notch_preview_disconnected&1u)?1u<<NA_CONNECT:(1u<<NA_TEST)|(1u<<NA_DROP);
+        for(unsigned j=0;j<len;++j)if(actions[j]!=NA_INFO)caps|=1u<<actions[j];return caps;
+    }
+    if(row.kind==NC_IN){
+        const LanOffer *o=lan_pending_offer();
+        if(o&&o->serial==(unsigned)row.id)caps=(1u<<NA_ACCEPT)|(1u<<NA_DENY);
+    }else if(e){
+        if(row.kind==NC_FILE&&e->media.path[0])caps|=1u<<NA_OPEN;
+        if(row.kind==NC_DRIVE&&drive_can_retry_ticket(e->drive_ticket))caps|=1u<<NA_RETRY;
+        if(row.kind==NC_LINK){
+            if(inbox_peer(&e->notice_peer,view.links,view.link_count))caps|=(1u<<NA_TEST)|(1u<<NA_DROP);
+            else if(inbox_peer(&e->notice_peer,nearby,count)&&!e->notice_peer.client_only)caps|=1u<<NA_CONNECT;
+        }
+        if(row.kind==NC_SEND_FAIL&&e->retry_batch)for(size_t j=0;j<queue_view.count;++j){
+            const SendRow *q=queue_view.rows+j;
+            if(q->batch!=e->retry_batch||q->target!=e->retry_target||q->attempts!=e->queue_attempt)continue;
+            if(q->state==SEND_FAILED&&row.kind==NC_SEND_FAIL)caps|=1u<<NA_RETRY;
+            break;
+        }
+    }
+    return caps;
+}
+static bool inbox_run(bool sim,uint64_t id,unsigned action,OutboundLink *pool,const LanServer *nearby,size_t n,
+                      LanServer *closing,size_t *closing_count){
+    const UiView *m=ui_inbox_model(&view);int index=inbox_find(m,id);if(index<0)return false;
+    NoticeRow row=ui_inbox_row(m,(unsigned)index);
+    const TransferIssue *e=nc_offer_id(id)?NULL:&m->issues[index-m->offer_pending];
+    if(!(inbox_capabilities(sim,row,e,nearby,n)&(1u<<action)))return false;
+    if(sim){
+        if(id==1&&(action==NA_ACCEPT||action==NA_DENY))view.demo_alert_outcome[0]=action==NA_ACCEPT?SAMPLE_ACCEPTED:SAMPLE_DENIED;
+        else if(action==NA_RETRY)view.inbox_demo.retried|=1u<<(id-1);
+        else if(row.kind==NC_LINK){
+            /* Seeded diagnostic belongs to PC #0; never borrow the currently focused peer. */
+            if(action==NA_DROP){demo_drop_open(0);return true;}
+            else if(action==NA_TEST){if(view.notch_preview_disconnected&1u)return false;
+                view.notch_preview_probe_peer=0;view.notch_preview_probe=OSGetSystemTime();}
+            else if(action==NA_CONNECT){view.notch_preview_disconnected&=~1u;view.inbox_demo.retried|=1u<<(id-1);}
+            else return false;
+            view.notch_preview_changed=OSGetSystemTime();
+        }
+        else return false;
+        inbox_flag(true,id,false,true);return true;
+    }
+    if(row.kind==NC_IN){
+        /* This popup intentionally grants only once, never persistent trust. */
+        lan_resolve_offer(action==NA_ACCEPT?LAN_ONCE:LAN_DENY);return true;
+    }
+    if(action==NA_OPEN){view.issue_action=*e;bool ok=issue_execute();if(ok)view.alerts_modal=false;return ok;}
+    if(action==NA_RETRY){
+        if(row.kind==NC_DRIVE)return drive_retry_snapshot(e->drive_ticket);
+        return send_queue_retry_attempt(e->retry_batch,e->retry_target,e->queue_attempt);
+    }
+    const LanServer *p=action==NA_CONNECT?inbox_peer(&e->notice_peer,nearby,n):inbox_peer(&e->notice_peer,view.links,view.link_count);
+    if(!p)return false;
+    if(action==NA_CONNECT)return connection_request_link(pool,p,true);
+    if(action==NA_TEST)return connection_queue_probe(pool,p,false);
+    if(action==NA_DROP){connection_request_drop(pool,p,closing,closing_count);return true;}
+    return false;
+}
+static void inbox_input(int hit,uint32_t btn,bool sim,OutboundLink *pool,const LanServer *nearby,size_t npeer,
+                        LanServer *closing,size_t *closing_count){
+    NoticeNav *v=&view.inbox;const UiView *m=ui_inbox_model(&view);
+    unsigned n=m->issue_count+m->offer_pending;bool back=hit==UI_BACK||!!(btn&VPAD_BUTTON_B);
+    if(!n)view.alerts_cursor=0;
+    else if(view.alerts_cursor>=n)view.alerts_cursor=n-1;
+    if(v->exit_ms)return; /* Outgoing rows cannot intercept the incoming gesture. */
+    if(v->popup==NP_DELETE||v->popup==NP_DISCONNECT){
+        if(btn&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT|VPAD_BUTTON_UP|VPAD_BUTTON_DOWN))v->yes=!v->yes;
+        if(back||hit==NB_NO||((btn&VPAD_BUTTON_A)&&!v->yes)){v->popup=NP_NONE;v->delete_count=0;return;}
+        if(hit==NB_YES||((btn&VPAD_BUTTON_A)&&v->yes)){
+            if(v->popup==NP_DELETE)inbox_start_delete(sim,OSTicksToMilliseconds(OSGetSystemTime()));
+            else {bool ok=inbox_run(sim,v->target,NA_DROP,pool,nearby,npeer,closing,closing_count);
+                v->popup=NP_NONE;v->feedback=ok?CC_TX_NC_EXECUTED:CC_TX_NC_UNAVAILABLE;}
+        }return;
+    }
+    if(v->popup==NP_ACTIONS){
+        if(back){v->popup=NP_NONE;v->feedback=0;return;}
+        int i=inbox_find(m,v->target);
+        if(i<0){v->popup=NP_NONE;v->feedback=CC_TX_NC_UNAVAILABLE;return;}
+        NoticeRow row=ui_inbox_row(m,(unsigned)i);
+        unsigned arr[3],len=nc_actions(row.kind,arr);
+        if(!len){v->popup=NP_NONE;return;}
+        if(v->menu_index>=len)v->menu_index=0;
+        if(btn&VPAD_BUTTON_DOWN)v->menu_index=(v->menu_index+1)%len;
+        if(btn&VPAD_BUTTON_UP)v->menu_index=(v->menu_index+len-1)%len;
+        bool tapped=hit<=NB_ACTION&&hit>NB_ACTION-(int)len;
+        if(tapped)v->menu_index=(unsigned)(NB_ACTION-hit);
+        if(!tapped&&!(btn&VPAD_BUTTON_A))return;
+        unsigned action=arr[v->menu_index];
+        const TransferIssue *e=nc_offer_id(row.id)?NULL:&m->issues[i-m->offer_pending];
+        v->available=inbox_capabilities(sim,row,e,nearby,npeer);
+        if(!(v->available&(1u<<action))){v->feedback=row.kind==NC_RECEIVE_FAIL?CC_TX_NC_SOURCE_RETRY:CC_TX_NC_UNAVAILABLE;return;}
+        if(action==NA_DROP){
+            bool opened=inbox_run(sim,row.id,action,pool,nearby,npeer,closing,closing_count);
+            v->popup=NP_NONE;v->feedback=opened?0:CC_TX_NC_UNAVAILABLE;return;
+        }
+        bool ok=inbox_run(sim,row.id,action,pool,nearby,npeer,closing,closing_count);
+        v->feedback=ok?CC_TX_NC_EXECUTED:CC_TX_NC_UNAVAILABLE;
+        if(ok){v->popup=NP_NONE;inbox_flag(sim,row.id,false,true);}
+        audio_play(ok?SOUND_ACCEPT:SOUND_ERROR);return;
+    }
+    if(back){view.alerts_modal=false;audio_play(SOUND_BACK);return;}
+    if(hit==UI_NONE&&!btn)return;
+    v->feedback=0;
+    if(btn&VPAD_BUTTON_UP){if(v->footer)v->footer=false;else if(view.alerts_cursor)--view.alerts_cursor;return;}
+    if(btn&VPAD_BUTTON_DOWN){if(view.alerts_cursor+1<n&&!v->footer)++view.alerts_cursor;else v->footer=true;return;}
+    if(btn&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT)){
+        unsigned *c=v->footer?&v->foot_col:&v->col;unsigned step=(btn&VPAD_BUTTON_RIGHT)?1:3;
+        *c=(*c+step)%4;if(!v->footer&&*c==NC_MENU&&n&&ui_inbox_row(m,view.alerts_cursor).kind==NC_OUT)*c=(*c+step)%4;return;
+    }
+    int tap=-1;bool trigger=!!(btn&VPAD_BUTTON_A);
+    if(hit<=NB_FOOT&&hit>NB_FOOT-4){v->footer=true;v->foot_col=(unsigned)(NB_FOOT-hit);trigger=true;}
+    else if(hit<=NB_ROW&&hit>NB_ROW-4*(ISSUE_LIMIT+1)){
+        unsigned raw=(unsigned)(NB_ROW-hit);tap=(int)(raw/4);v->col=raw%4;trigger=true;v->footer=false;
+    }else if(hit<=UI_MODAL_ROW0&&hit>UI_MODAL_ROW0-(ISSUE_LIMIT+1)){tap=UI_MODAL_ROW0-hit;v->footer=false;}
+    if(tap>=0){int current=inbox_find(m,ui_inbox_painted((unsigned)tap));if(current<0)return;view.alerts_cursor=(unsigned)current;}
+    if(v->footer&&trigger){
+        if(v->foot_col==NC_BACK){view.alerts_modal=false;return;}
+        unsigned chosen=0;for(unsigned j=0;j<n;++j)chosen+=ui_inbox_row(m,j).selected;
+        v->delete_count=0;
+        for(unsigned j=0;j<n;++j){NoticeRow row=ui_inbox_row(m,j);
+            if(v->foot_col==NC_ALL)inbox_flag(sim,row.id,true,chosen!=n);
+            else if(row.selected && v->foot_col==NC_BULK_READ)inbox_flag(sim,row.id,false,true);
+            else if(row.selected&&!row.pending&&v->foot_col==NC_BULK_DELETE)v->delete_ids[v->delete_count++]=row.id;
+        }
+        if(v->delete_count){v->popup=NP_DELETE;v->yes=false;}
+        else if(v->foot_col==NC_BULK_DELETE)v->feedback=CC_TX_NC_DELETE_HELP;
+        return;
+    }
+    if(!n||v->footer)return;
+    if(btn&VPAD_BUTTON_Y){v->col=NC_CHOOSE;trigger=true;}
+    if(btn&VPAD_BUTTON_X){v->col=NC_READ;trigger=true;}
+    if(!trigger)return;
+    /* Controller A is also tied to the identity on the last composed frame. */
+    uint64_t id=tap>=0?ui_inbox_painted((unsigned)tap):ui_inbox_painted(view.alerts_cursor);
+    int i=inbox_find(m,id);if(i<0)return;
+    view.alerts_cursor=(unsigned)i;NoticeRow row=ui_inbox_row(m,(unsigned)i);
+    if(v->col==NC_MENU&&row.kind==NC_OUT){
+        if(tap>=0)return; /* no hidden touchscreen action */
+        v->col=NC_READ;
+    }
+    if(v->col==NC_READ)inbox_flag(sim,id,false,!row.read);
+    else if(v->col==NC_CHOOSE)inbox_flag(sim,id,true,!row.selected);
+    else if(v->col==NC_DELETE){
+        if(row.pending){v->feedback=CC_TX_NC_DELETE_HELP;return;}
+        v->delete_ids[0]=id;v->delete_count=1;v->popup=NP_DELETE;v->yes=false;
+    }else{
+        if(row.kind==NC_OUT){v->col=NC_READ;return;}
+        v->target=id;v->menu_index=0;v->popup=NP_ACTIONS;
+        const TransferIssue *e=nc_offer_id(id)?NULL:&m->issues[i-m->offer_pending];
+        v->available=inbox_capabilities(sim,row,e,nearby,npeer);
+        if(!v->available&&row.kind!=NC_INFO)v->feedback=row.kind==NC_RECEIVE_FAIL?CC_TX_NC_SOURCE_RETRY:CC_TX_NC_UNAVAILABLE;
+        audio_play(SOUND_OPEN);
+    }
+}

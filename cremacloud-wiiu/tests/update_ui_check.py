@@ -1,0 +1,132 @@
+"""Native Wii U updater settings: geometry, notes and real consent/input policy."""
+from pathlib import Path
+from locale_fixture import tx, spanish_c, EN
+import os
+import shutil
+import subprocess
+import tempfile
+
+root=Path(__file__).resolve().parents[1]
+ui, header, main=((root/f).read_text(encoding="utf-8") for f in ("ui.c","ui.h","main.c"))
+
+def cut(text,a,b):
+    start=text.index(a)
+    return text[start:text.index(b,start)]
+
+decl=r"""
+#include <assert.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <string.h>
+#include "update.h"
+typedef struct { int x,y,w,h; } Rect;
+typedef struct {
+    bool update_confirm,update_notes_full;
+    size_t settings_selected,update_scroll;
+    unsigned settings_page;
+    char settings_notice[120];
+} UiView;
+enum { UI_NONE=-1, UI_BACK=-2, VPAD_BUTTON_B=1, VPAD_BUTTON_A=2,
+       VPAD_BUTTON_LEFT=4, VPAD_BUTTON_RIGHT=8, VPAD_BUTTON_UP=16, VPAD_BUTTON_DOWN=32, VPAD_BUTTON_X=64 };
+enum { SOUND_BACK,SOUND_MOVE,SOUND_ERROR,SOUND_START,SOUND_OPEN,SOUND_ACCEPT };
+static void audio_play(int sound) {(void)sound;}
+static void home_menu_protect(void){}
+static bool system_exit;
+static UiView view;
+static UpdateView doc;
+static int checks,installs,cancels;
+static bool network_expected;
+const UpdateView *update_view(void){return &doc;}
+bool update_check(void){++checks;doc.phase=UPDATE_CHECKING;return true;}
+bool update_install(void){++installs;doc.phase=UPDATE_DOWNLOADING;return true;}
+bool update_cancel(void){++cancels;return true;}
+static bool start_network(bool *ac){(void)ac;return network_expected;}
+static bool contains(Rect r,int x,int y){return x>=r.x&&y>=r.y&&x<r.x+r.w&&y<r.y+r.h;}
+static bool disjoint(Rect a,Rect b){return a.x+a.w<=b.x||b.x+b.w<=a.x||a.y+a.h<=b.y||b.y+b.h<=a.y;}
+static int cloud_font_height(int size){(void)size;return 17;}
+static int cloud_measure(const char *s,int size){
+    int width=0;
+    for(;*s;++s)if(((unsigned char)*s&0xc0)!=0x80)width+=7*size;
+    return width;
+}
+size_t ui_update_notes_limit(void);
+size_t ui_update_full_limit(void);
+"""
+constants=cut(header,"enum { UI_UPDATE_PAGE","int ui_update_primary")
+rects="\n".join(s for s in ui.splitlines() if s.startswith("static const Rect update_"))
+helpers=cut(ui,"int ui_update_primary(const UiView *view)\n{","static Rect notch_setting_row")
+measure=cut(ui,"static size_t cloud_line(char line[192],const char *text,int width,int size)\n{",
+    "static int cloud_wrap(int x,int y,int width,int size,uint32_t color,const char *text,int max_lines)\n{")
+notes=cut(ui,"enum { UPDATE_NOTES_WIDTH","static const char *update_phase_title")
+input_impl=cut(main,"static bool update_staging(UpdatePhase phase)","int main(int argc")
+source=decl+constants+rects+"\n"+measure+helpers+notes+input_impl+r"""
+static int tap(Rect r){return update_page_touch(&view,r.x+r.w/2,r.y+r.h/2);}
+int main(void){
+    assert(disjoint(update_notes_open,update_back) && disjoint(update_notes_open,update_primary_button));
+    assert(disjoint(update_card,update_notes_panel) && disjoint(update_notes_panel,update_primary_button));
+    assert(disjoint(update_notes_up,update_notes_down) && disjoint(update_confirm_cancel,update_confirm_ok));
+    assert(update_notes_up.x>=update_notes_panel.x && update_notes_down.y+update_notes_down.h<=
+        update_notes_panel.y+update_notes_panel.h);
+    bool network=false,ac=false;
+    view.settings_page=UI_UPDATE_PAGE;
+    doc.phase=UPDATE_IDLE;
+    assert(tap(update_primary_button)==UI_UPDATE_CHECK && tap(update_back)==UI_BACK);
+    assert(update_input(UI_NONE,VPAD_BUTTON_A,&network,&ac,false));
+    assert(!checks && strstr(view.settings_notice,"Sin red"));
+    network_expected=true;
+    assert(update_input(tap(update_primary_button),0,&network,&ac,false));
+    assert(checks==1 && installs==0 && doc.phase==UPDATE_CHECKING && network);
+    assert(tap(update_primary_button)==UI_UPDATE_CANCEL);
+    assert(update_input(UI_NONE,VPAD_BUTTON_B,&network,&ac,false) && cancels==1);
+    doc.phase=UPDATE_AVAILABLE;
+    snprintf(doc.notes,sizeof(doc.notes),"%s","Cambios\r\nPrimera línea\nÑandú\nRetoques\nNube\nGalería\nLAN");
+    assert(ui_update_notes_limit()==3);
+    assert(tap(update_notes_open)==UI_UPDATE_NOTES_FULL && update_input(tap(update_notes_open),0,&network,&ac,false));
+    assert(view.update_notes_full && update_input(UI_NONE,VPAD_BUTTON_X,&network,&ac,false) && !view.update_notes_full);
+    char orig[120];snprintf(orig,sizeof(orig),"%s",doc.notes);doc.notes[0]=0;
+    for(unsigned row=0;row<80;++row)strcat(doc.notes,"SD / LAN\n");
+    assert(update_input(UI_NONE,VPAD_BUTTON_X,&network,&ac,false) && view.update_notes_full);
+    assert(tap(update_primary_button)==UI_NONE && ui_update_full_limit()>50);
+    for(unsigned i=0;i<100;++i)assert(update_input(tap(update_reader_down),0,&network,&ac,false));
+    assert(view.update_scroll==ui_update_full_limit());
+    assert(update_input(tap(update_reader_back),0,&network,&ac,false) && !view.update_notes_full && !view.update_scroll);
+    assert(installs==0 && cancels==1);
+    snprintf(doc.notes,sizeof(doc.notes),"%s",orig);
+    assert(tap(update_notes_up)==UI_NONE && tap(update_notes_down)==UI_UPDATE_NOTES_DOWN);
+    assert(update_input(tap(update_notes_down),0,&network,&ac,false) && view.update_scroll==1);
+    assert(update_input(tap(update_notes_up),0,&network,&ac,false) && view.update_scroll==0);
+    assert(update_input(tap(update_primary_button),0,&network,&ac,false));
+    assert(view.update_confirm && !installs && view.settings_selected==0);
+    assert(tap(update_back)==UI_NONE && tap(update_notes_down)==UI_NONE &&
+           update_page_touch(&view,45,150)==UI_NONE);
+    assert(update_input(UI_NONE,VPAD_BUTTON_A,&network,&ac,false) && !view.update_confirm && !installs);
+    assert(update_input(UI_UPDATE_INSTALL,0,&network,&ac,false) && view.update_confirm && !installs);
+    assert(tap(update_confirm_cancel)==UI_UPDATE_CANCEL && tap(update_confirm_ok)==UI_UPDATE_INSTALL);
+    assert(update_input(UI_NONE,VPAD_BUTTON_RIGHT,&network,&ac,false) && view.settings_selected==1);
+    assert(update_input(UI_NONE,VPAD_BUTTON_A,&network,&ac,false) && !view.update_confirm && installs==1);
+    doc.phase=UPDATE_VERIFYING;
+    assert(tap(update_back)==UI_NONE && tap(update_primary_button)==UI_NONE);
+    assert(update_input(UI_NONE,VPAD_BUTTON_B,&network,&ac,false) && cancels==1);
+    doc.phase=UPDATE_INSTALLING;
+    assert(tap(update_primary_button)==UI_NONE);
+    doc.phase=UPDATE_ERROR;
+    assert(tap(update_primary_button)==UI_UPDATE_CHECK);
+    doc.phase=UPDATE_READY;
+    assert(tap(update_primary_button)==UI_UPDATE_EXIT);
+    assert(update_input(tap(update_primary_button),0,&network,&ac,true) && !system_exit);
+    assert(update_input(UI_NONE,VPAD_BUTTON_B,&network,&ac,false) && view.settings_page==0);
+    assert(view.settings_selected==UI_UPDATE_SETTINGS_TILE);
+    assert(update_input(UI_UPDATE_EXIT,0,&network,&ac,false) && system_exit);
+    return 0;
+}
+"""
+with tempfile.TemporaryDirectory() as d:
+    folder=Path(d)
+    (folder/"check.c").write_text(spanish_c(source),encoding="utf-8")
+    exe="check.exe" if os.name=="nt" else "check"
+    cmd=["cl","/nologo","/std:c11","/utf-8","/I"+str(root),"check.c"] if shutil.which("cl") else [
+        "cc","-std=c11","-I",str(root),"check.c","-o",exe]
+    subprocess.run(cmd,cwd=folder,check=True)
+    subprocess.run([str(folder/exe)],cwd=folder,check=True)
+print("Actualizaciones Wii U: notes scroll, geometry, explicit/default-cancel consent, phase actions and busy-exit guard passed.")

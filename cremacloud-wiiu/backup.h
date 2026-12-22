@@ -19,6 +19,8 @@ typedef bool (*BackupEntry)(void *, uint64_t, uint32_t, const char *, bool,
                             FILE *, uint16_t, uint32_t, uint32_t, uint32_t);
 bool backup_read(const char *path, BackupInfo *info, BackupEntry visit, void *context);
 bool backup_read_game(const char *path, uint64_t game, BackupInfo *info);
+/* Stream and verify all data entries of one game; never writes to disk. */
+bool backup_verify_game(const char *path, uint64_t game, bool (*running)(void));
 
 bool backup_repack(const char *base, const char *update, const char *out, const BackupInfo *mask);
 
@@ -30,6 +32,6 @@ bool backup_unpack_entry(FILE *src, FILE *out, uint16_t method, uint32_t packed,
                          uint32_t size, uint32_t crc, bool (*running)(void));
 
 #define SAVE_TREE_MIME "application/vnd.cremacloud.save-tree"
-enum { SAVE_TREE_MAX = 256 * 1024 * 1024 };
+enum { SAVE_TREE_MAX = 0x7fffffff };
 bool save_tree_from_zip(const char *path, FILE *out, bool (*running)(void));
 bool save_tree_to_zip(const char *path, const char *out);

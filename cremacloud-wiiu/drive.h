@@ -2,12 +2,18 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "restore.h"
-enum { DRIVE_LOCAL, DRIVE_CLOUD, DRIVE_RECEIVED, DRIVE_INCIDENTS };
+#include "media.h"
+#include "lan.h"
+enum { DRIVE_LOCAL, DRIVE_CLOUD, DRIVE_RECEIVED, DRIVE_INCIDENTS, DRIVE_HISTORY };
 enum { DRIVE_ENTRIES = 256 };
 enum { DRIVE_FILE, DRIVE_FOLDER, DRIVE_ZIP, DRIVE_SAVE_FOLDER, DRIVE_MEDIA };
 typedef struct {
+    bool upload_prompt, restoring;
     bool linked, pending, busy, detail, review, usb, slot_source, slot_review, transfer;
-    unsigned percent;
+    unsigned percent, transfer_bytes;
+    bool transfer_paused,transfer_can_pause,transfer_pause_requested;
+    uint64_t transfer_elapsed_ms;
+    char storage_summary[96];
     BackupInfo backup;
     RestoreIncident restore;
     size_t profile;
@@ -17,6 +23,12 @@ typedef struct {
     char url[100], code[24], status[150], transfer_label[150];
     char files[DRIVE_ENTRIES][160], details[DRIVE_ENTRIES][160];
     char folder[160];
+    char uploaded_utc[DRIVE_ENTRIES][21], uploaded_from[DRIVE_ENTRIES][61];
+    char updated_from[DRIVE_ENTRIES][61];
+    bool drive_created[DRIVE_ENTRIES], listed_contents[DRIVE_ENTRIES], listed_size[DRIVE_ENTRIES];
+    unsigned short contents_count[DRIVE_ENTRIES], slot_count[DRIVE_ENTRIES];
+    char modified_utc[DRIVE_ENTRIES][21], updated_utc[DRIVE_ENTRIES][21],
+         sizes[DRIVE_ENTRIES][25];
     unsigned char kinds[DRIVE_ENTRIES];
     uint64_t title_ids[DRIVE_ENTRIES];
     bool more_files;
@@ -24,28 +36,46 @@ typedef struct {
     unsigned page;
     size_t count, selected;
     char transfer_result[160];
+    unsigned item_percent, item_index, item_count;
+    char item_name[104];
+    bool auth_error, list_error;
     bool create_profile, downloading;
     unsigned downloaded;
 } DriveView;
 const DriveView *drive_view(void);
-void drive_library(bool media);
+enum { DRIVE_LIB_SAVES, DRIVE_LIB_MEDIA, DRIVE_LIB_ACCOUNTS, DRIVE_LIB_COUNT };
+void drive_library(unsigned library);
+unsigned drive_cloud_library(void);
+bool drive_cloud_loading(void);
+bool drive_upload_accounts(size_t selection, bool full, const char *network, const uint8_t *marked);
 bool drive_cloud_media(void);
+/* Stable until next drive_tick publication. Optional real account thumbnail. */
+const uint8_t *drive_cloud_mii(size_t index);
+bool drive_trash_available(void);
 void drive_init(const char *mount, const char *executable);
 bool drive_tick(void);
 int drive_take_upload_result(void);
+unsigned drive_take_issue(char *title, size_t title_cap, char *error, size_t error_cap);
 void drive_action(void);
 bool drive_can_browse_save(void);
 void drive_browse_save(void);
 void drive_refresh(void);
+void drive_invalidate_received(void);
+bool drive_take_received_media(void);
 void drive_show_page(unsigned page);
+void drive_history_game(uint64_t title);
 void drive_select(int direction);
 void drive_choose(size_t index);
+bool drive_open_received_identity(const MediaItem *item);
+bool drive_open_cloud_folder(void);
 void drive_page(int direction);
 void drive_unlink(void);
 void drive_pick_slot_source(void);
 void drive_replace_slot(void);
 void drive_upload_opened(void);
-bool drive_upload_media(size_t selected, bool multiple);
+void drive_confirm_upload(const char *name, const char *note);
+void drive_cancel_upload_prompt(void);
+bool drive_upload_media(size_t selected, bool multiple,bool visible_drc);
 bool drive_take_media(void);
 void drive_link_for_upload(void);
 bool drive_upload_save(size_t game, size_t profile, bool all, const uint8_t *games,
@@ -69,6 +99,12 @@ void drive_incident_discard(void);
 void drive_incident_log(void);
 void drive_confirm_delete(void);
 void drive_retry(void);
+unsigned drive_issue_ticket(void);
+unsigned drive_take_resolved_ticket(void);
+bool drive_can_retry_ticket(unsigned ticket);
+bool drive_retry_snapshot(unsigned ticket);
 bool drive_lan_temporary(char *path, size_t capacity);
 int drive_lan_received(const char *path, const char *filename, const char *digest, const char *source);
+bool drive_transfer_control(TransferControl action);
 void drive_shutdown(void);
+

@@ -5,7 +5,7 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(CURL REQUIRED libcurl)
 pkg_check_modules(SDL_TEXT REQUIRED SDL2_ttf harfbuzz libpng)
 
-add_executable(cremacloud_wiiu main.c lan.c media.c ui.c saves.c archive.c audio.c send_queue.c perf.c drive.c backup.c restore.c third_party/cJSON.c third_party/qrcodegen.c)
+add_executable(cremacloud_wiiu main.c localization.c lan.c speedtest.c local_cache.c media.c video.c ui.c file_browser.c saves.c archive.c audio.c send_queue.c perf.c runtime_health.c drive.c update.c backup.c restore.c third_party/cJSON.c third_party/qrcodegen.c)
 target_sources(cremacloud_wiiu PRIVATE third_party/libmocha/source/utils.cpp)
 target_include_directories(cremacloud_wiiu PRIVATE third_party/libmocha/include)
 set_property(TARGET cremacloud_wiiu PROPERTY CXX_STANDARD 17)
@@ -19,6 +19,32 @@ if(CREAM_PERF_BASELINE)
 endif()
 target_include_directories(cremacloud_wiiu PRIVATE ${CURL_INCLUDE_DIRS} ${SDL_TEXT_INCLUDE_DIRS})
 target_compile_options(cremacloud_wiiu PRIVATE ${SDL_TEXT_CFLAGS_OTHER})
+set(DRIVE_CA_FILE "${CMAKE_CURRENT_SOURCE_DIR}/content/drive-ca.pem")
+target_compile_definitions(cremacloud_wiiu PRIVATE DRIVE_CA_FILE="${DRIVE_CA_FILE}")
+set_source_files_properties(drive.c PROPERTIES OBJECT_DEPENDS "${DRIVE_CA_FILE}")
+set(CREAM_REST_POUR_PCM "${CMAKE_CURRENT_SOURCE_DIR}/content/rest-pour.pcm")
+target_compile_definitions(cremacloud_wiiu PRIVATE CREAM_REST_POUR_PCM="${CREAM_REST_POUR_PCM}")
+set_property(SOURCE audio.c APPEND PROPERTY OBJECT_DEPENDS "${CREAM_REST_POUR_PCM}")
+set(CREAM_REST_HOLD_PCM "${CMAKE_CURRENT_SOURCE_DIR}/content/rest-pour-hold.pcm")
+target_compile_definitions(cremacloud_wiiu PRIVATE CREAM_REST_HOLD_PCM="${CREAM_REST_HOLD_PCM}")
+set_property(SOURCE audio.c APPEND PROPERTY OBJECT_DEPENDS "${CREAM_REST_HOLD_PCM}")
+# Reuse the same bundled prerendered welcome animation used by Android and Windows.
+set(CREAM_REST_ATLAS "${CMAKE_CURRENT_SOURCE_DIR}/../shared/src/commonMain/composeResources/drawable/welcome_cafe_solid.png")
+if(EXISTS "${CREAM_REST_ATLAS}")
+    target_compile_definitions(cremacloud_wiiu PRIVATE CREAM_REST_ATLAS="${CREAM_REST_ATLAS}")
+    set_property(SOURCE ui.c APPEND PROPERTY OBJECT_DEPENDS "${CREAM_REST_ATLAS}")
+endif()
+# Optional owner-only art, outside the repository/content. Leave empty for distributable builds.
+set(CREAM_LOCAL_WII_POINTER "" CACHE FILEPATH "Private Wii U reference PNG; never use for a public release")
+if(CREAM_LOCAL_WII_POINTER)
+    if(NOT EXISTS "${CREAM_LOCAL_WII_POINTER}")
+        message(FATAL_ERROR "CREAM_LOCAL_WII_POINTER does not exist")
+    endif()
+    file(TO_CMAKE_PATH "${CREAM_LOCAL_WII_POINTER}" CC_LOCAL_POINTER_PNG)
+    target_compile_definitions(cremacloud_wiiu PRIVATE CREAM_LOCAL_WII_POINTER="${CC_LOCAL_POINTER_PNG}")
+    set_property(SOURCE ui.c APPEND PROPERTY OBJECT_DEPENDS "${CC_LOCAL_POINTER_PNG}")
+    message(WARNING "Building owner-only cursor art; disable CREAM_LOCAL_WII_POINTER for distribution.")
+endif()
 target_link_directories(cremacloud_wiiu PRIVATE
     ${CURL_STATIC_LIBRARY_DIRS}
     ${SDL_TEXT_STATIC_LIBRARY_DIRS}
@@ -32,26 +58,35 @@ target_link_libraries(cremacloud_wiiu PRIVATE
     brotlicommon
     mbedcrypto
 )
+set(CREAM_FFMPEG_ROOT "" CACHE PATH "Optional Wii U FFmpeg decoder prefix")
+option(CREAM_FFMPEG_AUDIO "Use AAC and resampling from a Wii U FFmpeg audio/video build" OFF)
+if(CREAM_FFMPEG_ROOT)
+    target_compile_definitions(cremacloud_wiiu PRIVATE CREAM_VIDEO=1)
+    target_include_directories(cremacloud_wiiu PRIVATE "${CREAM_FFMPEG_ROOT}/include")
+    set(CREAM_DECODER_LIBS avformat avcodec swscale)
+    if(CREAM_FFMPEG_AUDIO)
+        target_compile_definitions(cremacloud_wiiu PRIVATE CREAM_VIDEO_AUDIO=1)
+        list(APPEND CREAM_DECODER_LIBS swresample)
+    endif()
+    list(APPEND CREAM_DECODER_LIBS avutil)
+    foreach(lib IN LISTS CREAM_DECODER_LIBS)
+        find_library(CREAM_FFMPEG_${lib} NAMES ${lib} PATHS "${CREAM_FFMPEG_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
+        target_link_libraries(cremacloud_wiiu PRIVATE "${CREAM_FFMPEG_${lib}}")
+    endforeach()
+endif()
 wut_create_rpx(cremacloud_wiiu)
 
-# Assemble only the files intended for distribution.
-set(CREAM_CONTENT_DIR "${CMAKE_CURRENT_BINARY_DIR}/packaged-content")
-file(MAKE_DIRECTORY "${CREAM_CONTENT_DIR}")
-foreach(asset IN ITEMS drive-ca.pem button-sounds-LICENSE.txt)
-    configure_file("content/${asset}" "${CREAM_CONTENT_DIR}/${asset}" COPYONLY)
-endforeach()
-
-option(CREAM_BUNDLE_LOCAL_MUSIC "Empaquetar la pista PCM local" OFF)
-if(CREAM_BUNDLE_LOCAL_MUSIC)
-    configure_file("content/background.pcm" "${CREAM_CONTENT_DIR}/background.pcm" COPYONLY)
-else()
-    file(REMOVE "${CREAM_CONTENT_DIR}/background.pcm")
+set(CREAM_CLOUD_ICON "${CMAKE_CURRENT_SOURCE_DIR}/../build/generated/creamCloudIcons/wiiu/icon.png")
+if(NOT EXISTS "${CREAM_CLOUD_ICON}")
+    set(CREAM_CLOUD_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon.png")
 endif()
-
-wut_create_wuhb(cremacloud_wiiu
-    NAME "Cream Cloud"
-    SHORTNAME "Cream Cloud"
-    ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon.png"
-    CONTENT "${CREAM_CONTENT_DIR}"
-    OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/Cream Cloud.wuhb"
-)
+if(EXISTS "${CREAM_CLOUD_ICON}")
+    # Keep the launcher title stable; version is shown inside the app.
+    wut_create_wuhb(cremacloud_wiiu
+        NAME "Cream Cloud"
+        SHORTNAME "Cream Cloud"
+        ICON "${CREAM_CLOUD_ICON}"
+        CONTENT "${CMAKE_CURRENT_SOURCE_DIR}/content"
+        OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/Cream_Cloud.wuhb"
+    )
+endif()

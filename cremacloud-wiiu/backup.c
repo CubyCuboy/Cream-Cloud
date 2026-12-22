@@ -377,13 +377,31 @@ bool backup_unpack_entry(FILE *src, FILE *out, uint16_t method, uint32_t packed,
             n = sizeof(output) - stream.avail_out;
             bytes = output;
         }
-        if (n > size - copied || fwrite(bytes, 1, n, out) != n) { ok = false; break; }
+        if (n > size - copied || (out && fwrite(bytes, 1, n, out) != n)) { ok = false; break; }
         copied += (uint32_t)n;
         crc = crc32(crc, bytes, (unsigned)n);
         if (method && status == Z_STREAM_END) { ok = !packed && !stream.avail_in; break; }
     }
     if (method) inflateEnd(&stream);
     return ok && running() && copied == size && crc == expected;
+}
+
+typedef struct {uint64_t game; bool (*running)(void); bool found;} VerifyContext;
+static bool verify_entry(void *context,uint64_t title,uint32_t profile,const char *relative,
+                        bool directory,FILE *src,uint16_t method,uint32_t packed,uint32_t size,uint32_t crc)
+{
+    (void)profile;(void)relative;
+    VerifyContext *v=context;
+    if (!v->running()) return false;
+    if (title!=v->game) return true;
+    if (!directory) v->found=true;
+    return backup_unpack_entry(src,NULL,method,packed,size,crc,v->running);
+}
+
+bool backup_verify_game(const char *path,uint64_t game,bool (*running)(void))
+{
+    VerifyContext v={.game=game,.running=running};
+    return path && game && running && backup_read(path,NULL,verify_entry,&v) && v.found;
 }
 
 /* A save tree is a bounded sequence of raw file/directory records over the LAN file channel. */
