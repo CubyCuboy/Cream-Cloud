@@ -114,6 +114,11 @@ static void draw_setup(const UiView *v){
         if(d->pending){
             setup_copy((Rect){47,224,760,45},2,p->text,d->url,true);
             setup_copy((Rect){47,275,760,66},3,p->primary,d->code,true);
+        }else if(drive_setup_ready()){
+            const DriveProfile *account=drive_profile();
+            draw_drive_face(account,53,247,70,p->panel,p->primary);
+            setup_copy((Rect){145,228,644,39},1,p->secondary,setup_text(w,2005),false);
+            setup_copy((Rect){145,261,644,73},3,p->text,account&&*account->name?account->name:setup_text(w,2030),false);
         }else setup_copy((Rect){50,230,754,109},2,p->secondary,d->auth_error||d->busy?cc_tr(d->status):setup_text(w,2035),true);
     }
     if(page==4){

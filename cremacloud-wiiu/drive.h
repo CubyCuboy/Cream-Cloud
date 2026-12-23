@@ -46,6 +46,9 @@ typedef struct {
     bool create_profile, downloading;
     unsigned downloaded;
 } DriveView;
+typedef struct { char name[161]; bool photo; uint8_t rgba[48*48*4]; } DriveProfile;
+/* UI thread: requests an asynchronous refresh, returns snapshot or NULL if unlinked. */
+const DriveProfile *drive_profile(void);
 const DriveView *drive_view(void);
 typedef struct {const char *origin,*key,*channel;int64_t date;uint64_t elapsed_ms;} ActivityReceipt;
 void drive_note_session_receipt(const char *key,int64_t completed);

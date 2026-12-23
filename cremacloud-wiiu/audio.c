@@ -3,6 +3,7 @@
 static void audio_play_gain(SoundCue cue,unsigned gain);
 #include "music_wav.h"
 #include "music_art.h"
+#include "album_raster.h"
 #include "rockola_rules.h"
 /* Artwork decoding is independent of the threaded gallery decoder's globals. */
 #define STB_IMAGE_STATIC
@@ -15,6 +16,7 @@ static void audio_play_gain(SoundCue cue,unsigned gain);
 #define STBI_NO_FAILURE_STRINGS
 #define STBI_MAX_DIMENSIONS MUSIC_IMAGE_SIDE_MAX
 #include "third_party/stb_image.h"
+#include "drive_profile_decode.inc"
 #include <SDL.h>
 #include <stdio.h>
 #include <stdbool.h>
@@ -133,17 +135,21 @@ static void music_reset_recovery(void)
 static bool muted,music_silenced,repeat_track=true;
 #endif
 static atomic_bool music_finished;
-enum { MUSIC_COVER_MAX=120 };
+typedef struct { uint32_t big[ALBUM_FULL*ALBUM_FULL],small[ALBUM_NORMAL*ALBUM_NORMAL]; } AlbumPlanes;
+static AlbumPlanes album_surfaces[3]; /* two live covers + one worker; <420 KiB, no frame-thread memcpy */
 typedef struct {
-    uint32_t pixels[MUSIC_COVER_MAX*MUSIC_COVER_MAX];
+    AlbumPlanes *planes;bool preview;
     char path[600];
-    unsigned width,height;
+    unsigned width,height,small_w,small_h;
     bool loaded;
 #ifdef __WIIU__
     bool requested;
 #endif
 } CoverCache;
-static CoverCache track_cover,preview_cover;
+static CoverCache track_cover={.planes=album_surfaces},preview_cover={.planes=album_surfaces+1,.preview=true};
+#ifdef __WIIU__
+static AlbumPlanes *album_spare=album_surfaces+2;
+#endif
 #ifdef __WIIU__
 static struct {
     pthread_t thread;
@@ -165,7 +171,7 @@ static void cover_set_path(CoverCache *cover,const char *path)
 #ifdef __WIIU__
         cover->requested=false;
 #endif
-        cover->width=cover->height=0;
+        cover->width=cover->height=cover->small_w=cover->small_h=0;
     }
 }
 
@@ -180,19 +186,15 @@ static void cover_decode(CoverCache *cover)
             fclose(file);
             int w=0,h=0,ch=0;
             if(picture.bytes && stbi_info_from_memory(picture.bytes,(int)picture.size,&w,&h,&ch) &&
-               w>0 && h>0 && w<=MUSIC_IMAGE_SIDE_MAX && h<=MUSIC_IMAGE_SIDE_MAX) {
+               music_image_dimensions(w,h)) {
                 unsigned char *pixels=stbi_load_from_memory(picture.bytes,(int)picture.size,&w,&h,&ch,4);
                 if(pixels){
-                    unsigned tw=(unsigned)w,th=(unsigned)h;
-                    if(tw>=th && tw>MUSIC_COVER_MAX){th=th*MUSIC_COVER_MAX/tw;tw=MUSIC_COVER_MAX;}
-                    else if(th>MUSIC_COVER_MAX){tw=tw*MUSIC_COVER_MAX/th;th=MUSIC_COVER_MAX;}
-                    if(!tw)tw=1;
-                    if(!th)th=1;
-                    for(unsigned y=0;y<th;++y)for(unsigned x=0;x<tw;++x){
-                        const unsigned char *p=pixels+4*((size_t)(y*(unsigned)h/th)*(unsigned)w+x*(unsigned)w/tw);
-                        cover->pixels[y*tw+x]=((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8)|p[3];
+                    if(music_image_dimensions(w,h)){
+                        album_raster(pixels,w,h,cover->preview?ALBUM_FULL:ALBUM_PLAYER_W,cover->preview?ALBUM_FULL:ALBUM_PLAYER_H,
+                                     cover->planes->big,&cover->width,&cover->height);
+                        album_raster(pixels,w,h,cover->preview?ALBUM_NORMAL:ALBUM_REST_W,cover->preview?ALBUM_NORMAL:ALBUM_REST_H,
+                                     cover->planes->small,&cover->small_w,&cover->small_h);
                     }
-                    cover->width=tw;cover->height=th;
                     stbi_image_free(pixels);
                 }
             }
@@ -219,7 +221,8 @@ bool audio_cover_tick(void)
         cover_job.active=false;
         CoverCache *target=cover_job.target;
         if(target && !strcmp(target->path,cover_job.output.path)) {
-            memcpy(target->pixels,cover_job.output.pixels,sizeof(target->pixels));
+            album_spare=target->planes;target->planes=cover_job.output.planes;
+            target->small_w=cover_job.output.small_w;target->small_h=cover_job.output.small_h;
             target->width=cover_job.output.width;target->height=cover_job.output.height;
             target->loaded=true;target->requested=false;
             changed=true;
@@ -230,7 +233,7 @@ bool audio_cover_tick(void)
                            track_cover.requested&&!track_cover.loaded?&track_cover:NULL;
         if(target) {
             cover_job.target=target;
-            memset(&cover_job.output,0,sizeof(cover_job.output));
+            cover_job.output=(CoverCache){.planes=album_spare,.preview=target->preview};
             snprintf(cover_job.output.path,sizeof(cover_job.output.path),"%s",target->path);
             atomic_store(&cover_job.done,false);
             pthread_attr_t attr;
@@ -248,7 +251,7 @@ bool audio_cover_tick(void)
 #else
 bool audio_cover_tick(void){return false;}
 #endif
-static const uint32_t *cover_pixels(CoverCache *cover,unsigned *width,unsigned *height)
+static const uint32_t *cover_pixels(CoverCache *cover,bool small,unsigned *width,unsigned *height)
 {
 #ifdef __WIIU__
     if(!cover->loaded) {
@@ -258,12 +261,12 @@ static const uint32_t *cover_pixels(CoverCache *cover,unsigned *width,unsigned *
 #else
     cover_decode(cover);
 #endif
-    if(width)*width=cover->width;
-    if(height)*height=cover->height;
-    return cover->width && cover->height ? cover->pixels : NULL;
+    unsigned w=small?cover->small_w:cover->width,h=small?cover->small_h:cover->height;
+    if(width)*width=w;if(height)*height=h;
+    return w && h ? (small?cover->planes->small:cover->planes->big) : NULL;
 }
-const uint32_t *audio_music_art(unsigned *w,unsigned *h){return cover_pixels(&track_cover,w,h);}
-const uint32_t *audio_preview_art(unsigned *w,unsigned *h){return cover_pixels(&preview_cover,w,h);}
+const uint32_t *audio_music_art(bool rest,unsigned *w,unsigned *h){return cover_pixels(&track_cover,rest,w,h);}
+const uint32_t *audio_preview_art(bool full,unsigned *w,unsigned *h){return cover_pixels(&preview_cover,!full,w,h);}
 void audio_update_preview_art(const char *path){cover_set_path(&preview_cover,path);}
 void audio_music_spectrum(unsigned levels[AUDIO_SPECTRUM_BARS])
 {

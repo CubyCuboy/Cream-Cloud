@@ -2476,6 +2476,7 @@ int main(int argc, char **argv)
                 long_touch=false;
             }
             static MediaHoldToken touch_gallery;
+            static unsigned contact_sheet;
             static bool scroll_touch,notice_contact;static int notice_start;static uint64_t notice_id;
             bool scroll_owns=false;
             if(!touch_enabled || (raw_touch&&!touch_active)){ui_scroll_abort(1);scroll_touch=false;}
@@ -2489,6 +2490,7 @@ int main(int argc, char **argv)
                 touch_rest_held=!scroll_touch && (rest_touch==UI_REST_HOLD || rest_touch==UI_REST_RESUME);
                 if (!touched) {
                     fresh_touch = true;
+                    contact_sheet=ui_update_sheet(&view);
                     notice_contact=view.alerts_modal&&!view.offer_open;notice_start=rest_touch;notice_id=notice_contact?inbox_hit_id(rest_touch):0;
                     /* Distinct tactile response, respecting the global vibration level.
                      * A disabled touch never reaches this branch. No repeated rumble during a hold. */
@@ -2547,6 +2549,14 @@ int main(int argc, char **argv)
                         dirty = true;
                     }
                 }
+            } else if(touched && (contact_sheet||ui_update_sheet(&view))) {
+                /* Neither a press that opened the sheet nor a finger held while
+                   B closed it may click a newly exposed action on release. */
+                const bool drag=scroll_touch&&ui_scroll_release(1,OSTicksToMilliseconds(input_now),ui_notice_reduced_motion());
+                int end=ui_touch(last_touch_x,last_touch_y,&view);
+                hit=!drag&&!long_touch&&contact_sheet==ui_update_sheet(&view)&&notice_start==end&&
+                    abs(last_touch_x-touch_x)<12&&abs(last_touch_y-touch_y)<12?end:UI_NONE;
+                contact_sheet=0;scroll_touch=notice_contact=false;
             } else if(touched && notice_contact) {
                 bool drag=scroll_touch&&ui_scroll_release(1,OSTicksToMilliseconds(input_now),ui_notice_reduced_motion());
                 if(!drag&&!long_touch&&view.alerts_modal&&!view.offer_open&&abs(last_touch_x-touch_x)<12&&abs(last_touch_y-touch_y)<12)
@@ -2819,6 +2829,16 @@ int main(int argc, char **argv)
         if(ir_drag && ir_scroll && !gamepad_action)ui_scroll_lock_pointer(2,&ir.x,&ir.y);
         ir.grabbing=ir_drawer_grip || (ir_scroll && (ir.grabbing || ir_drag) && !gamepad_action);
         view.controller_pointer=ir;
+        if(ui_update_sheet(&view)){
+            /* Foreground owns ALL actions, not just touches. Never open a notch,
+               rest screen, diagnostics or sidebar behind a confirmation. */
+            if(ir.visible&&(ir.clicked||ir.held||ir.grab_block||ir.grabbing)&&!gamepad_action)buttons&=~VPAD_BUTTON_A;
+            if(ir.visible&&(ir.grab_block||ir.grabbing)&&!gamepad_action)buttons&=~VPAD_BUTTON_B;
+            uint32_t sheet_keys=buttons&(VPAD_BUTTON_A|VPAD_BUTTON_B|VPAD_BUTTON_X|VPAD_BUTTON_UP|VPAD_BUTTON_DOWN|VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT);
+            dirty|=update_input(hit,sheet_keys,&network,&ac,false);
+            hit=UI_NONE;buttons=0;action_plus=false;touch_rest_held=false;
+            goto update_modal_workers;
+        }
         if(graphics) {
             const uint64_t display_now=OSTicksToMilliseconds(OSGetSystemTime());
             RestDisplay *display=&view.rest_display;
@@ -2944,6 +2964,7 @@ int main(int argc, char **argv)
             if(hit==UI_REST_HOLD || hit==UI_REST_RESUME)hit=UI_NONE;
         }
 
+        update_modal_workers:
         if (!link_job.active && closing_count &&
             start_link(DISCONNECT_LINK, 0, &closing[closing_count - 1])) --closing_count;
         bool client_probe_active = false, probe_visual_active = false;

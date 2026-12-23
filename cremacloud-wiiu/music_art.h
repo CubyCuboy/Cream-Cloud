@@ -7,7 +7,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { MUSIC_ID3_MAX = 2*1024*1024, MUSIC_IMAGE_MAX = 1024*1024, MUSIC_IMAGE_SIDE_MAX = 1024 };
+enum { MUSIC_ID3_MAX = 3*1024*1024, MUSIC_IMAGE_MAX = 2*1024*1024, MUSIC_IMAGE_SIDE_MAX = 2048 };
+/* Limit decoded RGBA to 9.8 MiB per worker, including very wide covers. */
+static bool music_image_dimensions(int w,int h){return w>0 && h>0 && w<=MUSIC_IMAGE_SIDE_MAX && h<=MUSIC_IMAGE_SIDE_MAX && (uint32_t)w*(uint32_t)h<=1600u*1600u;}
 typedef struct { const unsigned char *bytes; size_t size; } MusicPicture;
 
 static uint32_t music_id3_be32(const unsigned char *p)

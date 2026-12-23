@@ -337,6 +337,8 @@ static const char *string(const cJSON *object, const char *key)
     return cJSON_IsString(field) ? field->valuestring : "";
 }
 
+#include "drive_profile.inc"
+
 static bool safe_id(const char *id)
 {
     return *id && strspn(id, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") == strlen(id);
@@ -2505,6 +2507,7 @@ int drive_take_upload_result(void)
 bool drive_tick(void)
 {
     OSTime now=OSGetSystemTime();
+    if(dp_tick(now))return true;
     if (!active && atomic_exchange(&new_receipt, false)) {
         if (view.page == DRIVE_RECEIVED && !view.detail) drive_refresh();
         return true;
@@ -2664,6 +2667,7 @@ bool drive_tick(void)
             snprintf(view.status,sizeof(view.status),"Introduce el código en tu teléfono o PC.");
         } else if(action==TOKEN && result==CURLE_OK && http==200 &&
                   field(response.body,"access_token",access_token,sizeof(access_token))) {
+            dp_reset();
             view.pending=false;view.linked=!setup_auth_owned;
             field(response.body,"refresh_token",refresh_token,sizeof(refresh_token));
             long seconds = number("\"expires_in\"",3600);
@@ -2726,7 +2730,7 @@ bool drive_tick(void)
                 char path[360];
                 session_path(path,"");
                 remove(path);
-                view.linked = false;
+                dp_reset();view.linked = false;
                 folder_depth = 0;
                 view.folder[0] = 0;
                 *folder_id = *access_token = *refresh_token = 0;
@@ -2977,6 +2981,7 @@ void drive_unlink(void)
         session_path(path,".part");
         remove(path);
     }
+    dp_reset();
     view.pending = view.linked = view.auth_error = false;
     folder_depth = 0;
     view.folder[0] = 0;
@@ -3135,9 +3140,9 @@ bool drive_setup_finish(bool commit){
     if(!setup_auth_owned)return true;
     if(commit && setup_auth_ready){
         if(!save_session())return false;
-        view.linked=true;setup_auth_ready=setup_auth_owned=false;return true;
+        dp_next=0;dp_wanted=true;view.linked=true;setup_auth_ready=setup_auth_owned=false;return true;
     }
-    setup_auth_ready=setup_auth_owned=false;view.pending=false;view.url[0]=view.code[0]=0;view.qr[0]=0;
+    dp_reset();setup_auth_ready=setup_auth_owned=false;view.pending=false;view.url[0]=view.code[0]=0;view.qr[0]=0;
     if(active && (action==CODE || action==TOKEN)){setup_auth_discard=true;atomic_store(&cancel,true);}
     else {*device=*access_token=*refresh_token=0;}
     return true;
@@ -3632,6 +3637,7 @@ bool drive_transfer_control(TransferControl requested)
 
 void drive_shutdown(void)
 {
+    dp_shutdown();
     if (active) {
         atomic_store(&cancel,true);
         restore_request_cancel();

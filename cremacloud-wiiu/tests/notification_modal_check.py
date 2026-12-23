@@ -6,7 +6,7 @@ main=(root/'main.c').read_text('utf8');ui=(root/'ui.c').read_text('utf8')
 row=ui[ui.index('NoticeRow ui_inbox_row('):ui.index('unsigned ui_alert_item_count(',ui.index('NoticeRow ui_inbox_row('))]
 gate=main[main.index('        const bool sim_alerts='):main.index('        /* Dedicated preview consumes')]
 # Execute the actual scene/overlay routing against inexpensive draw spies.
-overlay=ui[ui.index('    const bool modal=view->drop_plan||'):ui.index('    if (view->toast_started',ui.index('    const bool modal=view->drop_plan||'))]
+overlay=ui[ui.index('    const unsigned sheet=ui_update_sheet(view);'):ui.index('    if (view->toast_started',ui.index('    const bool modal=view->drop_plan||'))]
 code=r'''
 #include <assert.h>
 #include <string.h>
@@ -72,6 +72,9 @@ static int ui_workspace_section(const UiView *v){(void)v;return 0;}
 #define alerts_blur() do{assert(!alerts_composing); record('B'); alerts_backdrop_ready=true;}while(0)
 #define draw_workspace_rail(...) record('W')
 #define draw_closed_tab(v) ((void)0)
+#define ui_update_sheet(v) ((v)->update_notes_full?1u:(v)->update_confirm?2u:0u)
+#define alerts_blur_level(shade) do{assert(shade<110);record('K');alerts_backdrop_ready=true;}while(0)
+#define draw_update_sheet(v) record((v)->update_notes_full?'T':'I')
 #define draw_drop(...) record('D')
 #define draw_alerts_modal(...) record('N')
 static void render_overlay(const UiView *view){pass_count=0;passes[0]=0;
@@ -87,6 +90,9 @@ int main(void){
  view.alerts_modal=true;expect_frame("SCRBN");expect_frame("BN");
  view.alerts_modal=false;expect_frame("SCRBW");view.workspace_nav=false;expect_frame("S");
  view.drop_plan=(void *)&view;expect_frame("SCRBD");view.drop_plan=NULL;expect_frame("S");compact_drawer=false;
+ view.update_notes_full=true;expect_frame("SCRKT");expect_frame("KT");
+ view.update_notes_full=false;view.update_confirm=true;expect_frame("SCRKI");expect_frame("KI");
+ view.update_confirm=false;expect_frame("S");
  view.queue=&queue_view;view.queue_open=view.dock_details=true;view.dock_tab=2;
  view.issue_count=3;
  view.issues[0]=(TransferIssue){.serial=20,.notice_kind=NC_SEND_FAIL,.retry_batch=8,.queue_attempt=1};

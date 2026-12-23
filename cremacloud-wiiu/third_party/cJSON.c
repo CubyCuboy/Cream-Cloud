@@ -1139,14 +1139,13 @@ CJSON_PUBLIC(cJSON *) cJSON_ParseWithOpts(const char *value, const char **return
 }
 
 /* Parse an object - create a new root, and populate. */
-CJSON_PUBLIC(cJSON *) cJSON_ParseWithLengthOpts(const char *value, size_t buffer_length, const char **return_parse_end, cJSON_bool require_null_terminated)
+static cJSON *parse_length_ex(const char *value, size_t buffer_length, const char **return_parse_end, cJSON_bool require_null_terminated, cJSON_bool publish_error)
 {
     parse_buffer buffer = { 0, 0, 0, 0, { 0, 0, 0 } };
     cJSON *item = NULL;
 
     /* reset error position */
-    global_error.json = NULL;
-    global_error.position = 0;
+    if (publish_error) { global_error.json = NULL; global_error.position = 0; }
 
     if (value == NULL || 0 == buffer_length)
     {
@@ -1212,10 +1211,20 @@ fail:
             *return_parse_end = (const char*)local_error.json + local_error.position;
         }
 
-        global_error = local_error;
+        if (publish_error) { global_error = local_error; }
     }
 
     return NULL;
+}
+
+CJSON_PUBLIC(cJSON *) cJSON_ParseWithLengthOpts(const char *value, size_t buffer_length, const char **return_parse_end, cJSON_bool require_null_terminated)
+{
+    return parse_length_ex(value, buffer_length, return_parse_end, require_null_terminated, true);
+}
+
+CJSON_PUBLIC(cJSON *) cJSON_ParseIsolated(const char *value, size_t buffer_length)
+{
+    return parse_length_ex(value, buffer_length, NULL, true, false);
 }
 
 /* Default options for cJSON_Parse */

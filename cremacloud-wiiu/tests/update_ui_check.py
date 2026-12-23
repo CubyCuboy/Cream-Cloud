@@ -15,6 +15,7 @@ def cut(text,a,b):
 
 decl=r"""
 #include <assert.h>
+#include <stdlib.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -22,7 +23,7 @@ decl=r"""
 #include "update.h"
 typedef struct { int x,y,w,h; } Rect;
 typedef struct {
-    bool update_confirm,update_notes_full;
+    bool update_confirm,update_notes_full,settings_open;unsigned cache_page;
     size_t settings_selected,update_scroll;
     unsigned settings_page;
     char settings_notice[120];
@@ -60,12 +61,37 @@ measure=cut(ui,"static size_t cloud_line(char line[192],const char *text,int wid
     "static int cloud_wrap(int x,int y,int width,int size,uint32_t color,const char *text,int max_lines)\n{")
 notes=cut(ui,"enum { UPDATE_NOTES_WIDTH","static const char *update_phase_title")
 input_impl=cut(main,"static bool update_staging(UpdatePhase phase)","int main(int argc")
-source=decl+constants+rects+"\n"+measure+helpers+notes+input_impl+r"""
+gate=cut(main,'        if(ui_update_sheet(&view)){','        if(graphics) {')
+release=cut(main,'                /* Neither a press that opened the sheet', '            } else if(touched && notice_contact)')
+harness=r"""
+typedef struct {bool visible,clicked,held,grab_block,grabbing;} FakeIR;
+static bool dispatch_modal(int hit,uint32_t buttons,FakeIR ir){
+ bool dirty=false,network=true,ac=true,gamepad_action=false,action_plus=false,touch_rest_held=false;
+"""+gate+r"""
+ return false;
+ update_modal_workers: return true;
+}
+static bool used_drag;static int end_action;
+#define ui_scroll_release(...) used_drag
+#define ui_touch(...) end_action
+static int release_tap(unsigned contact_sheet,int notice_start,int released_at,bool moved,bool dragged){
+ int hit=UI_NONE,last_touch_x=moved?18:0,last_touch_y=0,touch_x=0,touch_y=0;
+ bool long_touch=false,scroll_touch=dragged,notice_contact=false;
+ used_drag=dragged;end_action=released_at;
+"""+release+r"""
+ return hit;
+}
+"""
+source=decl+constants+rects+"\n"+measure+helpers+notes+input_impl+harness+r"""
 static int tap(Rect r){return update_page_touch(&view,r.x+r.w/2,r.y+r.h/2);}
 int main(void){
     assert(disjoint(update_notes_open,update_back) && disjoint(update_notes_open,update_primary_button));
     assert(disjoint(update_card,update_notes_panel) && disjoint(update_notes_panel,update_primary_button));
     assert(disjoint(update_notes_up,update_notes_down) && disjoint(update_confirm_cancel,update_confirm_ok));
+    assert(disjoint(update_reader_body,update_reader_back)&&disjoint(update_reader_body,update_reader_up)&&disjoint(update_reader_body,update_reader_down));
+    assert(update_reader.x*2+update_reader.w==854 && update_confirm_panel.x*2+update_confirm_panel.w==854);
+    assert(update_reader_body.w>=UPDATE_NOTES_WIDTH && update_reader_back.y>update_reader_body.y+update_reader_body.h);
+    assert(update_confirm_panel.w>=700&&update_confirm_cancel.h>=48&&update_confirm_ok.w>=340);
     assert(update_notes_up.x>=update_notes_panel.x && update_notes_down.y+update_notes_down.h<=
         update_notes_panel.y+update_notes_panel.h);
     bool network=false,ac=false;
@@ -90,6 +116,15 @@ int main(void){
     assert(tap(update_primary_button)==UI_NONE && ui_update_full_limit()>50);
     for(unsigned i=0;i<100;++i)assert(update_input(tap(update_reader_down),0,&network,&ac,false));
     assert(view.update_scroll==ui_update_full_limit());
+    view.settings_open=true;
+    assert(dispatch_modal(UI_NONE,2048,(FakeIR){0})&&view.update_notes_full); /* other shortcuts swallowed */
+    assert(release_tap(0,UI_BACK,UI_BACK,false,false)==UI_NONE); /* pressed before reader opened */
+    assert(release_tap(1,UI_NONE,UI_BACK,false,false)==UI_NONE);
+    assert(release_tap(1,UI_BACK,UI_BACK,false,true)==UI_NONE);
+    assert(release_tap(1,UI_BACK,UI_BACK,true,false)==UI_NONE);
+    assert(release_tap(1,UI_BACK,UI_BACK,false,false)==UI_BACK);
+    for(int y=0;y<480;y+=8)for(int x=0;x<854;x+=9)
+        if(!contains(update_reader,x,y))assert(update_page_touch(&view,x,y)==UI_NONE);
     assert(update_input(tap(update_reader_back),0,&network,&ac,false) && !view.update_notes_full && !view.update_scroll);
     assert(installs==0 && cancels==1);
     snprintf(doc.notes,sizeof(doc.notes),"%s",orig);
@@ -98,11 +133,17 @@ int main(void){
     assert(update_input(tap(update_notes_up),0,&network,&ac,false) && view.update_scroll==0);
     assert(update_input(tap(update_primary_button),0,&network,&ac,false));
     assert(view.update_confirm && !installs && view.settings_selected==0);
+    view.settings_selected=1;assert(dispatch_modal(UI_NONE,VPAD_BUTTON_A,(FakeIR){.visible=true,.clicked=true})&&!installs&&view.update_confirm);
+    view.settings_selected=0;assert(release_tap(1,UI_UPDATE_INSTALL,UI_UPDATE_INSTALL,false,false)==UI_NONE);
     assert(tap(update_back)==UI_NONE && tap(update_notes_down)==UI_NONE &&
            update_page_touch(&view,45,150)==UI_NONE);
     assert(update_input(UI_NONE,VPAD_BUTTON_A,&network,&ac,false) && !view.update_confirm && !installs);
     assert(update_input(UI_UPDATE_INSTALL,0,&network,&ac,false) && view.update_confirm && !installs);
     assert(tap(update_confirm_cancel)==UI_UPDATE_CANCEL && tap(update_confirm_ok)==UI_UPDATE_INSTALL);
+    for(int y=0;y<480;y+=8)for(int x=0;x<854;x+=9){
+        const int expected=contains(update_confirm_cancel,x,y)?UI_UPDATE_CANCEL:contains(update_confirm_ok,x,y)?UI_UPDATE_INSTALL:UI_NONE;
+        assert(update_page_touch(&view,x,y)==expected);
+    }
     assert(update_input(UI_NONE,VPAD_BUTTON_RIGHT,&network,&ac,false) && view.settings_selected==1);
     assert(update_input(UI_NONE,VPAD_BUTTON_A,&network,&ac,false) && !view.update_confirm && installs==1);
     doc.phase=UPDATE_VERIFYING;

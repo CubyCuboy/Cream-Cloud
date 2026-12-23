@@ -50,7 +50,9 @@ assert "if(view->media_info)return UI_NONE;" in ui
 assert "return UI_GALLERY_ZOOM;" not in ui and "return UI_GALLERY_PAIR;" in ui
 assert 'view.media_detail = true;\n                view.media_info = !view.media_info;' in main
 
-assert 'const uint32_t *image=audio_preview_art(&w,&h);' in ui
+assert 'const uint32_t *image=audio_preview_art(full,&w,&h);' in ui
+assert 'if(image)album_blit(art,image,w,h);' in ui
+assert 'media_thumbnail(' not in body("static void draw_clip_audio(","static bool clip_audio_ready(")
 assert 'if (active || preview_deferred || !media_visible || !media_launch_ready(ms)) return false;' in media
 assert 'media_defer_preview(view.gallery && view.media_detail && !view.media_info && video_status()==VIDEO_PLAYING)' in main
 art=(root/"prototype_art.inc").read_text(encoding="utf-8")

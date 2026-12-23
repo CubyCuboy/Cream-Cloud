@@ -25,6 +25,7 @@ static inline bool cc_cache_hex(const char *s,size_t n)
 static inline int cc_cache_kind(const char *n)
 {
     size_t z=strlen(n);
+    if(!strcmp(n,"drive-avatar-v1.bin"))return 1; /* Derived portrait; never credentials. */
     if(z==16 && !strncmp(n,"mii-",4) && cc_cache_hex(n+4,8) && !strcmp(n+12,".bin"))return 1;
     if(z>=27 && z<=29 && !strncmp(n,"game-",5) && cc_cache_hex(n+5,16) && n[21]=='-' && !strcmp(n+z-4,".bin")){
         for(size_t k=22;k<z-4;++k)if(n[k]<'0'||n[k]>'9')return -1;

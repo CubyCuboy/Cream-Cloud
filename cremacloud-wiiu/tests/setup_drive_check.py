@@ -9,6 +9,7 @@ harness=r'''
 #include <assert.h>
 enum{CODE,TOKEN};static int action;static unsigned opens,saves;
 static char access_token[8],refresh_token[8],device[8],client[8],secret[8];
+static int dp_next;static bool dp_wanted;static void dp_reset(void){}
 static bool active,setup_auth_ready,setup_auth_owned,setup_auth_discard,fail,cancel;
 static struct {bool linked,pending;char qr[2],url[2],code[2];}view;
 #define atomic_store(a,v) (*(a)=v)

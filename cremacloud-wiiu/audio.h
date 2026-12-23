@@ -64,8 +64,8 @@ void audio_toggle_music_loop(void);
 void audio_toggle_music_silence(void);
 bool audio_skip_track(int direction);
 enum { AUDIO_SPECTRUM_BARS=8 };
-const uint32_t *audio_music_art(unsigned *width,unsigned *height);
-const uint32_t *audio_preview_art(unsigned *width,unsigned *height);
+const uint32_t *audio_music_art(bool rest,unsigned *width,unsigned *height);
+const uint32_t *audio_preview_art(bool full,unsigned *width,unsigned *height);
 void audio_update_preview_art(const char *path);
 /* Nonblocking completion of requested embedded-cover decoding. */
 bool audio_cover_tick(void);

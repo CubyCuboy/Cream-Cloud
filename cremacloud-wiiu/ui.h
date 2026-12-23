@@ -295,6 +295,7 @@ enum { UI_DRAWER_TOGGLE=-847, UI_DEMO_FREEZE=-846 };
 enum { UI_SAMPLE_ACCEPT=-820,UI_SAMPLE_DENY=-821,UI_SAMPLE_CANCEL=-822 };
 enum { UI_MUSIC_REMOVE=-209, UI_MUSIC_REMOVE_ACCEPT=-210, UI_MUSIC_REMOVE_CANCEL=-211, UI_MUSIC_ADD=-212, UI_MUSIC_RESTORE=-629 };
 enum { UI_LAN_PERMISSIONS_IP=-213 };
+unsigned ui_update_sheet(const UiView *view);
 int ui_update_primary(const UiView *view);
 size_t ui_update_notes_limit(void);
 size_t ui_update_full_limit(void);

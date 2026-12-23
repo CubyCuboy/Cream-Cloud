@@ -26,7 +26,10 @@
 #define STBI_NO_THREAD_LOCALS
 #include "third_party/stb_image.h"
 #include "music_art.h"
+#include "album_raster.h"
 #include "video_thumbnail.h"
+/* Only old audio thumbnails need regenerating; retain image/video caches. */
+#define TD_MAGIC_FOR(path) (!strncmp(media_mime(path),"audio/",6)?"CCALBM03":"CCTHMB02")
 #include "thumb_disk.h"
 #include "media_resume.h"
 #include "runtime_health.h"
@@ -556,21 +559,12 @@ static void thumbnail_music_art(Thumbnail *thumb)
     fclose(file);
     int w,h,ch;
     if(art.bytes && stbi_info_from_memory(art.bytes,(int)art.size,&w,&h,&ch) &&
-       w>0 && h>0 && w<=MUSIC_IMAGE_SIDE_MAX && h<=MUSIC_IMAGE_SIDE_MAX) {
+       music_image_dimensions(w,h)) {
         unsigned char *rgba=stbi_load_from_memory(art.bytes,(int)art.size,&w,&h,&ch,4);
-        if(rgba && w>0 && h>0 && w<=MUSIC_IMAGE_SIDE_MAX && h<=MUSIC_IMAGE_SIDE_MAX) {
-            int tw=THUMB_W,th=h*THUMB_W/w;
-            if(th>THUMB_H){th=THUMB_H;tw=w*THUMB_H/h;}
-            if(tw<1)tw=1;
-            if(th<1)th=1;
-            thumb->w=(unsigned)tw;thumb->h=(unsigned)th;
-            for(int y=0;y<th;++y)for(int x=0;x<tw;++x) {
-                const unsigned char *pixel=rgba+((y*h/th)*w+x*w/tw)*4;
-                const unsigned a=pixel[3],inv=255-a;
-                const unsigned r=(pixel[0]*a+237*inv)/255,g=(pixel[1]*a+226*inv)/255,
-                               b=(pixel[2]*a+212*inv)/255;
-                thumb->pixels[y*tw+x]=r<<24|g<<16|b<<8|255u;
-            }
+        if(rgba && music_image_dimensions(w,h)) {
+            album_raster(rgba,w,h,THUMB_W,THUMB_H,thumb->pixels,&thumb->w,&thumb->h);
+            for(size_t i=0;i<(size_t)thumb->w*thumb->h;++i)
+                thumb->pixels[i]=album_on(thumb->pixels[i],0xEDE2D4FFu);
         }
         stbi_image_free(rgba);
     }
