@@ -56,6 +56,12 @@ const SaveItem *saves_profile(size_t index);
 bool saves_read_failed(void);
 
 
+enum { SAVE_LOCATION_ALL,SAVE_LOCATION_MLC,SAVE_LOCATION_USB,SAVE_LOCATION_COUNT };
+enum { SAVE_DATE_ALL,SAVE_DATE_THIS_YEAR,SAVE_DATE_OLDER,SAVE_DATE_UNKNOWN,SAVE_DATE_COUNT };
+unsigned saves_location_filter(void);
+unsigned saves_date_filter(void);
+void saves_cycle_location(const char *query);
+void saves_cycle_date(const char *query);
 void saves_set_filter(const char *query);
 void saves_filter_account(uint32_t id, const char *query);
 void saves_prefetch_accounts(void);

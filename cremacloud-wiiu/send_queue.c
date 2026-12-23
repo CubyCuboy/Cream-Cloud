@@ -663,6 +663,18 @@ bool send_queue_snapshot(QueueView *view)
                              .progress = d->progress, .attempts = d->attempts, .bytes = next->transfer_bytes,
                              .receiver_failed=d->state==OFFERED&&d->receiver_failed,.interrupted=d->interrupted,.paused=d->paused,.pause_requested=d->pause_requested,.can_pause=d->state==QUEUED||d->can_pause,.priority=d->priority,
                              .elapsed_ms=d->started_at?OSTicksToMilliseconds((d->ended_at?d->ended_at:OSGetSystemTime())-d->started_at):0};
+            /* Only inspect resume identity at an inactive checkpoint. The transfer
+               worker owns resume while sending. recorded_offset is committed under
+               the queue lock after durable ticket writes. */
+            row->can_retry=d->state==SEND_FAILED && !d->recovery_locked &&
+                (!d->interrupted || (!next->working&&!lan_peer_excluded(&d->device)));
+            if(d->recorded_offset>0 && (d->state==SEND_FAILED || d->state==QUEUED)) {
+                uint64_t confirmed=(uint64_t)d->recorded_offset;
+                row->confirmed_bytes=confirmed<=next->transfer_bytes?confirmed:0;
+                row->can_continue=row->confirmed_bytes>0 && !d->recovery_locked &&
+                    d->ticket[0] && next->stage_file &&
+                    (row->can_retry || (d->state==QUEUED&&d->paused));
+            }
             snprintf(row->error, sizeof(row->error), "%s", row->receiver_failed?cc_source(CC_TX_NC_PEER_FILE_ERROR):d->error);
             snprintf(row->game, sizeof(row->game), "%.95s", next->save.game);
             snprintf(row->device, sizeof(row->device), "%s", d->device.name);

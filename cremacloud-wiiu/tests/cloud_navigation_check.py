@@ -60,7 +60,7 @@ typedef struct {
     struct { unsigned page; } transfer;
 } UiView;
 typedef struct {
-    bool busy,transfer,list_error,linked,slot_source,detail,pending;
+    bool busy,transfer,list_error,auth_error,linked,slot_source,detail,pending;
     unsigned page,count,selected,kinds[13];
     char folder[160];
 } DriveView;

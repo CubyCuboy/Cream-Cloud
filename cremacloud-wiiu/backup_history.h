@@ -9,7 +9,7 @@
 typedef struct {
     char path[600], name[160], summary[160];
     int64_t date;
-    uint64_t game;
+    uint64_t game, bytes;
 } BackupVersion;
 
 static inline int backup_version_compare(const BackupVersion *a,const BackupVersion *b)

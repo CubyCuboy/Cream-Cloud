@@ -20,7 +20,7 @@ enum { CONNECTION_LIMIT = LAN_MAX_SERVERS * 2 };
 typedef struct {
     LanServer device;
     const char *status;
-    uint64_t probe_started, probe_ended;
+    uint64_t probe_started, probe_ended,last_seen;
     int probe_ms, status_ms;
     bool live_measured;
     bool probe_ok;
@@ -97,7 +97,8 @@ typedef struct {
     unsigned gallery_filter_cursor;
     bool save_panel, received_actions, received_picker, received_more;
     unsigned lan_action, received_choice;
-    bool lan_ip_open, lan_show_ip, lan_live_status, lan_private_ips;
+    bool lan_ip_open, lan_show_ip, lan_live_status, lan_private_ips,lan_detail_open;
+    LanServer lan_detail_peer;
     LanNetworkInfo lan_network;
     size_t lan_rule_group;
     bool lan_rule_addresses,lan_rules_show_ip;
@@ -123,7 +124,9 @@ typedef struct {
     struct { char host[16]; unsigned short port; } dock_peer_ips[CONNECTION_LIMIT];
     uint64_t save_panel_start;
     unsigned alert_selected;
-    unsigned activity_tab,activity_ip_slot;
+    unsigned activity_tab,activity_ip_slot,activity_state_filter;
+    char activity_device_filter[100];
+    int activity_filter_focus;
     uint64_t activity_ips[12];
     bool activity_return;
     size_t activity_cursor;
@@ -176,7 +179,7 @@ typedef struct {
     unsigned cache_group,settings_top;
     size_t cache_processed,cache_expected;
     uint64_t cache_reclaimed,cache_feedback_until;
-    bool cache_failed,online_exporting;
+    bool cache_failed,cache_from_storage,cache_measuring_storage,online_exporting;
     unsigned online_export_bytes;
     uint8_t marked_games[SAVE_GAME_LIMIT], marked_profiles[SAVE_PROFILE_LIMIT];
     char query[41], rename[241], settings_notice[120], queue_notice[100];
@@ -213,7 +216,7 @@ enum { UI_LOCAL = -1, UI_CLOUD = -2, UI_SEARCH = -3, UI_NONE = -4,
 enum { UI_REST_ROCKOLA=-241, UI_REST_VOL_DOWN=-242, UI_REST_VOL_UP=-243,
        UI_REST_ROCKOLA_CLOSE=-244, UI_REST_ROCKOLA_PARENT=-245, UI_REST_ROCKOLA_LIBRARY=-246,
        UI_REST_ROCKOLA_FAVORITE_0=-500, UI_REST_ROCKOLA_EXCLUDE_0=-510 };
-enum { UI_ROCKOLA_ROWS=5, UI_SAVE_VERSION_HISTORY=-560 };
+enum { UI_ROCKOLA_ROWS=5, UI_SAVE_VERSION_HISTORY=-560,UI_SAVE_LOCATION_FILTER=-561,UI_SAVE_DATE_FILTER=-562,UI_STORAGE_CACHE=-563 };
 enum { UI_VIDEO_RESUME=-532,UI_VIDEO_RESTART=-533,UI_ISSUE_ACTIONS=-534,UI_ISSUE_EXECUTE=-535 };
 size_t ui_rockola_first(size_t cursor,size_t count);
 
@@ -227,11 +230,17 @@ int ui_dock_link_move(const UiView *view,int focus,int dx,int dy);
 enum { UI_HISTORY_IP_BASE=-23000 };
 bool ui_history_toggle_ip(UiView *view,size_t ordinal);
 size_t ui_history_count(const UiView *view);
+size_t ui_activity_count(const UiView *view);
+void ui_gallery_bookmark(const UiView *view);
+void ui_gallery_return(const UiView *view);
+size_t ui_activity_ordinal(const UiView *view,size_t filtered);
+void ui_activity_cycle_filter(UiView *view,bool state);
+bool ui_activity_continue_available(const UiView *view,size_t raw);
 size_t ui_history_send_index(const UiView *view,size_t ordinal);
 enum { HISTORY_RECEIVED,HISTORY_SENT,HISTORY_PENDING,HISTORY_TAB_COUNT };
 enum { HISTORY_NONE,HISTORY_OFFER,HISTORY_INCOMING,HISTORY_CLOUD,HISTORY_SEND };
 enum { UI_HISTORY_PREV=-350,UI_HISTORY_NEXT=-351,UI_HISTORY_PAUSE=-352,
-       UI_HISTORY_PRIORITY=-353,UI_HISTORY_CANCEL=-354,UI_HISTORY_ARCHIVE=-355 };
+       UI_HISTORY_PRIORITY=-353,UI_HISTORY_CANCEL=-354,UI_HISTORY_ARCHIVE=-355,UI_HISTORY_FILTER_DEVICE=-356,UI_HISTORY_FILTER_STATE=-357,UI_HISTORY_CONTINUE=-358,UI_LAN_DETAIL_TEST=-359 };
 enum { UI_CLOUD_ACCOUNT=-2370, UI_CLOUD_ACCOUNT_CHANGE=-2371 };
 int ui_history_pending_kind(const UiView *view,size_t ordinal);
 bool ui_history_control_available(const UiView *view,size_t ordinal,TransferControl action);

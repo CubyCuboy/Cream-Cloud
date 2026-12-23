@@ -16,9 +16,9 @@ typedef struct {
     unsigned progress;
     unsigned record_id;int64_t completed_at;
     unsigned attempts;
-    uint64_t bytes, elapsed_ms;
+    uint64_t bytes, elapsed_ms, confirmed_bytes;
     bool from_previous_session;
-    bool paused, pause_requested, can_pause, priority, interrupted,receiver_failed;
+    bool paused, pause_requested, can_pause, priority, interrupted,receiver_failed, can_retry, can_continue;
     unsigned short port;
     char error[220];
     char game[96], device[80], host[16], scope[72], type[40];

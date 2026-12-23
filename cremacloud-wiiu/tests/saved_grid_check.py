@@ -48,7 +48,7 @@ static void audio_scroll_step(bool horizontal,int direction){(void)horizontal;(v
 #include "workspace_width.h"
 static int sc_scope(const UiView *v){(void)v;return SC_SAVES;}
 static int sc_context(const UiView *v){return v->grid?1:0;}
-enum { UI_NONE=-1,UI_FIND_GAME=-2,UI_SAVE_FAVORITES=-3,UI_PREVIOUS=-4,UI_NEXT=-5,UI_SAVE_ACCOUNTS_TAB=-6 };
+enum { UI_NONE=-1,UI_FIND_GAME=-2,UI_SAVE_FAVORITES=-3,UI_PREVIOUS=-4,UI_NEXT=-5,UI_SAVE_ACCOUNTS_TAB=-6,UI_SAVE_LOCATION_FILTER=-7,UI_SAVE_DATE_FILTER=-8 };
 static bool contains(Rect r,int x,int y){return x>=r.x&&y>=r.y&&x<r.x+r.w&&y<r.y+r.h;}
 static bool compact_drawer;
 static bool ui_saved_grid_active(const UiView *view){return view->grid;}

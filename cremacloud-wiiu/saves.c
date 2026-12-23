@@ -46,6 +46,11 @@ typedef struct { uint64_t id; ACPDeviceType device; char name[256], full_name[25
 static SaveTitle titles[MAX_TITLES * 2];
 static uint64_t ids[MAX_TITLES] __attribute__((aligned(64)));
 static uint16_t filter_account;
+static unsigned filter_location,filter_date;
+static bool account_scan_dates,date_scan_cached;
+/* Real root-directory modification dates, not inferred dates of individual
+   files. Index by title and account (12 plus shared/unknown). */
+static uint16_t modified_year[MAX_TITLES*2][13];
 static bool account_scan_active, account_scan_cached;
 static pthread_t account_scan_thread;
 static atomic_bool account_scan_done;
@@ -765,8 +770,8 @@ void saves_close(void)
         pthread_join(account_scan_thread, NULL);
         account_scan_active = false;
     }
-    filter_account = 0;
-    account_scan_cached = false;
+    filter_account = 0;filter_location=filter_date=0;
+    account_scan_cached = date_scan_cached = false;
     if (saves_loading()) {
         pthread_join(loader, NULL);
         if (loading_catalog) opened = true;
@@ -1000,6 +1005,11 @@ static void *scan_account_games(void *unused)
     /* Bulk I/O and packing must not preempt audio or the interactive UI. */
     if(OSGetThreadPriority(background_thread)<23)OSSetThreadPriority(background_thread,23);
     ACPSaveDirInfo entries[MAX_SAVE_DIRS] __attribute__((aligned(64)));
+    FSClient date_client;
+    FSCmdBlock date_command;
+    const bool date_open=account_scan_dates&&FSAddClient(&date_client,FS_ERROR_FLAG_ALL)>=0;
+    if(date_open)FSInitCmdBlock(&date_command);
+    if(account_scan_dates)memset(modified_year,0,sizeof(modified_year));
     for (size_t i = 0; i < title_count; ++i) {
         const SaveTitle *title = &titles[i];
         uint32_t count = 0;
@@ -1012,17 +1022,31 @@ static void *scan_account_games(void *unused)
                 if (accounts[user].id && entries[j].persistentId == accounts[user].id)
                     owners |= 1u << user;
         account_matches[i] = owners;
+        if(date_open)for(uint32_t j=0;j<count&&j<MAX_SAVE_DIRS;++j){
+            char path[144];unsigned owner=12;
+            for(unsigned a=0;a<12;++a)if(accounts[a].id&&entries[j].persistentId==accounts[a].id){owner=a;break;}
+            int len=snprintf(path,sizeof(path),"/vol/storage_%s01/usr/save/%08x/%08x/user/%08x",
+                title->device==ACP_DEVICE_TYPE_USB?"usb":"mlc",(unsigned)(title->id>>32),(unsigned)title->id,(unsigned)entries[j].persistentId);
+            FSStat stat;OSCalendarTime tm;
+            if(len<=0||(size_t)len>=sizeof(path)||FSGetStat(&date_client,&date_command,path,&stat,FS_ERROR_FLAG_ALL)!=FS_STATUS_OK||!stat.modified)continue;
+            FSTimeToCalendarTime(stat.modified,&tm);
+            if(tm.tm_year>=2000&&tm.tm_year<=9999&&tm.tm_year>modified_year[i][owner])modified_year[i][owner]=(uint16_t)tm.tm_year;
+        }
     }
+    if(date_open)FSDelClient(&date_client,FS_ERROR_FLAG_ALL);
     atomic_store(&account_scan_done,true);
     return NULL;
 }
 
 void saves_prefetch_accounts(void)
 {
-    if (!opened || loading_catalog || account_scan_active || account_scan_cached) return;
+    if(!opened&&!loading_catalog&&filter_date&&!date_scan_cached){memset(modified_year,0,sizeof(modified_year));date_scan_cached=true;}
+    if (!opened || loading_catalog || account_scan_active || (account_scan_cached&&(!filter_date||date_scan_cached))) return;
+    account_scan_dates=filter_date&&!date_scan_cached;
     atomic_store(&account_scan_done,false);
     home_menu_protect();
     account_scan_active = pthread_create(&account_scan_thread,NULL,scan_account_games,NULL) == 0;
+    if(!account_scan_active&&account_scan_dates){memset(modified_year,0,sizeof(modified_year));date_scan_cached=true;}
 }
 
 void saves_filter_account(uint32_t id, const char *query)
@@ -1037,8 +1061,32 @@ void saves_filter_account(uint32_t id, const char *query)
     if (filter_account) saves_prefetch_accounts();
 }
 
+unsigned saves_location_filter(void){return filter_location;}
+unsigned saves_date_filter(void){return filter_date;}
+void saves_cycle_location(const char *query){filter_location=(filter_location+1)%SAVE_LOCATION_COUNT;saves_set_filter(query);}
+void saves_cycle_date(const char *query){
+    filter_date=(filter_date+1)%SAVE_DATE_COUNT;saves_set_filter(query);
+    if(filter_date&&!date_scan_cached)saves_prefetch_accounts();
+}
+static bool save_location_matches(size_t i){
+    return filter_location==SAVE_LOCATION_ALL||
+        (filter_location==SAVE_LOCATION_USB)==(titles[i].device==ACP_DEVICE_TYPE_USB);
+}
+static bool save_date_matches(size_t i,unsigned this_year){
+    if(!filter_date)return true;
+    unsigned year=0;
+    for(unsigned a=0;a<13;++a){
+        if(filter_account&&(a>=12||!(filter_account&(1u<<a))))continue;
+        if(modified_year[i][a]>year)year=modified_year[i][a];
+    }
+    if(!this_year||year>this_year)year=0;
+    if(filter_date==SAVE_DATE_UNKNOWN)return year==0;
+    if(!year)return false;
+    return filter_date==SAVE_DATE_THIS_YEAR?year==this_year:year<this_year;
+}
 bool saves_filter_busy(void) { return loading_catalog || filter_cursor < title_count ||
-                                     (filter_account && account_scan_active); }
+                                     ((filter_account||filter_date) && account_scan_active) ||
+                                     (filter_date&&!date_scan_cached); }
 
 bool saves_filter_step(void)
 {
@@ -1047,15 +1095,20 @@ bool saves_filter_step(void)
         pthread_join(account_scan_thread,NULL);
         account_scan_active = false;
         account_scan_cached = true;
+        if(account_scan_dates)date_scan_cached=true;
     }
-    if (!saves_filter_busy() || (filter_account && account_scan_active)) return false;
+    if(filter_date&&!date_scan_cached&&!account_scan_active)saves_prefetch_accounts();
+    if (!saves_filter_busy() || ((filter_account||filter_date)&&account_scan_active)) return false;
     if (!saved_query_checked) {
         saved_query_checked = true;
-        if (!filter_account && restore_query()) return true;
+        if (!filter_account && !filter_location && !filter_date && restore_query()) return true;
     }
+    OSCalendarTime now;unsigned this_year=0;
+    if(filter_date){OSTicksToCalendarTime(OSGetTime(),&now);if(now.tm_year>=2000&&now.tm_year<=9999)this_year=(unsigned)now.tm_year;}
     size_t budget = filter_account && account_scan_cached ? title_count : 24;
     for (size_t batch = 0; batch < budget && filter_cursor < title_count; ++batch) {
         if (filter_account && (!account_scan_cached || !(account_matches[filter_cursor] & filter_account))) { ++filter_cursor; continue; }
+        if(!save_location_matches(filter_cursor)||!save_date_matches(filter_cursor,this_year)){++filter_cursor;continue;}
         if (!titles[filter_cursor].full_name[0] &&
             (icon_job.active || start_title_job(filter_cursor, true))) return false;
         int score = title_score(title_name(&titles[filter_cursor]));
@@ -1067,7 +1120,7 @@ bool saves_filter_step(void)
     if (saves_filter_busy()) return false;
     qsort(matches, match_count, sizeof(matches[0]), compare_matches);
     store_catalog_names();
-    if (!filter_account) store_query();
+    if (!filter_account&&!filter_location&&!filter_date) store_query();
     return true;
 }
 

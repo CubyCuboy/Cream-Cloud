@@ -1685,7 +1685,7 @@ static bool scan_history_directory(const char *dirpath,int location,bool nested)
            (location==0 && strncmp(name,"Antes de restaurar-",19)))continue;
         BackupInfo info;
         if(!backup_read_game(path,history_scan_game,&info))continue;
-        BackupVersion v={.game=info.title_id,.date=st.st_mtime};
+        BackupVersion v={.game=info.title_id,.date=st.st_mtime,.bytes=st.st_size>0?(uint64_t)st.st_size:0};
         snprintf(v.path,sizeof(v.path),"%s",path);
         snprintf(v.name,sizeof(v.name),"%s",name);
         char origin[76]="SD · origen no registrado";
@@ -1703,7 +1703,8 @@ static bool scan_history_directory(const char *dirpath,int location,bool nested)
         }
         time_t date=st.st_mtime;struct tm local;char date_text[24]="Sin fecha";
         if(date>0&&localtime_r(&date,&local))strftime(date_text,sizeof(date_text),"%d/%m/%Y %H:%M",&local);
-        snprintf(v.summary,sizeof(v.summary),"%s · %.47s · %.42s%s",date_text,origin,
+        char size_text[25];file_browser_size(size_text,sizeof(size_text),v.bytes);
+        snprintf(v.summary,sizeof(v.summary),"%s · %s · %.47s · %.30s%s",date_text,size_text,origin,
                  info.profiles[0].name,info.count>1 ? " + perfiles":"");
         if(history_count==DRIVE_ENTRIES)history_truncated=true;
         backup_version_insert(history_versions,&history_count,DRIVE_ENTRIES,&v);
@@ -2583,6 +2584,7 @@ bool drive_tick(void)
                 snprintf(view.files[i],sizeof(view.files[i]),"%s",history_versions[i].name);
                 snprintf(view.details[i],sizeof(view.details[i]),"%s",history_versions[i].summary);
                 view.title_ids[i]=history_versions[i].game;
+                file_browser_size(view.sizes[i],sizeof(view.sizes[i]),history_versions[i].bytes);
                 view.kinds[i]=DRIVE_ZIP;
             }
             snprintf(view.status,sizeof(view.status),result!=CURLE_OK ? "Lectura parcial de la SD." :

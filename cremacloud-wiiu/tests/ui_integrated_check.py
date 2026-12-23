@@ -109,6 +109,7 @@ static uint64_t OSGetSystemTime(void) { return 1000; }
     line(ui,'static const Rect sd_proto_back'),
     line(ui,'static const Rect sd_proto_scan'),
     line(ui,'static const Rect sd_proto_gallery'),
+    line(ui,'static const Rect sd_proto_cache'),
     function(ui,'static Rect gallery_film('),
     line(ui,'static const Rect gallery_back'),
     line(ui,'static const Rect gallery_upload'),
@@ -221,6 +222,7 @@ assert(input_remote_has_button(PAD_LEFT) && input_remote_has_button(PAD_Y) && !i
     }
     assert(disjoint(sd_proto_scan,sd_proto_back));
     assert(disjoint(sd_proto_scan,sd_proto_gallery));
+    assert(disjoint(sd_proto_cache,sd_proto_gallery)&&disjoint(sd_proto_cache,sd_proto_scan));
     for(unsigned i=0;i<3;++i) {
         assert(gallery_full_film(i).y>=410 && gallery_full_film(i).y+gallery_full_film(i).h<=HEIGHT);
         assert(gallery_film(i).y>=355 && gallery_film(i).y+gallery_film(i).h<gallery_back.y);

@@ -739,7 +739,11 @@ static void cache_begin(bool clear)
     maintenance_ok=true;maintenance_clear_ok=true;maintenance_cleaning=clear;maintenance_due=maintenance_wait=maintenance_draw=0;
     view.cache_processed=0;view.cache_reclaimed=0;view.cache_feedback_until=0;view.cache_failed=false;view.settings_notice[0]=0;
     if(!clear){view.cache=(CacheInventory){0};view.media_cache_count=0;view.media_cache_bytes=0;}
-    view.cache_page=clear?4:5;view.settings_selected=0;
+    view.cache_page=clear?4:5;view.settings_selected=0;view.cache_measuring_storage=false;
+}
+static void cache_storage_measure(void)
+{
+    if(!maintenance_stage){cache_begin(false);view.cache_page=0;view.cache_measuring_storage=true;}
 }
 static bool cache_tick(uint64_t now)
 {
@@ -779,6 +783,7 @@ static bool cache_tick(uint64_t now)
                 view.cache.counts[0]+view.cache.counts[1]:view.cache.counts[maintenance_group];
             maintenance_ok=maintenance_ok && maintenance_clear_ok && !remaining;
         }
+        view.cache_failed=!maintenance_ok;view.cache_measuring_storage=false;
         if(view.settings_open && (view.cache_page==4 || view.cache_page==5)){
             view.cache_page=1;view.settings_selected=maintenance_cleaning?(size_t)maintenance_group:0;
             view.cache_failed=!maintenance_ok;
@@ -1131,7 +1136,7 @@ static void open_section(int section)
         view.target=NULL;
         view.verification=0;
     }
-    view.lan_ip_open = false;
+    view.lan_ip_open = view.lan_detail_open = false;
     view.lan_action = 0;
     view.received_actions = view.received_picker = false;
     if ((section == UI_SAVED || section == UI_CLOUD || section == UI_RECEIVED) && !view.saved) saves_open();
@@ -1144,7 +1149,7 @@ static void open_section(int section)
     view.history = section == UI_HISTORY;
     view.movement_open=view.movement_detail=view.movement_confirm=false;
     view.movement_page=view.movement_cursor=0;
-    if(view.history){memset(view.activity_ips,0,sizeof(view.activity_ips));view.activity_ip_slot=0;view.activity_tab=HISTORY_RECEIVED;view.activity_cursor=0;drive_show_page(DRIVE_RECEIVED);}
+    if(view.history){memset(view.activity_ips,0,sizeof(view.activity_ips));view.activity_ip_slot=0;view.activity_tab=HISTORY_RECEIVED;view.activity_cursor=0;view.activity_state_filter=0;view.activity_device_filter[0]=0;view.activity_filter_focus=-1;drive_show_page(DRIVE_RECEIVED);}
     if(section!=UI_SENT && section!=UI_RECEIVED) view.activity_return=false;
     bool file_section = section == UI_RECEIVED || section == UI_RECEIVED_MEDIA || section == UI_GALLERY ||
                         section == UI_SENT || section == UI_RECEIVED_INCIDENTS;
@@ -1159,6 +1164,7 @@ static void open_section(int section)
         view.files_selected = 0;
         view.file_notice[0] = 0;
         file_browser_open(WHBGetSdCardMountPath());
+        cache_storage_measure();
     }
     view.sent_open = section == UI_SENT;
     view.issues_open = section == UI_RECEIVED_INCIDENTS || section == UI_ISSUES_IN || section == UI_ISSUES_OUT;
@@ -1270,9 +1276,11 @@ static void submit_drive_keyboard(void)
 static void return_to_activity(void)
 {
     const unsigned tab=view.activity_tab;
-    const size_t cursor=view.activity_cursor;
+    const size_t cursor=view.activity_cursor;const unsigned state=view.activity_state_filter;
+    char device[100];snprintf(device,sizeof(device),"%s",view.activity_device_filter);
     open_section(UI_HISTORY);
-    view.activity_tab=tab;view.activity_cursor=cursor;
+    view.activity_tab=tab;view.activity_cursor=cursor;view.activity_state_filter=state;
+    snprintf(view.activity_device_filter,sizeof(view.activity_device_filter),"%s",device);
     if(tab==HISTORY_RECEIVED)drive_show_page(DRIVE_RECEIVED);
 }
 
@@ -1313,7 +1321,7 @@ static bool cloud_browser_input(int *input,uint32_t *keys,bool *network,bool *ac
         return back;
     }
     const bool have=d->selected<d->count;
-    const bool ready=!d->busy && !d->transfer && !d->list_error;
+    const bool ready=!d->busy && !d->transfer && !d->list_error && !d->auth_error;
     if(view.cloud_account_open){
         if(back){if(view.cloud_account_confirm)view.cloud_account_confirm=false;else view.cloud_account_open=false;audio_play(SOUND_BACK);}
         else if(!d->busy&&!d->transfer&&(hit==UI_CLOUD_ACCOUNT_CHANGE||(buttons&VPAD_BUTTON_A))){
@@ -1506,7 +1514,7 @@ static void start_multi(size_t index)
 
 typedef struct {
     LanServer device;
-    OSTime heartbeat;
+    OSTime heartbeat,last_seen;
     unsigned retries, misses;
     bool manual_test, disconnected;
     OSTime client_test_start, probe_started, probe_ended;
@@ -2207,6 +2215,7 @@ int main(int argc, char **argv)
                     cc_text(CC_TX_VERIFIED_PRESS_A_TO_MARK_THE_DEVICE_1057) :
                     link_job.failure ? link_job.failure : cc_text(CC_TX_COULD_NOT_VERIFY_DEVICE_0701));
             }
+            if(operation!=DISCONNECT_LINK&&link_job.success)link->last_seen=OSGetSystemTime();
             if (operation != DISCONNECT_LINK)
                 link->heartbeat = OSGetSystemTime() + OSMillisecondsToTicks(link->retries ? 1800 * link->retries :
                     view.lan_live_status || !strncmp(link->device.type,"windows",7) || !strncmp(link->device.type,"android",7) ? 1500 : HEARTBEAT_MS);
@@ -2334,6 +2343,7 @@ int main(int argc, char **argv)
                     link->disconnected ? "Desconectado" : connected ? (client ? "Cliente conectado" : "Conectado") :
                     !client && link->retries <= 3 ? "Reconectando…" : "Sin respuesta",
                 .probe_started = (probing || link->probe_ended) ? (uint64_t)link->probe_started : 0,
+                .last_seen=client?seen:(uint64_t)link->last_seen,
                 .probe_ended = (uint64_t)link->probe_ended, .probe_ms=probing?-1:link->probe_ms, .probe_ok = link->probe_ok,
                 .live_measured=view.lan_live_status && connected && link->live_measured,.status_ms=link->status_ms};
         }
@@ -2343,7 +2353,7 @@ int main(int argc, char **argv)
             managed_changed = !same_device(&a->device, &b->device) || strcmp(a->status, b->status) ||
                 strcmp(a->device.name, b->device.name) || strcmp(a->device.type, b->device.type) ||
                 a->device.client_only != b->device.client_only || a->probe_started != b->probe_started ||
-                a->probe_ended != b->probe_ended || a->probe_ok != b->probe_ok || a->probe_ms != b->probe_ms ||
+                (view.lan_detail_open&&a->last_seen!=b->last_seen) || a->probe_ended != b->probe_ended || a->probe_ok != b->probe_ok || a->probe_ms != b->probe_ms ||
                 a->live_measured != b->live_measured || (b->live_measured && a->status_ms != b->status_ms);
         }
         if (managed_changed) {
@@ -3678,21 +3688,42 @@ int main(int argc, char **argv)
             else if(hit==UI_HISTORY_PREV || (buttons&VPAD_BUTTON_L))tab=(tab+HISTORY_TAB_COUNT-1)%HISTORY_TAB_COUNT;
             else if(hit==UI_HISTORY_NEXT || (buttons&VPAD_BUTTON_R))tab=(tab+1)%HISTORY_TAB_COUNT;
             if(tab!=view.activity_tab) {
-                view.activity_tab=tab;view.activity_cursor=0;
+                view.activity_tab=tab;view.activity_cursor=0;view.activity_filter_focus=-1;
+                view.activity_state_filter=0;view.activity_device_filter[0]=0;
                 if(tab==HISTORY_RECEIVED)drive_show_page(DRIVE_RECEIVED);
                 audio_play(SOUND_TAB);dirty=true;hit=UI_NONE;buttons=0;
             }
-            const size_t activity_count=ui_history_count(&view);
+            const size_t activity_count=ui_activity_count(&view);
             if(activity_count&&view.activity_cursor>=activity_count)view.activity_cursor=activity_count-1;
             else if(!activity_count)view.activity_cursor=0;
+            if(hit==UI_HISTORY_FILTER_DEVICE||hit==UI_HISTORY_FILTER_STATE){
+                int state=hit==UI_HISTORY_FILTER_STATE;ui_activity_cycle_filter(&view,state);
+                view.activity_filter_focus=state;audio_play(SOUND_TAB);dirty=true;hit=UI_NONE;buttons=0;
+            }else if(view.activity_filter_focus>=0&&hit==UI_NONE){
+                if(buttons&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT))view.activity_filter_focus^=1;
+                else if(buttons&VPAD_BUTTON_A){ui_activity_cycle_filter(&view,view.activity_filter_focus!=0);audio_play(SOUND_TAB);}
+                else if(buttons&(VPAD_BUTTON_DOWN|VPAD_BUTTON_B))view.activity_filter_focus=-1;
+                dirty|=buttons!=0;buttons=0;
+            }else if(hit>=0)view.activity_filter_focus=-1;
+            else if((buttons&VPAD_BUTTON_UP)&&!view.activity_cursor){view.activity_filter_focus=0;dirty=true;buttons=0;}
+            if(tab==HISTORY_SENT&&(hit==UI_HISTORY_CONTINUE||(buttons&VPAD_BUTTON_X))){
+                const size_t raw=ui_activity_ordinal(&view,view.activity_cursor);
+                if(ui_activity_continue_available(&view,raw)){
+                    const size_t i=ui_history_send_index(&view,raw);
+                    const SendRow *row=&queue_view.rows[i];const bool ok=send_queue_retry_attempt(row->batch,row->target,row->attempts);
+                    audio_play(ok?SOUND_ACCEPT:SOUND_ERROR);
+                    snprintf(notice,sizeof(notice),"%s",cc_text(ok?CC_TX_RETRY_ADDED_TO_QUEUE_0873:CC_TX_ACTIVITY_FILTER_FAILED));dirty=true;
+                }
+                hit=UI_NONE;buttons=0;
+            }
             if((hit<=UI_HISTORY_IP_BASE && (size_t)(UI_HISTORY_IP_BASE-hit)<activity_count) || (buttons&VPAD_BUTTON_RIGHT)){
                 size_t row=hit<=UI_HISTORY_IP_BASE?(size_t)(UI_HISTORY_IP_BASE-hit):view.activity_cursor;
-                if(row<activity_count && ui_history_toggle_ip(&view,row)){view.activity_cursor=row;audio_play(SOUND_ACCEPT);dirty=true;}
+                if(row<activity_count && ui_history_toggle_ip(&view,ui_activity_ordinal(&view,row))){view.activity_cursor=row;audio_play(SOUND_ACCEPT);dirty=true;}
                 hit=UI_NONE;buttons=0;
             }
             if(tab==HISTORY_PENDING && (hit==UI_HISTORY_PAUSE||hit==UI_HISTORY_PRIORITY||hit==UI_HISTORY_CANCEL||
                  (buttons&(VPAD_BUTTON_X|VPAD_BUTTON_Y|VPAD_BUTTON_ZR)))) {
-                const size_t ordinal=view.activity_cursor;
+                const size_t ordinal=ui_activity_ordinal(&view,view.activity_cursor);
                 TransferControl action;
                 if(hit==UI_HISTORY_CANCEL||(buttons&VPAD_BUTTON_ZR))action=TRANSFER_CANCEL;
                 else if(hit==UI_HISTORY_PRIORITY||(buttons&VPAD_BUTTON_Y))action=TRANSFER_PRIORITIZE;
@@ -3711,20 +3742,21 @@ int main(int argc, char **argv)
                 hit=UI_NONE;buttons=0;
             }
             if(view.history && (hit>=0 || (buttons&VPAD_BUTTON_A))) {
-                const size_t count=ui_history_count(&view);
+                const size_t count=ui_activity_count(&view);
                 const bool touch=hit>=0;
                 if(touch)view.activity_cursor=(size_t)hit;
                 if(count && view.activity_cursor>=count)view.activity_cursor=count-1;
-                const int kind=ui_history_pending_kind(&view,view.activity_cursor);
+                const size_t raw=ui_activity_ordinal(&view,view.activity_cursor);
+                const int kind=ui_history_pending_kind(&view,raw);
                 if(count&&kind==HISTORY_OFFER&&view.offer_pending) {
                     view.offer_open=true;view.offer_selected=0;audio_play(SOUND_OPEN);
                 } else if(count&&tab==HISTORY_RECEIVED) {
-                    const size_t selected=drive_activity_session_index(view.activity_cursor);
+                    const size_t selected=drive_activity_session_index(raw);
                     open_section(UI_RECEIVED);
                     view.activity_return=true;
                     drive_choose(selected);audio_play(SOUND_OPEN);
                 } else if(count&&(tab==HISTORY_SENT||kind==HISTORY_SEND)&&(!touch||tab==HISTORY_SENT)) {
-                    const size_t found=ui_history_send_index(&view,view.activity_cursor);
+                    const size_t found=ui_history_send_index(&view,raw);
                     if(found<queue_view.count) {
                         open_section(UI_SENT);
                         view.activity_return=true;
@@ -3736,7 +3768,7 @@ int main(int argc, char **argv)
                 dirty=true;hit=UI_NONE;buttons=0;
             }
             if(view.history && (buttons&(VPAD_BUTTON_UP|VPAD_BUTTON_DOWN))) {
-                size_t count=ui_history_count(&view);
+                size_t count=ui_activity_count(&view);
                 if(count && view.activity_cursor>=count)view.activity_cursor=count-1;
                 if((buttons&VPAD_BUTTON_UP) && view.activity_cursor)--view.activity_cursor;
                 else if((buttons&VPAD_BUTTON_DOWN) && view.activity_cursor+1<count)++view.activity_cursor;
@@ -3808,15 +3840,20 @@ int main(int argc, char **argv)
                 bool confirm = hit == UI_FILES_OPEN || (buttons & VPAD_BUTTON_A);
                 bool redraw_files = hit != UI_NONE || buttons;
                 if (view.file_storage) {
-                    if(buttons&VPAD_BUTTON_UP)view.storage_action=0;
-                    else if(buttons&VPAD_BUTTON_DOWN) { if(!view.storage_action)view.storage_action=2; }
-                    else if(buttons&VPAD_BUTTON_LEFT) view.storage_action=view.storage_action<=1?1:view.storage_action-1;
-                    else if(buttons&VPAD_BUTTON_RIGHT) view.storage_action=view.storage_action>=3?3:view.storage_action+1;
-                    const int actions[]={UI_GALLERY,UI_BACK,UI_FILES_REFRESH,UI_FILES_STORAGE};
+                    if(buttons&VPAD_BUTTON_UP)view.storage_action=view.storage_action==3?0:4;
+                    else if(buttons&VPAD_BUTTON_DOWN) { if(!view.storage_action || view.storage_action==4)view.storage_action=2; }
+                    else if(buttons&VPAD_BUTTON_LEFT) view.storage_action=view.storage_action==0?4:view.storage_action==4?4:view.storage_action<=1?1:view.storage_action-1;
+                    else if(buttons&VPAD_BUTTON_RIGHT) view.storage_action=view.storage_action==4?0:view.storage_action==0?0:view.storage_action>=3?3:view.storage_action+1;
+                    const int actions[]={UI_GALLERY,UI_BACK,UI_FILES_REFRESH,UI_FILES_STORAGE,UI_STORAGE_CACHE};
                     const int storage_hit=back?UI_BACK:(buttons&VPAD_BUTTON_Y)?UI_FILES_REFRESH:
-                        (buttons&VPAD_BUTTON_R)?UI_FILES_STORAGE:confirm?actions[view.storage_action]:hit;
+                        (buttons&VPAD_BUTTON_R)?UI_FILES_STORAGE:(buttons&VPAD_BUTTON_X)?UI_STORAGE_CACHE:confirm?actions[view.storage_action]:hit;
                     if(storage_hit==UI_BACK)open_section(UI_HOME);
                     else if(storage_hit==UI_GALLERY)section=UI_GALLERY;
+                    else if(storage_hit==UI_STORAGE_CACHE){
+                        view.settings_open=true;view.settings_page=0;view.cache_from_storage=true;
+                        cache_begin(false);audio_play(SOUND_OPEN);
+                        hit=UI_NONE;buttons=0;
+                    }
                     else if(storage_hit==UI_FILES_REFRESH){
                         view.storage_action=2;
                         if(files->scanning)file_browser_cancel_analysis();
@@ -3827,6 +3864,7 @@ int main(int argc, char **argv)
                 } else if (!view.file_delete && (hit == UI_FILES_STORAGE || (buttons & VPAD_BUTTON_Y) ||
                            (view.file_storage_focus && confirm))) {
                     view.file_storage = true;
+                    cache_storage_measure();
                     view.storage_reveal = OSGetSystemTime();
                 } else if (view.file_delete) {
                     if (back) view.file_delete = false;
@@ -4001,7 +4039,7 @@ int main(int argc, char **argv)
                 if (view.media_delete[0]) view.media_delete[0] = 0;
                 else if (view.media_info) view.media_info = false;
                 else if (viewing_received_file) open_section(UI_RECEIVED);
-                else if (view.media_detail) view.media_detail = false;
+                else if (view.media_detail) {view.media_detail = false;ui_gallery_return(&view);}
                 else if (view.media_multi) { view.media_multi = false; media_clear_marks(); }
                 else if (view.files_origin) open_section(UI_FILES);
                 else if (view.received_images) open_section(UI_HOME);
@@ -4061,10 +4099,10 @@ int main(int argc, char **argv)
                 if (hit >= 0) {
                     media_select((size_t)hit);
                     if (view.media_multi) media_toggle((size_t)hit);
-                    else view.media_detail = true;
+                    else {ui_gallery_bookmark(&view);view.media_detail = true;}
                 } else if (buttons & VPAD_BUTTON_A) {
                     if (view.media_multi) media_toggle(selected);
-                    else view.media_detail = true;
+                    else {ui_gallery_bookmark(&view);view.media_detail = true;}
                 } else if (!view.media_detail && (buttons & VPAD_BUTTON_UP)) {
                     if (selected >= 3) media_select(selected - 3);
                 } else if (!view.media_detail && (buttons & VPAD_BUTTON_DOWN)) {
@@ -4115,6 +4153,16 @@ int main(int argc, char **argv)
         if (view.connections_open && !view.lan_ip_open && !view.target && !view.queue_open && !view.settings_open &&
             hit != UI_QUEUE && hit != UI_SETTINGS && !(buttons & (VPAD_BUTTON_ZR|VPAD_BUTTON_ZL))) {
             size_t count = view.connection_count, total = count + view.count;
+            if(view.lan_detail_open){
+                if(hit==UI_BACK||(buttons&VPAD_BUTTON_B)){view.lan_detail_open=false;audio_play(SOUND_BACK);}
+                else if(hit==UI_LAN_DETAIL_TEST||(buttons&(VPAD_BUTTON_A|VPAD_BUTTON_X))){
+                    bool known=false;
+                    for(size_t i=0;i<count;++i)if(same_device(&view.connections[i].device,&view.lan_detail_peer)){known=true;break;}
+                    if(known){bool ok=connection_queue_probe(outbound,&view.lan_detail_peer,true);audio_play(ok?SOUND_SEARCH:SOUND_ERROR);}
+                }
+                dirty|=hit!=UI_NONE||buttons;hit=UI_NONE;buttons=0;
+                goto lan_detail_done;
+            }
             if(view.lan_private_ips&&view.lan_action==6)view.lan_action=0;
             if(buttons&VPAD_BUTTON_L){hit=active?UI_STOP:UI_HOST;buttons&=~VPAD_BUTTON_L;}
             else if(buttons&VPAD_BUTTON_R){hit=UI_SEARCH;buttons&=~VPAD_BUTTON_R;}
@@ -4157,6 +4205,13 @@ int main(int argc, char **argv)
                 audio_play(SOUND_TAB);dirty=true;
             }
             if(peer_action && view.connection_selected<count)hit=UI_DROP_LINK;
+            if(!peer_action&&!peer_ip&&!view.lan_action&&view.connection_selected<count&&
+               ((hit>=0&&(size_t)hit<count)||(buttons&VPAD_BUTTON_A))){
+                view.lan_detail_open=true;
+                view.lan_detail_peer=view.connections[view.connection_selected].device;
+                audio_play(SOUND_OPEN);dirty=true;hit=UI_NONE;buttons=0;
+                goto lan_detail_done;
+            }
             bool select_device = !view.lan_action && ((buttons & VPAD_BUTTON_A) ||
                 (peer_action && view.connection_selected>=count));
             if (select_device && view.connection_selected >= count && view.connection_selected < total) {
@@ -4206,13 +4261,14 @@ int main(int argc, char **argv)
             if (view.settings_open) {
                 view.music_count = audio_list_tracks();
                 view.settings_selected = 0;
-                view.settings_page = view.cache_page = 0;
+                view.settings_page = view.cache_page = 0;view.cache_from_storage=false;
                 view.settings_notice[0] = 0;
             }
             dirty = true;
             buttons = 0;
             hit = UI_NONE;
         }
+        lan_detail_done: ;
         if(view.settings_open && view.settings_page==3 && !view.cache_page && !view.queue_open &&
            hit!=UI_QUEUE && !(buttons&VPAD_BUTTON_ZR)) {
             const bool refresh=buttons || hit!=UI_NONE;
@@ -4612,6 +4668,8 @@ int main(int argc, char **argv)
                         previous==12 ? 3 : previous==13 ? 4 : previous==3 ? 7 : previous==4 ? 6 : previous==5 ? 3 :
                         previous==2 ? 2 : previous==6 ? 4 : previous==11 ? 6 : (previous>=7 && previous<=10) ? 5 : 0;
                     view.music_count=audio_list_tracks(); view.settings_notice[0]=0;
+                } else if(view.cache_page==1&&view.cache_from_storage){
+                    view.cache_from_storage=false;view.cache_page=0;view.settings_open=false;
                 } else if (!view.cache_page) view.settings_open = false;
                 else {
                     if(view.cache_page<4){
@@ -4826,11 +4884,11 @@ int main(int argc, char **argv)
                     view.queue_notice[0] = 0;
                 }
                 if ((buttons & VPAD_BUTTON_X) || hit == UI_SEND) {
-                    if (row->state == SEND_FAILED) {
-                        bool ok = send_queue_retry(row->batch, row->target);
+                    if (row->can_retry) {
+                        bool ok = send_queue_retry_attempt(row->batch, row->target,row->attempts);
                         snprintf(view.queue_notice, sizeof(view.queue_notice), "%s",
                                  ok ? cc_text(CC_TX_RETRY_ADDED_TO_QUEUE_0873) : cc_text(CC_TX_TRANSFER_STATE_ALREADY_CHANGED_0390));
-                    } else send_queue_cancel(row->batch, row->target);
+                    } else if(row->state==QUEUED||row->state==PACKING||row->state==UPLOADING||row->state==RECONNECTING)send_queue_cancel(row->batch,row->target);
                 }
                 if ((buttons & VPAD_BUTTON_PLUS) || hit == UI_QUEUE_LOG) {
                     bool ok = send_queue_save_log(sd ? WHBGetSdCardMountPath() : NULL, row);
@@ -5059,7 +5117,7 @@ int main(int argc, char **argv)
                 if (buttons & VPAD_BUTTON_UP) { view.save_control = 0; buttons = 0; dirty = true; }
             }
             if (view.save_control) {
-                const unsigned last=view.save_detail?1:3;
+                const unsigned last=view.save_detail?1:5;
                 if(view.save_control>last)view.save_control=last;
                 if(buttons&VPAD_BUTTON_LEFT){view.save_control=view.save_control>1?view.save_control-1:last;dirty=true;}
                 if(buttons&VPAD_BUTTON_RIGHT){view.save_control=view.save_control<last?view.save_control+1:1;dirty=true;}
@@ -5069,10 +5127,10 @@ int main(int argc, char **argv)
                         open_saved_search();dirty=true;
                     } else if(view.save_control==2) {
                         switch_saved_favorites();dirty=true;
-                    } else {
+                    } else if(view.save_control==3) {
                         view.save_accounts=true;view.account_selected=0;view.save_control=0;
                         saves_prefetch_accounts();audio_play(SOUND_TAB);dirty=true;
-                    }
+                    } else {hit=view.save_control==4?UI_SAVE_LOCATION_FILTER:UI_SAVE_DATE_FILTER;}
                 }
                 buttons &= ~(VPAD_BUTTON_A | VPAD_BUTTON_LEFT | VPAD_BUTTON_RIGHT);
             }
@@ -5246,7 +5304,10 @@ int main(int argc, char **argv)
         }
         if (view.saved && !view.account_games && !view.save_search && !view.save_detail && !view.multi &&
             !view.queue_open && view.transfer.page == TRANSFER_NONE) {
-            if (hit == UI_SAVE_ORDER) {
+            if(hit==UI_SAVE_LOCATION_FILTER||hit==UI_SAVE_DATE_FILTER){
+                if(hit==UI_SAVE_LOCATION_FILTER)saves_cycle_location(view.query);else saves_cycle_date(view.query);
+                view.game_selected=0;view.marked=0;audio_play(SOUND_TAB);dirty=true;hit=UI_NONE;
+            } else if (hit == UI_SAVE_ORDER) {
                 saves_cycle_order(view.query);
                 view.game_selected = 0;
                 dirty = true;
