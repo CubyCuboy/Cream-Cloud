@@ -12,6 +12,8 @@ def get(begin, end):
 
 fixture = r"""
 #include "music_wav.h"
+#include "music_cycle.h"
+static MusicCycle music_cycle;
 #include <stdatomic.h>
 #include <assert.h>
 #include <string.h>
@@ -85,6 +87,7 @@ with tempfile.TemporaryDirectory() as tmp:
     temp=Path(tmp)
     (temp/"test.c").write_text(fixture,encoding="utf-8")
     shutil.copyfile(base/"music_wav.h",temp/"music_wav.h")
+    shutil.copyfile(base/"music_cycle.h",temp/"music_cycle.h")
     exe="test.exe" if os.name=="nt" else "test"
     argv=["cl","/nologo","/std:c11","/experimental:c11atomics","test.c"] if shutil.which("cl") else ["cc","-std=c11","test.c","-o",exe]
     subprocess.run(argv,cwd=temp,check=True)

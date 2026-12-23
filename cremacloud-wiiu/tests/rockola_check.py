@@ -7,7 +7,7 @@ f=(root/'tests/music_picker_check.py').read_text(encoding='utf-8')
 def part(s,b,e):
     i=s.index(b);return s[i:s.index(e,i)]
 dirs=part(f,'#if defined(_WIN32)','#endif\ntypedef bool atomic_bool;')+'#endif\n'
-state=part(a,'static struct {\n    bool active,paused,finished,ready,silenced,repeat,builtin;','static void audio_path')
+state=part(a,'static struct {\n    bool active,paused,finished,ready,builtin;','static void audio_path')
 backend=part(a,'static bool music_extension(','void audio_play(SoundCue')
 stub=r'''
 #include <assert.h>
@@ -22,6 +22,8 @@ stub=r'''
 #include "cream_paths.h"
 #include "audio.h"
 #include "music_wav.h"
+#include "music_cycle.h"
+static MusicCycle music_cycle;
 #include "rockola_rules.h"
 #ifndef _WIN32
 #include <unistd.h>
@@ -56,7 +58,8 @@ static Uint8 music_buffer[MUSIC_BUFFER];
 static Sint16 decoded[2048],music_left,music_right;
 static unsigned music_rate,phase;
 static size_t music_cursor,music_bytes,decoded_index,decoded_count;
-static bool muted,music_silenced,repeat_track=true,music_finished,music_ready;
+static bool muted,music_silenced,repeat_track=true,music_finished,music_ready,video_focus;
+static unsigned clip_mode;
 static int device,levels[3]={100,100,100};
 static char mount_path[192],selected_track[160],choices[32][160],choice_source[32][600];
 static size_t choice_count,library_count;
@@ -151,7 +154,8 @@ int main(void){
     assert(!audio_rockola_active() && decoder==keep && audio_paused_music());
     assert(decoded_index==2 && decoded_count==6 && decoded[2]==12345 && music_buffer[7]==42);
     assert(music_cursor==7 && music_bytes==10 && phase==999 && music_ready && music_left==321);
-    assert(!audio_music_silenced() && audio_loop_music() && !exists(temporary));
+    assert(audio_music_silenced() && !audio_loop_music() && !exists(temporary));
+    assert(pref_is("music-playback.cfg","1 0\n"));
     assert(exists(first) && exists(second) && exists(library) && pref_is("music.cfg","-:Library.mp3\n"));
     assert(audio_library_remove("Library.mp3") && !audio_has_tracks());
     assert(audio_rockola_select(find("A.wav")) && audio_picker_tick()==1 && audio_has_tracks() && audio_toggle_music());
@@ -202,9 +206,25 @@ int main(void){
     mkdir("system-test-content",0777);create("system-test-content/puzzle-loops-01.mp3",'M');
     discover_system_music();size_t bundled_id=find("Tide Clock");
     assert(audio_rockola_is_builtin(bundled_id) && audio_rockola_select(bundled_id));
+    assert(audio_picker_rockola_pending());
     assert(audio_picker_tick()==1 && !strcmp(audio_current(),"Tide Clock"));
+    assert(!audio_picker_rockola_pending());
+    audio_list_tracks();assert(audio_library_current(0));
+    assert(pref_is("music.cfg","@system:puzzle-loops-01\n"));
+    /* After handing control back to Sonido, choosing the already-playing
+     * system song is not a restart; playback/loop state remains shared. */
+    drmp3 *playing=decoder;phase=777;decoded_index=2;
+    assert(audio_library_select(0) && decoder==playing && phase==777 && decoded_index==2);
+    assert(audio_loop_music()==false && audio_music_silenced());
+    audio_toggle_music_loop();assert(audio_loop_music() && pref_is("music-playback.cfg","1 1\n"));
     assert(audio_rockola_toggle_rule(bundled_id,AUDIO_ROCKOLA_FAVORITE));
     assert(rockola_rule_flags(&rockola_rules,"@system:puzzle-loops-01")==AUDIO_ROCKOLA_FAVORITE);
+    create("system-test-content/puzzle-loops-02.mp3",'M');discover_system_music();
+    music_finished=true;
+    assert(audio_music_tick() && audio_picker_rockola_pending());
+    assert(audio_picker_tick()==1 && !strcmp(audio_current(),"Quiet Library"));
+    assert(pref_is("music.cfg","@system:puzzle-loops-02\n"));
+    assert(audio_loop_music() && audio_music_silenced());
     audio_rockola_stop();
     free(picker_entries);
     return 0;

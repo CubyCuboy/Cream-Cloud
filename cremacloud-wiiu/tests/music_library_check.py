@@ -40,6 +40,8 @@ source=r"""
 #endif
 #include "cream_paths.h"
 #include "rockola_rules.h"
+#include "music_cycle.h"
+static MusicCycle music_cycle;
 """ + dirs + r"""
 #ifndef _WIN32
 #include <strings.h>
@@ -54,17 +56,27 @@ static FILE *music;
 static MusicWav music_wav;
 static unsigned music_rate,music_cursor,music_bytes,decoded_index,decoded_count,phase;
 static int music_left,music_right,device,levels[3];
-static bool muted,music_silenced,repeat_track=true,music_finished,music_ready;
+static bool muted,music_silenced,repeat_track=true,music_finished,music_ready,video_focus;
+static unsigned clip_mode;
 static char mount_path[192],selected_track[160],choices[32][160],choice_source[32][600];
 static size_t choice_count,library_count;
 static bool builtin_present,builtin_hidden;
 static bool select_music(const char *,bool,bool);
 bool audio_set_music(const char *,bool);
-static struct {bool active;char name[160];} rockola;
+bool audio_paused_music(void);
+bool audio_toggle_music(void);
+static struct {bool active,builtin;char name[160],entry[256];} rockola;
 static RockolaRules rockola_rules;
 static bool audio_rockola_active(void){return rockola.active;}
 static void audio_rockola_stop(void){rockola.active=false;}
 static bool rockola_skip(int direction){(void)direction;return false;}
+static size_t rockola_systems(void){return 0;}
+static int rockola_song(size_t i){(void)i;return -1;}
+static unsigned audio_rockola_flags(size_t i){(void)i;return 0;}
+static bool rockola_start_builtin(size_t i){(void)i;return false;}
+enum {AUDIO_ROCKOLA_EXCLUDED=2};
+static bool audio_picker_busy(void){return false;}
+static unsigned SDL_GetTicks(void){return 1000;}
 static void audio_path(char path[440],const char *file) {
     snprintf(path,440,"%s" CREAM_CONFIG_DIR "/%s",mount_path,file);
 }
@@ -113,6 +125,7 @@ enum {VPAD_BUTTON_A=1,VPAD_BUTTON_B=2,VPAD_BUTTON_X=4,VPAD_BUTTON_Y=8,
 enum {SOUND_BACK,SOUND_ACCEPT,SOUND_ERROR,SOUND_OPEN,SOUND_MOVE};
 static bool contains(Rect r,int x,int y){return x>=r.x && x<r.x+r.w && y>=r.y && y<r.y+r.h;}
 static void audio_play(int c){(void)c;}
+static void audio_scroll_step(bool h,int d){(void)h;(void)d;}
 static void audio_picker_open(void){}
 """ + touch + "\nstatic void input(UiView *model,int hit,uint32_t buttons){\nUiView view=*model;bool dirty=false;\n" + router + r"""
 *model=view;(void)dirty;

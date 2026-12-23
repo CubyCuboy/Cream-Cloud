@@ -13,7 +13,7 @@ code=r'''
 #include "ui.h"
 #include "localization.h"
 enum {VPAD_BUTTON_A=1,VPAD_BUTTON_B=2,VPAD_BUTTON_UP=4,VPAD_BUTTON_DOWN=8,VPAD_BUTTON_X=16,VPAD_BUTTON_Y=32,
-VPAD_BUTTON_LEFT=64,VPAD_BUTTON_RIGHT=128};enum {SOUND_OPEN,SOUND_BACK,SOUND_ACCEPT,SOUND_ERROR};
+VPAD_BUTTON_LEFT=64,VPAD_BUTTON_RIGHT=128};enum {SOUND_OPEN,SOUND_BACK,SOUND_ACCEPT,SOUND_ERROR,SOUND_MARK,SOUND_UNMARK,SOUND_ERASE};
 typedef struct {LanServer device;bool disconnected,manual_test;uint64_t client_test_start,probe_reveal;} OutboundLink;
 static OutboundLink test_pool[CONNECTION_LIMIT];
 static UiView view,demo;static QueueView queue_view;

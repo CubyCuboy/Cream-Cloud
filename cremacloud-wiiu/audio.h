@@ -103,6 +103,8 @@ unsigned audio_rockola_flags(size_t index);
 bool audio_rockola_toggle_rule(size_t index,unsigned flag);
 void audio_rockola_stop(void);
 bool audio_picker_busy(void);
+/* Classify an import before audio_picker_tick commits it, even after page changes. */
+bool audio_picker_rockola_pending(void);
 /* Read-only folder scan: 1 published, -1 failed, -2 cancelled, 0 unchanged. */
 bool audio_picker_scanning(void);
 int audio_picker_scan_tick(void);

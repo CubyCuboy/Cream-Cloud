@@ -20,6 +20,7 @@ typedef unsigned long long OSTime;
 typedef struct {int x,y,w,h;} Rect;
 typedef struct{int list;} UiView;
 enum { WIDTH=854,HEIGHT=480 };
+static void audio_scroll_step(bool horizontal,int direction){(void)horizontal;(void)direction;}
 #include "scroll_viewport.inc"
 static int sc_scope(const UiView *v){return v->list;}
 static int sc_context(const UiView *v){return v->list;}

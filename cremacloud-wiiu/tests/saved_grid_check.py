@@ -43,6 +43,7 @@ decl=r"""
 typedef struct { int x,y,w,h; } Rect;
 typedef struct { size_t game_selected; bool grid; } UiView;
 enum {WIDTH=854,HEIGHT=480};
+static void audio_scroll_step(bool horizontal,int direction){(void)horizontal;(void)direction;}
 #include "scroll_viewport.inc"
 #include "workspace_width.h"
 static int sc_scope(const UiView *v){(void)v;return SC_SAVES;}

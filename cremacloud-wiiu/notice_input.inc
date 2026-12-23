@@ -76,16 +76,16 @@ static void inbox_delete(bool sim){
     /* Snapshot IDs and skip outstanding consent. We never cancel a request,
        remove a file or change the queue by deleting an inbox record. */
     const UiView *m=ui_inbox_model(&view);
-    unsigned n=m->issue_count+m->offer_pending;
+    unsigned n=m->issue_count+m->offer_pending;bool deleted=false;
     for(unsigned j=n;j--;){NoticeRow row=ui_inbox_row(m,j);
         if(row.kind==NC_IN||!nc_marked(row.id,nav->delete_ids,nav->delete_count))continue;
-        if(sim){unsigned bit=1u<<(row.id-1);view.inbox_demo.deleted|=bit;view.inbox_demo.selected&=~bit;}
-        else if(!nc_offer_id(row.id))remove_transfer_issue(j-m->offer_pending);
+        if(sim){unsigned bit=1u<<(row.id-1);view.inbox_demo.deleted|=bit;view.inbox_demo.selected&=~bit;deleted=true;}
+        else if(!nc_offer_id(row.id)){remove_transfer_issue(j-m->offer_pending);deleted=true;}
     }
     const UiView *after=ui_inbox_model(&view);unsigned left=after->issue_count+after->offer_pending;
     if(!left){view.alerts_cursor=0;nav->footer=true;nav->foot_col=NC_BACK;}
     else if(view.alerts_cursor>=left)view.alerts_cursor=left-1;
-    nav->target=0;nav->feedback=0;nav->delete_count=0;nav->exit_ms=nav->exit_frame=0;nav->popup=NP_NONE;audio_play(SOUND_UNMARK);
+    nav->target=0;nav->feedback=0;nav->delete_count=0;nav->exit_ms=nav->exit_frame=0;nav->popup=NP_NONE;if(deleted)audio_play(SOUND_ERASE);
 }
 static void inbox_start_delete(bool sim,uint64_t ms){
     NoticeNav *v=&view.inbox;v->popup=NP_NONE;
@@ -247,12 +247,13 @@ static void inbox_input(int hit,uint32_t btn,bool sim,OutboundLink *pool,const L
     if(v->footer&&trigger){
         if(v->foot_col==NC_BACK){view.alerts_modal=false;return;}
         unsigned chosen=0;for(unsigned j=0;j<n;++j)chosen+=ui_inbox_row(m,j).selected;
-        v->delete_count=0;
+        v->delete_count=0;bool marked=false;
         for(unsigned j=0;j<n;++j){NoticeRow row=ui_inbox_row(m,j);
             if(v->foot_col==NC_ALL)inbox_flag(sim,row.id,true,chosen!=n);
-            else if(row.selected && v->foot_col==NC_BULK_READ)inbox_flag(sim,row.id,false,true);
+            else if(row.selected && !row.read && v->foot_col==NC_BULK_READ){inbox_flag(sim,row.id,false,true);marked=true;}
             else if(row.selected&&row.kind!=NC_IN&&v->foot_col==NC_BULK_DELETE)v->delete_ids[v->delete_count++]=row.id;
         }
+        if(marked)audio_play(SOUND_MARK);
         if(v->delete_count){v->popup=NP_DELETE;v->yes=false;}
         else if(v->foot_col==NC_BULK_DELETE)v->feedback=CC_TX_NC_DELETE_HELP;
         return;
@@ -271,7 +272,7 @@ static void inbox_input(int hit,uint32_t btn,bool sim,OutboundLink *pool,const L
         if(tap>=0)return; /* stale pointer target must not become another action */
         v->col=NC_READ;
     }
-    if(v->col==NC_READ){inbox_flag(sim,id,false,!row.read);audio_play(SOUND_MARK);}
+    if(v->col==NC_READ){inbox_flag(sim,id,false,!row.read);audio_play(row.read?SOUND_UNMARK:SOUND_MARK);}
     else if(v->col==NC_CHOOSE)inbox_flag(sim,id,true,!row.selected);
     else if(v->col==NC_DELETE){
         if(row.kind==NC_IN){v->feedback=CC_TX_NC_DELETE_HELP;return;}

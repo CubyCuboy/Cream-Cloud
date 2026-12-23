@@ -98,7 +98,10 @@ static bool sc_press(const UiView *v,int pointer,int x,int y,uint64_t ms){
  if(!same)sc_pan=(KineticScroll){0};
  sc_rail=sc_is_rail(k,&r,x,y);sc_deadline30=0;sc_owner=k;sc_key=ctx;sc_pointer=pointer;
  ks_begin(&sc_pan,p,(float)(rows-z->visible)*z->pitch,z->horiz?x:y,z->horiz?y:x,ms);
- if(!same)sc_output_px=sc_pos();if(sc_rail)sc_rail_position(z,y);return true;
+ if(!same)sc_output_px=sc_pos();
+ if(sc_rail){const int before=sc_pos()/z->pitch;sc_rail_position(z,y);
+  const int delta=sc_pos()/z->pitch-before;if(delta)audio_scroll_step(z->horiz,delta);}
+ return true;
 }
 static bool sc_map(const UiView *v,int *x,int *y){
  int k=sc_owner;if(!k||k==SC_LAN_MAP||k==SC_APPEARANCE||sc_scope(v)!=k||sc_context(v)!=sc_key)return false; /* appearance uses continuous document-space targets */

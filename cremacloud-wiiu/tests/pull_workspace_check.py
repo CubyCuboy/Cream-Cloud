@@ -20,6 +20,7 @@ typedef struct {int x,y,w,h;}Rect;
 enum {THEME_COUNT=7,APPEARANCE_SOLID=8,APPEARANCE_AERO,APPEARANCE_LIGHT,APPEARANCE_DARK,APPEARANCE_SAVE_GRID,APPEARANCE_CLOCK,APPEARANCE_ENAMEL,APPEARANCE_DRAWER};
 enum {WIDTH=854,HEIGHT=480,UI_NONE=-4,UI_DOCK_DETAILS=-22,UI_NOTCH_PREVIEW_PAGE=20,DOCK_ALERTS=4};
 typedef struct {bool alerts_modal,offer_open,dock_close_confirm,issue_actions,queue_open,queue_detail,dock_details,settings_open;unsigned dock_tab,settings_page,notch_preview_level;}UiView;
+static void audio_scroll_step(bool horizontal,int direction){(void)horizontal;(void)direction;}
 #include "scroll_viewport.inc"
 static int sc_scope(const UiView *v){return SC_APPEARANCE;}
 static int sc_context(const UiView *v){return 1;}

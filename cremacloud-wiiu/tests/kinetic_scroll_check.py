@@ -6,9 +6,11 @@ code=r'''
 #include <assert.h>
 #include <stddef.h>
 #include <math.h>
+#include <stdbool.h>
 typedef struct{int x,y,w,h;}Rect;
 typedef struct{int k,ctx;}UiView;
 enum{WIDTH=854,HEIGHT=480};
+static void audio_scroll_step(bool horizontal,int direction){(void)horizontal;(void)direction;}
 #include "scroll_viewport.inc"
 #include "wiimote_pointer.h"
 static int sc_scope(const UiView *v){return v->k;}

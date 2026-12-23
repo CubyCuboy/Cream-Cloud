@@ -305,9 +305,11 @@ static char mount_path[192], selected_track[160], choices[32][160];
 static size_t choice_count, library_count;
 static bool builtin_present,builtin_hidden;
 /* Suspend the exact library decoder, stream position, partially-consumed buffers,
- * phase and controls. Rockola never changes the stored library selection. */
+ * phase and controls. The live stream outlives either screen; pause position is
+ * restored only by an explicit library/source change. Loop and silence belong
+ * to the shared player, not either screen. SD-only tracks stay temporary. */
 static struct {
-    bool active,paused,finished,ready,silenced,repeat,builtin;
+    bool active,paused,finished,ready,builtin;
 #ifdef CREAM_MUSIC_PREFETCH
     MusicPrefetchSnapshot prefetched;
     MusicReadRetry retry;
@@ -330,6 +332,7 @@ bool audio_rockola_builtin_active(void){return rockola.active && rockola.builtin
 static FILE *open_builtin_music(void);
 static bool rockola_skip(int direction);
 static bool select_music(const char *name,bool off,bool persist);
+static bool save_music_preference(void);
 
 static void audio_path(char path[440], const char *file)
 {
@@ -957,11 +960,14 @@ const char *audio_library_name(size_t index)
 bool audio_library_current(size_t index)
 {
     const char *id=audio_library_id(index);
-    return id && !audio_rockola_active() && (music || decoder) && !strcmp(id,selected_track);
+    return id && (music || decoder) &&
+        (rockola.active ? rockola.builtin && !strcmp(id,rockola.entry) : !strcmp(id,selected_track));
 }
 bool audio_library_select(size_t index)
 {
     const char *id=audio_library_id(index);
+    if(id && rockola.active && audio_library_current(index))
+        return !audio_paused_music() || audio_toggle_music();
     return id && audio_set_music(id,false);
 }
 size_t audio_import_choices(void) { return list_tracks(true); }
@@ -1421,7 +1427,7 @@ bool audio_rockola_toggle_rule(size_t index,unsigned flag)
     if(!rockola_rules_toggle(&rockola_rules,path,id,flag))return false;
     char current[ROCKOLA_ID_MAX];
     if(flag==AUDIO_ROCKOLA_EXCLUDED && (rockola_rule_flags(&rockola_rules,id)&flag) &&
-       rockola_current_id(current) && !strcmp(id,current))audio_rockola_stop();
+       rockola_current_id(current) && !strcmp(id,current)){audio_rockola_stop();save_music_preference();}
     return true;
 }
 static bool rockola_start_builtin(size_t index)
@@ -1446,6 +1452,15 @@ bool audio_rockola_select(size_t index){
 }
 bool audio_rockola_start(size_t index){return audio_rockola_select(index);}
 bool audio_picker_busy(void){return picker_import.active || audio_picker_scanning();}
+bool audio_picker_rockola_pending(void)
+{
+    if(picker_import.active && picker_import.temporary)return true;
+#ifdef CREAM_PICKER_ASYNC
+    return picker_scan.active && picker_scan.skip_after;
+#else
+    return false;
+#endif
+}
 void audio_picker_cancel(void){
     if(picker_import.active)atomic_store(&picker_import.cancel,true);
 #ifdef CREAM_PICKER_ASYNC
@@ -1467,7 +1482,7 @@ static void rockola_save_library(void)
     rockola.phase=phase;rockola.rate=music_rate;
     rockola.left=music_left;rockola.right=music_right;
     rockola.paused=muted;rockola.finished=atomic_load(&music_finished);
-    rockola.ready=music_ready;rockola.silenced=music_silenced;rockola.repeat=repeat_track;
+    rockola.ready=music_ready;
 #ifdef CREAM_MUSIC_PREFETCH
     music_prefetch_snapshot(&music_prefetch,&rockola.prefetched);
     rockola.restart_pending=atomic_load(&music_restart_requested);
@@ -1529,6 +1544,9 @@ static bool rockola_play_prepared(void)
     close_track(old_file,old_mp3);
     if(old_owned[0])remove(old_owned);
     cover_set_path(&track_cover,picker_import.builtin?NULL:path);
+    /* Persist a bundled song exactly as if it had been selected in Sonido.
+     * A raw SD track has no library ID and never replaces the library preference. */
+    if(rockola.builtin)save_music_preference();
     return true;
 }
 void audio_rockola_stop(void)
@@ -1552,7 +1570,7 @@ void audio_rockola_stop(void)
     phase=rockola.phase;music_rate=rockola.rate;
     music_left=rockola.left;music_right=rockola.right;
     muted=rockola.paused;atomic_store(&music_finished,rockola.finished);
-    music_ready=rockola.ready;music_silenced=rockola.silenced;repeat_track=rockola.repeat;
+    music_ready=rockola.ready; /* Keep the current shared loop + silence choices. */
 #ifdef CREAM_MUSIC_PREFETCH
     music_prefetch_restore(&music_prefetch,&rockola.prefetched);
     atomic_store(&music_restart_requested,rockola.restart_pending);
@@ -1639,13 +1657,21 @@ static bool library_path(const char *name,char path[440])
 
 static bool save_music_preference(void)
 {
-    if(audio_rockola_active())return true;
     if(!mount_path[0])return false;
+    const char *id=selected_track;
+    if(rockola.active){
+        if(!rockola.builtin)return true;
+        const int song=system_song_index(rockola.entry);
+        if(song>=0){
+            if(!system_songs[song].present || system_songs[song].hidden)return true;
+        }else if(!builtin_available())return true;
+        id=rockola.entry;
+    }
     char path[440];audio_path(path,"music.cfg");
     FILE *prefs=fopen(path,"w");
     if(!prefs)return false;
     bool written=(!music && !decoder)?
-        fputs("!\n",prefs)>=0:fprintf(prefs,"%s%s\n",muted?"-:":"",selected_track)>=0;
+        fputs("!\n",prefs)>=0:fprintf(prefs,"%s%s\n",muted?"-:":"",id)>=0;
     return fclose(prefs)==0 && written;
 }
 
@@ -1808,7 +1834,7 @@ bool audio_library_remove(const char *id)
 
 static void save_playback_preferences(void)
 {
-    if(audio_rockola_active() || !mount_path[0])return;
+    if(!mount_path[0])return;
     char path[440];audio_path(path,"music-playback.cfg");
     FILE *prefs=fopen(path,"w");
     if(prefs){fprintf(prefs,"%d %d\n",(int)music_silenced,(int)repeat_track);fclose(prefs);}
@@ -1893,6 +1919,34 @@ bool audio_skip_track(int direction)
     return false;
 }
 
+static bool advance_system_track(void)
+{
+    if(rockola.active){
+        /* Rockola includes independent exclusions and hidden library songs,
+         * but automatic system rotation must never start a raw SD file. */
+        const size_t count=rockola_systems();
+        size_t current=count;
+        for(size_t i=0;i<count;++i){
+            int song=rockola_song(i);
+            if(!strcmp(song<0?"":system_songs[song].id,rockola.entry)){current=i;break;}
+        }
+        for(size_t step=current<count?1:0;step<count;++step){
+            const size_t next=(current+step)%count;
+            if(!(audio_rockola_flags(next)&AUDIO_ROCKOLA_EXCLUDED) &&
+               rockola_start_builtin(next))return true;
+        }
+        return false;
+    }
+    const size_t count=audio_list_tracks();
+    size_t current=count;
+    for(size_t i=0;i<count;++i)if(audio_library_current(i)){current=i;break;}
+    for(size_t step=current<count?1:0;step<count;++step){
+        const size_t next=(current+step)%count;
+        if(audio_library_builtin(next) && audio_library_select(next))return true;
+    }
+    return false;
+}
+
 bool audio_music_tick(void)
 {
     if(muted || !atomic_load(&music_finished) || audio_picker_busy() ||
@@ -1901,7 +1955,14 @@ bool audio_music_tick(void)
 #ifdef CREAM_MUSIC_PREFETCH
     if(atomic_load(&music_restart_requested) || music_prefetch_pending(&music_prefetch))return false;
 #endif
-    return audio_skip_track(1);
+    /* A missing/corrupt track must not turn the foreground loop into an
+     * I/O retry storm. Throttle failures and asynchronous Rockola starts. */
+    static uint32_t attempted_at;
+    static bool attempted;
+    const uint32_t now=SDL_GetTicks();
+    if(attempted && now-attempted_at<750u)return false;
+    attempted=true;attempted_at=now;
+    return advance_system_track();
 }
 
 void audio_init(const char *sd_mount)
@@ -2004,7 +2065,8 @@ static void audio_play_gain(SoundCue cue,unsigned gain)
 }
 static void audio_play_pitch(SoundCue cue,unsigned gain,unsigned pitch)
 {
-    if (!device || atomic_load(&video_focus) || (unsigned)cue >= SOUND_CUE_COUNT) return;
+    if (!device || !levels[1] || atomic_load(&video_focus) || atomic_load(&clip_mode) ||
+        atomic_load(&os_audio_suspended) || (unsigned)cue >= SOUND_CUE_COUNT) return;
     /* Local feedback only. The physical speaker is driven by inbox events. */
     SDL_LockAudioDevice(device);
     const bool quiet = cue == SOUND_KEY || cue == SOUND_MOVE;
@@ -2018,6 +2080,8 @@ static void audio_play_pitch(SoundCue cue,unsigned gain,unsigned pitch)
         const Uint8 *bank_pcm=NULL;unsigned bank_frames=0;
         if(bank_sample(audio_effect_bank(),cue,&bank_pcm,&bank_frames)){
             effect=bank_pcm;effect_length=bank_frames<<8;effect_step=128; /* 24 kHz mono on 48 kHz mixer. */
+            if(cue==SOUND_PROFILE || cue==SOUND_DISCONNECT || cue==SOUND_ERASE)
+                effect_step=effect_step*cues[cue].pitch/256;
         }
         effect_step=effect_step*pitch/256;
         if(cue==SOUND_REST_POUR) {
@@ -2058,9 +2122,11 @@ void audio_notch_change(unsigned before,unsigned after)
 
 void audio_notice(AudioNotice notice){
     atomic_store(&remote_effect_muted,levels[1]==0);
-    if((unsigned)notice>=AUDIO_NOTICE_COUNT || levels[1]<=0)return;
-    static const SoundCue local[]={SOUND_OPEN,SOUND_MARK,SOUND_ERROR,SOUND_UNMARK};
-    audio_play_gain(local[notice],172);
+    if((unsigned)notice>=AUDIO_NOTICE_COUNT || levels[1]<=0 || atomic_load(&clip_mode) ||
+       atomic_load(&video_focus) || atomic_load(&os_audio_suspended))return;
+    /* Match the same semantic cues on local output and the optional Wiimote
+     * speaker; reading/deleting a row still uses MARK/UNMARK, never a notice. */
+    audio_play_gain(remote_notice_cue(notice),172);
     remote_audio_request(notice);
 }
 

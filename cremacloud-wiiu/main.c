@@ -2687,7 +2687,7 @@ int main(int argc, char **argv)
                         const size_t old=view.game_selected;
                         view.game_selected=swipe_advance(old,saves_game_count(),sw.dx,sw.steps);
                         view.save_control=0;
-                        if(old!=view.game_selected){dirty=true;audio_play(SOUND_MOVE);}
+                        if(old!=view.game_selected){dirty=true;audio_scroll_step(true,sw.dx>0?1:-1);}
                     } else hit=sw.dx>0?UI_NEXT:UI_PREVIOUS;
                 }
                 else if (dx > -28 && dx < 28 && dy > -28 && dy < 28)
@@ -3003,7 +3003,7 @@ int main(int argc, char **argv)
                 if(elapsed>=450 && !view.rest_pour_switched) {
                     view.resting=!view.resting;
                     if(!view.resting){
-                        if(view.rest_rockola || audio_picker_scanning())audio_picker_cancel();
+                        if(audio_picker_scanning() && !audio_picker_rockola_pending())audio_picker_cancel();
                         view.rest_rockola=false;view.rest_volume_open=false;
                         view.rest_volume_tap=0;view.rest_music_notice[0]=0;
                     }
@@ -3130,8 +3130,8 @@ int main(int argc, char **argv)
             const OSTime now=OSGetSystemTime();
             if(hit==UI_BACK || (buttons&VPAD_BUTTON_B)){
                 if(view.notch_preview_level){view.notch_preview_level=0;view.notch_preview_changed=now;}
-                else {view.settings_page=11;view.settings_selected=UI_NOTCH_PREVIEW_OPTION;view.notch_preview_pinned=false;}
-                audio_play(SOUND_BACK);dirty=true;
+                else {view.settings_page=11;view.settings_selected=UI_NOTCH_PREVIEW_OPTION;view.notch_preview_pinned=false;audio_play(SOUND_BACK);}
+                dirty=true;
             }else if(!view.notch_preview_level && (hit==UI_NOTCH_DEMO_PREV || hit==UI_NOTCH_DEMO_NEXT || (buttons&(VPAD_BUTTON_L|VPAD_BUTTON_R)))){
                 unsigned step=(hit==UI_NOTCH_DEMO_PREV||(buttons&VPAD_BUTTON_L))?NOTCH_PREVIEW_SCENARIOS-1:1;
                 memset(view.demo_alert_outcome,0,sizeof(view.demo_alert_outcome));view.inbox_demo=(NoticeDemo){0};
@@ -3154,14 +3154,12 @@ int main(int argc, char **argv)
                 if(ui_dock_allows_expansion()){
                     view.notch_preview_level=view.notch_preview_level?0:1;
                     if(view.notch_preview_level&&view.notch_preview_tab==DOCK_ALERTS)view.notch_preview_tab=ui_notch_preview_step(&view,1);
-                    view.notch_preview_changed=now;
-                    audio_play(SOUND_TAB);dirty=true;
+                    view.notch_preview_changed=now;dirty=true;
                 }
             }else if((hit==UI_DOCK_DETAILS || ((buttons&VPAD_BUTTON_ZR)&&view.notch_preview_level)) && view.notch_preview_tab!=DOCK_ALERTS){
                 if(ui_dock_allows_expansion()){
                     view.notch_preview_level=view.notch_preview_level==2?1:2;view.notch_preview_focus=-1;
-                    view.notch_preview_changed=now;
-                    audio_play(SOUND_TAB);dirty=true;
+                    view.notch_preview_changed=now;dirty=true;
                 }
             }else if(hit==UI_NOTCH_DEMO_ALERT){
                 if(ui_dock_allows_expansion()){
@@ -3362,7 +3360,8 @@ int main(int argc, char **argv)
                     }
                 }
             }
-            audio_play(view.queue_open ? SOUND_OPEN : SOUND_BACK);
+            /* One state-transition sound is dispatched at input completion for
+             * both the real notch and the preview, including direct close. */
             dirty = true;
             buttons = 0;
             hit = UI_NONE;
@@ -3399,8 +3398,8 @@ int main(int argc, char **argv)
                     }
                     if(touched<count)view.rest_rockola_cursor=touched;
                     else if(rule)rule=0;
-                    if((buttons&VPAD_BUTTON_UP) && view.rest_rockola_cursor)--view.rest_rockola_cursor;
-                    if((buttons&VPAD_BUTTON_DOWN) && view.rest_rockola_cursor+1<count)++view.rest_rockola_cursor;
+                    if((buttons&VPAD_BUTTON_UP) && view.rest_rockola_cursor){--view.rest_rockola_cursor;audio_scroll_step(false,-1);}
+                    if((buttons&VPAD_BUTTON_DOWN) && view.rest_rockola_cursor+1<count){++view.rest_rockola_cursor;audio_scroll_step(false,1);}
                     if(hit>=0 && (size_t)hit<count)view.rest_rockola_cursor=(size_t)hit;
                     if(!rule && (buttons&VPAD_BUTTON_X))rule=AUDIO_ROCKOLA_FAVORITE;
                     else if(!rule && (buttons&VPAD_BUTTON_Y))rule=AUDIO_ROCKOLA_EXCLUDED;
@@ -4224,9 +4223,9 @@ int main(int argc, char **argv)
                 }
             } else {
                 if((buttons&VPAD_BUTTON_UP) && view.settings_selected) {
-                    --view.settings_selected;audio_play(SOUND_MOVE);dirty=true;
+                    --view.settings_selected;audio_scroll_step(false,-1);dirty=true;
                 } else if((buttons&VPAD_BUTTON_DOWN) && view.settings_selected+1<view.music_count) {
-                    ++view.settings_selected;audio_play(SOUND_MOVE);dirty=true;
+                    ++view.settings_selected;audio_scroll_step(false,1);dirty=true;
                 }
                 if(hit>=0 && (size_t)hit<view.music_count)view.settings_selected=(size_t)hit;
                 if(view.settings_selected<view.music_count && (hit>=0 || (buttons&VPAD_BUTTON_A))) {
@@ -4945,7 +4944,7 @@ int main(int argc, char **argv)
                     const size_t previous=view.game_selected;
                     if(dy<0 && previous%SAVE_GRID_ROWS==0)view.save_control=1;
                     else view.game_selected=ui_save_grid_move(previous,count,dx,dy);
-                    if(view.save_control || previous!=view.game_selected){audio_play(SOUND_MOVE);dirty=true;}
+                    if(view.save_control || previous!=view.game_selected){audio_scroll_step(dx!=0,dx?dx:dy);dirty=true;}
                     buttons &= ~arrows;
                 }
             } else {
@@ -5589,7 +5588,8 @@ int main(int argc, char **argv)
         update_input_finished:
         {
             static unsigned last_notch_sound;
-            const unsigned level=view.queue_open?(view.dock_details?2:1):0;
+            const bool preview=view.settings_open && view.settings_page==UI_NOTCH_PREVIEW_PAGE;
+            const unsigned level=preview?view.notch_preview_level:view.queue_open?(view.dock_details?2:1):0;
             if(!view.offer_open && level!=last_notch_sound)audio_notch_change(last_notch_sound,level);
             last_notch_sound=level;
         }
@@ -5721,13 +5721,16 @@ int main(int argc, char **argv)
             if(scanned_music<0)audio_play(scanned_music==-2?SOUND_BACK:SOUND_ERROR);
             dirty=true;
         }
+        const bool rockola_import=audio_picker_rockola_pending();
         const int imported=audio_picker_tick();
         if(imported)cc_runtime_event(CC_LOG_MUSIC_IMPORT,imported);
-        if(imported && view.resting){
+        if(imported && rockola_import){
             snprintf(view.rest_music_notice,sizeof(view.rest_music_notice),"%s",imported==1?
                 (audio_rockola_builtin_active()?cc_text(CC_TX_PLAYING_BUNDLED_TRACK_0889):cc_text(CC_TX_PLAYING_FROM_SD_0887)):
                 imported==-2?cc_text(CC_TX_SELECTION_CANCELED_0925):cc_text(CC_TX_TRACK_COULD_NOT_BE_PLAYED_0546));
             if(imported==1)view.rest_rockola=false;
+            if(!view.resting && view.settings_open && view.settings_page==2)
+                snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",view.rest_music_notice);
             audio_play(imported==1?SOUND_SUCCESS:imported==-2?SOUND_BACK:SOUND_ERROR);
             dirty=true;
         } else if(imported && view.settings_open && view.settings_page==3){

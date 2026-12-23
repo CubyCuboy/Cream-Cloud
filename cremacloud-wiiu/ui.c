@@ -14051,7 +14051,11 @@ bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
   sc_reset();return true;
  }
  if(notch_options&NOTCH_REDUCE_MOTION)sc_pan.v=sc_pan.down?sc_pan.v:0;
+ const ScZone *zone=&sc_z[sc_owner];
+ const int stride=zone->pitch>0?zone->pitch:1,before=sc_pos()/stride;
  ks_tick(&sc_pan,ms);
+ const int delta=sc_pos()/stride-before;
+ if(!sc_pan.down && delta)audio_scroll_step(zone->horiz,delta);
  if(sc_owner==SC_LAN_MAP){
   size_t row=sc_lan_target(v->connection_count+v->count,v->connection_selected,LAN_MAP_CARDS);
   sc_output_px=sc_pos(); /* static wiring; repaint only when crossing a page */

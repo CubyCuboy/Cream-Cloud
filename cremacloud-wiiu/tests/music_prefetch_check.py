@@ -10,6 +10,8 @@ def cut(start,end):
 source=r'''
 #include "music_prefetch.h"
 #include "music_wav.h"
+#include "music_cycle.h"
+static MusicCycle music_cycle;
 #include <assert.h>
 #include <limits.h>
 #include <stdio.h>
@@ -128,7 +130,29 @@ int main(void){
     clock_ms=1000;assert(music_fill_locked()==1 && atomic_load(&music_io_wait) && !atomic_load(&music_finished));
     assert(!fseek(music,4,SEEK_SET) && fwrite(wav+4,1,4,music)==4 && !fflush(music));
     clock_ms=1050;assert(music_fill_locked()==1 && atomic_load(&music_finished) && !atomic_load(&music_io_wait));
-    fclose(music);
+    fclose(music);music=NULL;music_wav=(MusicWav){0};
+    /* Real decode+prefetch path: first two passes untouched, exactly three
+     * complete bundled passes, third fades and only then the ring drains. */
+    drmp3 system={.channels=1};decoder=&system;repeat_track=true;
+    music_cycle=(MusicCycle){.system=true};
+    phase=decoded_index=decoded_count=0;music_ready=false;
+    music_retry=(MusicReadRetry){0};music_prefetch_reset(&music_prefetch);
+    atomic_store(&music_finished,false);
+    assert(music_fill_locked()==9 && atomic_load(&music_finished));
+    assert(music_cycle.completed==3 && music_cycle.duration==3);
+    for(unsigned i=0;i<9;++i){
+        Sint16 l,r;assert(music_prefetch_pop(&music_prefetch,&l,&r)&&l==r);
+        if(i<6)assert(l==(Sint16)(1000*(i%3+1)));
+        else if(i==8)assert(!l);
+        else assert(l>0 && l<(Sint16)(1000*(i%3+1)));
+    }
+    assert(!music_prefetch_pending(&music_prefetch));
+    assert(music_restart() && !music_cycle.completed && music_cycle.duration==3);
+    repeat_track=false;assert(music_fill_locked()==3 && atomic_load(&music_finished));
+    assert(music_cycle.completed==1);
+    /* Empty system source cannot count a pass or cause an endless retry. */
+    MusicCycle empty={.system=true};
+    assert(!music_cycle_repeat(&empty,true) && !empty.completed);
     return 0;
 }
 '''
@@ -138,4 +162,4 @@ with tempfile.TemporaryDirectory() as d:
     cmd=['cl','/nologo','/std:c11','/experimental:c11atomics','/utf-8',f'/I{root}','check.c'] if shutil.which('cl') else ['cc','-std=c11','-I',str(root),'check.c','-o',exe]
     subprocess.run(cmd,cwd=d,check=True)
     subprocess.run([str(d/exe)],cwd=d,check=True)
-print('Music prefetch: actual native callback never decodes, EOF drains, pause/video preserve ring, mute consumes, restart producer-only, snapshot, counter wrap, one-episode rebuffer, failed rewind backoff and premature WAV EOF recovery passed.')
+print('Music prefetch: actual native callback never decodes, EOF drains, pause/video preserve ring, mute consumes, restart producer-only, snapshot, counter wrap, one-episode rebuffer, failed rewind backoff, premature WAV EOF recovery, three real system loops and final fade passed.')
