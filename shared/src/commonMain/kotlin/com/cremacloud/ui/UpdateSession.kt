@@ -55,42 +55,158 @@ internal class UpdateSession(val target: UpdateTarget, private val scope: Corout
     var idleForInstaller by mutableStateOf(false)
     var openingInstaller by mutableStateOf(false); private set
     var handoffResult by mutableStateOf<UpdateHandoff?>(null); private set
-    fun handoff() {
-        val release = (result as? UpdateCheck.Available)?.release ?: return
-        val saved = path ?: return
-        if (!idleForInstaller || openingInstaller) return
-        openingInstaller = true
+    private val pending = PendingUpdateStore(target)
+    var gate by mutableStateOf(InstallGate.NONE); private set
+    var foreground by mutableStateOf(false); private set
+    private var grantRequestedAt = 0L
+    private var restored = false
+    // Explicit authorization for one release; intentionally never persisted.
+    private var unsignedConsent: UpdateRelease? = null
+    private fun now() = Clock.System.now().toEpochMilliseconds()
+    private suspend fun recordGate(value:InstallGate) {
+        val r=(result as? UpdateCheck.Available)?.release ?: return
+        val saved=path ?: return
+        gate=value
+        themeDataStore.edit { pending.write(it,PendingUpdate(r,saved,value,grantRequestedAt)) }
+    }
+    fun visibility(active:Boolean) { foreground=active; pump() }
+    fun workspaceAvailable(idle:Boolean) { idleForInstaller=idle; pump() }
+    /** Consume the one-shot authorization before the first suspend, never on a render alone. */
+    private fun pump() {
+        if (!restored || openingInstaller || downloading || checking) return
+        val r=(result as? UpdateCheck.Available)?.release ?: return
+        val saved=path ?: return
+        if(gate == InstallGate.REQUESTED_PERMISSION && restoreGate(gate,grantRequestedAt,now()) != gate) {
+            gate=InstallGate.NEED_PERMISSION
+            return
+        }
+        if(!shouldDispatchInstaller(gate, foreground,idleForInstaller,
+                gate == InstallGate.REQUESTED_PERMISSION && installPermissionGranted())) return
+        gate=InstallGate.RETRY
+        openingInstaller=true
+        val acceptedUnsigned = target==UpdateTarget.WINDOWS && unsignedConsent==r
+        unsignedConsent=null
         scope.launch {
             try {
-                handoffResult = openVerifiedInstaller(target, release, saved) { idleForInstaller }
-                if (handoffResult == UpdateHandoff.OPENED) themeDataStore.edit {
-                    it[handedOff] = release.build; it[installedResult] = "p2_pending_install"
+                recordGate(InstallGate.RETRY)
+                val first=openVerifiedInstaller(target,r,saved) { foreground && idleForInstaller }
+                val outcome=if(first==UpdateHandoff.UNSIGNED && acceptedUnsigned && foreground && idleForInstaller)
+                    openVerifiedUnsignedWindowsInstaller(target,r,saved,true) {
+                        foreground && idleForInstaller && (result as? UpdateCheck.Available)?.release==r && path==saved
+                    } else first
+                handoffResult=outcome
+                when(outcome) {
+                    UpdateHandoff.OPENED -> {
+                        recordGate(InstallGate.OPENED)
+                        themeDataStore.edit { it[handedOff]=r.build; it[installedResult]="p2_pending_install" }
+                    }
+                    UpdateHandoff.MISSING -> {
+                        themeDataStore.edit { pending.clear(it) }
+                        path=null; gate=InstallGate.NONE; downloadFailed=true
+                    }
+                    UpdateHandoff.PERMISSION -> recordGate(InstallGate.NEED_PERMISSION)
+                    UpdateHandoff.BUSY -> recordGate(InstallGate.WAIT_IDLE)
+                    UpdateHandoff.UNTRUSTED -> recordGate(InstallGate.BLOCKED)
+                    UpdateHandoff.UNSIGNED -> recordGate(InstallGate.UNSIGNED)
+                    UpdateHandoff.UNAVAILABLE -> recordGate(InstallGate.RETRY)
+                }
+            } catch (cancel:CancellationException) { throw cancel }
+              catch (_:Exception) { gate=InstallGate.RETRY; handoffResult=UpdateHandoff.UNAVAILABLE }
+            finally { openingInstaller=false }
+        }
+    }
+    /** Temporary Windows beta path: explicit consent for this verified package
+     * on the visible warning. Never persists the unsigned authorization. */
+    fun confirmUnsignedInstaller() {
+        if (target != UpdateTarget.WINDOWS || gate != InstallGate.UNSIGNED ||
+            openingInstaller || checking || downloading || !foreground || !idleForInstaller) return
+        val r=(result as? UpdateCheck.Available)?.release ?: return
+        val saved=path ?: return
+        openingInstaller=true
+        scope.launch {
+            try {
+                val outcome=openVerifiedUnsignedWindowsInstaller(target,r,saved,true) {
+                    foreground && idleForInstaller && gate==InstallGate.UNSIGNED &&
+                        (result as? UpdateCheck.Available)?.release==r && path==saved
+                }
+                handoffResult=outcome
+                when(outcome) {
+                    UpdateHandoff.OPENED -> {
+                        recordGate(InstallGate.OPENED)
+                        themeDataStore.edit { it[handedOff]=r.build; it[installedResult]="p2_pending_install" }
+                    }
+                    UpdateHandoff.MISSING -> {
+                        themeDataStore.edit { pending.clear(it) }
+                        path=null; gate=InstallGate.NONE; downloadFailed=true
+                    }
+                    UpdateHandoff.UNTRUSTED -> recordGate(InstallGate.BLOCKED)
+                    else -> recordGate(InstallGate.UNSIGNED)
+                }
+            } catch(cancel:CancellationException) { throw cancel }
+              catch(_:Exception) { gate=InstallGate.UNSIGNED; handoffResult=UpdateHandoff.UNAVAILABLE }
+            finally { openingInstaller=false }
+        }
+    }
+    fun continueInstall() {
+        if (openingInstaller || checking || downloading || !foreground || path == null) return
+        when (gate) {
+            InstallGate.BLOCKED,InstallGate.UNSIGNED -> return
+            InstallGate.NEED_PERMISSION,InstallGate.REQUESTED_PERMISSION -> {
+                if(!installPermissionGranted()) {
+                    openingInstaller=true
+                    scope.launch {
+                        try {
+                            grantRequestedAt=now(); recordGate(InstallGate.REQUESTED_PERMISSION)
+                            if (!foreground || !idleForInstaller || !openInstallSourceSettings()) {
+                                recordGate(InstallGate.NEED_PERMISSION)
+                                handoffResult=if(idleForInstaller) UpdateHandoff.UNAVAILABLE else UpdateHandoff.BUSY
+                            }
+                        } catch(cancel:CancellationException) { throw cancel }
+                          catch(_:Exception) { gate=InstallGate.NEED_PERMISSION; handoffResult=UpdateHandoff.UNAVAILABLE }
+                        finally { openingInstaller=false }
+                    }
+                    return
                 }
             }
-            finally { openingInstaller = false }
+            else -> Unit
         }
+        handoffResult=null; gate=InstallGate.WAIT_IDLE; pump()
     }
     private var started = false
     suspend fun startOnce() {
         if (started) return
         started = true
-        themeDataStore.edit {
+        val snapshot = themeDataStore.edit {
             val expected = it[handedOff]
             if (expected != null && (installed ?: 0) >= expected) {
                 it[installedResult] = "p2_verified_install"; it.remove(handedOff)
             }
         }
-        if (settings.first().policy.automatic) check(true)
+        val existing=pending.read(snapshot,installed,now())
+        if(existing != null) {
+            result=UpdateCheck.Available(existing.release); path=existing.path
+            gate=existing.gate; grantRequestedAt=existing.at
+        } else themeDataStore.edit { pending.clear(it) }
+        restored=true
+        // A previously authorized permission return takes precedence over the startup check.
+        pump()
+        if (settings.first().policy.automatic && !openingInstaller) check(true)
     }
     fun manual() { scope.launch { check(false) } }
     private suspend fun check(background: Boolean) {
-        if (checking || downloading) return
+        if (checking || downloading || openingInstaller) return
         checking = true
         try {
             val outcome = checkAppUpdate(target)
             val candidate = (outcome as? UpdateCheck.Available)?.release
-            if (candidate != (result as? UpdateCheck.Available)?.release) { path = null; downloadFailed = false; handoffResult = null }
-            result = outcome
+            val prior=(result as? UpdateCheck.Available)?.release
+            val keepOffline=path != null && (outcome is UpdateCheck.Problem || outcome == UpdateCheck.Failed)
+            val samePackage = prior != null && candidate != null && prior.copy(notes=candidate.notes)==candidate
+            if (!keepOffline && !samePackage) {
+                path=null; downloadFailed=false; handoffResult=null; gate=InstallGate.NONE; unsignedConsent=null
+                themeDataStore.edit { pending.clear(it) }
+            }
+            if(!keepOffline) result=outcome
             if (!background) cues.tryEmit(if (outcome is UpdateCheck.Problem || outcome == UpdateCheck.Failed)
                 WorkspaceCue.ERROR else WorkspaceCue.RESULTS)
             val statusKey = updateStatusKey(outcome)
@@ -99,11 +215,11 @@ internal class UpdateSession(val target: UpdateTarget, private val scope: Corout
                 it[status] = statusKey
                 if (outcome is UpdateCheck.Problem || outcome == UpdateCheck.Failed) it[fault] = statusKey
             }
-            offer = if (background && candidate != null && decode(p).policy.mayPrompt(candidate.build,
+            offer = if (background && path == null && candidate != null && decode(p).policy.mayPrompt(candidate.build,
                 installed, Clock.System.now().toEpochMilliseconds())) candidate else null
         } catch (cancel: CancellationException) { throw cancel }
           catch (_: Exception) { result = UpdateCheck.Failed }
-        finally { checking = false }
+        finally { checking = false; pump() }
     }
     fun automatic(enabled: Boolean) {
         if (!enabled) offer = null
@@ -123,9 +239,10 @@ internal class UpdateSession(val target: UpdateTarget, private val scope: Corout
     }
     fun review() { offer = null; reviewing = true }
     fun close() { reviewing = false }
-    fun download() {
+    fun downloadAndInstall(acceptUnsigned: Boolean = false) {
         val release = (result as? UpdateCheck.Available)?.release ?: return
-        if (checking || downloading || path != null) return
+        if (checking || downloading || openingInstaller || path != null || !foreground) return
+        unsignedConsent=if(target==UpdateTarget.WINDOWS && acceptUnsigned) release else null
         downloading = true; downloadFailed = false; received = 0L; cues.tryEmit(WorkspaceCue.START)
         scope.launch {
             try {
@@ -141,11 +258,13 @@ internal class UpdateSession(val target: UpdateTarget, private val scope: Corout
                 }
                 downloadFailed = path == null
                 if (downloadFailed) themeDataStore.edit { it[fault] = "p2_package_error" }
+                else recordGate(InstallGate.WAIT_IDLE)
             } catch (cancel: CancellationException) { throw cancel }
               catch (_: Exception) { downloadFailed = true }
             finally {
                 downloading = false
                 if (path != null || downloadFailed) cues.tryEmit(if (downloadFailed) WorkspaceCue.ERROR else WorkspaceCue.SUCCESS)
+                pump()
             }
         }
     }
@@ -162,6 +281,15 @@ internal val LocalUpdateSession = staticCompositionLocalOf<UpdateSession> { erro
 @Composable internal fun UpdateSessionProvider(mobile: Boolean, content: @Composable () -> Unit) {
     val scope = rememberCoroutineScope()
     val session = remember(mobile, scope) { UpdateSession(if(mobile) UpdateTarget.ANDROID else UpdateTarget.WINDOWS, scope) }
+    val life=androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(life,session) {
+        val observer=androidx.lifecycle.LifecycleEventObserver { _,_ ->
+            session.visibility(life.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
+        }
+        life.addObserver(observer)
+        session.visibility(life.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
+        onDispose { life.removeObserver(observer); session.visibility(false) }
+    }
     val cue by rememberUpdatedState(LocalWorkspaceCue.current)
     LaunchedEffect(session) { session.cues.collect { cue(it) } }
     CompositionLocalProvider(LocalUpdateSession provides session, content = content)

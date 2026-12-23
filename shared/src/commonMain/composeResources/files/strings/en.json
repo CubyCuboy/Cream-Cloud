@@ -1,4 +1,21 @@
 {
+  "upd4_verify": "Verify",
+  "upd4_install": "Install",
+  "upd4_download_install": "Download and install",
+  "upd4_retry": "Retry download and installation",
+  "upd4_allow_android": "Allow in Android settings",
+  "upd4_resume_install": "Continue installation",
+  "upd4_consent_detail": "Continuing will verify the package and its signature, then open the installer automatically. You decide whether to install in the system dialog.",
+  "upd4_os_confirm": "Awaiting system confirmation",
+  "upd4_handoff": "Preparing installer",
+  "upd4_failed": "Download incomplete",
+  "upd4_blocked": "Installation blocked",
+  "upd4_permission_needed": "Android needs permission",
+  "upd4_deferred": "Ready; waiting until the app is available",
+  "upd4_permission_detail": "Open Android settings and allow installs from CreamCloud. Return here to continue automatically if permission was granted. There is no need to download the file again.",
+  "upd4_restart_detail": "Package saved. You can continue without downloading it again. Integrity and signature are checked again before opening.",
+  "upd4_unsigned": "The MSI matches its SHA-256, but has no Authenticode signature. Its installer identity will be checked before opening. You may open the normal Windows installer. System protections are not disabled.",
+  "upd4_missing": "The downloaded file is no longer available. Download the update again.",
   "upd3_channel_label": "CreamCloud · Updates",
   "upd3_status": "Update status",
   "upd3_ready": "Ready to check",
@@ -1601,5 +1618,9 @@
   "credit_group_app": "Android and PC software",
   "credit_group_community": "Community and references",
   "credit_lobby_changes": "Audio converted and prepared for looping.",
-  "credit_source": "View original source"
+  "credit_source": "View original source",
+  "upd4_unsigned_status": "Confirm unsigned installer",
+  "upd4_unsigned_footer": "The file is verified, but its publisher is not. Open only if you trust this release. Windows security prompts remain enabled.",
+  "upd4_unsigned_accept": "Open unsigned MSI",
+  "upd4_unsigned_preconsent": "Allow a verified but unsigned MSI to open if needed. This is a temporary exception; Windows security prompts remain enabled."
 }

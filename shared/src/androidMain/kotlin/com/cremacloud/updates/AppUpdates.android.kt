@@ -31,6 +31,20 @@ internal actual suspend fun downloadAppUpdate(
     return ReleaseFeed.download(java.io.File(root, "CreamCloudUpdates"), target, release, progress)
 }
 
+internal actual fun installPermissionGranted(): Boolean =
+    if (Build.VERSION.SDK_INT < 26) true else
+        CremaAndroidContext.appContext()?.packageManager?.canRequestPackageInstalls() == true
+internal actual fun openInstallSourceSettings(): Boolean {
+    if (Build.VERSION.SDK_INT < 26) return false
+    val context = CremaAndroidContext.appContext() ?: return false
+    return try {
+        val intent = android.content.Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            android.net.Uri.fromParts("package",context.packageName,null))
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent); true
+    } catch (_: Exception) { false }
+}
+
 @Suppress("DEPRECATION")
 internal actual suspend fun openVerifiedInstaller(target: UpdateTarget, release: UpdateRelease, path: String,
     stillIdle: () -> Boolean): UpdateHandoff {
@@ -38,6 +52,7 @@ internal actual suspend fun openVerifiedInstaller(target: UpdateTarget, release:
     val parent = context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS) ?: return UpdateHandoff.UNAVAILABLE
     if (target != UpdateTarget.ANDROID) return UpdateHandoff.UNAVAILABLE
     val file = java.io.File(path)
+    if (!file.isFile) return UpdateHandoff.MISSING
     try {
         val verified = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             if (!ReleaseFeed.verifiedLocal(java.io.File(parent,"CreamCloudUpdates"),target,release,file))

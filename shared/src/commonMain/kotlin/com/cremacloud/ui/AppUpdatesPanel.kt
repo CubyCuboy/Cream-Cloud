@@ -42,7 +42,8 @@ internal fun updatePanelLayoutStep(verified: Boolean, downloading: Boolean, rece
 internal fun StartupUpdateHost(home: Boolean, idle: Boolean) {
     val session = LocalUpdateSession.current
     LaunchedEffect(session) { session.startOnce() }
-    SideEffect { session.idleForInstaller = idle }
+    SideEffect { session.workspaceAvailable(idle) }
+    DisposableEffect(session) { onDispose { session.workspaceAvailable(false) } }
     if (!home || !idle) return
     session.offer?.let { release ->
         UpdateFrame(onDismiss = { session.decide(UpdateChoice.LATER) }, footer = {
@@ -97,14 +98,16 @@ internal fun AppUpdatesPanel(mobile: Boolean, onBack: () -> Unit) {
                     SectionTag(tr("upd3_status"))
                     UpdateTitle(when {
                         session.checking -> tr("ui_buscando_9870b9e5")
-                        release != null -> tr(updatePanelLayoutStep(session.path != null, session.downloading, session.received, release.bytes)
-                            .let { if (it == "p2_review") "p2_available" else it })
+                        release != null -> tr(installStatus(session,release))
                         session.result != null -> tr(updateStatusKey(session.result!!))
                         else -> tr("upd3_ready")
                     }, compact = true)
                     if (session.checking) LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (release != null) {
+                        InstallRail(session,release)
                         if (session.downloading) DownloadProgress(session, release)
+                        if (session.gate == InstallGate.UNSIGNED || session.gate == InstallGate.BLOCKED)
+                            Text(tr(if(session.gate==InstallGate.UNSIGNED) "upd4_unsigned" else "p2_untrusted"),color=MaterialTheme.colorScheme.error)
                         NotesPreview(release)
                         Button(onClick = { review = true }) { Text(tr("p2_open_update")) }
                     } else if(!session.checking) Text(tr("upd3_check_explain"), style = MaterialTheme.typography.bodyMedium)
@@ -149,43 +152,96 @@ internal fun AppUpdatesPanel(mobile: Boolean, onBack: () -> Unit) {
     }
 }
 
+private fun installStatus(s:UpdateSession,r:UpdateRelease):String = when {
+    s.openingInstaller -> "upd4_handoff"
+    s.downloadFailed -> "upd4_failed"
+    s.downloading -> updatePanelLayoutStep(false,true,s.received,r.bytes)
+    s.gate == InstallGate.UNSIGNED -> "upd4_unsigned_status"
+    s.gate == InstallGate.BLOCKED -> "upd4_blocked"
+    s.gate == InstallGate.NEED_PERMISSION || s.gate == InstallGate.REQUESTED_PERMISSION -> "upd4_permission_needed"
+    s.gate == InstallGate.OPENED -> "upd4_os_confirm"
+    s.gate == InstallGate.WAIT_IDLE -> "upd4_deferred"
+    s.path != null -> "p2_verified"
+    else -> "p2_available"
+}
+@OptIn(ExperimentalLayoutApi::class)
+@Composable private fun InstallRail(session:UpdateSession,release:UpdateRelease) {
+    val stage = when {
+        session.path != null -> if(session.gate==InstallGate.OPENED) 3 else 2
+        session.downloading && session.received >= release.bytes -> 1
+        else -> 0
+    }
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.spacedBy(6.dp),
+        verticalArrangement=Arrangement.spacedBy(6.dp)) {
+        listOf("p2_download","upd4_verify","upd4_install").forEachIndexed { i,label ->
+            val current=i==stage
+            Surface(shape=MaterialTheme.shapes.small,
+                color=if(current || i<stage) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
+                contentColor=if(current || i<stage) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant) {
+                Text((if(i<stage) "✓ " else "${i+1} · ")+tr(label),Modifier.padding(horizontal=8.dp,vertical=4.dp),
+                    style=MaterialTheme.typography.labelMedium,fontWeight=if(current) FontWeight.Bold else FontWeight.Normal)
+            }
+        }
+    }
+}
 @Composable private fun ReleaseReview(session: UpdateSession, dismiss: () -> Unit, idle: Boolean) {
     val release = (session.result as? UpdateCheck.Available)?.release ?: return
-    val stageKey = updatePanelLayoutStep(session.path != null,session.downloading,session.received,release.bytes)
-    var confirmInstall by rememberSaveable(release.build) { mutableStateOf(false) }
-    if (confirmInstall) {
-        UpdateFrame({ confirmInstall = false }, footer = {
-            FooterActions(tr("p2_open_installer"), enabled = idle && !session.openingInstaller,
-                action = { confirmInstall = false; session.handoff() }, close = { confirmInstall = false })
-        }) {
-            SectionTag(tr("p2_verified"))
-            UpdateTitle(tr("upd3_confirm_install"))
-            VersionPair(release.version)
-            Text(tr("upd3_installer_detail"))
-            if(!idle) Text(tr("p2_wait_tasks"))
-        }
-        return
-    }
+    val blocked = session.gate == InstallGate.BLOCKED
+    val unsigned = session.gate == InstallGate.UNSIGNED && session.target == UpdateTarget.WINDOWS
+    var consentUnsigned by remember(release.sha256) { mutableStateOf(false) }
+    val needsGrant = session.gate == InstallGate.NEED_PERMISSION || session.gate == InstallGate.REQUESTED_PERMISSION
+    val working = session.downloading || session.openingInstaller || session.gate == InstallGate.WAIT_IDLE
     UpdateFrame(dismiss, footer = {
-        FooterActions(
-            label = tr(if (session.path != null) "p2_open_installer" else if(session.downloadFailed) "ui_reintentar_adec7b4f" else "p2_download_confirm"),
-            enabled = !session.downloading && !session.checking && !session.openingInstaller && (session.path == null || idle),
-            action = { if(session.path == null) session.download() else confirmInstall = true }, close = dismiss)
+        if(working || blocked) Button(onClick=dismiss) { Text(tr("p2_close")) }
+        else if(unsigned) Column(Modifier.fillMaxWidth(), verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            Text(tr("upd4_unsigned_footer"),color=MaterialTheme.colorScheme.error,
+                style=MaterialTheme.typography.bodySmall)
+            FooterActions(label=tr("upd4_unsigned_accept"),
+                enabled=idle && session.foreground && !session.checking,
+                action=session::confirmUnsignedInstaller,close=dismiss)
+        }
+        else FooterActions(
+            label = tr(when {
+                needsGrant -> "upd4_allow_android"
+                session.path != null -> "upd4_resume_install"
+                session.downloadFailed -> "upd4_retry"
+                else -> "upd4_download_install"
+            }), enabled = !session.checking && (session.path == null || idle),
+            action = { if(session.path == null) session.downloadAndInstall(consentUnsigned) else session.continueInstall() }, close = dismiss)
     }) {
         SectionTag(tr("upd3_package_label"))
         UpdateTitle(tr("ui_disponible_61bded49", release.version))
-        Text(release.file, style = MaterialTheme.typography.titleMedium)
+        VersionPair(release.version)
         Text(tr("upd3_size_build", readableUpdateSize(release.bytes), release.build), style = MaterialTheme.typography.bodySmall)
         HorizontalDivider()
-        SectionTag(tr("upd3_status"))
-        Text(tr(stageKey), style = MaterialTheme.typography.titleMedium)
+        InstallRail(session,release)
+        Text(tr(installStatus(session,release)), style = MaterialTheme.typography.titleMedium)
         if(session.downloading) DownloadProgress(session,release)
-        if(session.path == null && !session.downloading) Text(tr("upd3_download_detail"))
+        if(session.path == null && !session.downloading) {
+            Text(tr("upd4_consent_detail"),style=MaterialTheme.typography.bodyMedium)
+            if(session.target==UpdateTarget.WINDOWS) {
+                Row(Modifier.fillMaxWidth().toggleable(
+                    value=consentUnsigned,role=Role.Checkbox,onValueChange={consentUnsigned=it}
+                ), verticalAlignment=Alignment.CenterVertically) {
+                    Checkbox(checked=consentUnsigned,onCheckedChange=null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(tr("upd4_unsigned_preconsent"),style=MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
         if(session.downloadFailed) Text(tr("p2_package_error"), color = MaterialTheme.colorScheme.error)
-        session.path?.let {
-            SelectionContainer { Text(tr("ui_archivo_guardado_no_se_3c6fa80a") + it, style = MaterialTheme.typography.bodySmall) }
-            if(!idle) Text(tr("p2_wait_tasks"))
-            session.handoffResult?.let { result -> Text(tr(result.key)) }
+        if (session.path != null) {
+            Text(release.file,style=MaterialTheme.typography.bodySmall)
+            val detail = when {
+                session.gate==InstallGate.UNSIGNED -> "upd4_unsigned"
+                session.gate==InstallGate.BLOCKED -> "p2_untrusted"
+                session.handoffResult==UpdateHandoff.UNAVAILABLE -> "p2_unavailable"
+                needsGrant -> "upd4_permission_detail"
+                session.gate==InstallGate.OPENED -> "p2_os_opened"
+                !idle || session.gate==InstallGate.WAIT_IDLE -> "p2_wait_tasks"
+                else -> "upd4_restart_detail"
+            }
+            Text(tr(detail),color=if(blocked || unsigned) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
         }
         NotesPreview(release)
     }

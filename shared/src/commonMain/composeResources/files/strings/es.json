@@ -1,4 +1,21 @@
 {
+  "upd4_verify": "Verificar",
+  "upd4_install": "Instalar",
+  "upd4_download_install": "Descargar e instalar",
+  "upd4_retry": "Reintentar descarga e instalación",
+  "upd4_allow_android": "Autorizar en Android",
+  "upd4_resume_install": "Continuar instalación",
+  "upd4_consent_detail": "Al continuar, CreamCloud comprobará el paquete y su firma y abrirá el instalador automáticamente. La decisión final es tuya en la ventana del sistema.",
+  "upd4_os_confirm": "Esperando confirmación del sistema",
+  "upd4_handoff": "Preparando el instalador",
+  "upd4_failed": "No se completó la descarga",
+  "upd4_blocked": "Instalación bloqueada",
+  "upd4_permission_needed": "Android requiere permiso",
+  "upd4_deferred": "Listo; esperando a que la app esté disponible",
+  "upd4_permission_detail": "Abre los ajustes de Android y permite instalar desde CreamCloud. Al volver, la instalación continuará si concediste el permiso. No hace falta volver a descargar el archivo.",
+  "upd4_restart_detail": "Paquete guardado. Puedes continuar sin volver a descargarlo. Su integridad y firma se volverán a comprobar antes de abrirlo.",
+  "upd4_unsigned": "El MSI está verificado por su SHA-256, pero no tiene firma Authenticode. Se comprobará su identidad de instalación antes de abrirlo. Puedes optar por abrir el instalador normal de Windows. No se desactivan las protecciones del sistema.",
+  "upd4_missing": "El archivo descargado ya no está disponible. Vuelve a descargar la actualización.",
   "upd3_channel_label": "CreamCloud · Actualizaciones",
   "upd3_status": "Estado de la actualización",
   "upd3_ready": "Todo listo para comprobar",
@@ -1601,5 +1618,9 @@
   "credit_group_app": "Software de Android y PC",
   "credit_group_community": "Comunidad y referencias",
   "credit_lobby_changes": "Audio convertido y preparado para repetición.",
-  "credit_source": "Ver fuente original"
+  "credit_source": "Ver fuente original",
+  "upd4_unsigned_status": "Confirmar instalador sin firma",
+  "upd4_unsigned_footer": "El archivo está verificado, pero no el publicador. Abre solo si confías en esta versión. Windows mantiene sus avisos y permisos.",
+  "upd4_unsigned_accept": "Abrir MSI sin firma",
+  "upd4_unsigned_preconsent": "Permitir que se abra un MSI verificado pero sin firma si es necesario. Es una excepción temporal y Windows seguirá mostrando sus avisos."
 }

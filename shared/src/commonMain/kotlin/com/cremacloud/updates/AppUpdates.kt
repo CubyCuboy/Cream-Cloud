@@ -39,8 +39,10 @@ internal expect suspend fun downloadAppUpdate(
 
 internal enum class UpdateHandoff(val key: String) {
     OPENED("p2_os_opened"), UNTRUSTED("p2_untrusted"), UNAVAILABLE("p2_unavailable"),
-    PERMISSION("p2_android_permission"), BUSY("p2_wait_tasks")
+    PERMISSION("p2_android_permission"), BUSY("p2_wait_tasks"), UNSIGNED("upd4_unsigned"), MISSING("upd4_missing")
 }
-// Never called by an automatic check: requires an explicit button after the verified download.
+internal expect fun installPermissionGranted(): Boolean
+internal expect fun openInstallSourceSettings(): Boolean
+// Only after a user's Download-and-install choice; a passive release check cannot arm the installer.
 internal expect suspend fun openVerifiedInstaller(target: UpdateTarget, release: UpdateRelease, path: String,
     stillIdle: () -> Boolean): UpdateHandoff
