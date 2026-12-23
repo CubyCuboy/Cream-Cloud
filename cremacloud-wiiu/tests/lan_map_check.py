@@ -25,7 +25,10 @@ source=r'''
 typedef int64_t OSTime;
 typedef struct { int x,y,w,h; } Rect;
 #include "workspace_width.h"
-typedef struct { uint64_t probe_started,probe_ended; bool probe_ok; const char *status; int probe_ms,status_ms; bool live_measured; } UiConnection;
+typedef struct { char host[16],name[80],type[24];unsigned short port;bool client_only; } LanServer;
+static bool compact_drawer;
+typedef struct { uint64_t probe_started,probe_ended; bool probe_ok; const char *status; int probe_ms,status_ms; bool live_measured; LanServer device; } UiConnection;
+typedef struct { size_t connection_count; UiConnection connections[6]; LanServer lan_detail_peer; } UiView;
 typedef struct { OSTime probe_started,probe_ended; bool probe_ok; } OutboundLink;
 #define OSMillisecondsToTicks(x) (x)
 #define OSTicksToMilliseconds(x) (x)
@@ -36,7 +39,6 @@ enum { LAN_PROBE_ID_CAP=65 };
 typedef enum { LAN_PROBE_NONE, LAN_PROBE_RUNNING, LAN_PROBE_MEASURED, LAN_PROBE_FAILED } LanProbePhase;
 typedef struct { LanProbePhase phase; bool requested_by_host; unsigned revision; int ms; char id[LAN_PROBE_ID_CAP]; } LanHostedProbe;
 static unsigned hosted_revision;
-typedef struct { char host[16],name[80],type[24];unsigned short port;bool client_only; } LanServer;
 enum{LAN_MAX_SERVERS=8,LAN_RECENT_MAX=6};
 typedef struct { char name[160],state[16];uint64_t bytes,total; } LanRecentEntry;
 typedef int pthread_mutex_t;
@@ -74,6 +76,16 @@ int main(void) {
 #ifdef _WIN32
   _set_error_mode(_OUT_TO_STDERR);
 #endif
+  UiView detail={.connection_count=2,.connections={
+      {.device={.host="192.0.2.1",.name="Test",.type="pc",.port=3030}},
+      {.device={.host="192.0.2.2",.name="Test",.type="pc",.port=3030}}}};
+  detail.lan_detail_peer=detail.connections[1].device;
+  assert(lan_detail_connection(&detail)==&detail.connections[1]);
+  detail.lan_detail_peer.port++;
+  assert(!lan_detail_connection(&detail));
+  compact_drawer=true;
+  assert(lan_detail_back().x>=48 && lan_detail_test().x+lan_detail_test().w<=840);
+  compact_drawer=false;
   Rect root=proto_lan_console;
   Rect map=proto_lan_map;
   for(unsigned wide=0;wide<2;++wide){

@@ -11,7 +11,8 @@ code=r"""
 enum {WIDTH=180,HEIGHT=120};
 typedef struct{int x,y,w,h;}Rect;
 static uint32_t canvas[WIDTH*HEIGHT],reference[WIDTH*HEIGHT],accent=0xb3642aff;
-static bool sc_frame_only,solid_style,dark_mode;static uint8_t *capture;
+enum { MATERIAL_AERO, MATERIAL_SOLID, MATERIAL_ENAMEL, MATERIAL_COUNT };
+static bool sc_frame_only,dark_mode;static unsigned solid_style;static uint8_t *capture;
 static unsigned writes;static Rect sc_clip;
 static void horizontal(int x,int y,int w,uint32_t c){
     if(y<sc_clip.y||y>=sc_clip.y+sc_clip.h||w<=0)return;
@@ -22,8 +23,8 @@ static void horizontal(int x,int y,int w,uint32_t c){
 int main(void){
  Rect cards[]={{5,4,150,90},{-6,-10,90,61},{31,48,80,26},{-7,33,20,57},{20,-4,26,27}};
  Rect clips[]={{0,0,WIDTH,HEIGHT},{12,8,44,33},{31,27,18,68},{0,0,7,40},{0,0,0,0}};
- for(int s=0;s<4;s++)for(int c=0;c<5;c++)for(int k=0;k<5;k++){
-    solid_style=s&1;dark_mode=s&2;
+ for(int s=0;s<MATERIAL_COUNT*2;s++)for(int c=0;c<5;c++)for(int k=0;k<5;k++){
+    solid_style=s/2;dark_mode=(s&1)!=0;
     unsigned old=0;
     for(int fast=0;fast<2;fast++){
         for(int i=0;i<WIDTH*HEIGHT;i++)canvas[i]=(i*1737u+17)*0x123ffu;
@@ -39,4 +40,4 @@ with tempfile.TemporaryDirectory() as d:
     p=Path(d);(p/'check.c').write_text(code,encoding='utf8');exe='check.exe' if os.name=='nt' else 'check'
     cc=['cl','/nologo','/std:c11','/O2','check.c'] if shutil.which('cl') else ['cc','-O2','-std=c11','check.c','-o',exe]
     subprocess.run(cc,cwd=p,check=True);subprocess.run([str(p/exe)],cwd=p,check=True)
-print('100 scroll/normal raster pairs identical; large-card writes reduced by at least 30%.')
+print('150 scroll/normal raster pairs (all three materials) identical; large-card writes reduced by at least 30%.')
