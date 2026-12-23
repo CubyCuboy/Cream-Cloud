@@ -24,6 +24,7 @@ source=r'''
 #include "cJSON.h"
 typedef int64_t OSTime;
 typedef struct { int x,y,w,h; } Rect;
+#include "workspace_width.h"
 typedef struct { uint64_t probe_started,probe_ended; bool probe_ok; const char *status; int probe_ms,status_ms; bool live_measured; } UiConnection;
 typedef struct { OSTime probe_started,probe_ended; bool probe_ok; } OutboundLink;
 #define OSMillisecondsToTicks(x) (x)
@@ -75,6 +76,12 @@ int main(void) {
 #endif
   Rect root=proto_lan_console;
   Rect map=proto_lan_map;
+  for(unsigned wide=0;wide<2;++wide){
+    Rect host=pane_rect(wide,proto_lan_host),find=pane_rect(wide,proto_lan_find),ip=pane_rect(wide,proto_lan_ip);
+    assert(host.x==(wide?34:168)&&ip.x+ip.w<=840&&host.x+host.w<find.x&&find.x+find.w<ip.x);
+    assert(wide?find.w>proto_lan_find.w:find.w==proto_lan_find.w);
+    assert(pane_rect(wide,proto_lan_probe_all).x>pane_rect(wide,proto_lan_drop).x);
+  }
   assert(abs((2*root.x+root.w)-(2*map.x+map.w))<=1);
   assert(abs((2*root.y+root.h)-(2*map.y+map.h))<=1);
   Rect ip_button=proto_lan_show_ip;
@@ -223,12 +230,13 @@ assert main.count('connection_request_drop(outbound,')>=2 and 'drop_open(peers_t
 assert 'wireless update' not in ui
 assert 'lan_scan_motion || lan_arrival_motion || notch_motion_repaint' in ui
 assert 'lan_draw_search_waves(output,own,now)' in ui
-assert 'if (!view->lan_private_ips && contains(proto_lan_show_ip' in ui
+assert 'if (!view->lan_private_ips && contains(pane_rect(compact_drawer,proto_lan_show_ip)' in ui
 assert 'operation != TEST_LINK && link_job.probe_ms>=0' in main
 assert 'lan_host_probe_begin(&link->device)' in main
 assert 'peer->device.type,packet_field(root,"type")' in lan
 with tempfile.TemporaryDirectory() as tmp:
     path=Path(tmp)
+    shutil.copyfile(root/'workspace_width.h',path/'workspace_width.h')
     (path/'check.c').write_text(source,encoding='utf-8')
     for name in ('cJSON.h','cJSON.c'):
         shutil.copyfile(root/'third_party'/name,path/name)

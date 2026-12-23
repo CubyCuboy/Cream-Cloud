@@ -20,11 +20,25 @@ assert 'contains(proto_save_prev,x,y)' in account_hit and 'contains(proto_save_n
 assert 'contains(proto_save_accounts,x,y))return UI_SAVE_GAMES_TAB' in account_hit
 assert 'UI_PREVIOUS || (buttons & VPAD_BUTTON_LEFT)' in main
 assert 'UI_NEXT || (buttons & VPAD_BUTTON_RIGHT)' in main
-assert 'direction_button(save_layer_previous,false)' in ui and 'direction_button(save_layer_button,true)' in ui
-assert 'save_game_shoulder(save_panel_prev,false' in ui and 'save_game_shoulder(save_panel_next,true' in ui
+assert 'direction_button(pane_rect(compact_drawer,save_layer_previous),false)' in ui and 'direction_button(pane_rect(compact_drawer,save_layer_button),true)' in ui
+assert 'save_game_shoulder(pane_rect(compact_drawer,save_panel_prev),false' in ui and 'save_game_shoulder(pane_rect(compact_drawer,save_panel_next),true' in ui
 assert 'if ((hit == UI_PREVIOUS || (buttons & VPAD_BUTTON_L)) && next) --next;' in main
 assert 'if ((hit == UI_NEXT || (buttons & VPAD_BUTTON_R)) && next + 1 < games) ++next;' in main
 assert 'UI_ACCOUNT_ONLINE' in main and 'UI_DRIVE_UPLOAD' in main
+def slice_ui(a,b):
+    start=ui.index(a);return ui[start:ui.index(b,start)]
+rail=slice_ui('    Rect track={742,149,8,','    if(!count)fit_label(114,185,613')
+shelf=slice_ui('static Rect profile_shelf(', 'static size_t first_save_card(')
+oldrects='\n'.join(l for l in ui.splitlines() if l.startswith(('static const Rect previous_button =','static const Rect next_button =','static const Rect transfer_button =')))
+extras=r'''
+#include "workspace_width.h"
+enum {UI_ROCKOLA_ROWS=5,SC_ROCKOLA=1,CAROUSEL_Y=169,CAROUSEL_H=179};
+static int sc_owner,pixels;
+static int sc_pos(void){return pixels;}
+static void pill(Rect r,int radius,uint32_t color){(void)radius;(void)color;last=r;}
+static uint32_t icon_mix(uint32_t a,uint32_t b,int p){return a;}
+static void thumb(size_t count,size_t first){
+'''+rail+'}\n'+oldrects+function('static Rect save_card(size_t slot)')+shelf
 source=r"""
 #include <stdbool.h>
 #include <stdint.h>
@@ -37,7 +51,7 @@ static Rect last;
 static int dx,dy,chevron_calls,button_calls;
 static PadButton last_key;
 static bool remote,chevron_forward;
-static uint32_t border=2,beige=3,cream=4,ink=5,muted=6;
+static uint32_t border=2,beige=3,cream=4,ink=5,muted=6,accent=7;
 static int pad_width(PadButton b){return b==PAD_L||b==PAD_R?28:22;}
 static PadColors pad_colors(bool focused){(void)focused;return (PadColors){1,2,3};}
 static bool visible_pad_button(PadButton b){return !remote||input_remote_has_button(b);}
@@ -49,8 +63,20 @@ static void draw_pad_button(int x,int y,PadButton key,PadColors c){
 static void draw_touch_chevron(int x,int y,bool forward,uint32_t c){
     (void)c;dx=x;dy=y;chevron_forward=forward;++chevron_calls;
 }
-"""+function('static void direction_button(')+"\n"+function('static void save_game_shoulder(')+r"""
+"""+function('static void direction_button(')+"\n"+function('static void save_game_shoulder(')+extras+r"""
 int main(void){
+    thumb(0,0);assert(last.h==234&&last.y==149);
+    thumb(10,0);assert(last.h==117&&last.y==149);
+    thumb(10,5);assert(last.y+last.h==383);
+    sc_owner=SC_ROCKOLA;pixels=120;thumb(10,0);assert(last.y==149+58);
+    for(int mode=0;mode<2;mode++){
+        Rect first=profile_shelf(mode,0),end=profile_shelf(mode,2);
+        assert(first.x==(mode?34:94)&&end.x+end.w<=840);
+        assert(profile_shelf(mode,1).x>first.x+first.w);
+        Rect l=profile_prev(mode),r=profile_next(mode);
+        assert(l.x+l.w<r.x&&(!mode||l.y>first.y+first.h));
+        assert(!mode||r.x+r.w<profile_actions(mode).x);
+    }
     Rect r={169,402,43,31};
     direction_button(r,false);
     assert(last.x==169 && last.y==402 && last.w==43 && last.h==31);

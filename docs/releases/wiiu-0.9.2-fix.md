@@ -15,6 +15,7 @@ Seguimiento de 0.9.1, tras comprobar la actualización OTA en hardware. Este paq
 - Indicador de jugador 1 y poses de puntero normal y de agarre del pack redistribuible Wii Homebrew Cursors de drmr, con efectos de tema.
 
 ## Retoques a elementos actuales
+- Rockola con indicador del desplazamiento interno; controles de Conexiones y detalle de Guardados redistribuidos en la vista ancha.
 - Las acciones de notificaciones de conexión muestran la prueba y su resultado dentro del propio diálogo.
 - Asistente de instalación renovado con botones amplios y textos completos, también en inglés.
 - Apariencia: opciones agrupadas, desplazables y paletas más visibles.

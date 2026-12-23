@@ -84,7 +84,7 @@ static const Rect rest_music_prev={68,414,91,38},rest_music_play={167,414,91,38}
 static const Rect rest_volume_panel={179,277,496,67},rest_volume_down={193,295,54,35},rest_volume_up={607,295,54,35};
 static const Rect rockola_frame={87,78,680,386},rockola_back={101,417,128,34},
                   rockola_parent={237,417,189,34},rockola_library={433,417,318,34};
-static Rect rockola_row(size_t i){return (Rect){102,149+(int)i*48,650,42};}
+static Rect rockola_row(size_t i){return (Rect){102,149+(int)i*48,634,42};}
 static Rect rockola_favorite(Rect row){return (Rect){row.x+row.w-171,row.y+5,75,row.h-10};}
 static Rect rockola_exclude(Rect row){return (Rect){row.x+row.w-90,row.y+5,84,row.h-10};}
 
@@ -1795,7 +1795,7 @@ static const Rect connection_status={168,137,671,66},privacy_policy={168,137,671
 static const Rect connection_ip={794,176,36,24};
 static const Rect privacy_ip={609,442,230,32};
 static const Rect connection_options[CONNECTION_OPTIONS]={
-    {168,232,378,58}, {168,299,378,58}, {558,232,281,76}, {558,320,281,76}, {168,366,378,58}
+    {168,232,338,58}, {168,299,338,58}, {516,232,323,91}, {516,333,323,91}, {168,366,338,58}
 };
 static Rect privacy_row(unsigned slot){return (Rect){168,205+(int)slot*46,658,42};}
 static Rect internet_metric(unsigned slot){return (Rect){168+(int)slot*225,218,221,119};}
@@ -2434,6 +2434,14 @@ static Rect save_card(size_t slot)
     return (Rect){94 + (int)slot * 224, CAROUSEL_Y, 216, CAROUSEL_H};
 }
 
+/* Ver perfiles: use the whole rail-safe width for the three profiles; page
+ * arrows move into the footer, with the same targets on TV, DRC and pointer. */
+static Rect profile_shelf(bool wide,size_t slot){
+    return wide?(Rect){34+(int)slot*270,169,264,179}:save_card(slot);
+}
+static Rect profile_prev(bool wide){return wide?(Rect){230,408,50,44}:previous_button;}
+static Rect profile_next(bool wide){return wide?(Rect){288,408,50,44}:next_button;}
+static Rect profile_actions(bool wide){return wide?(Rect){580,408,260,44}:transfer_button;}
 static size_t first_save_card(size_t selected, size_t count)
 {
     if (count <= CARDS_SHOWN || selected == 0) return 0;
@@ -3132,13 +3140,13 @@ static int ui_touch_at(int x,int y,const UiView *view)
         return UI_NONE;
     }
     if (view->connections_open && !view->queue_open && !view->settings_open) {
-        if (contains(proto_lan_back,x,y)) return UI_BACK;
-        if (contains(proto_lan_find,x,y)) return UI_SEARCH;
-        if (contains(proto_lan_ip,x,y)) return UI_LAN_IP;
-        if (!view->lan_private_ips && contains(proto_lan_show_ip,x,y)) return UI_LAN_SHOW_IP;
-        if (contains(proto_lan_probe_all,x,y)) return UI_TEST_ALL;
-        if (contains(proto_lan_host,x,y)) return view->hosting || view->peer ? UI_STOP : UI_HOST;
-        if (view->connection_selected<view->connection_count && contains(proto_lan_drop,x,y)) return UI_DROP_LINK;
+        if (contains(pane_rect(compact_drawer,proto_lan_back),x,y)) return UI_BACK;
+        if (contains(pane_rect(compact_drawer,proto_lan_find),x,y)) return UI_SEARCH;
+        if (contains(pane_rect(compact_drawer,proto_lan_ip),x,y)) return UI_LAN_IP;
+        if (!view->lan_private_ips && contains(pane_rect(compact_drawer,proto_lan_show_ip),x,y)) return UI_LAN_SHOW_IP;
+        if (contains(pane_rect(compact_drawer,proto_lan_probe_all),x,y)) return UI_TEST_ALL;
+        if (contains(pane_rect(compact_drawer,proto_lan_host),x,y)) return view->hosting || view->peer ? UI_STOP : UI_HOST;
+        if (view->connection_selected<view->connection_count && contains(pane_rect(compact_drawer,proto_lan_drop),x,y)) return UI_DROP_LINK;
         size_t first = sc_index(lan_map_first(view->connection_selected));
         for (size_t slot = 0; slot < LAN_MAP_CARDS && first + slot < view->connection_count+view->count; ++slot) {
             Rect r=lan_visible_card(slot);
@@ -3309,15 +3317,15 @@ static int ui_touch_at(int x,int y,const UiView *view)
             return UI_NONE;
         }
         if (view->save_panel && view->transfer.page == TRANSFER_NONE) {
-            if (contains(proto_save_back,x,y)) return UI_BACK;
-            if (contains(save_layer_previous,x,y))return UI_SAVE_LAYER_PREVIOUS;
-            if (contains(save_layer_button,x,y)) return UI_SAVE_LAYER;
-            if (contains(save_panel_prev,x,y)) return UI_PREVIOUS;
-            if (contains(save_panel_next,x,y)) return UI_NEXT;
+            if (contains(pane_rect(compact_drawer,proto_save_back),x,y)) return UI_BACK;
+            if (contains(pane_rect(compact_drawer,save_layer_previous),x,y))return UI_SAVE_LAYER_PREVIOUS;
+            if (contains(pane_rect(compact_drawer,save_layer_button),x,y)) return UI_SAVE_LAYER;
+            if (contains(pane_rect(compact_drawer,save_panel_prev),x,y)) return UI_PREVIOUS;
+            if (contains(pane_rect(compact_drawer,save_panel_next),x,y)) return UI_NEXT;
             const int *actions;
             unsigned count=ui_save_actions(view->save_panel_layer,&actions);
             for(unsigned i=0;i<count;++i)
-                if(contains(proto_action_row(i),x,y))return actions[i];
+                if(contains(pane_rect(compact_drawer,proto_action_row(i)),x,y))return actions[i];
             return UI_NONE;
         }
         if(proto_saves_layout(view))return saved_library_hit(view,saves_game_count(),x,y);
@@ -3340,10 +3348,11 @@ static int ui_touch_at(int x,int y,const UiView *view)
             }
             return UI_NONE;
         }
+        const bool wide_profile=view->save_detail&&compact_drawer;
         if (view->multi) {
-            if (view->marked && contains(transfer_button, x, y)) return UI_TRANSFER;
+            if (view->marked && contains(profile_actions(wide_profile), x, y)) return UI_TRANSFER;
         } else if (view->save_detail && saves_profile_count()) {
-            if (contains(transfer_button, x, y)) return UI_TRANSFER;
+            if (contains(profile_actions(wide_profile), x, y)) return UI_TRANSFER;
             if (contains(game_find_button, x, y)) return UI_PROFILE_BACKUP;
         }
         if (view->save_search) {
@@ -3367,7 +3376,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
         }
         if (view->account_games) {
             if (contains(saved_button,x,y)) return UI_BACK;
-            if (contains(transfer_button,x,y)) return UI_TRANSFER;
+            if (contains(profile_actions(wide_profile),x,y)) return UI_TRANSFER;
             if (contains(drive_entry,x,y)) return UI_CLOUD;
         }
         if (contains(saved_button, x, y) && !view->save_detail && !view->multi) return UI_LOCAL;
@@ -3383,11 +3392,11 @@ static int ui_touch_at(int x,int y,const UiView *view)
         if (!view->multi && !view->save_detail && contains(drive_entry, x, y)) return UI_CLOUD;
         const size_t count = view->save_detail ? saves_profile_count() : saves_game_count();
         const size_t selected = view->save_detail ? view->profile_selected : view->game_selected;
-        if (selected && contains(previous_button, x, y)) return UI_PREVIOUS;
-        if (selected + 1 < count && contains(next_button, x, y)) return UI_NEXT;
+        if (selected && contains(profile_prev(wide_profile), x, y)) return UI_PREVIOUS;
+        if (selected + 1 < count && contains(profile_next(wide_profile), x, y)) return UI_NEXT;
         const size_t first = sc_index(first_save_card(selected, count));
         for (size_t slot = 0; slot < CARDS_SHOWN && first + slot < count; ++slot)
-            if (contains(save_card(slot), x, y)) return (int)(first + slot);
+            if (contains(profile_shelf(wide_profile,slot), x, y)) return (int)(first + slot);
         return UI_NONE;
     }
     if (view->gallery) {
@@ -4765,7 +4774,7 @@ static void draw_connections_settings(const UiView *view)
     }
 
     fit_label(168,207,370,2,ink,cc_text(CC_TX_PRIVACY_0786));
-    fit_label(558,207,280,2,ink,cc_text(CC_TX_PERFORMANCE_0878));
+    fit_label(516,207,323,2,ink,cc_text(CC_TX_PERFORMANCE_0878));
     const char *titles[]={cc_text(CC_TX_LAN_RECEIVING_0844),cc_text(CC_TX_IP_VISIBILITY_1079),cc_text(CC_TX_REAL_TIME_STATUS_0448),cc_text(CC_TX_INTERNET_SPEED_TEST_0798),cc_text(CC_TX_SAVED_DEVICES_0376)};
     const char *values[]={connection_global_rule(lan_global_rule()),
         view->lan_private_ips?cc_text(CC_TX_ALWAYS_HIDDEN_0718):cc_text(CC_TX_HIDDEN_BY_DEFAULT_0723),view->lan_live_status?cc_text(CC_TX_ENABLED_0138):cc_text(CC_TX_DISABLED_0348),
@@ -6015,22 +6024,22 @@ static void draw_game_context(const UiView *view)
         {saves_game_favorite(view->game_selected)?cc_text(CC_TX_REMOVE_FROM_FAVORITES_0823):cc_text(CC_TX_ADD_TO_FAVORITES_0487)},
         {cc_text(CC_TX_VIEW_PROFILES_AND_DESTINATION_1051),cc_text(CC_TX_REVIEW_RESTORATION_0906),cc_text(CC_TX_VERSION_HISTORY_0494)}
     };
-    card(proto_save_modal,border,cream);
-    pill((Rect){proto_save_modal.x+12,proto_save_modal.y+8,48,3},2,accent);
-    const Rect feature=proto_save_feature;
+    card(pane_rect(compact_drawer,proto_save_modal),border,cream);
+    pill((Rect){pane_x(compact_drawer,proto_save_modal.x)+12,proto_save_modal.y+8,48,3},2,accent);
+    const Rect feature=pane_rect(compact_drawer,proto_save_feature);
     card(feature,border,beige);
     save_icon(feature.x+(feature.w-SAVE_ICON)/2,feature.y+31,game,false,beige);
     draw_save_game_title(feature,265,295,game);
     if(saves_game_favorite(view->game_selected))draw_favorite_star(feature.x+feature.w-28,feature.y+12);
-    label(514,110,245,1,muted,cc_text(CC_TX_GAME_ACTIONS_0103));
-    direction_button(save_layer_previous,false);
-    direction_button(save_layer_button,true);
+    label(pane_x(compact_drawer,514),110,compact_drawer?292:245,1,muted,cc_text(CC_TX_GAME_ACTIONS_0103));
+    direction_button(pane_rect(compact_drawer,save_layer_previous),false);
+    direction_button(pane_rect(compact_drawer,save_layer_button),true);
     char caption[90];
     snprintf(caption,sizeof(caption),"%u / 3 · %s",layer+1,levels[layer]);
-    fit_label(558,148,163,1,ink,caption);
+    fit_label(pane_x(compact_drawer,558),148,compact_drawer?195:163,1,ink,caption);
     const int *ids;unsigned n=ui_save_actions(layer,&ids);
     for(unsigned i=0;i<n;++i) {
-        Rect action=proto_action_row(i);
+        Rect action=pane_rect(compact_drawer,proto_action_row(i));
         const bool focused=i==view->save_panel_choice;
         card(action,focused?accent:border,focused?beige:cream);
         Icon action_icons[6]={ICON_COPY,ICON_SAVE,ICON_LAN,ICON_CLOUD,ICON_INFO,ICON_TRAY};
@@ -6039,10 +6048,10 @@ static void draw_game_context(const UiView *view)
         fit_label(action.x+33,action.y+9,action.w-43,2,ink,labels[layer][i]);
     }
     snprintf(caption,sizeof(caption),"%02u / %u",(unsigned)view->game_selected+1,(unsigned)saves_game_count());
-    fit_label(331,369,102,1,ink,caption);
-    save_game_shoulder(save_panel_prev,false,view->game_selected!=0);
-    save_game_shoulder(save_panel_next,true,view->game_selected+1<saves_game_count());
-    shortcut_id(proto_save_back,CC_TX_B_BACK_0208);
+    fit_label(pane_x(compact_drawer,331),369,compact_drawer?122:102,1,ink,caption);
+    save_game_shoulder(pane_rect(compact_drawer,save_panel_prev),false,view->game_selected!=0);
+    save_game_shoulder(pane_rect(compact_drawer,save_panel_next),true,view->game_selected+1<saves_game_count());
+    shortcut_id(pane_rect(compact_drawer,proto_save_back),CC_TX_B_BACK_0208);
 }
 
 enum { SAVE_BACK_X=166,SAVE_BACK_Y=79,SAVE_BACK_W=674,SAVE_BACK_H=361 };
@@ -6057,32 +6066,35 @@ static uint32_t blur_five(uint32_t a,uint32_t b,uint32_t c,uint32_t d,uint32_t e
 }
 static void save_context_backdrop(void)
 {
-    size_t bytes=(size_t)SAVE_BACK_W*SAVE_BACK_H*sizeof(uint32_t);
+    const int left=compact_drawer?34:SAVE_BACK_X,width=840-left;
+    static int previous_width;
+    if(previous_width!=width){previous_width=width;save_blur_ready=false;}
+    size_t bytes=(size_t)806*SAVE_BACK_H*sizeof(uint32_t);
     if(!save_blur)save_blur=malloc(bytes);
     if(!save_blur_work)save_blur_work=malloc(bytes);
     if(!save_blur || !save_blur_work) {
         for(int y=SAVE_BACK_Y;y<SAVE_BACK_Y+SAVE_BACK_H;++y)
-            for(int x=SAVE_BACK_X;x<SAVE_BACK_X+SAVE_BACK_W;++x)
+            for(int x=left;x<left+width;++x)
                 canvas[y*WIDTH+x]=over_text(canvas[y*WIDTH+x],0x000000FF,110);
         return;
     }
     if(!save_blur_ready) {
         // Two full-resolution passes, once per modal. No repeated 2x2 tiles.
-        for(int y=0;y<SAVE_BACK_H;++y)for(int x=0;x<SAVE_BACK_W;++x){
-            uint32_t *q=canvas+(y+SAVE_BACK_Y)*WIDTH+x+SAVE_BACK_X;
-            save_blur_work[y*SAVE_BACK_W+x]=blur_five(q[-6],q[-3],q[0],q[3],q[6],256);
+        for(int y=0;y<SAVE_BACK_H;++y)for(int x=0;x<width;++x){
+            uint32_t *q=canvas+(y+SAVE_BACK_Y)*WIDTH+x+left;
+            save_blur_work[y*width+x]=blur_five(q[-6],q[-3],q[0],q[3],q[6],256);
         }
         for(int y=0;y<SAVE_BACK_H;++y){
             int a=y<6?0:y-6,b=y<3?0:y-3;
             int d=y+3<SAVE_BACK_H?y+3:SAVE_BACK_H-1,e=y+6<SAVE_BACK_H?y+6:SAVE_BACK_H-1;
-            for(int x=0;x<SAVE_BACK_W;++x)save_blur[y*SAVE_BACK_W+x]=blur_five(
-                save_blur_work[a*SAVE_BACK_W+x],save_blur_work[b*SAVE_BACK_W+x],save_blur_work[y*SAVE_BACK_W+x],
-                save_blur_work[d*SAVE_BACK_W+x],save_blur_work[e*SAVE_BACK_W+x],148);
+            for(int x=0;x<width;++x)save_blur[y*width+x]=blur_five(
+                save_blur_work[a*width+x],save_blur_work[b*width+x],save_blur_work[y*width+x],
+                save_blur_work[d*width+x],save_blur_work[e*width+x],148);
         }
         save_blur_ready=true;
     }
-    for(int y=0;y<SAVE_BACK_H;++y)memcpy(canvas+(y+SAVE_BACK_Y)*WIDTH+SAVE_BACK_X,
-        save_blur+y*SAVE_BACK_W,SAVE_BACK_W*sizeof(uint32_t));
+    for(int y=0;y<SAVE_BACK_H;++y)memcpy(canvas+(y+SAVE_BACK_Y)*WIDTH+left,
+        save_blur+y*width,width*sizeof(uint32_t));
 }
 static void draw_proto_saves(const UiView *view)
 {
@@ -6169,10 +6181,10 @@ static void draw_saves(const UiView *view)
         return;
     }
 
-    const bool detail = view->save_detail;
+    const bool detail = view->save_detail,wide_profile=detail&&compact_drawer;
     const SaveItem *game = detail ? saves_game(view->game_selected) : NULL;
     label(36, 88, detail ? 500 : 320, 3, ink, detail ? cc_text(CC_TX_PROFILES_WITH_SAVES_0760) : view->account_games ? cc_text(CC_TX_ACCOUNT_SAVES_0750) : cc_text(CC_TX_SAVED_GAMES_0751));
-    label(36, 124, 780, 2, muted, game ? game->name :
+    fit_label(36, 124, detail ? 495 : 780, 2, muted, game ? game->name :
           view->account_games ? cc_text(CC_TX_A_MARK_SAVES_X_BACK_UP_ALL_OR_MARKED_0076) :
           view->query[0] ? view->query : cc_text(CC_TX_CONSOLE_AND_USB_STORAGE_0599));
     if (!view->multi && !detail) {
@@ -6194,7 +6206,7 @@ static void draw_saves(const UiView *view)
             saves_favorites_only() ? cc_text(CC_TX_NO_FAVORITES_SELECT_VIEW_ALL_TO_RETURN_0633) : cc_text(CC_TX_NO_GAME_SAVES_FOUND_0649);
         if (loading || searching) {
             for (size_t slot = 0; slot < CARDS_SHOWN; ++slot) {
-                Rect rect = save_card(slot);
+                Rect rect = profile_shelf(wide_profile,slot);
                 card(rect, border, cream);
                 skeleton_card(rect, false);
             }
@@ -6205,14 +6217,14 @@ static void draw_saves(const UiView *view)
                            saves_read_failed() ? cc_text(CC_TX_SAVED_GAMES_UNAVAILABLE_0482) :
                            view->query[0] ? cc_text(CC_TX_NO_RESULTS_0973) : detail ? cc_text(CC_TX_NO_PROFILES_0959) : cc_text(CC_TX_NO_SAVES_0958),message);
     }
-    const size_t first = sc_open(SC_SAVE_LEGACY,(Rect){94,169,664,179},224,1,3,1,count,first_save_card(selected, count));
+    const size_t first = sc_open(SC_SAVE_LEGACY,(Rect){wide_profile?34:94,169,wide_profile?806:664,179},wide_profile?270:224,1,3,1,count,first_save_card(selected, count));
     for (size_t slot = 0; slot < (CARDS_SHOWN+sc_extra) && first + slot < count; ++slot) {
         const size_t index = first + slot;
         const SaveItem *item = detail ? saves_profile(index) : saves_game(index);
         if (!item) continue;
         const bool focused = selected == index;
         const uint32_t fill = focused ? theme_fill(0xF0E0D0FF,accent) : cream;
-        Rect rect = sc_box(save_card(slot));
+        Rect rect = sc_box(profile_shelf(wide_profile,slot));
         bool marked = view->multi && (detail ? view->marked_profiles[index] : view->marked_games[index]);
         card(rect, marked ? green : focused ? accent : border, marked ? theme_fill(0xE2EFE5FF,green) : fill);
         if (focused && !view->save_control) focus_line(rect);
@@ -6230,8 +6242,8 @@ static void draw_saves(const UiView *view)
             draw_pad_hint_id(rect.x+14,rect.y+140,rect.w-28,view->account_games ? CC_TX_A_MARK_0075 : CC_TX_A_ACTIONS_0056,false);
     }
     sc_close();
-    if (selected) direction_button(previous_button,false);
-    if (selected + 1 < count) direction_button(next_button,true);
+    if (selected) direction_button(profile_prev(wide_profile),false);
+    if (selected + 1 < count) direction_button(profile_next(wide_profile),true);
     if (count) {
         char position[64];
         snprintf(position, sizeof(position), !detail && view->query[0] ? cc_text(CC_TX_U_U_RESULTS_0020) : "%u / %u",
@@ -6244,12 +6256,12 @@ static void draw_saves(const UiView *view)
     if (view->account_games) {
         shortcut_id(saved_button, CC_TX_B_ACCOUNTS_0205);
         if (!saves_filter_busy())
-            shortcut_id(transfer_button, view->marked ? CC_TX_X_BACK_UP_SELECTION_1114 : CC_TX_X_BACK_UP_ALL_1115);
+            shortcut_id(profile_actions(wide_profile), view->marked ? CC_TX_X_BACK_UP_SELECTION_1114 : CC_TX_X_BACK_UP_ALL_1115);
     } else if (view->multi) {
-        if (view->marked) shortcut_id(transfer_button, CC_TX_X_ACTIONS_1098);
+        if (view->marked) shortcut_id(profile_actions(wide_profile), CC_TX_X_ACTIONS_1098);
     } else if (detail) {
         shortcut_id(saved_button, CC_TX_B_BACK_0206);
-        if (count) shortcut_id(transfer_button, CC_TX_X_ACTIONS_1098);
+        if (count) shortcut_id(profile_actions(wide_profile), CC_TX_X_ACTIONS_1098);
     } else {
         shortcut_id(saved_button, CC_TX_B_BACK_0206);
         char order[64];
@@ -7483,11 +7495,12 @@ static void draw_connections(const UiView *view)
 {
     draw_proto_shell(view,1);
     draw_notch(view);
-    label(167,71,265,2,ink,cc_text(CC_TX_LAN_CONNECTION_0298));
+    label(pane_x(compact_drawer,168),71,compact_drawer?334:265,2,ink,cc_text(CC_TX_LAN_CONNECTION_0298));
     const bool local_ip=!view->lan_private_ips&&view->lan_show_ip;
-    if(local_ip && view->own_ip && *view->own_ip)fit_label(413,73,294,2,ink,view->own_ip);
-    card(proto_lan_show_ip,view->lan_action==6?accent:border,view->lan_action==6?beige:cream);
-    fit_label(proto_lan_show_ip.x+8,proto_lan_show_ip.y+7,105,1,view->lan_private_ips?muted:ink,local_ip?cc_text(CC_TX_HIDE_IP_0720):cc_text(CC_TX_IP_HIDDEN_0500));
+    if(local_ip && view->own_ip && *view->own_ip)fit_label(pane_x(compact_drawer,413),73,compact_drawer?345:294,2,ink,view->own_ip);
+    card(pane_rect(compact_drawer,proto_lan_show_ip),view->lan_action==6?accent:border,view->lan_action==6?beige:cream);
+    Rect ip_badge=pane_rect(compact_drawer,proto_lan_show_ip);
+    fit_label(ip_badge.x+8,ip_badge.y+7,ip_badge.w-14,1,view->lan_private_ips?muted:ink,local_ip?cc_text(CC_TX_HIDE_IP_0720):cc_text(CC_TX_IP_HIDDEN_0500));
     Rect map=proto_lan_map;if(compact_drawer){map.x=34;map.w=806;}
     card(map,border,cream);
     for(int y=148;y<426;y+=12)for(int x=map.x+8;x<834;x+=12)pill((Rect){x,y,2,2},1,border);
@@ -7578,7 +7591,7 @@ static void draw_connections(const UiView *view)
         card(ip,ip_open?accent:border,cream);
         fit_label(ip.x+5,ip.y+5,ip.w-10,1,view->lan_private_ips?muted:ink,ip_open?cc_text(CC_TX_HIDE_IP_0720):cc_text(CC_TX_IP_HIDDEN_0500));
         card(action,link?border:accent,cream);
-        fit_label(action.x+9,action.y+5,action.w-14,1,ink,link?cc_text(CC_TX_CLOSE_0279):cc_text(CC_TX_LINK_1077));
+        fit_label(action.x+9,action.y+5,action.w-14,1,ink,link?cc_text(CC_TX_NC_DISCONNECT):cc_text(CC_TX_LINK_1077));
     }
     if(gpu_motion) {
         lan_motion.kind=LAN_MOTION_MAP;
@@ -7604,14 +7617,14 @@ static void draw_connections(const UiView *view)
     if(view->hosting && !gpu_motion)lan_draw_waves(NULL,own,now,false);
     if(view->activity==UI_SCANNING && !gpu_motion)lan_draw_search_waves(NULL,own,now);
     if(view->activity!=UI_SCANNING && view->lan_error_until>now && view->notice && *view->notice)
-        if(!local_ip)fit_label(430,79,365,1,muted,cc_tr(view->notice));
-    shortcut_id(proto_lan_back,CC_TX_B_BACK_0208);
-    shortcut_state_id(proto_lan_find,view->activity==UI_SCANNING?CC_TX_R_CANCEL_SEARCH_0834:CC_TX_R_FIND_DEVICES_0833,view->lan_action==1);
-    shortcut_state_id(proto_lan_ip,CC_TX_CONNECT_BY_IP_0295,view->lan_action==5);
-    shortcut_state_id(proto_lan_probe_all,CC_TX_X_TEST_ALL_1121,view->lan_action==2);
+        if(!local_ip)fit_label(pane_x(compact_drawer,430),79,compact_drawer?294:265,1,muted,cc_tr(view->notice));
+    shortcut_id(pane_rect(compact_drawer,proto_lan_back),CC_TX_B_BACK_0208);
+    shortcut_state_id(pane_rect(compact_drawer,proto_lan_find),view->activity==UI_SCANNING?CC_TX_R_CANCEL_SEARCH_0834:CC_TX_R_FIND_DEVICES_0833,view->lan_action==1);
+    shortcut_state_id(pane_rect(compact_drawer,proto_lan_ip),CC_TX_CONNECT_BY_IP_0295,view->lan_action==5);
+    shortcut_state_id(pane_rect(compact_drawer,proto_lan_probe_all),CC_TX_X_TEST_ALL_1121,view->lan_action==2);
     if(view->connection_selected<view->connection_count)
-        shortcut_state_id(proto_lan_drop,CC_TX_DROP_YES,view->lan_action==3);
-    shortcut_state_id(proto_lan_host,view->hosting||view->peer?CC_TX_L_STOP_SERVER_0530:CC_TX_L_START_SERVER_0531,view->lan_action==4);
+        shortcut_state_id(pane_rect(compact_drawer,proto_lan_drop),CC_TX_DROP_YES,view->lan_action==3);
+    shortcut_state_id(pane_rect(compact_drawer,proto_lan_host),view->hosting||view->peer?CC_TX_L_STOP_SERVER_0530:CC_TX_L_START_SERVER_0531,view->lan_action==4);
 }
 
 static Rect gallery_fit(Rect outer, unsigned w, unsigned h)
@@ -9760,7 +9773,7 @@ static void draw_rockola(const UiView *view)
     fit_label(515,98,231,1,muted,cc_text(CC_TX_SYSTEM_AND_SD_MUSIC_0623));
     const char *folder=audio_picker_folder();
     fit_label(146,119,590,1,muted,*folder?folder:cc_text(CC_TX_SD_UNAVAILABLE_0913));
-    size_t count=audio_rockola_count(), first=sc_open(SC_ROCKOLA,(Rect){102,149,650,UI_ROCKOLA_ROWS*48-6},48,1,UI_ROCKOLA_ROWS,0,count,ui_rockola_first(view->rest_rockola_cursor,count));
+    size_t count=audio_rockola_count(), first=sc_open(SC_ROCKOLA,(Rect){102,149,634,UI_ROCKOLA_ROWS*48-6},48,1,UI_ROCKOLA_ROWS,0,count,ui_rockola_first(view->rest_rockola_cursor,count));
     for(size_t i=0;i<(UI_ROCKOLA_ROWS+sc_extra) && first+i<count;++i) {
         size_t index=first+i;Rect r=sc_box(rockola_row(i));
         const bool focus=index==view->rest_rockola_cursor;
@@ -9785,6 +9798,16 @@ static void draw_rockola(const UiView *view)
         }
     }
     sc_close();
+    /* Outside the cached rows: follows both cursor paging and fractional drag. */
+    Rect track={742,149,8,UI_ROCKOLA_ROWS*48-6};
+    pill(track,4,border);
+    const size_t visible=UI_ROCKOLA_ROWS;
+    const int height=count>visible?(int)(track.h*visible/count):track.h;
+    const int thumb=height<18?18:height;
+    const int offset=count>visible?(sc_owner==SC_ROCKOLA?sc_pos():(int)first*48):0;
+    const int max=count>visible?(int)(count-visible)*48:0;
+    const int dy=max?(int)((int64_t)(track.h-thumb)*(offset>max?max:offset)/max):0;
+    pill((Rect){track.x+1,track.y+dy,6,thumb},3,max?accent:icon_mix(border,muted,92));
     if(!count)fit_label(114,185,613,2,muted,cc_text(CC_TX_NO_COMPATIBLE_TRACKS_0638));
     if(audio_picker_busy()){
         if(audio_picker_scanning())fit_label(106,388,640,1,muted,cc_text(CC_TX_READING_SD_FOLDER_0568));
@@ -12457,7 +12480,7 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
                      transition_cards ? 664 : WIDTH, transition_cards ? CAROUSEL_H : transition_panel ? 283 : HEIGHT - 84};
     if(transition_local==10)zone=(SDL_Rect){168,78,672,HEIGHT-78};
     else if(transition_local==1)zone=(SDL_Rect){167,162,673,266};
-    else if(transition_local==2)zone=(SDL_Rect){proto_save_feature.x,proto_save_feature.y,proto_save_feature.w,proto_save_feature.h};
+    else if(transition_local==2){Rect f=pane_rect(compact_drawer,proto_save_feature);zone=(SDL_Rect){f.x,f.y,f.w,f.h};}
     else if(transition_local==3)zone=(SDL_Rect){167,78,673,352};
     else if(transition_local==4)zone=(SDL_Rect){0,DOCK_TOP,WIDTH,HEIGHT-DOCK_TOP};
     else if(transition_local==5)zone=(SDL_Rect){169,140,670,293};
