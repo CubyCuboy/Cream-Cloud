@@ -6,7 +6,7 @@ src=r'''
 #include "setup_wizard.h"
 #include <assert.h>
 #include <stdint.h>
-enum {VPAD_BUTTON_A=1,VPAD_BUTTON_B=2,VPAD_BUTTON_UP=4,VPAD_BUTTON_DOWN=8,VPAD_BUTTON_LEFT=16,VPAD_BUTTON_RIGHT=32,VPAD_CHAN_0,VPAD_TP_854X480,SOUND_OPEN,SOUND_SUCCESS,SOUND_ERROR,SOUND_KEY,SOUND_BACK};
+enum {VPAD_BUTTON_A=1,VPAD_BUTTON_B=2,VPAD_BUTTON_UP=4,VPAD_BUTTON_DOWN=8,VPAD_BUTTON_LEFT=16,VPAD_BUTTON_RIGHT=32,VPAD_BUTTON_L=64,VPAD_BUTTON_R=128,VPAD_CHAN_0,VPAD_TP_854X480,SOUND_OPEN,SOUND_SUCCESS,SOUND_ERROR,SOUND_KEY,SOUND_BACK};
 enum {UI_NONE=-1};typedef struct {int x,y,touched;} VPADTouchData;
 typedef struct {bool visible,clicked,held,grab_block;int x,y;} Ir;
 typedef int CcLanguageMode;
@@ -48,10 +48,12 @@ int main(int argc,char **argv){assert(argc==2);mount_arg=argv[1];
  assert(applied==1&&view.setup.step==SETUP_WELCOME);now=100;assert(step(0)&&view.setup.active);
  now=1000;assert(step(0)&&!view.setup.active&&setup_done(mount_arg));assert(step(0)==0);
  view.setup=(SetupWizard){.active=true,.first=false,.step=1};step(VPAD_BUTTON_DOWN);step(VPAD_BUTTON_A);assert(view.setup.prefs.theme==1);
- step(VPAD_BUTTON_RIGHT);assert(view.setup.step==2 && view.setup.prefs.theme==1);
+ step(VPAD_BUTTON_RIGHT);assert(view.setup.step==1);
+ step(VPAD_BUTTON_R);assert(view.setup.step==2 && view.setup.prefs.theme==1);
  view.setup.focus=4;step(VPAD_BUTTON_A);assert(view.setup.prefs.button_style==1);
  step(VPAD_BUTTON_DOWN);step(VPAD_BUTTON_A);assert(view.setup.prefs.quiet_notifications==1);
- step(VPAD_BUTTON_LEFT);assert(view.setup.step==1&&view.setup.prefs.theme==1&&view.setup.prefs.button_style==1);
+ step(VPAD_BUTTON_LEFT);assert(view.setup.step==2);
+ step(VPAD_BUTTON_L);assert(view.setup.step==1&&view.setup.prefs.theme==1&&view.setup.prefs.button_style==1);
  step(VPAD_BUTTON_B);assert(!view.setup.active&&applied==1&&cancels==1);return 0;
 }
 '''

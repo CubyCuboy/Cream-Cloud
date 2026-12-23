@@ -16,6 +16,7 @@ typedef struct {
     char storage_summary[128];
     unsigned restore_destinations;
     bool restore_cloned, restore_finished, restore_failed;
+    uint64_t restore_title_id;
     size_t review_cursor;
     struct { char from[96], to[64]; uint32_t source, target; } review_rows[BACKUP_PROFILES];
     BackupInfo backup;
@@ -116,6 +117,8 @@ void drive_incident_discard(void);
 void drive_incident_log(void);
 void drive_confirm_delete(void);
 void drive_retry(void);
+void drive_dismiss_restore(void);
+bool drive_retry_restore_result(void);
 unsigned drive_issue_ticket(void);
 unsigned drive_take_resolved_ticket(void);
 bool drive_can_retry_ticket(unsigned ticket);

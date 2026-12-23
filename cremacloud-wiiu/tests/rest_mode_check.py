@@ -49,12 +49,12 @@ cup = extract(ui, 'static void rest_cup_draw', '/* One HUD')
 assert 'card(' not in cup and 'label(' not in cup
 hud = extract(ui, 'static void draw_rest_controls_layer(SDL_Renderer *out', 'static void draw_launcher')
 assert 'rest_cup_draw(out,rest_hold_button,cup_progress,view->resting);' in hud
-assert "draw_rest_plus(out,rest_hold_button,view->resting,view->rest_progress!=0,view->controller_kind<4);" in hud
+assert "draw_rest_key(out,key,view->resting,view->rest_progress!=0,view->controller_kind<4,false);" in hud
 assert "audio_rest_fill(!(rest.enter || remote_rest.enter) && (rest.filling || remote_rest.filling));" in main
 assert "touch_started_in_saves = !touch_rest_held" in main
 assert "ui_workspace_section(&view)>=0)buttons|=VPAD_BUTTON_ZL" in main
 assert "else buttons|=VPAD_BUTTON_PLUS" in main
-cap = extract(ui, "enum { REST_PLUS_W", "static void draw_rest_plus")
+cap = extract(ui, "enum { REST_PLUS_W", "static void draw_rest_key")
 layout = "typedef struct { int x,y,w,h; } Rect;\n" + extract(ui, "enum { HUD_EDGE", "static const Rect rest_player")
 liquid = extract((root/'rest_steam.h').read_text(encoding='utf-8'), 'static inline unsigned rest_cup_liquid_alpha', 'static inline unsigned rest_steam_mask')
 assert 'if(view->home)' not in hud and 'if(!ui_accelerated())dirty=true;' in main

@@ -90,11 +90,11 @@ static void setup_footer(const SetupWizard *w,const Palette *p){
         if(primary){
             pill(r,16,focus?p->text:p->primary);
             if(focus)pill((Rect){r.x+4,r.y+4,r.w-8,r.h-8},12,p->primary);
-            draw_pad_button_as(r.x+12,r.y+18,w->step==SETUP_PAGES-1?PAD_A:PAD_RIGHT,(PadColors){p->panel,p->surface,p->text},(ControllerStyle)w->prefs.button_style);
+            draw_pad_button_as(r.x+12,r.y+18,w->step==SETUP_PAGES-1?PAD_A:PAD_R,(PadColors){p->panel,p->surface,p->text},(ControllerStyle)w->prefs.button_style);
             setup_copy((Rect){r.x+45,r.y+4,r.w-57,r.h-8},2,p->base,setup_text(w,id),true);
         }else{
             setup_outline(r,p,focus,w->prefs.solid!=0);
-            draw_pad_button_as(r.x+9,r.y+18,prev?PAD_LEFT:PAD_B,(PadColors){p->surface,p->primary,p->text},(ControllerStyle)w->prefs.button_style);
+            draw_pad_button_as(r.x+9,r.y+18,prev?PAD_L:PAD_B,(PadColors){p->surface,p->primary,p->text},(ControllerStyle)w->prefs.button_style);
             setup_copy((Rect){r.x+40,r.y+4,r.w-49,r.h-8},2,p->text,setup_text(w,id),true);
         }
     }

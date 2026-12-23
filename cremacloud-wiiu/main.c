@@ -1,3 +1,4 @@
+#include "restore_feedback.h"
 #include "home_menu.h"
 #include "archive.h"
 #include "file_browser.h"
@@ -535,9 +536,12 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
                 continue;
             }
             controller_external_battery(channel,CC_PAD_REMOTE,false,now);
-            external_plus_poll(channel,CC_PAD_REMOTE,(pad.trigger&WPAD_BUTTON_PLUS)!=0,
-                (pad.hold&WPAD_BUTTON_PLUS)!=0,(pad.release&WPAD_BUTTON_PLUS)!=0,now);
-            wiimote_button_activity=pad.trigger!=0 || (pad.release&WPAD_BUTTON_PLUS)!=0;
+            const uint32_t held=pad.hold&~pad.release;
+            const WiiRestKeys cup=wii_rest_keys(&track->rest,(held&WPAD_BUTTON_PLUS)!=0,(held&WPAD_BUTTON_MINUS)!=0);
+            external_plus_poll(channel,CC_PAD_REMOTE,cup.pressed,cup.held,cup.released,now);
+            if(cup.plus_tap && ui_workspace_section(layout)>=0)buttons|=VPAD_BUTTON_ZL;
+            if(cup.minus_tap)buttons|=VPAD_BUTTON_MINUS;
+            wiimote_button_activity=pad.trigger!=0 || cup.released || cup.plus_tap || cup.minus_tap;
             if(wiimote_button_activity)external_action_channel=channel;
         } else {
             if(owner.channel==channel && external_plus_kind==CC_PAD_REMOTE)external_plus_lost(channel);
@@ -561,7 +565,8 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
         if(remote){
             const bool point=track->cursor.visible;
             bool zone=point && (pad.trigger&(WPAD_BUTTON_A|WPAD_BUTTON_B)) &&
-                ui_scroll_at(layout,track->cursor.x,track->cursor.y);
+                (ui_scroll_at(layout,track->cursor.x,track->cursor.y) ||
+                 ui_drawer_at(layout,track->cursor.x,track->cursor.y));
             back=wiimote_scroll_chord(&track->grab,point,zone,
                 !remote_a_released&&(pad.hold&WPAD_BUTTON_A)!=0,!remote_b_released&&(pad.hold&WPAD_BUTTON_B)!=0,
                 !remote_a_released&&(pad.trigger&WPAD_BUTTON_A)!=0,!remote_b_released&&(pad.trigger&WPAD_BUTTON_B)!=0);
@@ -606,16 +611,15 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
             if(in || before_buttons!=buttons || (released&WPAD_PRO_BUTTON_PLUS))external_action_channel=channel;
         } else if(remote) {
             uint32_t in = pad.trigger;
-            if (in & WPAD_BUTTON_LEFT) buttons |= VPAD_BUTTON_LEFT;
-            if (in & WPAD_BUTTON_RIGHT) buttons |= VPAD_BUTTON_RIGHT;
+            if (in & WPAD_BUTTON_LEFT) buttons |= layout->setup.active?VPAD_BUTTON_L:VPAD_BUTTON_LEFT;
+            if (in & WPAD_BUTTON_RIGHT) buttons |= layout->setup.active?VPAD_BUTTON_R:VPAD_BUTTON_RIGHT;
             if (in & WPAD_BUTTON_UP) buttons |= VPAD_BUTTON_UP;
             if (in & WPAD_BUTTON_DOWN) buttons |= VPAD_BUTTON_DOWN;
             if ((in & WPAD_BUTTON_A) && !pointer_a) buttons |= VPAD_BUTTON_A;
             if (back) buttons |= VPAD_BUTTON_B;
             if (in & WPAD_BUTTON_1) buttons |= VPAD_BUTTON_X;
             if (in & WPAD_BUTTON_2) buttons |= VPAD_BUTTON_Y;
-            if (in & WPAD_BUTTON_MINUS) buttons |= VPAD_BUTTON_MINUS;
-            /* + is resolved on release or after a Rest hold, never on press. */
+            /* Plus and minus were resolved together before pointer dispatch. */
         }
     }
     return buttons;
@@ -2270,6 +2274,8 @@ int main(int argc, char **argv)
         bool links_changed = connected_count != view.link_count ||
                              memcmp(links, remaining, connected_count * sizeof(*links)) != 0;
         if (links_changed) {
+            if(connected_count>view.link_count)audio_play(SOUND_SUCCESS);
+            else if(connected_count<view.link_count)audio_play(SOUND_DISCONNECT);
             memcpy(links, remaining, connected_count * sizeof(*links));
             view.link_count = connected_count;
             dirty = true;
@@ -2761,15 +2767,15 @@ int main(int argc, char **argv)
         static MediaHoldToken ir_gallery;
         static uint64_t ir_gallery_started;
         static int ir_gallery_x,ir_gallery_y;
-        static bool ir_scroll,ir_drag,ir_defer,ir_grip;
+        static bool ir_scroll,ir_defer,ir_grip;
         static int ir_start_x,ir_start_y,ir_start_target;static uint64_t ir_notice_id;static bool ir_notice;
-        const bool ir_drawer=ui_drawer_pointer(&view,2,ir.clicked||(ir.grabbing&&!ir_grip),ir.held||ir.grabbing,
+        const bool ir_drawer=ui_drawer_pointer(&view,2,ir.grabbing&&!ir_grip,ir.grabbing,
             gamepad_action||!ir.visible,ir.x,ir.y,controller_now);
-        const bool ir_drawer_grip=ir_drawer&&(ir.held||ir.grabbing)&&ir.visible&&!gamepad_action;
-        if(ir_drawer){if(!ir.held&&!ir.grabbing)dirty=true;buttons&=~(VPAD_BUTTON_A|VPAD_BUTTON_B);ir.clicked=ir.held=ir.grabbing=false;ir.grab_block=true;}
+        const bool ir_drawer_grip=ir_drawer&&ir.grabbing&&ir.visible&&!gamepad_action;
+        if(ir_drawer){if(!ir.grabbing)dirty=true;buttons&=~(VPAD_BUTTON_A|VPAD_BUTTON_B);ir.clicked=ir.held=ir.grabbing=false;ir.grab_block=true;}
         if(gamepad_action||!ir.visible||ir_drawer){
             if(ir_scroll)ui_scroll_abort(2);
-            ir_scroll=ir_drag=ir_defer=ir_grip=false;
+            ir_scroll=ir_defer=ir_grip=false;
         }else if(ir.grab_block){
             if(ir.grabbing && !ir_grip){
                 ir_scroll=ui_scroll_begin(&view,2,ir.x,ir.y,controller_now);ir_grip=true;
@@ -2778,10 +2784,10 @@ int main(int argc, char **argv)
                 ui_scroll_lock_pointer(2,&ir.x,&ir.y);
                 (void)ui_scroll_drag(2,ir.x,ir.y,controller_now);
             }else if(ir_scroll){(void)ui_scroll_release(2,controller_now,ui_notice_reduced_motion());ir_scroll=false;}
-            ir_hold_target=UI_NONE;ir_issue_serial=0;ir_gallery.path[0]=0;ir_defer=ir_drag=false;
+            ir_hold_target=UI_NONE;ir_issue_serial=0;ir_gallery.path[0]=0;ir_defer=false;
         }else if(ir_grip){
             if(ir_scroll)(void)ui_scroll_release(2,controller_now,ui_notice_reduced_motion());
-            ir_scroll=ir_defer=ir_drag=ir_grip=false;
+            ir_scroll=ir_defer=ir_grip=false;
         }
         const int remote_target=graphics && ir.visible && !gamepad_action && !ir.grab_block &&
             (ir.clicked || ir.held || ir_hold_target>=0 || ir_issue_serial || ir_gallery.path[0])?
@@ -2791,26 +2797,17 @@ int main(int argc, char **argv)
             controller_rumble_pulse(tap,8,ui_touch_vibration());
         }
         if(ir.visible&&!gamepad_action&&ir.clicked){
-            ir_scroll=ui_scroll_begin(&view,2,ir.x,ir.y,controller_now);ir_drag=ir_defer=false;
+            ir_defer=false;
             ir_start_x=ir.x;ir_start_y=ir.y;ir_start_target=remote_target;
             ir_notice=view.alerts_modal&&!view.offer_open;ir_notice_id=ir_notice?inbox_hit_id(remote_target):0;
         }
-        if(ir_scroll&&ir.visible&&ir.held){
-            if(ui_scroll_drag(2,ir.x,ir.y,controller_now)){
-                ir_drag=true;ir_defer=false;ir_hold_target=UI_NONE;ir_issue_serial=0;ir_gallery.path[0]=0;
-            }
-            buttons&=~VPAD_BUTTON_A;
-        }
-        if(ir_scroll&&ir.visible&&!ir.held&&!ir.grab_block){
-            if(ui_scroll_release(2,controller_now,ui_notice_reduced_motion())||ir_drag){
-                ir_hold_target=UI_NONE;ir_issue_serial=0;ir_gallery.path[0]=0;hit=UI_NONE;
-            }else if(ir_defer&&abs(ir.x-ir_start_x)<24&&abs(ir.y-ir_start_y)<24){
+        if(ir_defer&&!ir.held){
+            if(abs(ir.x-ir_start_x)<24&&abs(ir.y-ir_start_y)<24){
                 int end=ui_touch(ir.x,ir.y,&view);
                 if(end==ir_start_target)hit=ir_notice?(view.alerts_modal?inbox_safe_release(ir_start_target,ir_notice_id,end):UI_NONE):end;
             }
-            ir_scroll=ir_defer=ir_drag=false;
+            ir_defer=false;
         }
-        const bool ir_cup=remote_target==UI_REST_HOLD || remote_target==UI_REST_RESUME;
         const bool ir_hold_allowed=!view.resting && view.saved && !view.workspace_nav && !view.save_panel &&
             !view.account_panel && !view.save_accounts && !view.account_games && !view.queue_open &&
             !view.settings_open && !view.offer_open && !view.delete_dialog && !view.save_search &&
@@ -2865,14 +2862,28 @@ int main(int argc, char **argv)
                 } else if(click>=0 && (size_t)click<ir_hold_count && ir.held) {
                     ir_hold_target=click;ir_hold_started=ir.pressed_ms;
                     ir_hold_x=ir.x;ir_hold_y=ir.y;
-                } else if(ir_scroll)ir_defer=true;else hit=click;
+                } else if(ir.held && (ir_notice || ui_scroll_at(&view,ir.x,ir.y) || ui_drawer_at(&view,ir.x,ir.y))) {
+                    /* Wait for A release in draggable regions so A-first
+                     * A+B can still claim the gesture without selecting. */
+                    ir_defer=true;
+                } else hit=click;
                 if(click!=UI_NONE)buttons&=~VPAD_BUTTON_A;
             }
         }
         if(gamepad_action)ir=(WiiPointerCursor){0};
-        if(ir_drag && ir_scroll && !gamepad_action)ui_scroll_lock_pointer(2,&ir.x,&ir.y);
-        ir.grabbing=ir_drawer_grip || (ir_scroll && (ir.grabbing || ir_drag) && !gamepad_action);
+        ir.grabbing=ir_drawer_grip || (ir_scroll && ir.grabbing && !gamepad_action);
         view.controller_pointer=ir;
+        if(view.cloud && (drive_view()->restoring || drive_view()->restore_finished)){
+            const DriveView *result=drive_view();
+            if(!result->restoring){
+                if(result->restore_failed){
+                    if(hit==UI_BACK || (buttons&VPAD_BUTTON_B))drive_dismiss_restore();
+                    else if(hit==UI_DRIVE || (buttons&VPAD_BUTTON_A))drive_retry_restore_result();
+                }else if(hit==UI_BACK || (buttons&VPAD_BUTTON_B))drive_dismiss_restore();
+                dirty=true;
+            }
+            goto update_input_finished;
+        }
         if(ui_update_sheet(&view)){
             /* Foreground owns ALL actions, not just touches. Never open a notch,
                rest screen, diagnostics or sidebar behind a confirmation. */
@@ -2936,7 +2947,7 @@ int main(int argc, char **argv)
                 }
                 dirty=true;
             }
-            if(rest_display_update_wake_hint(display,view.resting,vpad_plus_held || wiimote_plus_held || (ir_cup && ir.held),display_now))dirty=true;
+            if(rest_display_update_wake_hint(display,view.resting,vpad_plus_held || wiimote_plus_held,display_now))dirty=true;
             if(power!=REST_POWER_NONE || (gamepad_y && display->phase==REST_DISPLAY_OPENING)) {
                 /* The LCD command is not an action in whichever notebook/notch panel is open. */
                 if(gamepad_y && !(external_buttons&VPAD_BUTTON_Y))buttons&=~VPAD_BUTTON_Y;
@@ -2965,13 +2976,10 @@ int main(int argc, char **argv)
             }
             const RestInput remote_rest=rest_input(&remote_rest_hold,rest_ms,can_rest && !gamepad_action,
                 wiimote_plus_pressed,wiimote_plus_held,wiimote_plus_released,
-                ir_cup && ir.clicked && ir.held,ir_cup && ir.held);
+                false,false);
             if(rest.mute_plus || remote_rest.mute_plus)buttons &= ~VPAD_BUTTON_PLUS;
-            if(remote_rest.short_plus && !view.resting) {
-                if(external_plus_kind==CC_PAD_REMOTE) {
-                    if(ui_workspace_section(&view)>=0)buttons|=VPAD_BUTTON_ZL;
-                } else buttons|=VPAD_BUTTON_PLUS;
-            }
+            if(remote_rest.short_plus && !view.resting && external_plus_kind!=CC_PAD_REMOTE)
+                buttons|=VPAD_BUTTON_PLUS;
             if(!remote_rest.mute_plus && wiimote_plus_pressed && external_plus_kind!=CC_PAD_REMOTE && !gamepad_action)
                 buttons|=VPAD_BUTTON_PLUS;
             if(rest.short_plus && !view.resting)buttons |= VPAD_BUTTON_PLUS;
@@ -2996,7 +3004,7 @@ int main(int argc, char **argv)
                     view.resting=!view.resting;
                     if(!view.resting){
                         if(view.rest_rockola || audio_picker_scanning())audio_picker_cancel();
-                        audio_rockola_stop();view.rest_rockola=false;view.rest_volume_open=false;
+                        view.rest_rockola=false;view.rest_volume_open=false;
                         view.rest_volume_tap=0;view.rest_music_notice[0]=0;
                     }
                     if(view.resting){view.rest_started=rest_now;view.rest_display_error=false;}
@@ -3274,9 +3282,9 @@ int main(int argc, char **argv)
         }
 
         int rail=ui_workspace_section(&view);
-        if(rail<0)view.workspace_nav=false;
+        if(rail<0 || view.queue_open)view.workspace_nav=false;
         const bool rail_touch=rail>=0 && hit<=UI_NAV0 && hit>=UI_NAV0-7;
-        if(rail>=0 && !view.update_notes_full && !sim_alerts && !view.alerts_modal && !view.update_confirm && !view.music_remove && hit!=UI_QUEUE && hit!=UI_DOCK_ALERTS && !(buttons&VPAD_BUTTON_MINUS) &&
+        if(rail>=0 && !view.queue_open && !view.update_notes_full && !sim_alerts && !view.alerts_modal && !view.update_confirm && !view.music_remove && hit!=UI_QUEUE && hit!=UI_DOCK_ALERTS && !(buttons&VPAD_BUTTON_MINUS) &&
            (rail_touch || view.workspace_nav || hit==UI_DRAWER_TOGGLE || (buttons&VPAD_BUTTON_ZL))) {
             int choose=-1;
             if(rail_touch)choose=UI_NAV0-hit;
@@ -3373,7 +3381,7 @@ int main(int argc, char **argv)
                 if(audio_picker_busy()) {
                     if(hit==UI_REST_ROCKOLA_CLOSE || (buttons&VPAD_BUTTON_B))audio_picker_cancel();
                 } else if(hit==UI_REST_ROCKOLA_LIBRARY || (buttons&VPAD_BUTTON_ZR)) {
-                    audio_rockola_stop();view.rest_rockola=false;
+                    view.rest_rockola=false;
                     view.rest_music_notice[0]=0;audio_play(SOUND_BACK);
                 } else if(hit==UI_REST_ROCKOLA_CLOSE || (buttons&VPAD_BUTTON_B)) {
                     view.rest_rockola=false;view.rest_music_notice[0]=0;audio_play(SOUND_BACK);
@@ -5579,6 +5587,12 @@ int main(int argc, char **argv)
             }
         }
         update_input_finished:
+        {
+            static unsigned last_notch_sound;
+            const unsigned level=view.queue_open?(view.dock_details?2:1):0;
+            if(!view.offer_open && level!=last_notch_sound)audio_notch_change(last_notch_sound,level);
+            last_notch_sound=level;
+        }
         if (view.list_edge) {
             if (OSGetSystemTime()-view.list_edge >= OSMillisecondsToTicks(160)) view.list_edge=0;
             dirty=true;
@@ -5588,6 +5602,49 @@ int main(int argc, char **argv)
             dirty=true; /* Activity journal supplies the rows, no duplicate success alert. */
         }
         if (drive_tick()) dirty = true;
+        static bool heard_restore_result;
+        static int heard_restore_stage=-1;
+        static unsigned heard_restore_progress;
+        static uint64_t restored_save_title;
+        static bool restored_save_usb;
+        const DriveView *restore_feedback_view=drive_view();
+        if(view.cloud && restore_feedback_view->restoring){
+            const int stage=restore_feedback(restore_feedback_view->percent);
+            if(stage!=heard_restore_stage)audio_play(stage==RESTORE_FEEDBACK_RECOVER?SOUND_BACK:SOUND_START);
+            else if(stage==RESTORE_FEEDBACK_VERIFY && restore_feedback_view->percent/10>heard_restore_progress/10)audio_play(SOUND_MOVE);
+            heard_restore_stage=stage;
+            heard_restore_progress=restore_feedback_view->percent;
+            heard_restore_result=false;dirty=true;
+        }else heard_restore_stage=-1;
+        if(view.cloud && restore_feedback_view->restore_finished && !restore_feedback_view->restoring){
+            OSTime now=OSGetSystemTime();
+            if(!heard_restore_result){
+                heard_restore_result=true;view.restore_feedback_at=(uint64_t)now;
+                audio_play(restore_feedback_view->restore_failed?SOUND_ERROR:SOUND_SUCCESS);
+            }
+            const unsigned elapsed=(unsigned)OSTicksToMilliseconds(now-(OSTime)view.restore_feedback_at);
+            if(elapsed<220)dirty=true;
+            if(!restore_feedback_view->restore_failed && elapsed>=950){
+                restored_save_title=restore_feedback_view->restore_title_id;
+                restored_save_usb=restore_feedback_view->usb;
+                drive_dismiss_restore();
+                open_section(UI_SAVED);
+                view.query[0]=0;saves_set_filter(view.query);
+                dirty=true;
+            }else if(!restore_feedback_view->restore_failed)dirty=true;
+        }else if(!restore_feedback_view->restoring)heard_restore_result=false;
+        if(restored_save_title && (!view.saved || (!saves_loading() && !saves_filter_busy()))){
+            if(view.saved){
+                for(size_t i=0;i<saves_game_count();++i){
+                    SaveExport item;
+                    if(saves_export_info(i,&item) && item.title_id==restored_save_title && item.usb==restored_save_usb){
+                        view.game_selected=i;view.save_panel=true;view.save_panel_choice=0;view.save_panel_layer=0;dirty=true;
+                        break;
+                    }
+                }
+            }
+            restored_save_title=0;
+        }
         unsigned healed=drive_take_resolved_ticket();bool drive_notice_cleared=false;
         if(healed)for(unsigned j=view.issue_count;j--;)
             if(view.issues[j].drive_ticket==healed){remove_transfer_issue(j);dirty=drive_notice_cleared=true;}
@@ -5691,6 +5748,7 @@ int main(int argc, char **argv)
         const bool has_clip=video_supported() && clip && media_playable(clip->name);
         const bool watching_video=has_clip && !view.media_info;
         audio_update_preview_art(has_clip && !strncmp(media_mime(clip->name),"audio/",6)?clip->path:NULL);
+        if(audio_music_tick())dirty=true;
         if(audio_cover_tick())dirty=true;
         audio_video_focus(watching_video && !view.resting);
         const bool resume_changed=has_clip?

@@ -91,6 +91,7 @@ typedef struct {
     WiiPointerCursor controller_pointer;
     bool rest_pour_switched;
     unsigned rest_progress;
+    uint64_t restore_feedback_at;
     RestDisplay rest_display;
     bool rest_display_error;
     unsigned gallery_filter_cursor;
@@ -293,6 +294,7 @@ enum { UI_UPDATE_CHECK=-203, UI_UPDATE_INSTALL=-204, UI_UPDATE_CANCEL=-205, UI_U
 unsigned ui_appearance_open(void);
 bool ui_drawer_enabled(void);
 bool ui_drawer_frame(UiView *v,uint64_t ms);
+bool ui_drawer_at(const UiView *v,int x,int y);
 bool ui_drawer_pointer(UiView *v,int owner,bool first,bool down,bool lost,int x,int y,uint64_t ms);
 enum { UI_DRAWER_TOGGLE=-847, UI_DEMO_FREEZE=-846 };
 enum { UI_SAMPLE_ACCEPT=-820,UI_SAMPLE_DENY=-821,UI_SAMPLE_CANCEL=-822 };

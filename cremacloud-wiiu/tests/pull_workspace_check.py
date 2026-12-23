@@ -84,7 +84,7 @@ int main(void){
  return 0;
 }
 """
-for anchor in ['if(compact_drawer)draw_closed_tab(view);','(view->queue_open&&(!compact_drawer||view->queue_detail||view->dock_close_confirm||view->dock_stop_confirm))','if(compact_drawer)draw_rail_ticket(view,rail_tab(),true);','empty_panel(history_control((Rect){168,182,671,194})','return history_control((Rect){225+','case 1:return SC_APPEARANCE;']:
+for anchor in ['if(compact_drawer && !view->queue_open)draw_closed_tab(view);','(view->queue_open&&(!compact_drawer||view->queue_detail||view->dock_close_confirm||view->dock_stop_confirm))','if(compact_drawer)draw_rail_ticket(view,rail_tab(),true);','empty_panel(history_control((Rect){168,182,671,194})','return history_control((Rect){225+','case 1:return SC_APPEARANCE;']:
  assert anchor in u,anchor
 with tempfile.TemporaryDirectory() as d:
  p=Path(d);(p/'test.c').write_text(code,'utf8');cl=shutil.which('cl')

@@ -61,7 +61,7 @@ static int dispatch(int hit,unsigned buttons){
  return dirty;
 }
 static struct {int px;} rail_motion;
-static bool compact_drawer,alerts_backdrop_ready,alerts_composing;static bool capture;
+static bool compact_drawer,alerts_backdrop_ready,alerts_composing,notch_backdrop_ready;static bool capture;
 enum {LAN_MOTION_NONE};static struct {int kind;} lan_motion;static int motion_count;
 static char passes[32];static unsigned pass_count;
 static void record(char c){assert(pass_count+1<sizeof(passes));passes[pass_count++]=c;passes[pass_count]=0;}

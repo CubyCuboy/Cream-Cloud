@@ -801,6 +801,7 @@ CC_ITEM(CC_TX_GALLERY_THUMBNAILS_0603, 603, "Miniaturas de Galería", "Gallery t
 CC_ITEM(CC_TX_MODIFIED_0604, 604, "Modificación", "Modified")
 CC_ITEM(CC_TX_LIGHT_MODE_0605, 605, "Modo claro", "Light mode")
 CC_ITEM(CC_TX_REST_MODE_0606, 606, "Modo descanso", "Rest mode")
+CC_ITEM(CC_TX_STYLE_COLOR_MODE, 2630, "Modo de color", "Color mode")
 CC_ITEM(CC_TX_DARK_MODE_0607, 607, "Modo oscuro", "Dark mode")
 CC_ITEM(CC_TX_PURPLE_0608, 608, "Morado", "Purple")
 CC_ITEM(CC_TX_SHOW_0609, 609, "Mostrar", "Show")

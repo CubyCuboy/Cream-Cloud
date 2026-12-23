@@ -85,7 +85,7 @@ static void inbox_delete(bool sim){
     const UiView *after=ui_inbox_model(&view);unsigned left=after->issue_count+after->offer_pending;
     if(!left){view.alerts_cursor=0;nav->footer=true;nav->foot_col=NC_BACK;}
     else if(view.alerts_cursor>=left)view.alerts_cursor=left-1;
-    nav->target=0;nav->feedback=0;nav->delete_count=0;nav->exit_ms=nav->exit_frame=0;nav->popup=NP_NONE;audio_play(SOUND_ACCEPT);
+    nav->target=0;nav->feedback=0;nav->delete_count=0;nav->exit_ms=nav->exit_frame=0;nav->popup=NP_NONE;audio_play(SOUND_UNMARK);
 }
 static void inbox_start_delete(bool sim,uint64_t ms){
     NoticeNav *v=&view.inbox;v->popup=NP_NONE;
@@ -271,7 +271,7 @@ static void inbox_input(int hit,uint32_t btn,bool sim,OutboundLink *pool,const L
         if(tap>=0)return; /* stale pointer target must not become another action */
         v->col=NC_READ;
     }
-    if(v->col==NC_READ)inbox_flag(sim,id,false,!row.read);
+    if(v->col==NC_READ){inbox_flag(sim,id,false,!row.read);audio_play(SOUND_MARK);}
     else if(v->col==NC_CHOOSE)inbox_flag(sim,id,true,!row.selected);
     else if(v->col==NC_DELETE){
         if(row.kind==NC_IN){v->feedback=CC_TX_NC_DELETE_HELP;return;}

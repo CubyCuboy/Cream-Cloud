@@ -14,6 +14,11 @@ assert "if(graphics && ir.clicked && !gamepad_action)" in main
 assert "if(click!=UI_REST_HOLD && click!=UI_REST_RESUME && click!=UI_REST_SLEEP" in main
 assert "click==CONTROL_TOUCH_OPTION" in main
 assert "track->seen=false" in main and "pad.trigger&arrows" in main
+remote_input=main[main.index("static bool ir_scroll,ir_defer,ir_grip;"):main.index("view.controller_pointer=ir;",main.index("static bool ir_scroll,ir_defer,ir_grip;"))]
+assert "ui_drawer_pointer(&view,2,ir.grabbing&&!ir_grip,ir.grabbing" in remote_input
+assert remote_input.count("ui_scroll_drag(2,") == 1
+assert "if(ir.grabbing && ir_scroll)" in remote_input
+assert "if(ir_defer&&!ir.held)" in remote_input
 assert "draw_controller_pointer(renderer,view)" in ui and "draw_controller_pointer(pad_renderer,view)" in ui
 assert "draw_pointer_os(screen,view" in ui
 assert "wiimote_owner_accept(&owner,channel,now)" in main

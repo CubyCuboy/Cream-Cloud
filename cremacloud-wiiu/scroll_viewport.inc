@@ -114,7 +114,14 @@ bool ui_scroll_begin(const UiView *v,int id,int x,int y,uint64_t ms){return sc_p
 bool ui_scroll_drag(int id,int x,int y,uint64_t ms){
  if(sc_revoked&sc_bit(id))return true; /* consumed until that physical contact is lifted */
  if(sc_pointer!=id || !sc_owner)return false;
- const ScZone *z=&sc_z[sc_owner];if(sc_rail){sc_rail_position(z,y);return true;}return ks_drag(&sc_pan,z->horiz?x:y,z->horiz?y:x,ms);
+ const ScZone *z=&sc_z[sc_owner];
+ const int stride=z->pitch>0?z->pitch:1;
+ const int before=sc_pos()/stride;
+ const bool used=sc_rail || ks_drag(&sc_pan,z->horiz?x:y,z->horiz?y:x,ms);
+ if(sc_rail)sc_rail_position(z,y);
+ const int after=sc_pos()/stride;
+ if(after!=before)audio_scroll_step(z->horiz,after-before);
+ return used;
 }
 bool ui_scroll_release(int id,uint64_t ms,bool reduce){
  if(sc_revoked&sc_bit(id)){sc_revoked&=~sc_bit(id);return true;}

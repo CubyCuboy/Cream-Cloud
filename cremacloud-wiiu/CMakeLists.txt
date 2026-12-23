@@ -107,6 +107,8 @@ if(NOT EXISTS "${CREAM_CLOUD_ICON}")
     set(CREAM_CLOUD_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon.png")
 endif()
 if(EXISTS "${CREAM_CLOUD_ICON}")
+    target_compile_definitions(cremacloud_wiiu PRIVATE CREAM_REST_LOGO="${CREAM_CLOUD_ICON}")
+    set_property(SOURCE ui.c APPEND PROPERTY OBJECT_DEPENDS "${CREAM_CLOUD_ICON}")
     # Keep the launcher title stable; version is shown inside the app.
     wut_create_wuhb(cremacloud_wiiu
         NAME "Cream Cloud"

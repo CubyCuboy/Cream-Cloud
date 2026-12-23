@@ -1,7 +1,9 @@
 #include "cream_paths.h"
 #include "audio.h"
 static void audio_play_gain(SoundCue cue,unsigned gain);
+static void audio_play_pitch(SoundCue cue,unsigned gain,unsigned pitch);
 #include "music_wav.h"
+#include "music_cycle.h"
 #include "music_art.h"
 #include "album_raster.h"
 #include "rockola_rules.h"
@@ -109,6 +111,7 @@ static drmp3 *decoder;
 static Sint16 decoded[2048];
 static size_t decoded_index, decoded_count;
 static unsigned music_rate = 24000;
+static MusicCycle music_cycle;
 #ifdef CREAM_MUSIC_PREFETCH
 /* Only the source producer may perform music filesystem I/O/decode. The
  * callback never takes music_source_lock, even if an SD operation stalls. */
@@ -313,6 +316,7 @@ static struct {
     FILE *file;
     drmp3 *mp3;
     MusicWav wav;
+    MusicCycle cycle;
     Uint8 buffer[MUSIC_BUFFER];
     Sint16 samples[2048],left,right;
     size_t cursor,bytes,index,count;
@@ -399,7 +403,7 @@ static bool decoder_read_error(void)
 #endif
     return false;
 }
-static void read_music(void)
+static void decode_music_sample(void)
 {
     music_left=music_right=0;music_read_missing=false;
     if(atomic_load(&music_finished))return;
@@ -415,7 +419,7 @@ static void read_music(void)
             decoded_index=0;
             const bool io_error=decoder_read_error();
             if(!decoded_count && io_error){music_read_missing=true;return;}
-            if(!decoded_count && repeat_track) {
+            if(!decoded_count && music_cycle_repeat(&music_cycle,repeat_track)) {
                 if(!drmp3_seek_to_pcm_frame(decoder,0)){music_retry.rewind=true;music_read_missing=true;return;}
                 decoded_count=(size_t)drmp3_read_pcm_frames_s16(decoder,2048/channels,decoded)*channels;
                 const bool loop_error=decoder_read_error();
@@ -440,7 +444,7 @@ static void read_music(void)
         size_t count=sizeof(music_buffer);
         if(music_wav.channels) {
             if(at>=music_wav.end) {
-                if(!repeat_track){atomic_store(&music_finished,true);return;}
+                if(!music_cycle_repeat(&music_cycle,repeat_track)){atomic_store(&music_finished,true);return;}
                 clearerr(music);
                 if(fseek(music,music_wav.start,SEEK_SET)){
                     music_retry.seek=true;music_retry.offset=music_wav.start;music_read_missing=true;return;
@@ -454,7 +458,7 @@ static void read_music(void)
         size_t bytes=fread(music_buffer,1,count,music);
         bool failed=ferror(music);
         if(!music_wav.channels && !failed && bytes<frame && feof(music)) {
-            if(!repeat_track){atomic_store(&music_finished,true);return;}
+            if(!music_cycle_repeat(&music_cycle,repeat_track)){atomic_store(&music_finished,true);return;}
             clearerr(music);
             if(fseek(music,0,SEEK_SET)){
                 music_retry.seek=true;music_retry.offset=0;music_read_missing=true;return;
@@ -482,7 +486,7 @@ static void read_music(void)
     music_cursor+=frame;
 }
 #else
-static void read_music(void)
+static void decode_music_sample(void)
 {
     music_left = music_right = 0;
 #ifdef CREAM_MUSIC_PREFETCH
@@ -494,7 +498,7 @@ static void read_music(void)
         if (decoded_index >= decoded_count) {
             unsigned channels = decoder->channels;
             decoded_count = (size_t)drmp3_read_pcm_frames_s16(decoder, 2048 / channels, decoded) * channels;
-            if (!decoded_count && repeat_track && drmp3_seek_to_pcm_frame(decoder, 0))
+            if (!decoded_count && music_cycle_repeat(&music_cycle,repeat_track) && drmp3_seek_to_pcm_frame(decoder, 0))
                 decoded_count = (size_t)drmp3_read_pcm_frames_s16(decoder, 2048 / channels, decoded) * channels;
             if(!decoded_count)atomic_store(&music_finished,true);
             decoded_index = 0;
@@ -510,14 +514,14 @@ static void read_music(void)
     if (music_cursor + frame > music_bytes) {
         if(music_wav.channels) {
             long at=ftell(music);
-            if(at>=music_wav.end && repeat_track && !fseek(music,music_wav.start,SEEK_SET))at=music_wav.start;
+            if(at>=music_wav.end && music_cycle_repeat(&music_cycle,repeat_track) && !fseek(music,music_wav.start,SEEK_SET))at=music_wav.start;
             long remaining=at>=music_wav.start?music_wav.end-at:0;
             size_t count=remaining>0?(size_t)remaining:0;
             if(count>sizeof(music_buffer))count=sizeof(music_buffer);
             music_bytes=fread(music_buffer,1,count,music);
         } else {
             music_bytes=fread(music_buffer,1,sizeof(music_buffer),music);
-            if(music_bytes<4 && repeat_track && feof(music) && !fseek(music,0,SEEK_SET))
+            if(music_bytes<4 && feof(music) && music_cycle_repeat(&music_cycle,repeat_track) && !fseek(music,0,SEEK_SET))
                 music_bytes=fread(music_buffer,1,sizeof(music_buffer),music);
         }
         music_cursor=0;
@@ -536,6 +540,18 @@ static void read_music(void)
 }
 
 #endif
+
+static void read_music(void)
+{
+    decode_music_sample();
+    if(atomic_load(&music_finished) || (!music && !decoder))return;
+#ifdef CREAM_MUSIC_PREFETCH
+    if(music_read_missing)return;
+#endif
+    const unsigned gain=music_cycle_sample(&music_cycle,repeat_track,music_rate);
+    music_left=(Sint16)((int)music_left*(int)gain/256);
+    music_right=(Sint16)((int)music_right*(int)gain/256);
+}
 
 #ifdef CREAM_MUSIC_PREFETCH
 /* Fill complete 48-kHz stereo frames in small bounded chunks. Decode and SD
@@ -1443,7 +1459,7 @@ static void close_track(FILE *file,drmp3 *mp3)
 }
 static void rockola_save_library(void)
 {
-    rockola.file=music;rockola.mp3=decoder;rockola.wav=music_wav;
+    rockola.file=music;rockola.mp3=decoder;rockola.wav=music_wav;rockola.cycle=music_cycle;
     memcpy(rockola.buffer,music_buffer,sizeof(music_buffer));
     memcpy(rockola.samples,decoded,sizeof(decoded));
     rockola.cursor=music_cursor;rockola.bytes=music_bytes;
@@ -1491,6 +1507,7 @@ static bool rockola_play_prepared(void)
         snprintf(old_owned,sizeof(old_owned),"%s",rockola.owned);
     }
     music=next_file;decoder=next_mp3;music_wav=next_wav;
+    music_cycle=(MusicCycle){.system=picker_import.builtin};
     music_rate=next_mp3?next_mp3->sampleRate:next_wav.rate?next_wav.rate:24000;
     music_cursor=music_bytes=decoded_index=decoded_count=phase=0;
     music_left=music_right=0;music_ready=false;muted=false;
@@ -1527,7 +1544,7 @@ void audio_rockola_stop(void)
     if(device)SDL_LockAudioDevice(device);
     FILE *old_file=music;
     drmp3 *old_mp3=decoder;
-    music=rockola.file;decoder=rockola.mp3;music_wav=rockola.wav;
+    music=rockola.file;decoder=rockola.mp3;music_wav=rockola.wav;music_cycle=rockola.cycle;
     memcpy(music_buffer,rockola.buffer,sizeof(music_buffer));
     memcpy(decoded,rockola.samples,sizeof(decoded));
     music_cursor=rockola.cursor;music_bytes=rockola.bytes;
@@ -1666,6 +1683,7 @@ static bool select_music(const char *name, bool off, bool persist)
     decoder = next;
     music = built_in;
     music_wav=next_wav;
+    music_cycle=(MusicCycle){.system=!off && audio_track_bundled(name?name:"")};
     muted = off;
     atomic_store(&music_finished,false);
     music_rate = next ? next->sampleRate : next_wav.rate?next_wav.rate:24000;
@@ -1819,6 +1837,7 @@ static bool music_restart(void)
     bool rewound=decoder?drmp3_seek_to_pcm_frame(decoder,0):
         music && !fseek(music,music_wav.channels?music_wav.start:0,SEEK_SET);
     if(!rewound)return false;
+    music_cycle.completed=0;music_cycle.position=0;
     music_cursor=music_bytes=decoded_index=decoded_count=phase=0;
     music_ready=false;
     music_left=music_right=0;
@@ -1872,6 +1891,17 @@ bool audio_skip_track(int direction)
         if(audio_library_select(next))return true;
     }
     return false;
+}
+
+bool audio_music_tick(void)
+{
+    if(muted || !atomic_load(&music_finished) || audio_picker_busy() ||
+       atomic_load(&video_focus) || atomic_load(&clip_mode))return false;
+    if(rockola.active?!rockola.builtin:!audio_track_bundled(selected_track))return false;
+#ifdef CREAM_MUSIC_PREFETCH
+    if(atomic_load(&music_restart_requested) || music_prefetch_pending(&music_prefetch))return false;
+#endif
+    return audio_skip_track(1);
 }
 
 void audio_init(const char *sd_mount)
@@ -1970,6 +2000,10 @@ void audio_init(const char *sd_mount)
 void audio_play(SoundCue cue){audio_play_gain(cue,256);}
 static void audio_play_gain(SoundCue cue,unsigned gain)
 {
+    audio_play_pitch(cue,gain,256);
+}
+static void audio_play_pitch(SoundCue cue,unsigned gain,unsigned pitch)
+{
     if (!device || atomic_load(&video_focus) || (unsigned)cue >= SOUND_CUE_COUNT) return;
     /* Local feedback only. The physical speaker is driven by inbox events. */
     SDL_LockAudioDevice(device);
@@ -1985,6 +2019,7 @@ static void audio_play_gain(SoundCue cue,unsigned gain)
         if(bank_sample(audio_effect_bank(),cue,&bank_pcm,&bank_frames)){
             effect=bank_pcm;effect_length=bank_frames<<8;effect_step=128; /* 24 kHz mono on 48 kHz mixer. */
         }
+        effect_step=effect_step*pitch/256;
         if(cue==SOUND_REST_POUR) {
             audio_rest_fill(false);rest_fill_cursor=rest_fill_gain=0;
 #ifdef CREAM_REST_POUR_PCM
@@ -2001,11 +2036,32 @@ static void audio_play_gain(SoundCue cue,unsigned gain)
     SDL_UnlockAudioDevice(device);
 }
 
-void audio_pointer_hover(bool soft){audio_play_gain(SOUND_MOVE,soft?94:170);}
+void audio_pointer_hover(bool soft){audio_play_pitch(SOUND_MOVE,soft?94:170,soft?215:275);}
+
+void audio_scroll_step(bool horizontal,int direction)
+{
+    if(!direction)return;
+    const unsigned pitch=horizontal?(direction>0?282:230):(direction>0?257:213);
+    audio_play_pitch(SOUND_KEY,144,pitch);
+}
+
+void audio_notch_change(unsigned before,unsigned after)
+{
+    if(before==after || before>2 || after>2)return;
+    static const struct { SoundCue cue;unsigned pitch; } events[3][3]={
+        {{0,0},{SOUND_OPEN,240},{SOUND_OPEN,282}},
+        {{SOUND_BACK,232},{0,0},{SOUND_TAB,283}},
+        {{SOUND_BACK,199},{SOUND_TAB,217},{0,0}}
+    };
+    audio_play_pitch(events[before][after].cue,215,events[before][after].pitch);
+}
 
 void audio_notice(AudioNotice notice){
     atomic_store(&remote_effect_muted,levels[1]==0);
-    if(levels[1]>0)remote_audio_request(notice);
+    if((unsigned)notice>=AUDIO_NOTICE_COUNT || levels[1]<=0)return;
+    static const SoundCue local[]={SOUND_OPEN,SOUND_MARK,SOUND_ERROR,SOUND_UNMARK};
+    audio_play_gain(local[notice],172);
+    remote_audio_request(notice);
 }
 
 void audio_suspend(void)

@@ -51,7 +51,7 @@ def in_rect(a,b):
 for x in ('rockola_back','rockola_parent','rockola_library'):assert in_rect(boxes[x],boxes['rockola_frame'])
 for x in ('rest_volume_down','rest_volume_up'):assert in_rect(boxes[x],boxes['rest_volume_panel'])
 assert 'if(view.rest_rockola)' in main and 'audio_rockola_select(index)' in main
-assert 'audio_rockola_stop();view.rest_rockola=false' in main
+assert 'audio_rockola_stop();view.rest_rockola=false' not in main
 assert 'if(imported==1)view.rest_rockola=false' in main
 assert 'media_cache_slice(&maintenance,group)' in main and 'maintenance_group==4' in main
 assert 'view.media_cache_count=maintenance.files[4]' in main

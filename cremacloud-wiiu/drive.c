@@ -1799,6 +1799,7 @@ static bool start(int job)
     if(active) return false;
     home_menu_protect();
     action=job;
+    if(job==APPLY)view.restore_title_id=view.backup.title_id;
     if(job==APPLY || job==RETRY || job==OPEN_BACKUP || job==RESTORE_PREFLIGHT)view.restore_finished=false;
     if(job==MII_LOOKUP) {memset(&mii_pending,0,sizeof(mii_pending));strcpy(mii_pending.id,mii_job_id);}
     if (job == APPLY || job == RETRY || job==VERSION_COMPARE || job==RESTORE_PREFLIGHT) restore_clear_cancel();
@@ -2992,6 +2993,21 @@ void drive_unlink(void)
     view.page = DRIVE_LOCAL;
     drive_refresh();
     snprintf(view.status, sizeof(view.status), "Google Drive desvinculado.");
+}
+
+void drive_dismiss_restore(void){view.restore_finished=false;}
+
+bool drive_retry_restore_result(void)
+{
+    if(active || !view.restore_finished || !view.restore_failed || view.restore.pending)return false;
+    if(view.restore.can_retry){
+        restore_result=view.restore;
+        view.review=false;
+        return start(RETRY);
+    }
+    if(!view.detail)return false;
+    drive_prepare_restore(); /* Revalidate all destinations before trying a new transaction. */
+    return !view.restore_finished;
 }
 
 static bool retry_saved_request(void);

@@ -24,10 +24,10 @@ if(view.setup.active){
     bool changed=false;unsigned n=setup_rows(w->step),count=setup_items(w);
     if(keys&VPAD_BUTTON_UP){w->focus=(w->focus+count-1)%count;dirty=true;}
     if(keys&VPAD_BUTTON_DOWN){w->focus=(w->focus+1)%count;dirty=true;}
-    /* LEFT/RIGHT operate steps, never alter an option. UP/DOWN moves the
+    /* L/R operate steps, never alter an option. UP/DOWN moves the
        option focus; A or an explicit tap chooses it. Review requires A/tap. */
-    if(choice==UI_NONE && (keys&VPAD_BUTTON_LEFT) && w->step){choice=(int)n+1;keys&=~VPAD_BUTTON_A;}
-    if(choice==UI_NONE && (keys&VPAD_BUTTON_RIGHT) && w->step<SETUP_PAGES-1){choice=(int)n;keys&=~VPAD_BUTTON_A;}
+    if(choice==UI_NONE && (keys&VPAD_BUTTON_L) && w->step){choice=(int)n+1;keys&=~VPAD_BUTTON_A;}
+    if(choice==UI_NONE && (keys&VPAD_BUTTON_R) && w->step<SETUP_PAGES-1){choice=(int)n;keys&=~VPAD_BUTTON_A;}
     if(keys&VPAD_BUTTON_B){
         if(!w->first){(void)drive_setup_finish(false);w->active=false;view.settings_notice[0]=0;audio_play(SOUND_BACK);dirty=true;goto update_input_finished;}
         if(w->step){w->step--;w->focus=0;changed=true;}

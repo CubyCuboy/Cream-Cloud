@@ -71,7 +71,10 @@ static void open_section(int n){section=n;}
 static void route(int hit,int buttons){
 """+dispatch+r"""}
 int main(void){
- view.queue_open=true;view.dock_details=true;route(UI_NONE,VPAD_BUTTON_ZL);assert(view.workspace_nav&&view.queue_open);
+ view.workspace_nav=true;view.queue_open=true;view.dock_details=true;
+ route(UI_NONE,VPAD_BUTTON_ZL);assert(!view.workspace_nav&&view.queue_open);
+ route(UI_NAV0-3,0);assert(section==0&&!view.workspace_nav&&view.queue_open&&view.dock_details);
+ view.queue_open=view.dock_details=false;route(UI_DRAWER_TOGGLE,0);assert(view.workspace_nav);
  route(UI_NAV0-3,0);assert(section==3&&view.workspace_nav&&view.workspace_cursor==3&&!view.queue_open&&!view.dock_details);
  route(UI_NONE,0);assert(view.workspace_nav&&section==3);
  route(UI_NONE,VPAD_BUTTON_B);assert(view.workspace_nav);

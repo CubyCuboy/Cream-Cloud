@@ -1,6 +1,6 @@
 #pragma once
 /* Geometry is in document coordinates; HUD and footer never scroll. */
-enum { APP_DOC_TOP=132,APP_DOC_HEIGHT=300,APP_DOC_END=776,APP_DOC_RANGE=APP_DOC_END-(APP_DOC_TOP+APP_DOC_HEIGHT) };
+enum { APP_DOC_TOP=132,APP_DOC_HEIGHT=300,APP_DOC_END=910,APP_DOC_RANGE=APP_DOC_END-(APP_DOC_TOP+APP_DOC_HEIGHT) };
 static inline Rect app_palette_card(unsigned i){
     return (Rect){168+(int)(i%3)*225,155+(int)(i/3)*80,216,71};
 }
