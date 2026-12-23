@@ -1,0 +1,65 @@
+{
+  "qvantor": {
+    "author": "Qvantor",
+    "source": "https://qvantor.itch.io/ui-sounds-clicks-hovers-popups",
+    "license": "CC0-1.0",
+    "archiveSha256": "46774f459dc48e664b417ee2db7318361f6d8e5d710251cb00ec4ce8648d338c",
+    "files": {
+      "key": "Chisper UI Sounds/WAV/ui-keyboard-key-click.wav",
+      "hover": "Chisper UI Sounds/WAV/ui-hover-soft-tone.wav",
+      "accept": "Chisper UI Sounds/WAV/ui-click-crisp.wav",
+      "back": "Chisper UI Sounds/WAV/ui-panel-slide-out.wav",
+      "start": "Chisper UI Sounds/WAV/ui-modal-open-chime.wav",
+      "success": "Chisper UI Sounds/WAV/ui-toast-notification.wav",
+      "error": "Chisper UI Sounds/WAV/ui-pop-up-close.wav",
+      "open": "Chisper UI Sounds/WAV/ui-pop-up-open.wav",
+      "tab": "Chisper UI Sounds/WAV/ui-click-wooden.wav",
+      "on": "Chisper UI Sounds/WAV/ui-toggle-switch-on.wav",
+      "off": "Chisper UI Sounds/WAV/ui-toggle-switch-off.wav",
+      "search": "Chisper UI Sounds/WAV/ui-hover-digital-blip.wav",
+      "info": "Chisper UI Sounds/WAV/ui-bubble-pop.wav"
+    }
+  },
+  "daedal": {
+    "author": "DAEDAL",
+    "source": "https://daedal.art/resources/ui-sounds/",
+    "license": "CC0-1.0",
+    "archiveSha256": "4eb5311a9f99e09ffcf7fa369b3b61dc04a183eaf8537de4a40d94bee01d3431",
+    "files": {
+      "key": "DAEDAL UI Sounds/DAEDAL_UI_013_Click.wav",
+      "hover": "DAEDAL UI Sounds/DAEDAL_UI_012_Click.wav",
+      "accept": "DAEDAL UI Sounds/DAEDAL_UI_009_Click.wav",
+      "back": "DAEDAL UI Sounds/DAEDAL_UI_018_Swipe_Down.wav",
+      "start": "DAEDAL UI Sounds/DAEDAL_UI_025_Notification.wav",
+      "success": "DAEDAL UI Sounds/DAEDAL_UI_031_Notification.wav",
+      "error": "DAEDAL UI Sounds/DAEDAL_UI_030_Notification.wav",
+      "open": "DAEDAL UI Sounds/DAEDAL_UI_017_Swipe_Up.wav",
+      "tab": "DAEDAL UI Sounds/DAEDAL_UI_005_Pop.wav",
+      "on": "DAEDAL UI Sounds/DAEDAL_UI_035_Toggle_On.wav",
+      "off": "DAEDAL UI Sounds/DAEDAL_UI_034_Toggle_Off.wav",
+      "search": "DAEDAL UI Sounds/DAEDAL_UI_019_Swipe_Up.wav",
+      "info": "DAEDAL UI Sounds/DAEDAL_UI_024_Notification.wav"
+    }
+  },
+  "nsfrl": {
+    "author": "Taylor Nickens (NSFRL)",
+    "source": "https://nsfrl.itch.io/retro-menu-sound-fx",
+    "license": "CC0-1.0",
+    "archiveSha256": "e88f1f146880313fa0466eed640ab8460f8a172f6478c8f9d8242e28d040ece8",
+    "files": {
+      "key": "Dialogue_Letters_Shorter - Var1.wav",
+      "hover": "Select_Down - Softer.wav",
+      "accept": "Select_Confirm - Softer.wav",
+      "back": "Select_GoBack - Softer.wav",
+      "start": "Select_Advance - Original.wav",
+      "success": "Select_ConfirmBIG - Softer.wav",
+      "error": "Select_Unable - Softer.wav",
+      "open": "Select_Unpause - Softer.wav",
+      "tab": "Select_Up - Softer.wav",
+      "on": "Select_Advance - Softer.wav",
+      "off": "Select_Pause - Softer.wav",
+      "search": "Select_AreYouSure - Softer.wav",
+      "info": "Select_Confirm - Original.wav"
+    }
+  }
+}

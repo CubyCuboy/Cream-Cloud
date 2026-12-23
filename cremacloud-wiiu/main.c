@@ -14,6 +14,7 @@
 #include "controller_status.h"
 #include "drive.h"
 #include "media.h"
+#include "movement_archive.h"
 #include "video.h"
 #include "perf.h"
 #include "runtime_health.h"
@@ -38,6 +39,7 @@
 #include <vpad/input.h>
 #include <padscore/kpad.h>
 #include <proc_ui/procui.h>
+#include <sysapp/launch.h>
 #include <whb/log.h>
 #include <whb/log_console.h>
 #include <whb/proc.h>
@@ -349,7 +351,7 @@ static bool start_host(char ip[16])
     return true;
 }
 
-static bool system_exit;
+static bool system_exit,update_exit_requested;
 static FILE *diagnostic;
 static size_t diagnostic_bytes;
 
@@ -430,6 +432,7 @@ static void controller_select(unsigned kind,int channel)
     if(kind==active_controller_kind && channel==active_controller_channel)return;
     controller_rumble_stop();
     active_controller_kind=kind;active_controller_channel=channel;
+    audio_remote_channel(kind==CC_PAD_REMOTE?channel:-1);
 }
 static void controller_external_battery(int channel,unsigned kind,bool charging,uint64_t now)
 {
@@ -615,6 +618,16 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
     return buttons;
 }
 
+/* WHB can process RELEASE and ACQUIRE while the owner is inside a single
+ * WHBProcIsRunning call. Polling ProcUIInForeground alone misses that edge. */
+static atomic_bool home_audio_released;
+static uint32_t home_media_release(void *unused)
+{
+    (void)unused;
+    audio_suspend();video_os_release();
+    atomic_store_explicit(&home_audio_released,true,memory_order_release);
+    return 0;
+}
 static bool process_running(void)
 {
     if (system_exit) return false;
@@ -870,13 +883,13 @@ static bool nc_heal_peer(const LanServer *p){
 static void nc_reconcile_queue(const QueueView *q){
     for(unsigned j=view.issue_count;j--;){
         const TransferIssue *e=&view.issues[j];
-        if(e->notice_kind!=NC_OUT&&e->notice_kind!=NC_SEND_FAIL)continue;
+        if(e->notice_kind!=NC_OUT&&e->notice_kind!=NC_REMOTE_FILE_FAIL&&e->notice_kind!=NC_SEND_FAIL)continue;
         const uint64_t key=((uint64_t)e->retry_batch<<32)|(unsigned)e->retry_target;
         bool offered=false,retire=nc_marked(key,q->confirmed,(unsigned)q->confirmed_n);
         for(size_t k=0;k<q->count&&!retire;++k){
             const SendRow *r=&q->rows[k];
             if(r->batch!=e->retry_batch||r->target!=e->retry_target)continue;
-            offered=r->state==OFFERED&&r->attempts==e->queue_attempt;
+            offered=r->state==OFFERED&&!r->receiver_failed&&r->attempts==e->queue_attempt;
             retire=r->state==SEND_CANCELLED||r->state==SEND_REJECTED||r->interrupted||
                    (r->state==SEND_FAILED&&r->attempts!=e->queue_attempt);
             break;
@@ -1016,6 +1029,7 @@ static MediaItem resume_clip;
 
 static void open_section(int section)
 {
+    if(cc_debug_verbose())cc_runtime_event(CC_LOG_NAVIGATION,section<0?-section:section);
     view.issue_actions=false;
     viewing_received_file = false;
     view.received_images = section == UI_RECEIVED_MEDIA;
@@ -1036,7 +1050,7 @@ static void open_section(int section)
     }
     view.home = section == UI_HOME;
     view.history = section == UI_HISTORY;
-    if(view.history){view.activity_tab=HISTORY_RECEIVED;view.activity_cursor=0;drive_show_page(DRIVE_RECEIVED);}
+    if(view.history){memset(view.activity_ips,0,sizeof(view.activity_ips));view.activity_ip_slot=0;view.activity_tab=HISTORY_RECEIVED;view.activity_cursor=0;drive_show_page(DRIVE_RECEIVED);}
     if(section!=UI_SENT && section!=UI_RECEIVED) view.activity_return=false;
     bool file_section = section == UI_RECEIVED || section == UI_RECEIVED_MEDIA || section == UI_GALLERY ||
                         section == UI_SENT || section == UI_RECEIVED_INCIDENTS;
@@ -1240,11 +1254,13 @@ static bool cloud_browser_input(int *input,uint32_t *keys,bool *network,bool *ac
     if(view.cloud_column==CLOUD_FOCUS_LOCATIONS) {
         /* Follow the displayed order, not the storage IDs: Partidas, Cuentas, Multimedia. */
         if(buttons&VPAD_BUTTON_UP) {
-            if(view.cloud_location==DRIVE_LIB_MEDIA)view.cloud_location=DRIVE_LIB_ACCOUNTS;
+            if(view.cloud_location==DRIVE_LIB_DEBUG)view.cloud_location=DRIVE_LIB_MEDIA;
+            else if(view.cloud_location==DRIVE_LIB_MEDIA)view.cloud_location=DRIVE_LIB_ACCOUNTS;
             else if(view.cloud_location==DRIVE_LIB_ACCOUNTS)view.cloud_location=DRIVE_LIB_SAVES;
         } else if(buttons&VPAD_BUTTON_DOWN) {
             if(view.cloud_location==DRIVE_LIB_SAVES)view.cloud_location=DRIVE_LIB_ACCOUNTS;
             else if(view.cloud_location==DRIVE_LIB_ACCOUNTS)view.cloud_location=DRIVE_LIB_MEDIA;
+            else if(view.cloud_location==DRIVE_LIB_MEDIA)view.cloud_location=DRIVE_LIB_DEBUG;
         }
     } else if(view.cloud_column==CLOUD_FOCUS_FILES) {
         if(buttons&VPAD_BUTTON_UP)cloud_row_move(d,-1);
@@ -1252,7 +1268,7 @@ static bool cloud_browser_input(int *input,uint32_t *keys,bool *network,bool *ac
     }
     int location=hit==UI_CLOUD_SAVES?DRIVE_LIB_SAVES:
                  hit==UI_CLOUD_GALLERY?DRIVE_LIB_MEDIA:
-                 hit==UI_CLOUD_ACCOUNTS?DRIVE_LIB_ACCOUNTS:-1;
+                 hit==UI_CLOUD_ACCOUNTS?DRIVE_LIB_ACCOUNTS:hit==UI_CLOUD_DEBUG?DRIVE_LIB_DEBUG:-1;
     if(location<0 && (buttons&VPAD_BUTTON_A) && view.cloud_column==CLOUD_FOCUS_LOCATIONS)
         location=(int)view.cloud_location;
     if(location>=0) {
@@ -1643,6 +1659,16 @@ static bool update_staging(UpdatePhase phase)
 static bool update_input(int hit,uint32_t buttons,bool *network,bool *ac,bool other_work)
 {
     const UpdatePhase phase=update_view()->phase;
+    if(phase==UPDATE_READY){
+        /* A focused controller action or the explicit on-screen return target;
+           ignore B/X, stale confirmation actions and all navigation. */
+        if(update_exit_requested)return false;
+        view.update_notes_full=view.update_confirm=false;
+        if(hit==UI_NONE && (buttons&VPAD_BUTTON_A))hit=UI_UPDATE_EXIT;
+        if(hit!=UI_UPDATE_EXIT)return false;
+        buttons=0;
+    }
+    if(hit==UI_NONE && !buttons)return false; /* No note scans/font work while idle. */
     const bool waiting=phase==UPDATE_CHECKING || update_staging(phase);
     const bool safe_cancel=phase==UPDATE_CHECKING || phase==UPDATE_DOWNLOADING;
     if(view.update_notes_full){
@@ -1733,8 +1759,11 @@ static bool update_input(int hit,uint32_t buttons,bool *network,bool *ac,bool ot
             snprintf(view.settings_notice,sizeof(view.settings_notice),cc_text(CC_TX_WAIT_FOR_TASKS_TO_FINISH_BEFORE_EXITIN_0439));
             audio_play(SOUND_ERROR);
         } else {
-            /* Normal shutdown returns to Wii U Menu. No live replacement or auto-launch. */
+            /* Finish all content consumers, then attempt the verified rename.
+             * The OS menu transition is requested after cleanup, never by a
+             * remote launch or by reopening the new app. */
             audio_play(SOUND_ACCEPT);
+            update_exit_requested=true;
             system_exit=true;
         }
     }
@@ -1744,17 +1773,25 @@ static bool update_input(int hit,uint32_t buttons,bool *network,bool *ac,bool ot
 int main(int argc, char **argv)
 {
     WHBProcInit();
+    ProcUIRegisterCallback(PROCUI_CALLBACK_RELEASE,home_media_release,NULL,100);
     restore_home_menu = OSIsHomeButtonMenuEnabled();
     home_menu_protect();
     KPADInit();
     lan_set_pump(network_pump);
     BOOL sd = WHBMountSdCard();
-    if (sd) { prepare_sd_layout(WHBGetSdCardMountPath()); cc_runtime_init(WHBGetSdCardMountPath()); }
+    const char *setup_mount=sd?WHBGetSdCardMountPath():NULL;
+    if(sd)prepare_sd_layout(setup_mount);
+    SetupWizard startup_setup={0};unsigned setup_kind=setup_probe(setup_mount,&startup_setup);
+    /* Create the draft or migrate BEFORE generating this run's evidence. */
+    if(setup_mount && setup_kind!=SETUP_RESUME)
+        (void)setup_store(setup_mount,&startup_setup,setup_kind==SETUP_EXISTING);
+    if(sd)cc_runtime_init(setup_mount);
     cc_language_init(sd ? WHBGetSdCardMountPath() : NULL);
     update_init(sd ? WHBGetSdCardMountPath() : NULL);
     drive_init(sd ? WHBGetSdCardMountPath() : NULL, argc>0 ? argv[0] : NULL);
     saves_catalog_preferences(sd ? WHBGetSdCardMountPath() : NULL);
     media_init(sd ? WHBGetSdCardMountPath() : NULL);
+    send_queue_load_interrupted(sd ? WHBGetSdCardMountPath() : NULL);
     lan_permission_init(sd ? WHBGetSdCardMountPath() : NULL);
     const bool graphics = ui_init(sd ? WHBGetSdCardMountPath() : NULL);
     if (!graphics) {
@@ -1790,6 +1827,15 @@ int main(int argc, char **argv)
     SoundCue lan_result_cue = SOUND_CUE_COUNT;
     view = (UiView){.home = true,.gamepad_control=true, .notice = notice, .own_ip = own_ip, .devices = visible, .links = links, .queue = &queue_view};
     lan_read_connection_prefs(&view.lan_private_ips,&view.lan_live_status);
+    if(setup_kind!=SETUP_EXISTING){
+        view.setup=startup_setup;view.setup.first=view.setup.active=true;
+        if(setup_kind!=SETUP_RESUME){
+            view.setup.prefs=ui_setup_current(view.lan_private_ips,view.lan_live_status);
+            view.setup.prefs.lang=CC_LANG_SYSTEM;
+            if(setup_mount && !setup_store(setup_mount,&view.setup,false))view.setup.error=1;
+        }
+        if(!setup_mount)view.setup.error=2;
+    }
     if (graphics) {
         ui_draw(&view);
         audio_init(sd ? WHBGetSdCardMountPath() : NULL);
@@ -1809,6 +1855,10 @@ int main(int argc, char **argv)
     bool audio_paused = false;
     uint32_t previous_vpad_stick = 0;
     UpdatePhase update_previous=update_view()->phase;
+    bool update_ready_presented=false,update_ready_touch=false,update_entry_pending=false;
+    bool update_layer_touch=false,update_layer_drain=false,update_first_draw=false,update_mark_attempted=false;
+    uint64_t update_poll_at=OSTicksToMilliseconds(OSGetSystemTime())+3000,update_cue_at=0;
+    unsigned update_cue_bucket=0;
 
     while (process_running()) {
         if (!ProcUIInForeground()) {
@@ -1836,7 +1886,10 @@ int main(int argc, char **argv)
         }
         if(cache_tick(OSTicksToMilliseconds(OSGetSystemTime())))dirty=true;
         if(speed_tick() && view.settings_open && view.settings_page==12)dirty=true;
-        if (audio_paused) audio_resume();
+        const bool reacquired=atomic_exchange_explicit(&home_audio_released,false,memory_order_acq_rel);
+        if (audio_paused || reacquired) {
+            video_os_resume();audio_resume();dirty=true;
+        }
         cc_runtime_tick((unsigned)video_status(), video_decoder_backend(), video_decoder_fallbacks(), video_status()==VIDEO_LOADING || video_status()==VIDEO_PLAYING,
                         audio_clip_pending(), (unsigned)discovery.started + link_job.active +
                         (unsigned)(queue_view.active || queue_view.pending) + (unsigned)drive_view()->busy + (unsigned)media_work_active(),
@@ -1852,6 +1905,14 @@ int main(int argc, char **argv)
                 else if(phase==UPDATE_VERIFYING || phase==UPDATE_INSTALLING) audio_play(SOUND_TAB);
                 if(view.settings_notice[0])view.settings_notice[0]=0;
             }
+            if(watching && phase==UPDATE_DOWNLOADING){
+                unsigned bucket=update_view()->progress/25;
+                uint64_t ms=OSTicksToMilliseconds(OSGetSystemTime());
+                if(bucket>update_cue_bucket && ms>=update_cue_at){
+                    audio_play(SOUND_TAB);update_cue_at=ms+650;
+                }
+                update_cue_bucket=bucket;
+            }else if(phase!=UPDATE_DOWNLOADING)update_cue_bucket=0;
             if(watching)dirty=true;
             if(phase!=update_previous)cc_runtime_event(CC_LOG_UPDATE,phase);
             update_previous=phase;
@@ -1932,6 +1993,7 @@ int main(int argc, char **argv)
             link_job.active = false;
             OutboundLink *link = &outbound[link_job.slot];
             const LinkOperation operation = link_job.operation;
+            if(cc_debug_verbose()||!link_job.success)cc_runtime_event(CC_LOG_CONNECTION,link_job.success?1+(int)operation:-1-(int)operation);
             const bool checking = operation == CHECK_LINK;
             const bool assisted = link_job.assist_id[0] != 0;
             const OSTime probe_started = link->probe_started;
@@ -2041,7 +2103,7 @@ int main(int argc, char **argv)
         OSTime now = OSGetSystemTime();
         if(view.settings_open&&view.settings_page==UI_NOTCH_PREVIEW_PAGE){
             unsigned s=view.notch_preview_scenario,previous=view.notch_preview_completed;
-            preview_advance(&view.preview_queue,OSTicksToMilliseconds(now),s==4?9u:s==2?8u:s==3?1u:0u,
+            preview_advance(&view.preview_queue,OSTicksToMilliseconds(now),view.preview_halted?0u:s==4?9u:s==2?8u:s==3?1u:0u,
                             view.notch_preview_paused,view.notch_preview_cancelled,&view.notch_preview_completed);
             if(previous!=view.notch_preview_completed){
                 if((view.notch_preview_tab==DOCK_DOWNLOADS||view.notch_preview_tab==DOCK_TRANSFERS)&&!ui_notch_preview_transfer_count(&view)){
@@ -2178,16 +2240,18 @@ int main(int argc, char **argv)
         size_t old_sent = queue_view.sent, old_failed = queue_view.failed;
         if (send_queue_snapshot(&queue_view)) {
             nc_reconcile_queue(&queue_view);
+            if(queue_view.sent>old_sent)cc_runtime_event(CC_LOG_QUEUE,(int)(queue_view.sent-old_sent));
+            if(queue_view.failed>old_failed)cc_runtime_event(CC_LOG_QUEUE,-(int)(queue_view.failed-old_failed));
             for (size_t i = 0; i < queue_view.count; ++i) {
                 const SendRow *row = &queue_view.rows[i];
                 if ((row->state != SEND_FAILED && row->state!=OFFERED) || row->interrupted || !row->batch) continue;
                 unsigned key = row->batch * 65537u + (unsigned)row->target * 257u + row->attempts;
-                if(row->state==OFFERED)key^=0x80000000u;
+                if(row->state==OFFERED&&!row->receiver_failed)key^=0x80000000u;
                 char title[95];
                 snprintf(title,sizeof(title),"LAN · %.46s · %.34s",row->game,row->device);
                 add_transfer_issue(ISSUE_SENT,key,title,row->error);
                 if(view.issue_count && view.issues[0].key==key) {
-                    view.issues[0].notice_kind=row->state==OFFERED?NC_OUT:NC_SEND_FAIL;view.issues[0].queue_attempt=row->attempts;
+                    view.issues[0].notice_kind=row->state==OFFERED?(row->receiver_failed?NC_REMOTE_FILE_FAIL:NC_OUT):NC_SEND_FAIL;view.issues[0].queue_attempt=row->attempts;
                     view.issues[0].retry_batch=row->batch;
                     view.issues[0].retry_target=row->target;
                 }
@@ -2211,6 +2275,7 @@ int main(int argc, char **argv)
             discovery.started = false;
             if (!atomic_load(&discovery.cancel)) {
                 nearby_count = discovery.count;
+            if(cc_debug_verbose())cc_runtime_event(CC_LOG_DISCOVERY,(int)nearby_count);
                 memcpy(nearby, discovery.found, nearby_count * sizeof(*nearby));
                 for(size_t j=0;j<ignored_during_scan_count;++j)inventory_remove_host(nearby,&nearby_count,ignored_during_scan[j].host);
                 if (view.transfer.page == TRANSFER_TARGETS) collect_receivers(nearby, nearby_count);
@@ -2262,6 +2327,7 @@ int main(int argc, char **argv)
         bool fresh_touch=false;
         WiiPointerCursor ir;
         const uint32_t external_buttons=controller_buttons(&ir,&view);
+        bool gamepad_action=false,remote_current=false;
         uint32_t buttons=external_buttons,gamepad_stick=0;
 #ifdef CREAM_PERF
         bool profile_modifier = (buttons & VPAD_BUTTON_B) != 0;
@@ -2270,9 +2336,45 @@ int main(int argc, char **argv)
         bool action_plus = false;
         const uint64_t scroll_now=OSTicksToMilliseconds(OSGetSystemTime());
         const bool pad_sample=VPADRead(VPAD_CHAN_0, &pad, 1, &error)>0 && error==VPAD_READ_SUCCESS;
+#include "setup_input.inc"
+#include "update_startup_input.inc"
+        if(update_view()->phase==UPDATE_READY){
+            /* Intercept input BEFORE the notch, notifications, rest mode, rail,
+               swipe recognizer and global shortcuts. Background work still ticks. */
+            const bool down=pad_sample && pad.tpNormal.touched!=0;
+            const bool first=!update_ready_presented;
+            if(first){
+                view.settings_open=true;view.settings_page=UI_UPDATE_PAGE;view.cache_page=0;
+                view.queue_open=view.workspace_nav=view.resting=view.alerts_modal=false;
+                view.update_notes_full=view.update_confirm=false;view.settings_notice[0]=0;
+                ui_scroll_abort(1);ui_scroll_abort(2);touch_fx_suspend(&view.touch_fx);
+                update_ready_presented=true;dirty=true;
+            }
+            int requested=UI_NONE;
+            const uint32_t a=(pad_sample?pad.trigger:0)|(ir.visible?0u:external_buttons);
+            if(!first && !update_exit_requested){
+                if(a&VPAD_BUTTON_A)requested=UI_UPDATE_EXIT;
+                if(graphics && ir.visible && ir.clicked && !ir.grab_block &&
+                   ui_touch(ir.x,ir.y,&view)==UI_UPDATE_EXIT)requested=UI_UPDATE_EXIT;
+                if(graphics && down && !update_ready_touch && ui_touch_enabled()){
+                    VPADTouchData point={0};
+                    VPADGetTPCalibratedPointEx(VPAD_CHAN_0,VPAD_TP_854X480,&point,&pad.tpNormal);
+                    if(ui_touch(point.x,point.y,&view)==UI_UPDATE_EXIT)requested=UI_UPDATE_EXIT;
+                }
+            }
+            if(pad_sample)update_ready_touch=down;
+            view.controller_pointer=ir;
+            if(requested==UI_UPDATE_EXIT){
+                const bool busy=drive_view()->busy || lan_transfer_active() || send_queue_busy() ||
+                    file_browser_view()->loading || saves_background_busy() || audio_picker_busy();
+                dirty|=update_input(requested,0,&network,&ac,busy);
+            }
+            goto update_input_finished;
+        }
         const uint32_t scroll_nav=VPAD_BUTTON_UP|VPAD_BUTTON_DOWN|VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT|
             VPAD_BUTTON_L|VPAD_BUTTON_R|VPAD_BUTTON_B|VPAD_BUTTON_A|VPAD_BUTTON_ZL|VPAD_BUTTON_ZR;
         uint32_t sc_keys=(pad_sample?pad.trigger:0)|(ir.visible?(external_buttons&~VPAD_BUTTON_A):external_buttons);
+        if(ui_drawer_frame(&view,scroll_now))dirty=true;
         if(ui_scroll_frame(&view,scroll_now,(sc_keys&scroll_nav)!=0))dirty=true;
         if(pad_sample) {
 #ifdef CREAM_PERF
@@ -2355,13 +2457,17 @@ int main(int argc, char **argv)
                 VPADGetTPCalibratedPointEx(VPAD_CHAN_0, VPAD_TP_854X480, &touch, &pad.tpNormal);
             const bool touch_active=touch_fx_poll(&view.touch_fx,touch_enabled,raw_touch,touch.x,touch.y,
                                                 OSTicksToMilliseconds(input_now));
+            const bool drawer_contact=ui_drawer_pointer(&view,1,touch_active&&!touched,touch_active,
+                !touch_enabled||(raw_touch&&!touch_active),touch.x,touch.y,OSTicksToMilliseconds(input_now));
+            if(drawer_contact){touched=touch_active;touch_started_in_saves=false;fresh_touch=touch_active;ui_scroll_abort(1);if(!touch_active)dirty=true;}
+            else {
             /* No deferred tap, hold or swipe can escape when touch is disabled. */
             if(!touch_enabled || (raw_touch && !touch_active)) {
                 touched=touch_started_in_saves=false;
                 long_touch=false;
             }
             static MediaHoldToken touch_gallery;
-            static bool scroll_touch;
+            static bool scroll_touch,notice_contact;static int notice_start;static uint64_t notice_id;
             bool scroll_owns=false;
             if(!touch_enabled || (raw_touch&&!touch_active)){ui_scroll_abort(1);scroll_touch=false;}
             if(touch_active && !touched)scroll_touch=ui_scroll_begin(&view,1,touch.x,touch.y,OSTicksToMilliseconds(input_now));
@@ -2374,6 +2480,7 @@ int main(int argc, char **argv)
                 touch_rest_held=!scroll_touch && (rest_touch==UI_REST_HOLD || rest_touch==UI_REST_RESUME);
                 if (!touched) {
                     fresh_touch = true;
+                    notice_contact=view.alerts_modal&&!view.offer_open;notice_start=rest_touch;notice_id=notice_contact?inbox_hit_id(rest_touch):0;
                     /* Distinct tactile response, respecting the global vibration level.
                      * A disabled touch never reaches this branch. No repeated rumble during a hold. */
                     unsigned haptic=ui_touch_vibration();
@@ -2384,7 +2491,7 @@ int main(int argc, char **argv)
                         VPADControlMotor(VPAD_CHAN_0,pattern,8);
                     }
                     /* Touch switches back to content/control focus immediately. */
-                    if(view.workspace_nav){view.workspace_nav=false;dirty=true;}
+                    if(view.workspace_nav&&!ui_drawer_enabled()){view.workspace_nav=false;dirty=true;}
                     buttons &= ~VPAD_BUTTON_ZL;
                     /* Cup and on-screen + own the full contact; moving off
                      * cancels the hold, never turns into a page tap or swipe. */
@@ -2405,20 +2512,20 @@ int main(int argc, char **argv)
                         int initial=ui_touch(touch_x,touch_y,&view);
                         if(initial>=0)gallery_hold_token(&touch_gallery,(size_t)initial);
                     }
-                    if (!touch_started_in_saves && !scroll_touch) hit = ui_touch(touch_x, touch_y, &view);
-                } else if(!long_touch && touch_gallery.path[0] && gallery_can_hold() &&
+                    if (!notice_contact && !touch_started_in_saves && !scroll_touch) hit = ui_touch(touch_x, touch_y, &view);
+                } else if(!notice_contact && !long_touch && touch_gallery.path[0] && gallery_can_hold() &&
                            abs(last_touch_x-touch_x)<24 && abs(last_touch_y-touch_y)<24 &&
                            OSGetSystemTime()-touch_begin>=OSMillisecondsToTicks(525)) {
                     const int row=ui_touch(touch_x,touch_y,&view);
                     if(row>=0 && (size_t)row==touch_gallery.index && gallery_start_multi(&touch_gallery))dirty=true;
                     long_touch=true;
-                } else if(!long_touch && touch_issue_serial && !view.issue_actions &&
+                } else if(!notice_contact && !long_touch && touch_issue_serial && !view.issue_actions &&
                            ((view.queue_open && view.dock_tab==DOCK_ALERTS) || view.issues_open) &&
                            abs(last_touch_x-touch_x)<22 && abs(last_touch_y-touch_y)<22 &&
                            OSGetSystemTime()-touch_begin>=OSMillisecondsToTicks(525)) {
                     int row=ui_touch(touch_x,touch_y,&view);
                     if(row>=0 && issue_open_actions((size_t)row,touch_issue_serial)){long_touch=true;dirty=true;}
-                } else if (!long_touch && !view.resting && view.saved && !view.queue_open && !view.settings_open &&
+                } else if (!notice_contact && !long_touch && !view.resting && view.saved && !view.queue_open && !view.settings_open &&
                            !view.save_search && !view.multi && view.transfer.page == TRANSFER_NONE &&
                            abs(last_touch_x - touch_x) < 24 && abs(last_touch_y - touch_y) < 24 &&
                            OSGetSystemTime() - touch_begin >= (OSTime)OSMillisecondsToTicks(525)) {
@@ -2431,7 +2538,13 @@ int main(int argc, char **argv)
                         dirty = true;
                     }
                 }
-            } else if(touched && scroll_touch && ui_scroll_release(1,OSTicksToMilliseconds(input_now),false)){
+            } else if(touched && notice_contact) {
+                bool drag=scroll_touch&&ui_scroll_release(1,OSTicksToMilliseconds(input_now),ui_notice_reduced_motion());
+                if(!drag&&!long_touch&&view.alerts_modal&&!view.offer_open&&abs(last_touch_x-touch_x)<12&&abs(last_touch_y-touch_y)<12)
+                    hit=inbox_safe_release(notice_start,notice_id,ui_touch(last_touch_x,last_touch_y,&view));
+                else hit=UI_NONE;
+                notice_contact=scroll_touch=false;
+            } else if(touched && scroll_touch && ui_scroll_release(1,OSTicksToMilliseconds(input_now),ui_notice_reduced_motion())){
                 hit=UI_NONE;scroll_touch=false;
             } else if(touched && scroll_touch && !long_touch && abs(last_touch_x-touch_x)<12 && abs(last_touch_y-touch_y)<12){
                 hit=ui_touch(last_touch_x,last_touch_y,&view);scroll_touch=false;
@@ -2513,9 +2626,11 @@ int main(int argc, char **argv)
             }
             if(!touch_active)scroll_touch=false;
             touched=touch_active;
+            }
         } else if(OSGetSystemTime()-last_vpad_read>=OSMillisecondsToTicks(REST_INPUT_STALE_MS)) {
             gallery_a_pending=gallery_a_long=false;
             vpad_plus_held=touch_rest_held=false;
+            if(ui_drawer_pointer(&view,1,false,false,true,0,0,scroll_now))dirty=true;
             if(view.touch_fx.raw){ui_scroll_abort(1);touch_fx_suspend(&view.touch_fx);touched=touch_started_in_saves=false;}
         }
         const bool gamepad_touch_hit=hit!=UI_NONE;
@@ -2523,7 +2638,7 @@ int main(int argc, char **argv)
         const bool gamepad_y=pad_sample && (pad.trigger&VPAD_BUTTON_Y)!=0;
         const bool gamepad_plus=pad_sample && (pad.trigger&VPAD_BUTTON_PLUS)!=0;
         const bool gamepad_plus_release=pad_sample && (pad.release&VPAD_BUTTON_PLUS)!=0;
-        const bool gamepad_action=gamepad_touch_hit || fresh_touch || gamepad_stick ||
+        gamepad_action=gamepad_touch_hit || fresh_touch || gamepad_stick ||
             (pad_sample && (pad.trigger || (pad.hold&(VPAD_BUTTON_UP|VPAD_BUTTON_DOWN|VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT|VPAD_BUTTON_PLUS)) ||
               (view.rest_display.phase==REST_DISPLAY_LIVE && pad.tpNormal.touched)));
         const bool ir_moved=ir.visible && (!view.controller_pointer.visible ||
@@ -2547,7 +2662,7 @@ int main(int argc, char **argv)
             controller_select(gamepad_live?CC_PAD_GAMEPAD:CC_PAD_UNKNOWN,-1);
         }
         const bool gamepad_current=active_controller_kind==CC_PAD_GAMEPAD;
-        const bool remote_current=active_controller_kind==CC_PAD_REMOTE;
+        remote_current=active_controller_kind==CC_PAD_REMOTE;
         if(view.gamepad_control!=gamepad_current || view.wiimote_control!=remote_current)dirty=true;
         view.gamepad_control=gamepad_current;view.wiimote_control=remote_current;
         controller_rumble_tick(controller_now);
@@ -2584,8 +2699,12 @@ int main(int argc, char **argv)
         static uint64_t ir_gallery_started;
         static int ir_gallery_x,ir_gallery_y;
         static bool ir_scroll,ir_drag,ir_defer,ir_grip;
-        static int ir_start_x,ir_start_y,ir_start_target;
-        if(gamepad_action||!ir.visible){
+        static int ir_start_x,ir_start_y,ir_start_target;static uint64_t ir_notice_id;static bool ir_notice;
+        const bool ir_drawer=ui_drawer_pointer(&view,2,ir.clicked||(ir.grabbing&&!ir_grip),ir.held||ir.grabbing,
+            gamepad_action||!ir.visible,ir.x,ir.y,controller_now);
+        const bool ir_drawer_grip=ir_drawer&&(ir.held||ir.grabbing)&&ir.visible&&!gamepad_action;
+        if(ir_drawer){if(!ir.held&&!ir.grabbing)dirty=true;buttons&=~(VPAD_BUTTON_A|VPAD_BUTTON_B);ir.clicked=ir.held=ir.grabbing=false;ir.grab_block=true;}
+        if(gamepad_action||!ir.visible||ir_drawer){
             if(ir_scroll)ui_scroll_abort(2);
             ir_scroll=ir_drag=ir_defer=ir_grip=false;
         }else if(ir.grab_block){
@@ -2595,10 +2714,10 @@ int main(int argc, char **argv)
             if(ir.grabbing && ir_scroll){
                 ui_scroll_lock_pointer(2,&ir.x,&ir.y);
                 (void)ui_scroll_drag(2,ir.x,ir.y,controller_now);
-            }else if(ir_scroll){(void)ui_scroll_release(2,controller_now,false);ir_scroll=false;}
+            }else if(ir_scroll){(void)ui_scroll_release(2,controller_now,ui_notice_reduced_motion());ir_scroll=false;}
             ir_hold_target=UI_NONE;ir_issue_serial=0;ir_gallery.path[0]=0;ir_defer=ir_drag=false;
         }else if(ir_grip){
-            if(ir_scroll)(void)ui_scroll_release(2,controller_now,false);
+            if(ir_scroll)(void)ui_scroll_release(2,controller_now,ui_notice_reduced_motion());
             ir_scroll=ir_defer=ir_drag=ir_grip=false;
         }
         const int remote_target=graphics && ir.visible && !gamepad_action && !ir.grab_block &&
@@ -2611,6 +2730,7 @@ int main(int argc, char **argv)
         if(ir.visible&&!gamepad_action&&ir.clicked){
             ir_scroll=ui_scroll_begin(&view,2,ir.x,ir.y,controller_now);ir_drag=ir_defer=false;
             ir_start_x=ir.x;ir_start_y=ir.y;ir_start_target=remote_target;
+            ir_notice=view.alerts_modal&&!view.offer_open;ir_notice_id=ir_notice?inbox_hit_id(remote_target):0;
         }
         if(ir_scroll&&ir.visible&&ir.held){
             if(ui_scroll_drag(2,ir.x,ir.y,controller_now)){
@@ -2619,11 +2739,11 @@ int main(int argc, char **argv)
             buttons&=~VPAD_BUTTON_A;
         }
         if(ir_scroll&&ir.visible&&!ir.held&&!ir.grab_block){
-            if(ui_scroll_release(2,controller_now,false)||ir_drag){
+            if(ui_scroll_release(2,controller_now,ui_notice_reduced_motion())||ir_drag){
                 ir_hold_target=UI_NONE;ir_issue_serial=0;ir_gallery.path[0]=0;hit=UI_NONE;
             }else if(ir_defer&&abs(ir.x-ir_start_x)<12&&abs(ir.y-ir_start_y)<12){
                 int end=ui_touch(ir.x,ir.y,&view);
-                if(end==ir_start_target)hit=end;
+                if(end==ir_start_target)hit=ir_notice?(view.alerts_modal?inbox_safe_release(ir_start_target,ir_notice_id,end):UI_NONE):end;
             }
             ir_scroll=ir_defer=ir_drag=false;
         }
@@ -2668,6 +2788,7 @@ int main(int argc, char **argv)
             }
         }
         if(graphics && ir.clicked && !gamepad_action) {
+            if(ui_drawer_enabled()&&view.workspace_nav)buttons&=~VPAD_BUTTON_A; /* backdrop is inert */
             const int click=remote_target;
             /* IR shares hit-tested UI actions, not the physically present GamePad privileges. */
             if(click!=UI_REST_HOLD && click!=UI_REST_RESUME && click!=UI_REST_SLEEP &&
@@ -2687,7 +2808,7 @@ int main(int argc, char **argv)
         }
         if(gamepad_action)ir=(WiiPointerCursor){0};
         if(ir_drag && ir_scroll && !gamepad_action)ui_scroll_lock_pointer(2,&ir.x,&ir.y);
-        ir.grabbing=ir_scroll && (ir.grabbing || ir_drag) && !gamepad_action;
+        ir.grabbing=ir_drawer_grip || (ir_scroll && (ir.grabbing || ir_drag) && !gamepad_action);
         view.controller_pointer=ir;
         if(graphics) {
             const uint64_t display_now=OSTicksToMilliseconds(OSGetSystemTime());
@@ -2927,7 +3048,7 @@ int main(int argc, char **argv)
             }else if(!view.notch_preview_level && (hit==UI_NOTCH_DEMO_PREV || hit==UI_NOTCH_DEMO_NEXT || (buttons&(VPAD_BUTTON_L|VPAD_BUTTON_R)))){
                 unsigned step=(hit==UI_NOTCH_DEMO_PREV||(buttons&VPAD_BUTTON_L))?NOTCH_PREVIEW_SCENARIOS-1:1;
                 memset(view.demo_alert_outcome,0,sizeof(view.demo_alert_outcome));view.inbox_demo=(NoticeDemo){0};
-                view.notch_preview_scenario=(view.notch_preview_scenario+step)%NOTCH_PREVIEW_SCENARIOS;
+                view.preview_halted=false;view.notch_preview_scenario=(view.notch_preview_scenario+step)%NOTCH_PREVIEW_SCENARIOS;
                 view.notch_preview_started=now;view.notch_preview_pinned=false;
                 view.notch_preview_peer=view.notch_preview_transfer=0;view.notch_preview_focus=-1;
                 view.notch_preview_paused=view.notch_preview_cancelled=view.notch_preview_priority=view.notch_preview_ips=view.notch_preview_disconnected=0;
@@ -2937,6 +3058,11 @@ int main(int argc, char **argv)
                 memset(view.notch_preview_pause_total,0,sizeof(view.notch_preview_pause_total));
                 view.notch_preview_tab=view.notch_preview_scenario==2?DOCK_TRANSFERS:view.notch_preview_scenario==3?DOCK_DOWNLOADS:DOCK_LINKS;
                 audio_play(SOUND_TAB);dirty=true;
+            }else if(!view.notch_preview_level && view.notch_preview_scenario>=2 &&
+                     (hit==UI_DEMO_FREEZE || (buttons&VPAD_BUTTON_X))){
+                view.preview_halted=!view.preview_halted;
+                view.preview_queue.last_ms=OSTicksToMilliseconds(now);
+                view.notch_preview_changed=now;dirty=true;audio_play(SOUND_TAB);
             }else if(hit==UI_NOTCH_DEMO_PLAY || (buttons&VPAD_BUTTON_MINUS)){
                 if(ui_dock_allows_expansion()){
                     view.notch_preview_level=view.notch_preview_level?0:1;
@@ -3069,17 +3195,18 @@ int main(int argc, char **argv)
         if(rail<0)view.workspace_nav=false;
         const bool rail_touch=rail>=0 && hit<=UI_NAV0 && hit>=UI_NAV0-7;
         if(rail>=0 && !view.update_notes_full && !sim_alerts && !view.alerts_modal && !view.update_confirm && !view.music_remove && hit!=UI_QUEUE && hit!=UI_DOCK_ALERTS && !(buttons&VPAD_BUTTON_MINUS) &&
-           (rail_touch || view.workspace_nav || (buttons&VPAD_BUTTON_ZL))) {
+           (rail_touch || view.workspace_nav || hit==UI_DRAWER_TOGGLE || (buttons&VPAD_BUTTON_ZL))) {
             int choose=-1;
             if(rail_touch)choose=UI_NAV0-hit;
             else if(!view.workspace_nav){view.workspace_nav=true;view.workspace_cursor=(unsigned)rail;}
-            else if(buttons&(VPAD_BUTTON_B|VPAD_BUTTON_ZL))view.workspace_nav=false;
+            else if(hit==UI_DRAWER_TOGGLE || (buttons&VPAD_BUTTON_ZL) || (!ui_drawer_enabled() && (buttons&VPAD_BUTTON_B)))view.workspace_nav=false;
             else if(buttons&VPAD_BUTTON_A)choose=(int)view.workspace_cursor;
             else if(buttons&VPAD_BUTTON_UP)view.workspace_cursor=(view.workspace_cursor+7)%8;
             else if(buttons&VPAD_BUTTON_DOWN)view.workspace_cursor=(view.workspace_cursor+1)%8;
             if(choose>=0) {
                 const int sections[]={UI_HOME,UI_LOCAL,UI_CLOUD,UI_SAVED,UI_FILES,UI_GALLERY,UI_HISTORY,UI_SETTINGS};
-                view.workspace_nav=false;
+                view.workspace_nav=ui_drawer_enabled();
+                view.workspace_cursor=(unsigned)choose;
                 if(choose==7) {
                     view.settings_open=true;view.settings_page=view.cache_page=0;view.settings_selected=0;
                     view.music_count=audio_list_tracks();
@@ -3334,6 +3461,11 @@ int main(int argc, char **argv)
             const size_t activity_count=ui_history_count(&view);
             if(activity_count&&view.activity_cursor>=activity_count)view.activity_cursor=activity_count-1;
             else if(!activity_count)view.activity_cursor=0;
+            if((hit<=UI_HISTORY_IP_BASE && (size_t)(UI_HISTORY_IP_BASE-hit)<activity_count) || (buttons&VPAD_BUTTON_RIGHT)){
+                size_t row=hit<=UI_HISTORY_IP_BASE?(size_t)(UI_HISTORY_IP_BASE-hit):view.activity_cursor;
+                if(row<activity_count && ui_history_toggle_ip(&view,row)){view.activity_cursor=row;audio_play(SOUND_ACCEPT);dirty=true;}
+                hit=UI_NONE;buttons=0;
+            }
             if(tab==HISTORY_PENDING && (hit==UI_HISTORY_PAUSE||hit==UI_HISTORY_PRIORITY||hit==UI_HISTORY_CANCEL||
                  (buttons&(VPAD_BUTTON_X|VPAD_BUTTON_Y|VPAD_BUTTON_ZR)))) {
                 const size_t ordinal=view.activity_cursor;
@@ -3363,7 +3495,7 @@ int main(int argc, char **argv)
                 if(count&&kind==HISTORY_OFFER&&view.offer_pending) {
                     view.offer_open=true;view.offer_selected=0;audio_play(SOUND_OPEN);
                 } else if(count&&tab==HISTORY_RECEIVED) {
-                    const size_t selected=view.activity_cursor;
+                    const size_t selected=drive_activity_session_index(view.activity_cursor);
                     open_section(UI_RECEIVED);
                     view.activity_return=true;
                     drive_choose(selected);audio_play(SOUND_OPEN);
@@ -3945,6 +4077,10 @@ int main(int argc, char **argv)
             } else if(hit==UI_BACK || (buttons&VPAD_BUTTON_B)) {
                 view.settings_page=2;view.settings_selected=6;
                 view.settings_notice[0]=0;audio_play(SOUND_BACK);dirty=true;
+            } else if(audio_has_hidden_system_music() && (hit==UI_MUSIC_RESTORE || (buttons&VPAD_BUTTON_L))) {
+                const bool ok=audio_restore_system_music();view.music_count=audio_list_tracks();
+                snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(ok?CC_TX_SYSTEM_MUSIC_RESTORED:CC_TX_SYSTEM_MUSIC_RESTORE_FAILED));
+                audio_play(ok?SOUND_ACCEPT:SOUND_ERROR);dirty=true;
             } else if(hit==UI_MUSIC_ADD || (buttons&VPAD_BUTTON_Y)) {
                 audio_picker_open();view.settings_page=3;view.settings_selected=0;
                 view.settings_notice[0]=0;audio_play(SOUND_OPEN);dirty=true;
@@ -3972,7 +4108,8 @@ int main(int argc, char **argv)
             }
             buttons=0;hit=UI_NONE;
         }
-        if (view.settings_open && view.settings_page!=UI_SAVE_LAYOUT_PAGE && view.settings_page!=UI_UPDATE_PAGE &&
+#include "debug_input.inc"
+        if (view.settings_open && view.settings_page!=UI_DEBUG_PAGE && view.settings_page!=UI_SAVE_LAYOUT_PAGE && view.settings_page!=UI_UPDATE_PAGE &&
             view.settings_page!=UI_NOTCH_PREVIEW_PAGE &&
             view.settings_page!=4 &&
             !view.queue_open && hit != UI_QUEUE && !(buttons & VPAD_BUTTON_ZR)) {
@@ -3988,6 +4125,24 @@ int main(int argc, char **argv)
                 view.lan_rules_show_ip=!view.lan_rules_show_ip;
                 audio_play(SOUND_KEY);dirty=true;
                 hit=UI_NONE;buttons&=~(VPAD_BUTTON_Y|VPAD_BUTTON_A);
+            }
+            if(view.settings_page==UI_MOVEMENT_PAGE && !view.cache_page){
+                if(view.movement_confirm&&(hit==UI_BACK||(buttons&VPAD_BUTTON_B))){
+                    view.movement_confirm=false;hit=UI_NONE;buttons=0;dirty=true;
+                } else if(hit!=UI_BACK && !(buttons&VPAD_BUTTON_B)){
+                    int nav=(buttons&(VPAD_BUTTON_L|VPAD_BUTTON_LEFT|VPAD_BUTTON_UP))?0:
+                        (buttons&(VPAD_BUTTON_R|VPAD_BUTTON_RIGHT|VPAD_BUTTON_DOWN))?1:
+                        (buttons&VPAD_BUTTON_X)||(view.movement_confirm&&(buttons&VPAD_BUTTON_A))?2:hit;
+                    if(nav==0&&!view.movement_confirm&&view.movement_page)--view.movement_page;
+                    if(nav==1&&!view.movement_confirm&&(view.movement_page+1)*3<movement_count())++view.movement_page;
+                    if(nav==2&&movement_count()){
+                        if(!view.movement_confirm)view.movement_confirm=true;
+                        else{bool ok=media_clear_movement_archive();view.movement_confirm=false;view.movement_page=0;
+                            snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(ok?CC_TX_MOVEMENT_DONE:CC_TX_MOVEMENT_ERROR));
+                            audio_play(ok?SOUND_ACCEPT:SOUND_ERROR);}
+                    }
+                    if(nav>=0||buttons){dirty=true;hit=UI_NONE;buttons=0;}
+                }
             }
             size_t elements = view.cache_page==1?5:view.cache_page==2?1:
                 view.cache_page==3?2:view.cache_page>=4?0:ui_settings_count(&view);
@@ -4014,9 +4169,18 @@ int main(int argc, char **argv)
             if(!view.cache_page && !view.settings_page)ui_settings_reveal(&view);
             bool level = view.settings_page==2 && view.settings_selected>=3 && view.settings_selected<=5;
             /* Acerca de: ←/→ cambia entre Acerca / Agradecimientos / Licencia / Términos. */
+            if(view.settings_page>=7 && view.settings_page<=10 && hit==UI_CREDIT_SECTION_NEXT){
+                buttons|=VPAD_BUTTON_RIGHT;hit=UI_NONE;
+            }
+            if(view.settings_page==8 && (hit==UI_CREDIT_NEXT || hit==UI_CREDIT_PREVIOUS)){
+                if(hit==UI_CREDIT_NEXT && view.settings_selected+1<elements)++view.settings_selected;
+                if(hit==UI_CREDIT_PREVIOUS && view.settings_selected)--view.settings_selected;
+                buttons=0;hit=UI_NONE;audio_play(SOUND_KEY);dirty=true;
+            }
             if (view.settings_page>=7 && view.settings_page<=10 && (buttons & (VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT))) {
                 view.settings_page = 7 + (view.settings_page - 7 +
                     ((buttons & VPAD_BUTTON_LEFT) ? 3 : 1)) % 4;
+                view.settings_selected=0;dirty=true;
                 view.settings_notice[0] = 0;
                 audio_play(SOUND_KEY);
             }
@@ -4040,6 +4204,16 @@ int main(int argc, char **argv)
                     view.cache_page=2;view.settings_selected=0;audio_play(SOUND_BACK);
                 } else if(view.cache_page==3 && index==1 && view.cache.ready && view.cache_expected){
                     home_menu_protect();cache_begin(true);audio_play(SOUND_START);
+                } else if (!view.settings_page && index==UI_MOVEMENT_TILE) {
+                    view.settings_page=UI_MOVEMENT_PAGE;view.settings_selected=0;view.movement_page=0;view.movement_confirm=false;
+                    bool ok=movement_open();snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",ok?"":cc_text(CC_TX_MOVEMENT_ERROR));audio_play(SOUND_OPEN);
+                } else if(!view.settings_page && index==UI_SETUP_SETTINGS_TILE) {
+                    view.setup=(SetupWizard){.active=true,.contact=touched,
+                        .prefs=ui_setup_current(view.lan_private_ips,view.lan_live_status)};
+                    view.settings_notice[0]=0;audio_play(SOUND_OPEN);
+                } else if(!view.settings_page && index==UI_DEBUG_SETTINGS_TILE) {
+                    view.settings_page=UI_DEBUG_PAGE;view.debug=(CcDebugView){0};cc_debug_view(&view.debug);
+                    view.settings_notice[0]=0;audio_play(SOUND_OPEN);
                 } else if (!view.settings_page && index==UI_LANGUAGE_SETTINGS_TILE) {
                     view.settings_page=UI_LANGUAGE_PAGE;
                     const CcLanguageMode mode=cc_language_mode();
@@ -4056,6 +4230,9 @@ int main(int argc, char **argv)
                         index==0?1:index==2?2:index==3?5:index==4?6:index==6?11:7;
                     if(view.settings_page==5)lan_network_info(&view.lan_network);
                     if(view.settings_page==UI_UPDATE_PAGE) {
+                        /* Distinguish failure before/after the first presented frame. */
+                        update_entry_pending=true;cc_runtime_event(CC_LOG_UPDATE,200);
+                        view.update_notes_full=false;
                         view.update_confirm=false;
                         view.update_scroll=0;
                         audio_play(SOUND_OPEN);
@@ -4153,7 +4330,7 @@ int main(int argc, char **argv)
                         view.settings_page=UI_NOTCH_PREVIEW_PAGE;view.settings_selected=0;
                         memset(view.demo_alert_outcome,0,sizeof(view.demo_alert_outcome));view.inbox_demo=(NoticeDemo){0};
                         view.notch_preview_scenario=4;view.notch_preview_level=0;view.notch_preview_tab=DOCK_LINKS;
-                        view.notch_preview_pinned=false;view.notch_preview_started=OSGetSystemTime();
+                        view.preview_halted=false;view.notch_preview_pinned=false;view.notch_preview_started=OSGetSystemTime();
                         view.notch_preview_peer=view.notch_preview_transfer=0;view.notch_preview_focus=-1;
                         view.notch_preview_paused=view.notch_preview_cancelled=view.notch_preview_priority=view.notch_preview_ips=view.notch_preview_disconnected=0;
                         view.notch_preview_probe=view.notch_preview_pinned_key=0;
@@ -4189,6 +4366,9 @@ int main(int argc, char **argv)
                         static const uint8_t vibration_sample[]={0xff};
                         controller_rumble_pulse(vibration_sample,8,(unsigned)audio_level(2));
                     } else audio_play(SOUND_KEY);
+                } else if(view.settings_page==2 && index>=9 && index<=10) {
+                    if(index==9)audio_next_effect_bank();else audio_next_remote_speaker();
+                    view.settings_notice[0]=0;dirty=true;
                 } else if(view.settings_page==2 && index==8) {
                     audio_toggle_music_loop();
                     snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",audio_loop_music()?cc_text(CC_TX_REPEAT_ENABLED_0880):cc_text(CC_TX_REPEAT_DISABLED_0881));
@@ -4212,7 +4392,7 @@ int main(int argc, char **argv)
                     if(previous==12)speed_cancel();
                     if(previous==13)view.lan_rules_show_ip=false;
                     view.settings_page=previous==3 || previous==4 ? 2 : previous==12 || previous==13 ? 5 : 0;
-                    view.settings_selected=previous==UI_LANGUAGE_PAGE ? UI_LANGUAGE_SETTINGS_TILE :previous==UI_INPUT_SETTINGS_PAGE ? UI_INPUT_SETTINGS_TILE :
+                    view.settings_selected=previous==UI_MOVEMENT_PAGE?UI_MOVEMENT_TILE:previous==UI_LANGUAGE_PAGE ? UI_LANGUAGE_SETTINGS_TILE :previous==UI_INPUT_SETTINGS_PAGE ? UI_INPUT_SETTINGS_TILE :
                         previous==12 ? 3 : previous==13 ? 4 : previous==3 ? 7 : previous==4 ? 6 : previous==5 ? 3 :
                         previous==2 ? 2 : previous==6 ? 4 : previous==11 ? 6 : (previous>=7 && previous<=10) ? 5 : 0;
                     view.music_count=audio_list_tracks(); view.settings_notice[0]=0;
@@ -5294,6 +5474,7 @@ int main(int argc, char **argv)
                 dirty = true;
             }
         }
+        update_input_finished:
         if (view.list_edge) {
             if (OSGetSystemTime()-view.list_edge >= OSMillisecondsToTicks(160)) view.list_edge=0;
             dirty=true;
@@ -5307,9 +5488,10 @@ int main(int argc, char **argv)
         if(healed)for(unsigned j=view.issue_count;j--;)
             if(view.issues[j].drive_ticket==healed){remove_transfer_issue(j);dirty=true;}
         MediaItem recent_media;
-        while(media_take_received(NULL,&recent_media))dirty=true;
+        while(media_take_received(NULL,&recent_media)){cc_runtime_event(CC_LOG_RECEIVE,1);dirty=true;}
         char issue_title[95], issue_error[160];
         unsigned issue = drive_take_issue(issue_title,sizeof(issue_title),issue_error,sizeof(issue_error));
+        if(issue)cc_runtime_event(CC_LOG_DRIVE_ERROR,-1);
         if (issue) {
             add_transfer_issue(issue,0,issue_title,issue_error);
             view.issues[0].notice_cloud=view.issues[0].notice_error=true;view.issues[0].drive_ticket=drive_issue_ticket();
@@ -5439,10 +5621,16 @@ int main(int argc, char **argv)
         perf_logic(logic_begin, (unsigned)discovery.started + link_job.active +
                    saves_loading() + saves_thumbnails_loading() + (queue_view.active != 0));
 #endif
+        if(graphics)ui_hover_sample(&view,ir.visible && remote_current && !ir.held && !ir.grab_block && !gamepad_action,
+                ir.x,ir.y,OSTicksToMilliseconds(OSGetSystemTime()));
         const bool scroll_redraw=ui_scroll_draw_due(OSTicksToMilliseconds(OSGetSystemTime()));
         if (graphics && (dirty || scroll_redraw) && ui_ready()) {
             const uint64_t drawn_ms=OSTicksToMilliseconds(OSGetSystemTime());
             if(dirty)ui_draw(&view);else ui_draw_scroll(&view);
+            update_first_draw=true;
+            if(update_entry_pending && view.settings_open && view.settings_page==UI_UPDATE_PAGE){
+                cc_runtime_event(CC_LOG_UPDATE,201);update_entry_pending=false;
+            }
             ui_scroll_did_draw(drawn_ms);
             rest_display_presented(&view.rest_display,drawn_ms);
             if (lan_result_cue != SOUND_CUE_COUNT) {
@@ -5457,6 +5645,20 @@ int main(int argc, char **argv)
         } else if (graphics) {
             if (!dirty) ui_idle(&view);
         } else {
+            if(view.setup.active){
+                /* No graphics: retain the first-run fence and report the same focus
+                   and actions on the console without spamming on every poll. */
+                static SetupWizard previous;static bool shown;
+                SetupWizard *w=&view.setup;
+                if(!shown || previous.step!=w->step || previous.focus!=w->focus || previous.error!=w->error ||
+                    memcmp(&previous.prefs,&w->prefs,sizeof(w->prefs))){
+                    unsigned n=setup_rows(w->step),i=w->focus;
+                    unsigned id=w->step==SETUP_WELCOME?2034:i==n?(w->step==4?2033:2019):i>n?(w->step && i==n+1?2020:2032):
+                        w->step==0?(i==0?2012:i==1?1227:1226):w->step==1?2015+i:w->step==2?2025+i:2029;
+                    WHBLogPrintf("%s: %s",cc_text_in(w->step==SETUP_WELCOME?2000:2002+w->step,w->prefs.lang),cc_text_in(id,w->prefs.lang));
+                    previous=*w;shown=true;
+                }
+            }
             WHBLogConsoleDraw();
         }
         if (home_menu_locked)
@@ -5498,12 +5700,17 @@ int main(int argc, char **argv)
     if (network) curl_global_cleanup();
     if (ac) ACFinalize();
     stop_diagnostic();
-    cc_runtime_shutdown();
     if (graphics) {
         audio_shutdown();
         ui_shutdown();
     }
     else WHBLogConsoleFree();
+    if(update_exit_requested) {
+        const int result=update_apply_on_exit();
+        cc_runtime_event(CC_LOG_UPDATE,result<0?result:100+result);
+    }
+    update_release_loader();
+    cc_runtime_shutdown();
     if (sd) {
         // Old versions persisted ordinary notices. Leave recovery journals intact.
         char old_notices[360];
@@ -5516,6 +5723,24 @@ int main(int argc, char **argv)
     }
     KPADShutdown();
     home_menu_update(false);
+    if(update_exit_requested) {
+        /* process_running() deliberately ended our application loop without
+         * a ProcUI EXITING event. Ask the OS to leave and process its messages
+         * until WHB performs ProcUIShutdown. No SYS exit shortcut. */
+        SYSLaunchMenu();
+        const OSTime deadline=OSGetSystemTime()+OSMillisecondsToTicks(6000);
+        while(WHBProcIsRunning()){
+            if(OSGetSystemTime()>=deadline){
+                /* The menu request was already issued; do not wait without
+                 * bound for a late foreground callback. Still let WHB run
+                 * its ProcUI shutdown path. */
+                WHBProcStopRunning();
+                (void)WHBProcIsRunning();
+                break;
+            }
+            OSSleepTicks(OSMillisecondsToTicks(16));
+        }
+    }
     WHBProcShutdown();
     return 0;
 }

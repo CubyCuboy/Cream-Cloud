@@ -22,6 +22,7 @@ import java.net.URLEncoder
 import java.util.UUID
 import com.cremacloud.testtransfer.LanSaveTree
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.CancellationException
 
 private const val DRIVE = "https://www.googleapis.com"
 
@@ -38,7 +39,7 @@ internal actual object GoogleDrive {
     actual suspend fun prepareAccount(token: String): DriveAccount {
         val user = json(get("$DRIVE/drive/v3/about?fields=user(emailAddress)", token))
         val email = checkNotNull(user.objOrNull("user")?.stringOrNull("emailAddress")) {
-            "Google Drive no devolvió el correo de la cuenta."
+            tr("core_drive_account_email")
         }
         val query = "'root' in parents and trashed = false and name = 'CreamCloud' and " +
             "mimeType = 'application/vnd.google-apps.folder'"
@@ -59,34 +60,91 @@ internal actual object GoogleDrive {
     }
 
     actual suspend fun list(token: String, folderId: String): List<DriveFile> {
-        check(folderId.matches(Regex("[a-zA-Z0-9_-]+"))) { "La carpeta de Google Drive no es válida." }
+        val raw = listEntries(token, folderId)
+        // Limit supplementary calls for older/cross-client folders without appProperties.
+        var budget = 16
+        var failed = false
+        return raw.map { file ->
+            if (!failed && budget > 0 && file.isFolder &&
+                (file.kind == "account" || file.kind == null || file.uploadedAt == null || file.uploadedFrom == null)) {
+                budget--
+                try {
+                    hydrateMetadata(token, file)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    failed = true
+                    file
+                }
+            } else file
+        }
+    }
+
+    actual suspend fun readMetadata(token: String, file: DriveFile): DriveFile = try {
+        hydrateMetadata(token, file)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        file
+    }
+
+    private suspend fun hydrateMetadata(token: String, file: DriveFile): DriveFile {
+        if (!file.isFolder) return file
+        check(file.id.matches(Regex("[a-zA-Z0-9_-]+")))
+        val query = "'${file.id}' in parents and trashed = false and name = '$DRIVE_PRIVATE_METADATA'"
+        val fields = "nextPageToken,files(id,name,mimeType,size,capabilities(canDownload))"
+        val listing = json(get("$DRIVE/drive/v3/files?q=${encode(query)}&fields=${encode(fields)}&pageSize=2", token))
+        if (!listing.stringOrNull("nextPageToken").isNullOrEmpty()) return file
+        val marker = listing.arrayOrNull("files")?.items?.singleOrNull() as? JsonValue.Obj ?: return file
+        if (marker.stringOrNull("name") != DRIVE_PRIVATE_METADATA ||
+            marker.stringOrNull("mimeType") != "text/plain" ||
+            marker.objOrNull("capabilities")?.boolOrNull("canDownload") != true) return file
+        val length = marker.stringOrNull("size")?.toLongOrNull() ?: return file
+        if (length !in 1L..DRIVE_RECORD_LIMIT.toLong()) return file
+        val id = marker.stringOrNull("id")?.takeIf { it.matches(Regex("[a-zA-Z0-9_-]+")) } ?: return file
+        val bytes = checked(request("$DRIVE/drive/v3/files/${encode(id)}?alt=media", token, limit = DRIVE_RECORD_LIMIT))
+        val record = DriveCloudRecord.decode(bytes) ?: return file
+        if (record.kind == "pending") return file
+        return file.withCloudRecord(record)
+    }
+
+    private suspend fun listEntries(token: String, folderId: String, hidePending: Boolean = true): List<DriveFile> {
+        check(folderId.matches(Regex("[a-zA-Z0-9_-]+"))) { tr("core_drive_invalid_folder") }
         val query = "'$folderId' in parents and trashed = false"
         val files = mutableListOf<DriveFile>()
         var page: String? = null
         do {
             val next = page?.let { "&pageToken=${encode(it)}" }.orEmpty()
-            val fields = "nextPageToken,files(id,name,mimeType,createdTime,description,appProperties,capabilities(canDownload,canRename,canModifyContent,canTrash))"
+            val fields = "nextPageToken,files(id,name,mimeType,size,createdTime,modifiedTime,description,appProperties,capabilities(canDownload,canRename,canModifyContent,canTrash))"
             val result = json(get("$DRIVE/drive/v3/files?q=${encode(query)}" +
                 "&fields=${encode(fields)}&orderBy=folder,name_natural&pageSize=100$next", token))
             result.arrayOrNull("files")?.items.orEmpty().forEach {
                 val file = it as JsonValue.Obj
                 val capabilities = file.objOrNull("capabilities")
-                val properties = file.objOrNull("appProperties")
-                val kind = properties?.stringOrNull("kind")
-                if (kind == "pending") return@forEach
+                val record = DriveCloudRecord.parseDetails(file.objOrNull("appProperties"))
+                val name = file.string("name")
+                val mime = file.string("mimeType")
+                if (reservedDriveRecord(name) || (hidePending && (record.kind == "pending" ||
+                    (mime == DRIVE_FOLDER_MIME && name.startsWith(".Subiendo-"))))) return@forEach
+                val actualBytes = file.stringOrNull("size")?.toLongOrNull()?.takeIf { it >= 0 }
                 files += DriveFile(
                     id = file.string("id"),
-                    name = file.string("name"),
-                    mimeType = file.string("mimeType"),
+                    name = name,
+                    mimeType = mime,
                     canDownload = capabilities?.boolOrNull("canDownload") == true,
                     canRename = capabilities?.boolOrNull("canRename") == true,
                     canModifyContent = capabilities?.boolOrNull("canModifyContent") == true,
                     canTrash = capabilities?.boolOrNull("canTrash") == true,
-                    uploadedFrom = file.objOrNull("appProperties")?.stringOrNull("uploadedFrom"),
-                    uploadedAt = file.objOrNull("appProperties")?.stringOrNull("uploadedAt")
-                        ?: file.stringOrNull("createdTime"),
-                    kind = kind,
-                    note = file.stringOrNull("description")?.takeIf { it.isNotBlank() }
+                    uploadedFrom = record.uploadedFrom,
+                    uploadedAt = record.uploadedAt,
+                    kind = record.kind,
+                    note = file.stringOrNull("description")?.takeIf { it.isNotBlank() },
+                    sizeBytes = if (mime == DRIVE_FOLDER_MIME) record.sizeBytes ?: actualBytes else actualBytes ?: record.sizeBytes,
+                    modifiedAt = file.stringOrNull("modifiedTime"),
+                    updatedAt = record.updatedAt,
+                    updatedFrom = record.updatedFrom,
+                    driveCreatedAt = file.stringOrNull("createdTime"),
+                    titleId = record.titleId
                 )
             }
             page = result.stringOrNull("nextPageToken")
@@ -98,19 +156,61 @@ internal actual object GoogleDrive {
         token: String, folderId: String, name: String, mimeType: String, bytes: ByteArray,
         deviceName: String, uploadedAt: String, onProgress: (Float) -> Unit
     ) {
+        check(!reservedDriveRecord(name)) { tr("core_drive_reserved_record") }
         val media = safeMime(mimeType)
         val metadata = jsonObjectOf(
             "name" to name, "mimeType" to media, "parents" to listOf(folderId),
-            "appProperties" to mapOf("uploadedFrom" to deviceName.take(24), "uploadedAt" to uploadedAt)
+            "appProperties" to mapOf("uploadedFrom" to deviceName.take(24), "uploadedAt" to uploadedAt,
+                "sizeBytes" to bytes.size.toString())
         )
         writeMedia("$DRIVE/upload/drive/v3/files", token, "POST", metadata, media, bytes, onProgress)
     }
 
+    actual suspend fun placeAccountFolder(token:String,parent:String,name:String,device:String,timestamp:String,
+        bytes:ByteArray,onProgress:(Float)->Unit):String {
+        check(bytes.size in 1..MAX_DRIVE_FILE_BYTES && AccountBackups.isTransferAccountZip(bytes)) {
+            tr("core_account_zip_missing")
+        }
+        val label=name.removeSuffix(".zip").removeSuffix(".ZIP").trim().take(100)
+        require(label.isNotBlank()&&!reservedDriveRecord(label)&&label.none { it in "/\\:" || it.isISOControl() })
+        val avatar=withContext(Dispatchers.IO) { AccountBackups.avatarFromAccountBytes(bytes) }
+        val properties=mapOf("kind" to "account","uploadedFrom" to device.take(24),
+            "uploadedAt" to timestamp,"sizeBytes" to bytes.size.toString())
+        val folder=writeMetadata("$DRIVE/drive/v3/files",token,"POST",
+            jsonObjectOf("name" to ".Subiendo-${UUID.randomUUID()}","mimeType" to DRIVE_FOLDER_MIME,
+                "parents" to listOf(parent),"appProperties" to (properties+("kind" to "pending"))))
+        val id=folder.string("id")
+        try {
+            upload(token,id,"Online.zip","application/zip",bytes,device,timestamp,onProgress)
+            writeFolderMetadataText(token,id,properties,avatar)
+        } catch (failure:Exception) {
+            withContext(NonCancellable) { runCatching { trash(token,id) } }
+            throw failure
+        }
+        writeMetadata("$DRIVE/drive/v3/files/${encode(id)}",token,"PATCH",
+            jsonObjectOf("name" to label,"appProperties" to properties))
+        return id
+    }
+
     actual suspend fun placeSaveFolder(token: String, parent: String, name: String, titleId: String,
-                                       device: String, timestamp: String, bytes: ByteArray, note: String?): String {
+                                       device: String, timestamp: String, bytes: ByteArray, note: String?, previous: DriveFile?): String {
+        check(!reservedDriveRecord(name)) { tr("core_drive_reserved_record") }
         val entries = LanSaveTree.decode(LanSaveTree.fromZip(bytes))
-        val properties = mapOf("kind" to "pending", "titleId" to titleId,
-            "uploadedFrom" to device.take(24), "uploadedAt" to timestamp)
+        val original = previous?.let { readMetadata(token, it) }
+        val properties = buildMap {
+            put("kind", "pending")
+            put("titleId", titleId)
+            if (previous == null) {
+                put("uploadedFrom", device.take(24))
+                put("uploadedAt", timestamp)
+            } else {
+                original?.uploadedFrom?.let { put("uploadedFrom", it) }
+                (original?.uploadedAt ?: original?.driveCreatedAt)?.let { put("uploadedAt", it) }
+                put("updatedAt", timestamp)
+                put("updatedFrom", device.take(24))
+            }
+            put("sizeBytes", entries.sumOf { if (it.directory) 0L else it.size.toLong() }.toString())
+        }
         suspend fun create(parentId: String, name: String, props: Map<String, String>? = null): String {
             val metadata = if (props == null)
                 jsonObjectOf("name" to name, "mimeType" to DRIVE_FOLDER_MIME, "parents" to listOf(parentId))
@@ -120,6 +220,7 @@ internal actual object GoogleDrive {
         }
         val root = create(parent, ".Subiendo-${UUID.randomUUID()}", properties)
         val folders = mutableMapOf("" to root)
+        var publishing = false
         try {
             for (entry in entries) {
                 val segments = entry.path.split('/')
@@ -135,12 +236,15 @@ internal actual object GoogleDrive {
                     upload(token, parentId, segments.last(), "application/octet-stream", data, device, timestamp) {}
                 }
             }
+            writeFolderMetadataText(token, root, properties + ("kind" to "save"))
+            publishing = true
             writeMetadata("$DRIVE/drive/v3/files/${encode(root)}", token, "PATCH",
                 jsonObjectOf("name" to name, "appProperties" to (properties + ("kind" to "save")),
                     "description" to note.orEmpty()))
             return root
         } catch (e: Exception) {
-            withContext(NonCancellable) { runCatching { trash(token, root) } }
+            // Never trash the replacement if the publication request may already have committed.
+            if (!publishing) withContext(NonCancellable) { runCatching { trash(token, root) } }
             throw e
         }
     }
@@ -150,8 +254,8 @@ internal actual object GoogleDrive {
         val paths = hashSetOf<String>()
         var bytes = 0L
         suspend fun fetch(id: String, prefix: String, depth: Int) {
-            check(depth <= 32 && paths.add(id)) { "La estructura del respaldo no es válida." }
-            for (file in list(token, id)) {
+            check(depth <= 32 && paths.add(id)) { tr("core_drive_invalid_backup_structure") }
+            for (file in listEntries(token, id, hidePending = false)) {
                 check(file.name.isNotEmpty() && file.name !in listOf(".", "..") && file.name.none { it in "/\\:" || it.isISOControl() })
                 check(entries.size < LanSaveTree.MAX_ENTRIES)
                 val path = prefix + file.name
@@ -159,7 +263,7 @@ internal actual object GoogleDrive {
                     if (LanSaveTree.savePath.matches(path)) entries += LanSaveTree.Entry(path, true, ByteArray(0), 0, 0)
                     fetch(file.id, "$path/", depth + 1)
                 } else {
-                    check(LanSaveTree.savePath.matches(path)) { "El respaldo contiene un archivo fuera de la estructura Wii U." }
+                    check(LanSaveTree.savePath.matches(path)) { tr("core_drive_file_outside_wiiu") }
                     val data = download(token, file.id)
                     bytes += data.size
                     check(bytes <= LanSaveTree.MAX_BYTES)
@@ -176,19 +280,46 @@ internal actual object GoogleDrive {
             .format(Instant.parse(timestamp))
     }.getOrDefault(timestamp)
 
-    actual suspend fun createFolder(token: String, parentId: String, name: String) {
-        writeMetadata("$DRIVE/drive/v3/files", token, "POST",
-            jsonObjectOf("name" to name, "mimeType" to DRIVE_FOLDER_MIME, "parents" to listOf(parentId)))
+    actual suspend fun createFolder(token: String, parentId: String, name: String, deviceName: String) {
+        check(!reservedDriveRecord(name)) { tr("core_drive_reserved_record") }
+        val properties = mapOf("kind" to "folder", "uploadedFrom" to deviceName.take(24),
+            "uploadedAt" to Instant.now().toString())
+        val folder = writeMetadata("$DRIVE/drive/v3/files", token, "POST",
+            jsonObjectOf("name" to ".Subiendo-${UUID.randomUUID()}", "mimeType" to DRIVE_FOLDER_MIME,
+                "parents" to listOf(parentId), "appProperties" to (properties + ("kind" to "pending"))))
+        val id = folder.string("id")
+        try {
+            writeFolderMetadataText(token, id, properties)
+        } catch (failure: Exception) {
+            withContext(NonCancellable) { runCatching { trash(token, id) } }
+            throw failure
+        }
+        // Publication may have succeeded even if its response is lost.
+        writeMetadata("$DRIVE/drive/v3/files/${encode(id)}", token, "PATCH",
+            jsonObjectOf("name" to name, "appProperties" to properties))
+    }
+
+    private suspend fun writeFolderMetadataText(token: String, folderId: String, properties: Map<String, String>,
+                                                avatar: DriveMiiAvatar? = null) {
+        val metadata = jsonObjectOf("name" to DRIVE_PRIVATE_METADATA, "mimeType" to "text/plain",
+            "parents" to listOf(folderId), "appProperties" to mapOf("kind" to DRIVE_PRIVATE_METADATA_KIND))
+        val payload = DriveCloudRecord.encode(properties,avatar)
+        writeMedia("$DRIVE/upload/drive/v3/files", token, "POST", metadata, "text/plain", payload)
     }
 
     actual suspend fun rename(token: String, id: String, name: String) {
+        check(!reservedDriveRecord(name)) { tr("core_drive_reserved_record") }
         writeMetadata("$DRIVE/drive/v3/files/${encode(id)}", token, "PATCH", jsonObjectOf("name" to name))
     }
 
-    actual suspend fun replace(token: String, id: String, mimeType: String, bytes: ByteArray) {
+    actual suspend fun replace(token: String, file: DriveFile, mimeType: String, bytes: ByteArray, updatedAt: String, deviceName: String) {
+        check(!file.isFolder && !reservedDriveRecord(file.name)) { tr("core_drive_replace_record") }
         val media = safeMime(mimeType)
-        writeMedia("$DRIVE/upload/drive/v3/files/${encode(id)}", token, "PATCH",
-            jsonObjectOf("mimeType" to media), media, bytes)
+        val properties = file.cloudRecord().copy(
+            updatedAt = updatedAt, updatedFrom = deviceName.take(24), sizeBytes = bytes.size.toLong()
+        ).properties()
+        writeMedia("$DRIVE/upload/drive/v3/files/${encode(file.id)}", token, "PATCH",
+            jsonObjectOf("mimeType" to media, "appProperties" to properties), media, bytes)
     }
 
     actual suspend fun trash(token: String, id: String) {
@@ -203,7 +334,7 @@ internal actual object GoogleDrive {
         url: String, token: String, method: String, metadata: JsonValue.Obj, media: String, bytes: ByteArray,
         onProgress: (Float) -> Unit = {}
     ) {
-        check(bytes.size <= MAX_DRIVE_FILE_BYTES) { "El archivo supera los 32 MiB." }
+        check(bytes.size <= MAX_DRIVE_FILE_BYTES) { tr("core_drive_file_over_32") }
         val boundary = UUID.randomUUID().toString()
         val header = "--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" +
             "${JsonCodec.stringify(metadata)}\r\n--$boundary\r\nContent-Type: $media\r\n\r\n"
@@ -244,13 +375,15 @@ internal actual object GoogleDrive {
         val safeName = "${stem.ifBlank { "archivo" }}-${UUID.randomUUID()}" +
             extension?.let { ".$it" }.orEmpty()
         val mime = safeMime(mimeType)
-        saveDownloadedFileToConfiguredFolder(bytes, safeName, mime) ?: run {
-            val folder = File(getClientDownloadsDirectory(), "Drive")
-            check(folder.isDirectory || folder.mkdirs()) { "No se pudo crear la carpeta de descargas." }
-            val file = File(folder, safeName)
+        val category = debugReportDay(name,bytes)?.let { "Debug/$it" }
+        val filename = if(category==null) safeName else name
+        saveDownloadedFileToConfiguredFolder(bytes, filename, mime, category) ?: run {
+            val folder = File(getClientDownloadsDirectory(), category ?: "Drive")
+            check(folder.isDirectory || folder.mkdirs()) { tr("core_download_folder_failed") }
+            val file = File(folder, filename).let { if(category!=null && it.exists()) File(folder,safeName) else it }
             try {
                 file.writeBytes(bytes)
-                publishDownloadedFile(file.absolutePath, safeName, mime)?.also { file.delete() }
+                publishDownloadedFile(file.absolutePath, filename, mime, category)?.also { file.delete() }
                     ?: file.absolutePath
             } catch (failure: Exception) {
                 file.delete()
@@ -279,23 +412,23 @@ internal actual object GoogleDrive {
             }
         }
         val explanation = when {
-            status == 401 -> "La autorización caducó. Vuelve a vincular la cuenta."
+            status == 401 -> tr("core_drive_auth_expired")
             reasons.any { it in setOf("accessNotConfigured", "SERVICE_DISABLED", "API_DISABLED") } ->
-                "Habilita Google Drive API en el proyecto de Google Cloud del cliente OAuth."
+                tr("core_drive_api_enable")
             reasons.any { it in setOf("insufficientPermissions", "ACCESS_TOKEN_SCOPE_INSUFFICIENT") } ->
-                "La cuenta no concedió el permiso para los archivos de Cream Cloud. Vuelve a vincularla y acepta el permiso de Drive."
+                tr("core_drive_permission_missing")
             reasons.any { it in setOf("domainPolicy", "ORG_RESTRICTION_VIOLATION") } ->
-                "La organización de esta cuenta bloquea el acceso de Cream Cloud. Prueba con una cuenta personal autorizada."
-            "storageQuotaExceeded" in reasons -> "La cuenta de Google Drive se quedó sin espacio."
-            "insufficientFilePermissions" in reasons -> "La cuenta no tiene acceso a esta carpeta o archivo de Drive."
+                tr("core_drive_organization_block")
+            "storageQuotaExceeded" in reasons -> tr("core_drive_out_of_space")
+            "insufficientFilePermissions" in reasons -> tr("core_drive_folder_permission")
             reasons.any { it in setOf("rateLimitExceeded", "userRateLimitExceeded", "RATE_LIMIT_EXCEEDED") } ->
-                "Google Drive alcanzó temporalmente el límite de solicitudes. Intenta de nuevo más tarde."
+                tr("core_drive_request_limit")
             else -> {
                 val code = reasons.firstOrNull { it.matches(Regex("[A-Za-z_]{1,80}")) }
-                if (code == null) "Google rechazó la solicitud." else "Google rechazó la solicitud ($code)."
+                if (code == null) tr("core_drive_rejected") else tr("core_drive_rejected_code", code)
             }
         }
-        error("Google Drive (HTTP $status). $explanation")
+        error(tr("core_drive_http", status, explanation))
     }
 
     private suspend fun request(
@@ -320,7 +453,7 @@ internal actual object GoogleDrive {
                 val buffer = ByteArray(8192)
                 var count = stream.read(buffer)
                 while (count != -1) {
-                    check(output.size() + count <= limit) { "La respuesta supera el tamaño permitido." }
+                    check(output.size() + count <= limit) { tr("core_response_size_limit") }
                     output.write(buffer, 0, count)
                     measure?.sample(output.size().toLong(), downloadTotal)?.let { onDownloadProgress?.invoke(it) }
                     count = stream.read(buffer)

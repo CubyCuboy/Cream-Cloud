@@ -1,6 +1,9 @@
 package com.cremacloud.ui
 
+import com.cremacloud.core.tr
+
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
@@ -38,17 +41,19 @@ internal fun welcomeAtlas(theme: CremaAppTheme, style: ButtonStyle) = when (them
 
 /** Blits one cell of a bundled atlas. No live steam paths or frame generation. */
 @Composable
-internal fun CoffeeWelcome(replay: Int, theme: CremaAppTheme, buttonStyle: ButtonStyle, saving: Boolean = false) {
-    val scheme = theme.colorScheme()
+internal fun CoffeeWelcome(replay: Int, theme: CremaAppTheme, buttonStyle: ButtonStyle, saving: Boolean = false,
+                           appearanceMode: AppearanceMode = AppearanceMode.SYSTEM) {
+    val dark = appearanceMode.isDark(isSystemInDarkTheme())
+    val scheme = theme.colorScheme(dark)
     val aero = buttonStyle == ButtonStyle.FRUTIGER
-    val backdrop = lerp(Color(0xFF141218), scheme.primary, if (aero) .16f else .27f)
-    val light = lerp(Color.White, scheme.primary, .09f)
+    val backdrop = lerp(scheme.background, scheme.primary, if (aero) .07f else .035f)
+    val light = themeInk(backdrop, scheme.onBackground)
     val backgroundModifier = remember(backdrop, scheme.primary, aero) {
-        if (aero) Modifier.background(Brush.radialGradient(listOf(lerp(backdrop, scheme.primary, .52f), backdrop)))
+        if (aero) Modifier.background(Brush.radialGradient(listOf(lerp(backdrop, scheme.primary, if (dark) .18f else .10f), backdrop)))
         else Modifier
     }
     val atlas = imageResource(welcomeAtlas(theme, buttonStyle))
-    val label = if (saving) "Preparando CreamCloud" else "Bienvenida a CreamCloud"
+    val label = if (saving) tr("ui_preparando_creamcloud_cc3d44e5") else tr("ui_bienvenida_a_creamcloud_fb070114")
     Surface(Modifier.fillMaxSize().semantics { paneTitle = label }, color = backdrop, contentColor = light) {
         Box(Modifier.fillMaxSize().then(backgroundModifier), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -69,8 +74,8 @@ internal fun CoffeeWelcome(replay: Int, theme: CremaAppTheme, buttonStyle: Butto
                         filterQuality = FilterQuality.Low
                     )
                 }
-                Text("CreamCloud", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.headlineMedium)
-                Text(if (saving) "Guardando tu configuración…" else "Tu espacio para jugar y guardar",
+                Text(tr("ui_creamcloud_e6c7525f"), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.headlineMedium)
+                Text(if (saving) tr("ui_guardando_tu_configuracion_09b80b48") else tr("ui_tu_espacio_para_jugar_ffd1546e"),
                     style = MaterialTheme.typography.bodyMedium, color = light.copy(alpha = .84f))
             }
         }

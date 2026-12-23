@@ -15,6 +15,9 @@ static bool rockola_id_valid(const char *id)
 {
     if(!id)return false;
     if(!strcmp(id,ROCKOLA_BUILTIN_ID))return true;
+    if(!strncmp(id,"@system:",8)){
+        size_t n=strlen(id+8);return n>0 && n<=70 && strspn(id+8,"abcdefghijklmnopqrstuvwxyz0123456789-")==n;
+    }
     size_t n=strlen(id);
     if(n<2 || n>=ROCKOLA_ID_MAX || id[0]!='/' || id[n-1]=='/' || strpbrk(id,"\\:\r\n"))return false;
     const char *component=id+1;

@@ -32,7 +32,7 @@ enum { UI_NONE=-1, UI_BACK=-2, VPAD_BUTTON_B=1, VPAD_BUTTON_A=2,
 enum { SOUND_BACK,SOUND_MOVE,SOUND_ERROR,SOUND_START,SOUND_OPEN,SOUND_ACCEPT };
 static void audio_play(int sound) {(void)sound;}
 static void home_menu_protect(void){}
-static bool system_exit;
+static bool system_exit,update_exit_requested;
 static UiView view;
 static UpdateView doc;
 static int checks,installs,cancels;
@@ -113,11 +113,19 @@ int main(void){
     doc.phase=UPDATE_ERROR;
     assert(tap(update_primary_button)==UI_UPDATE_CHECK);
     doc.phase=UPDATE_READY;
-    assert(tap(update_primary_button)==UI_UPDATE_EXIT);
-    assert(update_input(tap(update_primary_button),0,&network,&ac,true) && !system_exit);
-    assert(update_input(UI_NONE,VPAD_BUTTON_B,&network,&ac,false) && view.settings_page==0);
-    assert(view.settings_selected==UI_UPDATE_SETTINGS_TILE);
-    assert(update_input(UI_UPDATE_EXIT,0,&network,&ac,false) && system_exit);
+    assert(tap(update_primary_button)==UI_NONE && tap(update_ready_return)==UI_UPDATE_EXIT);
+    view.update_confirm=view.update_notes_full=true;
+    assert(tap(update_notes_open)==UI_NONE && tap(update_reader_back)==UI_NONE && tap(update_back)==UI_NONE);
+    assert(ui_update_primary(&view)==UI_UPDATE_EXIT);
+    for(int y=0;y<480;y+=7)for(int x=0;x<854;x+=7)
+        assert(update_page_touch(&view,x,y)==(contains(update_ready_return,x,y)?UI_UPDATE_EXIT:UI_NONE));
+    assert(!update_input(UI_UPDATE_INSTALL,0,&network,&ac,false) && !update_exit_requested && installs==1);
+    assert(update_input(tap(update_ready_return),0,&network,&ac,true) && !system_exit && !update_exit_requested);
+    assert(!update_input(UI_NONE,VPAD_BUTTON_B,&network,&ac,false) && view.settings_page==UI_UPDATE_PAGE);
+    assert(!update_input(UI_NONE,VPAD_BUTTON_X,&network,&ac,false) && !view.update_notes_full);
+    assert(!update_input(UI_BACK,VPAD_BUTTON_A,&network,&ac,false) && !system_exit);
+    assert(update_input(UI_NONE,VPAD_BUTTON_A,&network,&ac,false) && system_exit && update_exit_requested);
+    assert(!update_input(UI_UPDATE_EXIT,0,&network,&ac,false));
     return 0;
 }
 """

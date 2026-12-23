@@ -1,0 +1,44 @@
+# category | resource | creator | license / status | source
+music	Saucer Lane: Café BGM Loops (1–8)	Sheetwise Studio	CC0 1.0	https://sheetwise.itch.io/saucer-lane-cafe-bgm-loops
+music	Puzzle Loops Vol.1 (1–4)	yema7582	CC0 1.0	https://yema7582.itch.io/puzzle-loops-vol1
+music	Lobby Time	Kevin MacLeod (incompetech.com)	CC BY 4.0	https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1600054
+sfx	Button Sounds	Josh Comeau	MIT	https://github.com/joshwcomeau/button-sounds
+sfx	Synthesized UI Sounds: Clicks, Hovers and Pop-ups	Qvantor	CC0 1.0	https://qvantor.itch.io/ui-sounds-clicks-hovers-popups
+sfx	UI Sounds	DAEDAL	CC0 1.0	https://daedal.art/resources/ui-sounds/
+sfx	Retro Menu Sound Effects	NSFRL / Taylor Nickens	CC0 1.0	https://nsfrl.itch.io/retro-menu-sound-fx
+art	ComicHandArt · QuietPointer	Quiet Pointer contributors	MIT	https://github.com/quietapps/QuietPointer/blob/main/QuietPointer/Cursor/HandCursorRenderer.swift
+art	Wii Homebrew Cursors 1.1a · generic_grab.png	drmr	Public domain (2010-06-05)	https://wiibrew.org/w/index.php?title=Wii_Homebrew_Cursors&oldid=85291
+art	Wii U / Wii Remote / GamePad	Nintendo	Trademarks; no endorsement	https://www.nintendo.com/
+art	Google Drive	Google	Brand guidelines	https://developers.google.com/workspace/drive/api/guides/branding
+art	GameTDB game covers	GameTDB / respective game publishers	Remote content; not a bundled art license	https://www.gametdb.com/
+font	System / SD fonts	Platform / selected font author	System fonts not redistributed by CreamCloud	https://github.com/CubyCuboy/Cream-Cloud
+media	Album artwork / Mii	Embedded by the file or profile provider	User content; no default license granted	https://github.com/CubyCuboy/Cream-Cloud
+wiiu	FFmpeg 8.1.3	FFmpeg contributors	LGPL-2.1-or-later	https://ffmpeg.org/legal.html
+wiiu	WUT	devkitPro / WUT contributors	Zlib	https://github.com/devkitPro/wut
+wiiu	libmocha	wiiu-env / libmocha contributors	LGPL-3.0	https://github.com/wiiu-env/libmocha
+wiiu	SDL2 / SDL_ttf	Sam Lantinga / SDL contributors	Zlib	https://www.libsdl.org/
+wiiu	FreeType	The FreeType Project	FreeType Project License (FTL)	https://freetype.org/
+wiiu	HarfBuzz	HarfBuzz authors and contributors	See upstream COPYING	https://github.com/harfbuzz/harfbuzz
+wiiu	libpng	PNG Reference Library authors	PNG Reference Library licenses	https://www.libpng.org/pub/png/libpng.html
+wiiu	libcurl	Daniel Stenberg / curl contributors	curl license	https://curl.se/docs/copyright.html
+wiiu	Mbed TLS	Mbed TLS contributors	Apache-2.0 option	https://github.com/Mbed-TLS/mbedtls
+wiiu	CA certificate bundle	Mozilla NSS / curl CA Extract	MPL-2.0 (certificate database)	https://curl.se/docs/caextract.html
+wiiu	zlib	Jean-loup Gailly / Mark Adler	Zlib	https://zlib.net/
+wiiu	Brotli	Google / Brotli contributors	MIT	https://github.com/google/brotli
+wiiu	bzip2	Julian Seward / bzip2 contributors	bzip2 license (1.0.8)	https://sourceware.org/bzip2/
+wiiu	cJSON	Dave Gamble / cJSON contributors	MIT	https://github.com/DaveGamble/cJSON
+wiiu	QR Code generator	Project Nayuki	MIT	https://www.nayuki.io/page/qr-code-generator-library
+wiiu	dr_mp3	David Reid (mackron)	Public domain or MIT-0	https://github.com/mackron/dr_libs
+wiiu	stb_image	Sean Barrett / stb contributors	Public domain or MIT	https://github.com/nothings/stb
+app	Kotlin / kotlinx.coroutines / serialization / atomicfu	JetBrains / Kotlin contributors	Apache-2.0	https://github.com/JetBrains/kotlin
+app	Compose Multiplatform / Skiko	JetBrains / contributors	Apache-2.0	https://www.jetbrains.com/compose-multiplatform/
+app	AndroidX / Jetpack Compose / Material 3 / DataStore	Android Open Source Project / contributors	Apache-2.0	https://developer.android.com/jetpack/androidx
+app	Skia	Google / Skia contributors	BSD-3-Clause and third-party notices	https://skia.org/docs/dev/license/
+app	OkHttp / Okio	Square / contributors	Apache-2.0	https://square.github.io/okhttp/
+app	Java Native Access (JNA)	JNA contributors	Apache-2.0 or LGPL-2.1-or-later	https://github.com/java-native-access/jna
+app	Google Play services / Sign-In	Google	Google APIs / SDK terms	https://developers.google.com/terms
+app	Desktop Java runtime	OpenJDK / runtime distributor	GPL-2.0 with Classpath Exception; legal/ notices	https://openjdk.org/legal/
+community	Aroma / Tiramisu / Dumpling	Wii U homebrew community	Acknowledgment of projects	https://github.com/wiiu-env
+community	Cemu	Cemu contributors	Interoperability acknowledgment	https://cemu.info/
+community	Pretendo Network / Protarium	Their respective contributors	Community acknowledgment	https://pretendo.network/
+community	Pointer motion / ripple references	tgomilar / Material Web contributors	Design references (MIT / Apache-2.0)	https://github.com/tgomilar/mouse-animations

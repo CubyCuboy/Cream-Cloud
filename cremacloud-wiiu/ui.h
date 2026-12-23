@@ -1,4 +1,6 @@
 #pragma once
+#include "debug_view.h"
+#include "setup_wizard.h"
 #include "transfer_preview.h"
 #define UI_TOAST_MS 3600u
 
@@ -120,7 +122,8 @@ typedef struct {
     struct { char host[16]; unsigned short port; } dock_peer_ips[CONNECTION_LIMIT];
     uint64_t save_panel_start;
     unsigned alert_selected;
-    unsigned activity_tab;
+    unsigned activity_tab,activity_ip_slot;
+    uint64_t activity_ips[12];
     bool activity_return;
     size_t activity_cursor;
     uint64_t toast_started;
@@ -139,6 +142,7 @@ typedef struct {
     size_t connection_count, connection_selected;
     size_t settings_selected, music_count, marked, cache_count;
     unsigned cache_page, settings_page, delete_dialog;
+    bool movement_confirm;size_t movement_page;
     /* Isolated settings demo; never shared with live queue or LAN. */
     unsigned notch_preview_scenario,notch_preview_level,notch_preview_tab;
     uint64_t notch_preview_started,notch_preview_changed;
@@ -146,12 +150,15 @@ typedef struct {
     size_t notch_preview_peer,notch_preview_transfer;
     int notch_preview_focus,notch_preview_direction;
     TransferPreview preview_queue;
+    bool preview_halted;
     unsigned notch_preview_completed;
     unsigned notch_preview_paused,notch_preview_cancelled,notch_preview_priority,notch_preview_ips,notch_preview_disconnected;
     uint64_t notch_preview_probe, notch_preview_pinned_key;
     size_t notch_preview_probe_peer;
     uint64_t notch_preview_pause_tick[6],notch_preview_pause_total[6];
     bool update_confirm,music_remove,update_notes_full;
+    unsigned update_layer,update_choice;
+    bool update_save_error;
     char music_remove_id[160];
     size_t update_scroll;
     bool saved_preview_grid;
@@ -162,6 +169,8 @@ typedef struct {
     CacheInventory cache;
     size_t media_cache_count;
     uint64_t media_cache_bytes;
+    CcDebugView debug;
+    SetupWizard setup;
     unsigned cache_group,settings_top;
     size_t cache_processed,cache_expected;
     uint64_t cache_reclaimed,cache_feedback_until;
@@ -176,6 +185,8 @@ bool ui_init(const char *sd_mount);
 void ui_shutdown(void);
 void ui_suspend(void);
 void ui_draw(const UiView *view);
+SetupOptions ui_setup_current(bool privacy,bool live);
+bool ui_setup_apply(const char *mount,SetupOptions options);
 bool ui_save_capture(const char *path, const UiView *view);
 bool ui_scroll_begin(const UiView *,int,int,int,uint64_t);
 bool ui_scroll_drag(int,int,int,uint64_t);
@@ -189,6 +200,7 @@ bool ui_scroll_lock_pointer(int,int *,int *);
 void ui_draw_scroll(const UiView *);
 size_t ui_scroll_dock_base(size_t);
 int ui_touch(int x, int y, const UiView *view);
+void ui_hover_sample(const UiView *view,bool valid,int x,int y,uint64_t ms);
 enum { UI_LOCAL = -1, UI_CLOUD = -2, UI_SEARCH = -3, UI_NONE = -4,
        UI_HOST = -5, UI_STOP = -6, UI_SAVED = -7, UI_BACK = -8, UI_FIND_GAME = -9, UI_PREVIOUS = -10, UI_NEXT = -11, UI_TRANSFER = -12, UI_ALL = -13, UI_ONE = -14, UI_SEND = -15, UI_QUEUE = -16, UI_SETTINGS = -17, UI_COPY = -18, UI_PROFILE_BACKUP = -19, UI_MARK = -20, UI_QUEUE_DETAIL = -21, UI_QUEUE_LOG = -22, UI_DRIVE = -23, UI_DRIVE_REFRESH = -24, UI_DRIVE_PAGE = -25, UI_DRIVE_UNLINK = -26, UI_DRIVE_BACK = -27, UI_DRIVE_TARGET = -28, UI_DRIVE_STORAGE = -29, UI_DRIVE_REMOVE = -30, UI_DRIVE_RENAME = -31, UI_DRIVE_TRASH = -32, UI_DRIVE_SEND = -33, UI_DRIVE_UPLOAD = -34, UI_DRIVE_LOG = -35, UI_DRIVE_SLOT = -36, UI_DRIVE_GAME = -37, UI_DRIVE_EXPORT = -38, UI_CONNECTIONS = -39, UI_TEST_LINK = -40, UI_TEST_ALL = -41, UI_DROP_LINK = -42, UI_GALLERY = -43, UI_MEDIA_RECEIVED = -44, UI_MEDIA_CAPTURES = -45, UI_MEDIA_SEND = -46, UI_VERIFY_BACK = -47, UI_SEND_LAN = -48, UI_HOME = -49, UI_HISTORY = -50, UI_RECEIVED = -51, UI_MEDIA_INFO = -52, UI_MEDIA_MARK = -53, UI_MEDIA_TRASH = -54, UI_MEDIA_CLOUD = -55, UI_OFFER_ONCE = -56, UI_OFFER_SESSION = -57, UI_OFFER_ALWAYS = -58, UI_OFFER_DENY = -59, UI_DRIVE_MATCH = -60, UI_DRIVE_CLONE_ALL = -61, UI_DRIVE_CONTENTS = -62, UI_OFFER_REVIEW = -63, UI_SAVE_ORDER = -64, UI_SAVE_FAVORITES = -65, UI_SAVE_FAVORITE = -66, UI_SAVE_PANEL_PROFILES = -67, UI_DOCK_ALERTS = -68, UI_DOCK_LINKS = -69, UI_DOCK_QUEUE = -70, UI_DOCK_DISMISS = -71, UI_RECEIVED_ACTIONS = -72, UI_RECEIVED_PICK = -73, UI_RECEIVED_APPLY = -74, UI_RECEIVED_MORE = -75, UI_DOCK_PREVIOUS = -76, UI_DOCK_NEXT = -77, UI_RECEIVED_MEDIA = -78, UI_RECEIVED_INCIDENTS = -79, UI_SENT = -80, UI_SAVE_ACCOUNTS = -81, UI_ACCOUNT_NETWORK = -82, UI_ACCOUNT_BACKUP = -83, UI_CLOUD_SAVES = -84, UI_CLOUD_GALLERY = -85, UI_CLOUD_ACCOUNTS = -86, UI_CLOUD_PREVIOUS = -87, UI_CLOUD_NEXT = -88, UI_ACCOUNT_GAMES = -89, UI_ACCOUNT_MARKED = -90, UI_ACCOUNT_COMPLETE = -91, UI_ACCOUNT_ONLINE = -92, UI_SAVE_GAMES_TAB = -93, UI_SAVE_ACCOUNTS_TAB = -94, UI_FILES = -95, UI_FILES_OPEN = -96, UI_FILES_REFRESH = -97, UI_FILES_DELETE = -98, UI_ISSUES_IN = -99, UI_ISSUES_OUT = -100, UI_ISSUES_DRIVE = -101, UI_ISSUES_CLEAR = -102, UI_FILES_STORAGE = -103, UI_DOCK_DOWNLOADS = -104, UI_SAVE_LAYER = -105, UI_MEDIA_FULL = -106, UI_MEDIA_CONTROLS = -107, UI_VIDEO_PLAY = -108, UI_VIDEO_BACK = -109, UI_VIDEO_FORWARD = -110, UI_DOCK_DETAILS = -111, UI_LAN_IP = -112, UI_LAN_SHOW_IP = -113, UI_SAVE_LAYER_PREVIOUS = -114, UI_SAVE_PIN = -115, UI_SAVE_REVIEW = -116, UI_SAVE_MANAGE = -117, UI_HISTORY_TAB0 = -118, UI_HISTORY_TAB1 = -119, UI_HISTORY_TAB2 = -120, UI_HISTORY_TAB3 = -121, UI_HISTORY_TAB4 = -122, UI_MEDIA_FILTER_ALL = -123, UI_MEDIA_FILTER_PHOTOS = -124, UI_MEDIA_FILTER_VIDEOS = -125, UI_DOCK_PIN_HEADER = -126, UI_DOCK_PIN_ROW0 = -127, UI_DOCK_PIN_ROW1 = -128, UI_DOCK_PIN_ROW2 = -129, UI_DOCK_PIN_ROW3 = -130, UI_LAN_PEER_IP0 = -131, UI_LAN_PEER_ACTION0 = -137, UI_NAV0 = -143, UI_NAV_TOGGLE = -151, UI_MEDIA_FILTER_AUDIO = -152, UI_MUSIC_PARENT = -189, UI_MUSIC_ROOT = -190, UI_REST_HOLD = -153, UI_REST_RESUME = -154, UI_CLOUD_INSPECT = -170, UI_CLOUD_INSPECT_ACTION = -171, UI_CLOUD_DOWNLOAD = -172, UI_REST_SLEEP = -180, UI_REST_MUSIC = -175, UI_REST_NEXT = -176, UI_REST_PREV = -177, UI_REST_MUTE = -178, UI_REST_LOOP = -179 };
 enum { UI_REST_ROCKOLA=-241, UI_REST_VOL_DOWN=-242, UI_REST_VOL_UP=-243,
@@ -205,6 +217,8 @@ size_t ui_queue_live_rows(const UiView *view);
 unsigned ui_dock_tabs(const UiView *view, unsigned tabs[3]);
 int ui_dock_link_action(const UiView *view,int focus);
 int ui_dock_link_move(const UiView *view,int focus,int dx,int dy);
+enum { UI_HISTORY_IP_BASE=-23000 };
+bool ui_history_toggle_ip(UiView *view,size_t ordinal);
 size_t ui_history_count(const UiView *view);
 size_t ui_history_send_index(const UiView *view,size_t ordinal);
 enum { HISTORY_RECEIVED,HISTORY_SENT,HISTORY_PENDING,HISTORY_TAB_COUNT };
@@ -264,12 +278,18 @@ enum { UI_NOTCH_DEMO_PREV=-280,UI_NOTCH_DEMO_NEXT=-281,UI_NOTCH_DEMO_PLAY=-282,
 enum { UI_GALLERY_PAIR=-221,UI_GALLERY_ZOOM=-222 };
 enum { GALLERY_TV,GALLERY_DRC,GALLERY_TOGETHER,GALLERY_DUAL };
 bool ui_gallery_dual_outputs(void);
-enum { UI_LANGUAGE_PAGE=18 };
+enum { UI_LANGUAGE_PAGE=18, UI_MOVEMENT_PAGE=20, UI_MOVEMENT_TILE=10 };
+enum { UPDATE_LAYER_NONE,UPDATE_LAYER_OFFER,UPDATE_LAYER_DIAGNOSTICS };
+enum { UI_UP_DIAG=-3100, UI_UP_ACTION0=-3101 };
 enum { UI_UPDATE_PAGE=16, UI_UPDATE_SETTINGS_TILE=8, UI_LANGUAGE_SETTINGS_TILE=9 };
 enum { UI_UPDATE_CHECK=-203, UI_UPDATE_INSTALL=-204, UI_UPDATE_CANCEL=-205, UI_UPDATE_EXIT=-206,
        UI_UPDATE_NOTES_UP=-207, UI_UPDATE_NOTES_DOWN=-208, UI_UPDATE_NOTES_FULL=-495, UI_MODAL_ROW0=-740 };
+bool ui_drawer_enabled(void);
+bool ui_drawer_frame(UiView *v,uint64_t ms);
+bool ui_drawer_pointer(UiView *v,int owner,bool first,bool down,bool lost,int x,int y,uint64_t ms);
+enum { UI_DRAWER_TOGGLE=-847, UI_DEMO_FREEZE=-846 };
 enum { UI_SAMPLE_ACCEPT=-820,UI_SAMPLE_DENY=-821,UI_SAMPLE_CANCEL=-822 };
-enum { UI_MUSIC_REMOVE=-209, UI_MUSIC_REMOVE_ACCEPT=-210, UI_MUSIC_REMOVE_CANCEL=-211, UI_MUSIC_ADD=-212 };
+enum { UI_MUSIC_REMOVE=-209, UI_MUSIC_REMOVE_ACCEPT=-210, UI_MUSIC_REMOVE_CANCEL=-211, UI_MUSIC_ADD=-212, UI_MUSIC_RESTORE=-629 };
 enum { UI_LAN_PERMISSIONS_IP=-213 };
 int ui_update_primary(const UiView *view);
 size_t ui_update_notes_limit(void);
@@ -283,6 +303,7 @@ unsigned ui_touch_vibration(void);
 unsigned ui_controller_style(void);
 bool ui_select_input_option(const char *mount,unsigned option);
 int ui_workspace_section(const UiView *view);
+enum { UI_CREDIT_PREVIOUS=-1250, UI_CREDIT_NEXT=-1251, UI_CREDIT_SECTION_NEXT=-1252 };
 enum { UI_SETTINGS_SCROLL_UP=-680, UI_SETTINGS_SCROLL_DOWN=-681 };
 void ui_settings_scroll(UiView *v,int direction);
 void ui_settings_reveal(UiView *v);

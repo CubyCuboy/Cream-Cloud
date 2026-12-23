@@ -48,7 +48,7 @@ suffix=r"""
 int main(int argc,char **argv){
  assert(argc==2);
  cc_runtime_init(argv[1]);
- assert(running && task);
+ assert(running && task); assert(!cc_debug_verbose()); cc_debug_set_verbose(true);
  cc_runtime_tick(0,0,0,false,0,0,1000);
  assert(!cc_runtime_pressure());
  for(unsigned i=0;i<3;++i)cc_runtime_present(32000);

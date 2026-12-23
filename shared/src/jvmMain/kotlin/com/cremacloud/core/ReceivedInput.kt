@@ -16,7 +16,7 @@ internal actual fun publishBackupFolder(folder: java.io.File): String? {
     val stage = java.nio.file.Files.createTempDirectory(parent.toPath(), ".exporting-").toFile()
     try {
         val pending = java.io.File(stage, folder.name)
-        check(folder.copyRecursively(pending)) { "No se pudo copiar la carpeta." }
+        check(folder.copyRecursively(pending)) { tr("desktop_copy_folder") }
         val destination = java.io.File(parent, folder.name)
         java.nio.file.Files.move(pending.toPath(), destination.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
         return destination.absolutePath

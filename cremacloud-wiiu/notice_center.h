@@ -3,7 +3,7 @@
 #include <stdbool.h>
 /* Notification identity is never a sorted-list index. Offer serials live in
    a disjoint namespace from immutable history records. No file is owned here. */
-enum { NC_INFO,NC_IN,NC_OUT,NC_SEND_FAIL,NC_DRIVE,NC_LINK,NC_RECEIVE_FAIL,NC_FILE };
+enum { NC_INFO,NC_IN,NC_OUT,NC_SEND_FAIL,NC_DRIVE,NC_LINK,NC_RECEIVE_FAIL,NC_FILE,NC_REMOTE_FILE_FAIL };
 enum { NC_CHOOSE,NC_READ,NC_MENU,NC_DELETE, NC_COLUMNS };
 enum { NC_BACK,NC_ALL,NC_BULK_READ,NC_BULK_DELETE };
 enum { NA_ACCEPT,NA_DENY,NA_CANCEL,NA_RETRY,NA_CONNECT,NA_TEST,NA_DROP,NA_OPEN,NA_INFO };

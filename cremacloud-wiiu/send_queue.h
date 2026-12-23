@@ -14,9 +14,11 @@ typedef struct {
     size_t target;
     SendState state;
     unsigned progress;
+    unsigned record_id;int64_t completed_at;
     unsigned attempts;
     uint64_t bytes, elapsed_ms;
-    bool paused, pause_requested, can_pause, priority, interrupted;
+    bool from_previous_session;
+    bool paused, pause_requested, can_pause, priority, interrupted,receiver_failed;
     unsigned short port;
     char error[220];
     char game[96], device[80], host[16], scope[72], type[40];
@@ -51,5 +53,6 @@ bool send_queue_retry(unsigned batch, size_t target);
 bool send_queue_save_log(const char *mount, const SendRow *row);
 bool send_queue_control(unsigned batch,size_t target,TransferControl action);
 void send_queue_cancel(unsigned batch, size_t target);
+void send_queue_load_interrupted(const char *mount);
 void send_queue_shutdown(void);
 

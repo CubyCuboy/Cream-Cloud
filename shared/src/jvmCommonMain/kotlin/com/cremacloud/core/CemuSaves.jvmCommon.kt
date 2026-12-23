@@ -32,7 +32,7 @@ internal interface CemuEntry {
     fun delete()
     fun child(name: String): CemuEntry? {
         val matches = children().filter { it.name.equals(name, true) }
-        check(matches.size <= 1) { "Nombre duplicado en $location." }
+        check(matches.size <= 1) { tr("core_duplicate_name", location) }
         return matches.firstOrNull()
     }
     fun path(vararg names: String): CemuEntry? = names.fold(this as CemuEntry?) { entry, name -> entry?.child(name) }
@@ -44,8 +44,8 @@ internal class LocalCemuEntry(private val file: File) : CemuEntry {
     override val directory get() = Files.isDirectory(file.toPath(), NOFOLLOW_LINKS)
     override val storageId get() = file.canonicalPath
     override fun children(): List<CemuEntry> = if (!directory) emptyList() else
-        checkNotNull(file.listFiles()) { "No se pudo leer $location." }.map {
-            check(!Files.isSymbolicLink(it.toPath())) { "La ruta contiene enlaces simbólicos." }
+        checkNotNull(file.listFiles()) { tr("core_read_location_failed", location) }.map {
+            check(!Files.isSymbolicLink(it.toPath())) { tr("core_symbolic_links") }
             LocalCemuEntry(it)
         }
     override fun input() = file.inputStream()
@@ -57,11 +57,11 @@ internal class LocalCemuEntry(private val file: File) : CemuEntry {
     }
     override fun rename(name: String) {
         val target = File(file.parentFile, name)
-        check(!Files.exists(target.toPath(), NOFOLLOW_LINKS)) { "El destino cambió durante la restauración." }
+        check(!Files.exists(target.toPath(), NOFOLLOW_LINKS)) { tr("core_destination_changed_restore") }
         Files.move(file.toPath(), target.toPath(), ATOMIC_MOVE)
     }
     override fun delete() {
-        check(file.deleteRecursively()) { "No se pudo quitar el directorio temporal." }
+        check(file.deleteRecursively()) { tr("core_remove_temp_failed") }
     }
 }
 
@@ -157,7 +157,7 @@ internal actual object CemuSaves {
         for (other in emulatorOptions().filterNot { it == emulator }) {
             val path = configuredRoot(other) ?: continue
             val id = runCatching { mlcWithBase(path, other)?.first?.storageId }.getOrNull()
-            check(root.storageId != id) { "Esta carpeta ya se usa con ${other.label}. Elige otra ubicación." }
+            check(root.storageId != id) { tr("core_folder_already_used", other.label) }
         }
     }
 
@@ -190,12 +190,12 @@ internal actual object CemuSaves {
     actual suspend fun configureFor(emulator: WiiUEmulator, path: String): CemuInstall = withContext(Dispatchers.IO) {
         require(emulator in emulatorOptions())
         val install = operations.withLock {
-            val (entry, base) = mlcWithBase(path, emulator) ?: error("Elige mlc01 o la carpeta de ${emulator.label} que la contiene. Debe incluir usr/save o usr/title.")
+            val (entry, base) = mlcWithBase(path, emulator) ?: error(tr("core_choose_mlc", emulator.label))
             checkDistinctRoot(entry, emulator)
             val result = inventory(entry, base, emulator)
             val file = preferenceFor(emulator)
             val parent = checkNotNull(file.parentFile)
-            check(parent.isDirectory || parent.mkdirs()) { "No se pudo guardar la ubicación de Cemu." }
+            check(parent.isDirectory || parent.mkdirs()) { tr("core_save_cemu_location") }
             val temp = Files.createTempFile(parent.toPath(), ".cemu-", ".tmp")
             try {
                 temp.toFile().writeText(path)
@@ -217,7 +217,7 @@ internal actual object CemuSaves {
             // Only use the existence of the account record. Never open its contents.
             if (entry.child("account.dat")?.directory != false) continue
             val id = entry.name.lowercase()
-            check(profileNames.put(id, "Perfil $id") == null) { "Perfil duplicado en la instalación." }
+            check(profileNames.put(id, "Perfil $id") == null) { tr("core_profile_duplicate") }
         }
         val settings = cemuXml(base?.child("settings.xml"))
         val configuredId = (settings?.getElementsByTagName("Account")?.item(0) as? Element)?.value("PersistentId")
@@ -275,7 +275,10 @@ internal actual object CemuSaves {
                 productCode = title.productCode ?: metadata.productCode
             )
         }
-        return CemuInstall(root.location, profileNames.map { CemuProfile(it.key, it.value) }.sortedBy { it.id },
+        return CemuInstall(root.location, profileNames.map {
+            val appearance=runCatching { LocalProfileAppearance.read(root,it.key) }.getOrNull()
+            CemuProfile(it.key,appearance?.label ?: it.value,appearance?.png)
+        }.sortedBy { it.id },
             library.sortedBy { it.name }, emulator, root.storageId, active)
     }
 
@@ -325,13 +328,24 @@ internal actual object CemuSaves {
     // Older callers still pass a mapping. Preserve only the true source in the backup.
     actual suspend fun consoleProfile(game: String, profile: String): String? = null
 
+    actual suspend fun importAccountAppearance(install: CemuInstall, backupId: String, sourceId: String, targetId: String) {
+        withContext(Dispatchers.IO) {
+            val visible=AccountBackups.publicAppearance(backupId,sourceId)
+            operations.withLock {
+                val (root,actual)=openInstall(install)
+                check(actual.profiles.any { it.id==targetId }) { tr("profile_target_unavailable") }
+                LocalProfileAppearance.save(root,targetId,visible)
+            }
+        }
+    }
+
     private fun openInstall(expected: CemuInstall): Pair<CemuEntry, CemuInstall> {
-        check(expected.emulator == selectedEmulator()) { "Cambió el emulador. Revisa el destino." }
-        check(!isCemuRunning()) { "Cierra ${expected.emulator.label} antes de continuar." }
+        check(expected.emulator == selectedEmulator()) { tr("core_emulator_changed") }
+        check(!isCemuRunning()) { tr("core_close_emulator", expected.emulator.label) }
         val (root, base) = resolveMlcAndBase(expected.emulator)
-            ?: error("Selecciona una carpeta accesible de ${expected.emulator.label}.")
+            ?: error(tr("core_choose_accessible_folder", expected.emulator.label))
         check(root.storageId == expected.rootId && root.location == expected.location) {
-            "Cambió la instalación seleccionada. Actualiza los perfiles."
+            tr("core_install_changed")
         }
         return root to inventory(root, base, expected.emulator)
     }
@@ -358,6 +372,25 @@ internal actual object CemuSaves {
             }
         }
 
+    actual suspend fun compareVersion(install: CemuInstall, backup: ReceivedBackup, game: BackupGame,
+        source: String, target: String): SaveVersionComparison = withContext(Dispatchers.IO) {
+        operations.withLock {
+            val (root, current) = openInstall(install)
+            check(game in backup.games && backup.issue == null && game.profiles.any { it.id == source }) {
+                tr("core_backup_mismatch")
+            }
+            require((source == "common" && target == "common") ||
+                (persistentProfileId.matches(source) && current.profiles.singleOrNull { it.id == target } != null)) {
+                tr("core_choose_registered_account")
+            }
+            require(saveTitleId.matches(game.id))
+            val old = root.path("usr", "save", "00050000", game.id.takeLast(8), "user", target)
+            if (old != null) check(old.directory)
+            val items = ReceivedBackups.saveItems(backup.id).filter { it.game == game.id && it.profile == source }
+            compareSaveFiles(old, items)
+        }
+    }
+
     actual suspend fun restore(backup: ReceivedBackup, game: BackupGame, source: String, target: String): String? =
         restoreProfile(checkNotNull(scan()), backup, listOf(game), source, target, false).singleOrNull()
 
@@ -367,9 +400,13 @@ internal actual object CemuSaves {
     ): List<String> = withContext(Dispatchers.IO) {
         operations.withLock {
             val (root, current) = openInstall(install)
-            check(games.all { it in backup.games } && backup.issue == null) { "El respaldo no coincide con la selección." }
+            check(games.all { it in backup.games } && backup.issue == null) { tr("core_backup_mismatch") }
             val entries = ReceivedBackups.saveItems(backup.id)
-            restoreSaves(root, current, games, source, target, includeCommon, entries, install)
+            restoreSaves(root, current, games, source, target, includeCommon, entries, install) {
+                user, title, profile, original ->
+                val name = current.profiles.firstOrNull { it.id == profile }?.name ?: "Perfil"
+                ReceivedBackups.receiveSafetyProfile(user, title, profile, name, install.emulator.label, original)
+            }
         }
     }
 }
@@ -378,9 +415,9 @@ internal fun collectSaves(
     root: CemuEntry, current: CemuInstall, game: CemuTitle?, profile: String, includeCommon: Boolean
 ): List<SaveItem> {
     val account = current.profiles.singleOrNull { it.id == profile }
-    require(account != null || profile == "common" && game != null) { "No se encontró el perfil de origen." }
+    require(account != null || profile == "common" && game != null) { tr("core_source_profile_missing") }
     val selected = current.titles.filter { (game == null || game.id == it.id) && profile in it.saves }
-    check(selected.isNotEmpty()) { "No hay partidas del perfil seleccionado." }
+    check(selected.isNotEmpty()) { tr("core_profile_empty") }
     return selected.flatMap { title ->
         val user = checkNotNull(root.path("usr","save","00050000",title.id.takeLast(8),"user"))
         gatherProfile(user, title, profile, includeCommon, account?.name ?: "Perfil")
@@ -389,18 +426,19 @@ internal fun collectSaves(
 
 internal fun restoreSaves(
     root: CemuEntry, current: CemuInstall, games: List<BackupGame>, source: String, target: String,
-    includeCommon: Boolean, entries: List<SaveItem>, expected: CemuInstall = current
+    includeCommon: Boolean, entries: List<SaveItem>, expected: CemuInstall = current,
+    retainBefore: ((CemuEntry, CemuTitle, String, Map<String, String>) -> Unit)? = null
 ): List<String> {
     require(root.storageId == expected.rootId && current.emulator == expected.emulator)
     require(games.isNotEmpty() && games.distinctBy { it.id }.size == games.size)
     require((source == "common" && target == "common" && games.size == 1) ||
         (persistentProfileId.matches(source) && current.profiles.singleOrNull { it.id == target } != null)) {
-        "Elige una cuenta local registrada. Los datos compartidos solo se restauran en common."
+        tr("core_choose_registered_account")
     }
     val groups = entries.groupBy { it.game to it.profile }
     val plans = games.flatMap { game ->
         require(saveTitleId.matches(game.id) && game.profiles.any { it.id == source }) {
-            "El perfil de origen no pertenece a ${game.name}."
+            tr("core_source_profile_not_game", game.name)
         }
         val selections = mutableListOf(source to target)
         if (includeCommon && source != "common" && game.profiles.any { it.id == "common" })
@@ -408,9 +446,9 @@ internal fun restoreSaves(
         val previous = expected.titles.singleOrNull { it.id == game.id }?.saves.orEmpty()
         val actual = current.titles.singleOrNull { it.id == game.id }?.saves.orEmpty()
         selections.map { (from, to) ->
-            check((to in previous) == (to in actual)) { "Cambió la partida de destino. Actualiza y confirma de nuevo." }
+            check((to in previous) == (to in actual)) { tr("core_destination_save_changed") }
             val items = groups[game.id to from]
-            check(!items.isNullOrEmpty() && items.any { !it.directory }) { "Faltan archivos de ${game.name} · $from." }
+            check(!items.isNullOrEmpty() && items.any { !it.directory }) { tr("core_files_missing", game.name, from) }
             Triple(game.id, to, items)
         }
     }
@@ -423,7 +461,11 @@ internal fun restoreSaves(
                     check(it.directory && it.name.equals(segment, true))
                 }
             }
-            SaveDestination(user, to, items)
+            val title = current.titles.firstOrNull { it.id == id }
+                ?: CemuTitle(id, games.first { it.id == id }.name)
+            SaveDestination(user, to, items, retainBefore?.let { retain ->
+                { snapshot -> retain(user, title, to, snapshot) }
+            })
         }
         return installSaves(destinations)
     } catch (failure: Exception) {

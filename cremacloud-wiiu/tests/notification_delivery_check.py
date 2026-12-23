@@ -18,7 +18,7 @@ static MediaSendEvent sent_events[MEDIA_SEND_HISTORY];
 static int pthread_mutex_trylock(int *p){(void)p;return busy;}
 static int pthread_mutex_unlock(int *p){(void)p;return 0;}
 static void load_sent(const char *p){(void)p;}
-static void remember_send(int d,const char*n,const char*c,const char*dest,unsigned bytes,unsigned elapsed,const char*t){
+static void remember_send(int d,const char*n,const char*c,const char*dest,unsigned bytes,unsigned elapsed,const char*t,const char*host){
  (void)d;(void)c;(void)dest;(void)bytes;(void)elapsed;(void)t;
  if(sent_count<MEDIA_SEND_HISTORY)++sent_count;
  memmove(sent_events+1,sent_events,(sent_count-1)*sizeof(*sent_events));
@@ -26,12 +26,12 @@ static void remember_send(int d,const char*n,const char*c,const char*dest,unsign
 }
 '''+func+'''
 static void record(const char *event,const char *name){
- const char *path="",*channel="LAN",*destination="phone",*device_type="android";
+ const char *path="",*channel="LAN",*destination="phone",*device_type="android",*host="192.0.2.1";
  unsigned bytes=4,elapsed_ms=64,date=5;
 '''+record+''' }
 int main(void){
  MediaSendEvent e;
- remember_send(0,"old","LAN","PC",1,2,"pc");
+ remember_send(0,"old","LAN","PC",1,2,"pc",NULL);
  assert(!media_take_sent_notice(&e));
  record("Ofrecido","offered");record("fallo","err");assert(!media_take_sent_notice(&e));
  record("Enviado","first");record("Enviado","second");

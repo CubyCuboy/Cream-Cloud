@@ -2,6 +2,7 @@ package com.cremacloud.testtransfer
 
 import androidx.compose.ui.graphics.ImageBitmap
 import com.cremacloud.core.LocalServerEngine
+import com.cremacloud.core.tr
 import kotlinx.coroutines.flow.StateFlow
 
 // MÓDULO ACTIVO DE PRUEBA: paquete temporal de intercambio genérico de archivos/imágenes
@@ -15,19 +16,36 @@ class PickedTestFile(
     val sourceUri: String? = null
 )
 
-enum class TransferDirection(val labelEs: String) {
-    RECEIVED_FROM_CLIENT("Recibido del cliente"),
-    SENT_TO_SERVER("Enviado al servidor"),
-    STAGED_ON_SERVER("Compartido por servidor"),
-    DOWNLOADED_FROM_SERVER("Descargado del servidor")
+enum class TransferDirection(private val labelKey: String) {
+    RECEIVED_FROM_CLIENT("core_direction_received"),
+    SENT_TO_SERVER("core_direction_sent"),
+    STAGED_ON_SERVER("core_direction_staged"),
+    DOWNLOADED_FROM_SERVER("core_direction_downloaded");
+
+    val labelEs: String get() = tr(labelKey)
 }
 
-enum class PeerTransport(val labelEs: String, val shortLabel: String) {
-    USB("Cable USB", "USB"),
-    LAN("Red local LAN", "LAN"),
-    DRIVE("Google Drive", "Drive")
+enum class PeerTransport(val storageLabel: String, val shortLabel: String, private val labelKey: String) {
+    USB("Cable USB", "USB", "core_transport_usb"),
+    LAN("Red local LAN", "LAN", "core_transport_lan"),
+    DRIVE("Google Drive", "Drive", "core_transport_drive");
+
+    val labelEs: String get() = tr(labelKey)
 }
 
+fun displayBackupTransport(transport: String): String =
+    PeerTransport.entries.firstOrNull { it.storageLabel == transport }?.labelEs
+        ?: when (transport) {
+            "Red local" -> tr("core_transport_local")
+            "Extraído del emulador" -> tr("core_transport_emulator")
+            "Antes de restaurar" -> tr("core_transport_safety_version")
+            "Importado" -> tr("ui_importado_08b4f84a")
+            else -> transport
+        }
+
+/** Evidence of an explicit HTTP result from the recipient. A socket timeout
+ * without a reply does not implement this interface. */
+internal interface RemoteStorageOutcome { val receiptKey:String;val declined:Boolean }
 data class TransferredFileRecord(
     val id: String,
     val filename: String,
@@ -43,7 +61,12 @@ data class TransferredFileRecord(
     val peerDeviceType: String? = null,
     val peerDeviceName: String? = null,
     val transport: PeerTransport? = null,
-    val storageCategory: String? = null
+    val storageCategory: String? = null,
+    val remoteReceiptKey:String? = null,
+    /** Separate clocks: a peer time is present only when communicated by that peer. */
+    val sentAtUtc:String? = null,
+    val receivedAtUtc:String? = null,
+    val elapsedMillis:Long? = null
 ) {
     val isImage: Boolean
         get() = mimeType.startsWith("image/", ignoreCase = true) ||
@@ -56,20 +79,27 @@ data class OutboxFileSummary(
     val mimeType: String,
     val sizeBytes: Int,
     val sha256: String,
-    val createdAt: String
+    val createdAt: String,
+    val receiptVersion: Int = 0
 )
+
+data class PeerRecentTransfer(val name: String, val state: String, val bytes: Long, val total: Long)
 
 data class MutualVerificationStatus(
     val mutualVerified: Boolean,
     val serverName: String?,
     val serverDeviceType: String?,
     val dockProbe: com.cremacloud.core.DockProbeStatus? = null,
-    val closedByServer: Boolean = false
+    val closedByServer: Boolean = false,
+    val recentActivity: List<PeerRecentTransfer> = emptyList(),
+    val liveLatencyMs:Long? = null
 )
 
 interface TestTransferServerBridge {
     val receivedFiles: StateFlow<List<TransferredFileRecord>>
     val outboxFiles: StateFlow<List<OutboxFileSummary>>
+    val controlledReceives: StateFlow<List<ControlledTransfer>>
+    fun controlReceive(id:String,action:TransferControlAction):Boolean
     fun stageFileForClients(file: PickedTestFile): OutboxFileSummary
     fun clearAll()
 }
@@ -80,15 +110,19 @@ interface TestTransferClientBridge {
         senderName: String,
         senderDeviceType: String,
         file: PickedTestFile,
+        execution: TransferExecution? = null,
         onProgress: (com.cremacloud.core.TransferSample) -> Unit = {}
     ): TransferredFileRecord
 
     suspend fun listOutbox(baseUrl: String): List<OutboxFileSummary>
+    suspend fun reportOutboxFailure(baseUrl: String, item: OutboxFileSummary): Boolean = false
+    suspend fun declineOutbox(baseUrl: String, item: OutboxFileSummary): Boolean = false
 
     suspend fun downloadOutboxFile(
         baseUrl: String,
         item: OutboxFileSummary,
         targetDir: String,
+        execution: TransferExecution? = null,
         onProgress: (com.cremacloud.core.TransferSample) -> Unit = {}
     ): TransferredFileRecord
 

@@ -1,5 +1,6 @@
 package com.cremacloud.ui
 
+import com.cremacloud.core.tr
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
@@ -10,7 +11,7 @@ internal actual val themeDataStore: DataStore<Preferences> by lazy {
     PreferenceDataStoreFactory.create(
         produceFile = {
             val ctx = CremaAndroidContext.appContext()
-                ?: error("CremaAndroidContext no inicializado")
+                ?: error(tr("android_context_uninitialized"))
             File(ctx.filesDir, "datastore/theme_prefs.preferences_pb").apply {
                 parentFile?.mkdirs()
             }

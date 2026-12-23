@@ -32,6 +32,7 @@ typedef struct {
     int ms;
     char id[LAN_PROBE_ID_CAP];
 } LanHostedProbe;
+bool lan_recovery_peer_matches(const LanServer *peer,bool (*running)(void));
 bool lan_is_verified_background(const LanServer *server, bool (*running)(void));
 bool lan_poll_probe_request(const LanServer *server,char id[LAN_PROBE_ID_CAP],bool (*running)(void), int *status_ms);
 enum { LAN_RECENT_MAX=6 };

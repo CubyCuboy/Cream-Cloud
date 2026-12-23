@@ -1,5 +1,7 @@
 package com.cremacloud
 
+import com.cremacloud.core.tr
+
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animate
@@ -77,14 +79,16 @@ internal fun workspaceReadableInk(preferred: Color, surface: Color): Color {
     return if (1.05f / b >= b / .05f) Color.White else Color.Black
 }
 
-internal enum class WorkspaceDestination(val label: String, val icon: InteriorIcon) {
-    HOME("Inicio", InteriorIcon.INICIO),
-    LIBRARY("Biblioteca", InteriorIcon.BIBLIOTECA),
-    CONNECTIONS("Conexiones", InteriorIcon.LAN),
-    CLOUD("Nube", InteriorIcon.NUBE),
-    COVERS("Carátulas", InteriorIcon.GALERIA),
-    TRANSFERS("Transferencias", InteriorIcon.TRANSFERENCIAS),
-    SETTINGS("Ajustes", InteriorIcon.AJUSTES)
+internal enum class WorkspaceDestination(private val labelKey: String, val icon: InteriorIcon) {
+    HOME("ui_inicio_4f70d8c3", InteriorIcon.INICIO),
+    LIBRARY("ui_biblioteca_497ac5c1", InteriorIcon.BIBLIOTECA),
+    CONNECTIONS("ui_conexiones_bf843eaa", InteriorIcon.LAN),
+    CLOUD("ui_nube_236ab8ed", InteriorIcon.NUBE),
+    COVERS("ui_caratulas_b5f86887", InteriorIcon.GALERIA),
+    TRANSFERS("ui_transferencias_89c62623", InteriorIcon.TRANSFERENCIAS),
+    SETTINGS("ui_ajustes_9751f876", InteriorIcon.AJUSTES);
+
+    val label: String get() = tr(labelKey)
 }
 
 internal fun workspaceNavigation(mobile: Boolean): List<WorkspaceDestination> = buildList {
@@ -205,7 +209,7 @@ internal fun WorkspaceSidebar(destinations: List<WorkspaceDestination>, selected
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(10.dp)
             .elasticNavIndicator(track, scheme.secondaryContainer, scheme.primary.copy(alpha = .21f), aero).selectableGroup(),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("ESPACIO DE TRABAJO", Modifier.padding(start = 7.dp, top = 6.dp, bottom = 5.dp),
+            Text(tr("ui_espacio_de_trabajo_18a783be"), Modifier.padding(start = 7.dp, top = 6.dp, bottom = 5.dp),
                 style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, fontWeight = FontWeight.Bold)
             destinations.forEach { destination ->
                 WorkspaceNavItem(destination, false, selected == destination, Modifier.fillMaxWidth().navSlot(track, destination)) { onNavigate(destination) }
@@ -259,11 +263,11 @@ internal fun WorkspaceRecoveryControls(homeMissing: Boolean, settingsMissing: Bo
     val ink = androidx.compose.material3.LocalContentColor.current
     Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
         if (homeMissing) IconButton(onClick = onHome,
-            modifier = Modifier.size(42.dp).semantics { contentDescription = "Ir a Inicio" }) {
+            modifier = Modifier.size(42.dp).semantics { contentDescription = tr("ui_ir_a_inicio_a19a8a83") }) {
             InteriorGlyph(InteriorIcon.INICIO, Modifier.size(20.dp), ink)
         }
         if (settingsMissing) IconButton(onClick = onSettings,
-            modifier = Modifier.size(42.dp).semantics { contentDescription = "Abrir Ajustes" }) {
+            modifier = Modifier.size(42.dp).semantics { contentDescription = tr("ui_abrir_ajustes_c75b554b") }) {
             InteriorGlyph(InteriorIcon.AJUSTES, Modifier.size(20.dp), ink)
         }
     }
@@ -309,13 +313,18 @@ private fun Modifier.navFocusRing(tint: Color) = drawBehind {
         (size.height - 2 * inset).coerceAtLeast(0f)), CornerRadius(11.dp.toPx()), style = Stroke(1.5.dp.toPx()))
 }
 
-private enum class HomeRoute(val title: String, val detail: String, val label: String, val action: String, val icon: InteriorIcon) {
-    DEVICES("Conexión de dispositivos", "Conecta tus equipos por red local o por cable.",
-        "LAN Y USB", "Ver conexiones", InteriorIcon.LAN),
-    CLOUD("Nube", "Explora tus respaldos en Google Drive.",
-        "GOOGLE DRIVE", "Abrir Nube", InteriorIcon.NUBE),
-    LIBRARY("Biblioteca", "Consulta tus juegos y partidas guardadas.",
-        "JUEGOS Y PARTIDAS", "Abrir Biblioteca", InteriorIcon.BIBLIOTECA)
+private enum class HomeRoute(private val titleKey: String, private val detailKey: String, private val labelKey: String, private val actionKey: String, val icon: InteriorIcon) {
+    DEVICES("ui_conexion_de_dispositivos_6a777d41", "ui_conecta_tus_equipos_por_118a1ade",
+        "ui_lan_y_usb_c36646e4", "ui_ver_conexiones_6c2d8216", InteriorIcon.LAN),
+    CLOUD("ui_nube_236ab8ed", "ui_explora_tus_respaldos_en_bd3bb499",
+        "ui_google_drive_421c0ea0", "ui_abrir_nube_744f929e", InteriorIcon.NUBE),
+    LIBRARY("ui_biblioteca_497ac5c1", "ui_consulta_tus_juegos_y_00dfb89d",
+        "ui_juegos_y_partidas_24b38acc", "ui_abrir_biblioteca_13560a8e", InteriorIcon.BIBLIOTECA);
+
+    val title: String get() = tr(titleKey)
+    val detail: String get() = tr(detailKey)
+    val label: String get() = tr(labelKey)
+    val action: String get() = tr(actionKey)
 }
 
 @Composable
@@ -369,8 +378,8 @@ internal fun WorkspaceTransferShortcut(onClick: () -> Unit, modifier: Modifier =
                         workspaceReadableInk(colors.onSecondaryContainer, colors.secondaryContainer))
                 }
                 Column(Modifier.weight(1f)) {
-                    Text("Transferencias", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    Text("Envíos, recibidos e historial", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                    Text(tr("ui_transferencias_89c62623"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text(tr("ui_envios_recibidos_e_historial_0661096d"), color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                 }
                 Text("→", style = MaterialTheme.typography.titleMedium)
             }

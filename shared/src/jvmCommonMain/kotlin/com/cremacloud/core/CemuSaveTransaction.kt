@@ -19,7 +19,7 @@ internal data class SaveItem(val path: String, val open: (() -> InputStream)?) {
     val profile get() = match.groupValues[5].lowercase()
     init {
         require(LanSaveTree.validPath(path) && saveTitleId.matches(game) &&
-            (profile == "common" || persistentProfileId.matches(profile))) { "Ruta de partida no válida." }
+            (profile == "common" || persistentProfileId.matches(profile))) { tr("core_save_path_invalid") }
         val parts = path.split('/').drop(9)
         require((parts.isNotEmpty() || directory) && parts.size <= 32)
         parts.forEach(::checkSaveName)
@@ -29,7 +29,7 @@ internal data class SaveItem(val path: String, val open: (() -> InputStream)?) {
 private fun checkSaveName(name: String) {
     require(name.isNotEmpty() && '/' !in name && LanSaveTree.validPath(name) &&
         name.lowercase() !in setOf("account.dat", "otp.bin", "seeprom.bin") &&
-        !name.startsWith(".creamcloud-", true)) { "Nombre de archivo no admitido en una partida." }
+        !name.startsWith(".creamcloud-", true)) { tr("core_save_filename_invalid") }
 }
 
 internal fun LanSaveTree.Entry.saveItem() =
@@ -40,7 +40,7 @@ internal fun CemuEntry.saveChildren(): List<CemuEntry> {
     val names = hashSetOf<String>()
     for (child in children) {
         checkSaveName(child.name)
-        check(names.add(child.name.lowercase())) { "Hay nombres duplicados en $location." }
+        check(names.add(child.name.lowercase())) { tr("core_duplicate_names", location) }
     }
     return children.sortedBy { it.name }
 }
@@ -54,7 +54,7 @@ internal fun gatherProfile(
     val title = clean(game.name, game.id)
     val items = mutableListOf<SaveItem>()
     fun collect(dir: CemuEntry, path: String, depth: Int) {
-        check(depth <= 32) { "Demasiados niveles de carpetas en $title." }
+        check(depth <= 32) { tr("core_too_many_folder_levels", title) }
         for (child in dir.saveChildren()) {
             val name = "$path/${child.name}"
             items += SaveItem(name, if (child.directory) null else child::input)
@@ -67,9 +67,9 @@ internal fun gatherProfile(
         val prefix = "$title/$alias [$id]/mlc01/usr/save/00050000/$low/user/$id"
         val start = items.size
         collect(dir, prefix, 0)
-        check(items.subList(start, items.size).any { !it.directory }) { "No hay archivos para $title · $id." }
+        check(items.subList(start, items.size).any { !it.directory }) { tr("core_no_title_files", title, id) }
     }
-    add(profile, user.child(profile)?.takeIf { it.directory } ?: error("Falta la partida de $profile en $title."))
+    add(profile, user.child(profile)?.takeIf { it.directory } ?: error(tr("core_save_missing_profile", profile, title)))
     if (includeCommon && profile != "common") user.child("common")?.takeIf { it.directory && it.children().isNotEmpty() }
         ?.let { add("common", it) }
     return items
@@ -83,7 +83,7 @@ internal fun InputStream.saveDigest(output: OutputStream? = null): String = use 
     while (true) {
         val n = input.read(bytes)
         if (n == -1) break
-        check(n > 0) { "Lectura de partida incompleta." }
+        check(n > 0) { tr("core_save_read_incomplete") }
         output?.write(bytes, 0, n)
         hash.update(bytes, 0, n)
     }
@@ -104,16 +104,38 @@ private fun CemuEntry.snapshot(): Map<String, String> {
     return result
 }
 
-internal class SaveDestination(val user: CemuEntry, val target: String, val entries: List<SaveItem>) {
+/** Compare file content only; directories are still verified by the full restore transaction. */
+internal fun compareSaveFiles(current: CemuEntry?, incoming: List<SaveItem>): SaveVersionComparison {
+    val before = current?.snapshot()?.filterValues { it.isNotEmpty() }.orEmpty()
+    val next = linkedMapOf<String, String>()
+    incoming.filterNot { it.directory }.forEach { item ->
+        val name = item.path.split('/').drop(9).joinToString("/")
+        check(next.put(name, checkNotNull(item.open).invoke().saveDigest()) == null)
+    }
+    check(next.isNotEmpty()) { tr("core_source_save_empty") }
+    return SaveVersionComparison(
+        added = next.keys.count { it !in before },
+        changed = next.keys.count { it in before && before[it] != next[it] },
+        removed = before.keys.count { it !in next },
+        unchanged = next.keys.count { before[it] == next[it] }
+    )
+}
+
+internal class SaveDestination(
+    val user: CemuEntry,
+    val target: String,
+    val entries: List<SaveItem>,
+    private val retainBefore: ((Map<String, String>) -> Unit)? = null
+) {
     init {
         require(target == "common" || persistentProfileId.matches(target))
-        require(entries.any { !it.directory }) { "La partida de origen está vacía." }
+        require(entries.any { !it.directory }) { tr("core_source_save_empty") }
         val first = entries.first()
         require((first.profile == "common") == (target == "common") &&
-            entries.all { it.profile == first.profile && it.game == first.game }) { "Selección de perfil ambigua." }
+            entries.all { it.profile == first.profile && it.game == first.game }) { tr("core_ambiguous_profile") }
         val names = mutableSetOf<String>()
         require(entries.all { names.add(it.path.split('/').drop(9).joinToString("/").lowercase()) }) {
-            "Dos archivos ocupan la misma ruta del perfil."
+            tr("core_same_file_path")
         }
     }
 
@@ -131,6 +153,11 @@ internal class SaveDestination(val user: CemuEntry, val target: String, val entr
 
     fun prepare() {
         before = previous?.snapshot()
+        val original = before
+        if (retainBefore != null && original != null && original.values.any { it.isNotEmpty() }) {
+            retainBefore.invoke(original)
+            check(previous?.snapshot() == original) { tr("core_destination_choose_again") }
+        }
         val staging = user.create(stageName, true)
         stage = staging
         for (entry in entries) {
@@ -149,7 +176,7 @@ internal class SaveDestination(val user: CemuEntry, val target: String, val entr
                 }
             }
         }
-        check(expected == staging.snapshot()) { "Falló la verificación de los archivos preparados." }
+        check(expected == staging.snapshot()) { tr("core_staged_verify_failed") }
         unchanged = before == expected
         if (unchanged) {
             staging.delete()
@@ -160,18 +187,18 @@ internal class SaveDestination(val user: CemuEntry, val target: String, val entr
     fun publish() {
         val current = user.child(target)
         check(current?.storageId == previous?.storageId && current?.snapshot() == before) {
-            "El destino cambió. Cierra el emulador y vuelve a elegir la cuenta."
+            tr("core_destination_choose_again")
         }
         if (unchanged) return
         if (current != null) {
             current.rename(previousName)
             saved = true
-            check(user.child(previousName)?.snapshot() == before) { "No se pudo verificar la copia anterior." }
+            check(user.child(previousName)?.snapshot() == before) { tr("core_previous_copy_verify_failed") }
         }
         check(user.child(target) == null)
         checkNotNull(stage).rename(target)
         published = true
-        check(user.child(target)?.snapshot() == expected) { "El emulador no conservó la partida completa." }
+        check(user.child(target)?.snapshot() == expected) { tr("core_emulator_save_incomplete") }
     }
 
     fun rollback() {
@@ -200,7 +227,7 @@ internal fun installSaves(destinations: List<SaveDestination>): List<String> {
             }
         }
         if (pending.isNotEmpty()) throw IllegalStateException(
-            "Recuperación pendiente. Conserva las copias de ${pending.joinToString()}.", failure
+            tr("core_recovery_pending", pending.joinToString()), failure
         )
         throw failure
     }

@@ -14,7 +14,7 @@ code=r'''
 #include <errno.h>
 enum{SEND_FAILED=1,QUEUED,OFFERED,SEND_CANCELLED,QUEUE_BATCHES=2,OUTBOX_LIMIT=2,DOWNLOAD,UPLOAD};
 static int lock,wake,revision,t,removals,busy,outbox_lock;
-typedef struct {int state,ended_at,progress;unsigned attempts;struct{char id[8];}resume;char offer_id[33];bool interrupted;int device;}Destination;
+typedef struct {int state,ended_at,progress;unsigned attempts;struct{char id[8];}resume;char offer_id[33];bool interrupted,recovery_locked;int device;}Destination;
 typedef struct {unsigned id,count; bool working; Destination targets[2];}Batch;
 static bool lan_peer_excluded(const int *device){return *device!=0;}
 static Batch batches[2];

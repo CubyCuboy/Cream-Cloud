@@ -21,8 +21,8 @@ assert "opendir" in dirs
 library=part(audio,"static bool music_extension(","static bool music_valid(")
 library+=part(audio,"const char *audio_current(void)","void audio_play(SoundCue")
 touch=part(ui,"static const Rect library_back","static Rect music_pick_row")
-router=part(main,"        if(view.settings_open && view.settings_page==4 && !view.cache_page",
-             "        if (view.settings_open && view.settings_page!=UI_SAVE_LAYOUT_PAGE")
+router_end="            buttons=0;hit=UI_NONE;\n        }"
+router=part(main,"        if(view.settings_open && view.settings_page==4 && !view.cache_page",router_end)+router_end
 assert "(i<4 || i==8) && (!audio_has_tracks() || !audio_music_output_available())?UI_NONE:i" in ui
 assert "audio_has_tracks()" in main and "audio_has_tracks()" in ui
 assert "if((i<4 || i==8) && !has_music)" in ui and "if(has_music) {" in ui
@@ -46,6 +46,7 @@ source=r"""
 #endif
 #define atomic_store(p,v) (*(p)=(v))
 #define atomic_load(p) (*(p))
+#define CREAM_SYSTEM_MUSIC_CONTENT "system-test-content/"
 typedef struct {unsigned sampleRate;} drmp3;
 typedef struct {unsigned rate,channels;long start;} MusicWav;
 static drmp3 *decoder;
@@ -84,6 +85,9 @@ static void cover_set_path(int *cover,const char *path){(void)cover;(void)path;}
 static int track_cover;
 enum {SDL_INIT_AUDIO=0,AUDIO_S16SYS=0};
 typedef struct {int freq,format,channels,samples;void *callback;} SDL_AudioSpec;
+/* Sound preferences belong to the SFX subsystem; exercise its init boundary. */
+static unsigned sound_pref_loads;
+static void sound_prefs_load(void){++sound_pref_loads;}
 static void *mix;
 static int SDL_InitSubSystem(int s){(void)s;return 0;}
 static int SDL_OpenAudioDevice(void *n,int m,SDL_AudioSpec *s,void *p,int f){
@@ -103,9 +107,9 @@ typedef struct {
     char music_remove_id[160],settings_notice[160];
 } UiView;
 enum {ROWS_SHOWN=4,UI_NONE=-1,UI_QUEUE=-2,UI_BACK=-3,UI_MUSIC_REMOVE=-209,
-      UI_MUSIC_REMOVE_ACCEPT=-210,UI_MUSIC_REMOVE_CANCEL=-211,UI_MUSIC_ADD=-212};
+      UI_MUSIC_REMOVE_ACCEPT=-210,UI_MUSIC_REMOVE_CANCEL=-211,UI_MUSIC_ADD=-212,UI_MUSIC_RESTORE=-629};
 enum {VPAD_BUTTON_A=1,VPAD_BUTTON_B=2,VPAD_BUTTON_X=4,VPAD_BUTTON_Y=8,
-      VPAD_BUTTON_UP=16,VPAD_BUTTON_DOWN=32};
+      VPAD_BUTTON_UP=16,VPAD_BUTTON_DOWN=32,VPAD_BUTTON_L=64};
 enum {SOUND_BACK,SOUND_ACCEPT,SOUND_ERROR,SOUND_OPEN,SOUND_MOVE};
 static bool contains(Rect r,int x,int y){return x>=r.x && x<r.x+r.w && y>=r.y && y<r.y+r.h;}
 static void audio_play(int c){(void)c;}
@@ -130,10 +134,10 @@ int main(void) {
     const char *copy="fixture" CREAM_CONFIG_DIR "/music/Travel.mp3";
     const char *original="fixture/Travel.mp3";
     write_byte(included,'C');write_byte(copy,'M');write_byte(original,'M');
-    audio_init(mount);
+    audio_init(mount);assert(sound_pref_loads==1);
     assert(audio_has_tracks() && audio_list_tracks()==2);
     assert(audio_library_builtin(0) && audio_library_current(0));
-    assert(!strcmp(audio_library_name(0),"Coffee Time") && !strcmp(audio_current(),"Coffee Time"));
+    assert(!strcmp(audio_library_name(0),CREAM_SYSTEM_DEFAULT_NAME) && !strcmp(audio_current(),CREAM_SYSTEM_DEFAULT_NAME));
     assert(audio_skip_track(1) && !strcmp(audio_current(),"Travel.mp3") && audio_library_current(1));
     UiView v={.settings_open=true,.settings_page=4,.music_count=audio_list_tracks()};
     int click=music_library_touch(&v,library_remove.x+2,library_remove.y+2);
@@ -164,6 +168,16 @@ int main(void) {
     assert(!audio_has_tracks() && !*audio_current() && exists(included));
     write_byte(copy,'M');
     assert(audio_list_tracks()==1 && audio_toggle_music() && !strcmp(audio_current(),"Travel.mp3"));
+    mkdir("system-test-content",0777);
+    const char *installed="system-test-content/saucer-lane-01.mp3";
+    write_byte(installed,'M');discover_system_music();
+    assert(audio_list_tracks()==2 && audio_library_builtin(0));
+    assert(!strcmp(audio_library_name(0),"Morning Pour") && audio_library_select(0));
+    assert(!strcmp(audio_current(),"Morning Pour"));
+    assert(audio_library_remove("@system:saucer-lane-01") && exists(installed) && audio_has_hidden_system_music());
+    discover_system_music();assert(audio_list_tracks()==1 && !audio_library_builtin(0));
+    assert(!audio_library_remove("@system:../../escape"));
+    assert(audio_restore_system_music() && audio_list_tracks()==3 && !audio_has_hidden_system_music());
     select_music(NULL,true,false);
     return 0;
 }

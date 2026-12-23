@@ -13,8 +13,9 @@ source=r'''
 #include <stddef.h>
 #include <assert.h>
 #include "localization.h"
+#include "credits_catalog.h"
 typedef struct {int x,y,w,h;} Rect;
-typedef struct {size_t settings_selected;unsigned settings_page;char settings_notice[120];} UiView;
+typedef struct {size_t settings_selected,music_count;unsigned settings_page;char settings_notice[120];} UiView;
 enum {UI_NONE=-4,UI_BACK=-8,UI_LANGUAGE_PAGE=18,UI_LANGUAGE_SETTINGS_TILE=9,
       SOUND_OPEN,SOUND_ACCEPT,SOUND_KEY,ICON_GAMEPAD,ICON_LANGUAGE,ICON_CHECK,PAD_UP,PAD_DOWN};
 static unsigned muted,accent,ink,border,beige,cream;
@@ -36,6 +37,16 @@ static bool has(const char *s){for(unsigned i=0;i<n;++i)if(!strcmp(s,labels[i]))
 #define shortcut_id(...) ((void)0)
 #define draw_direction_caption(...) ((void)0)
 '''
+# Exercise the production controller-count function, not its spelling or whether
+# the three-choice case happens to share a branch with another page.
+source+=r'''
+enum {UI_MOVEMENT_PAGE=20,UI_UPDATE_PAGE=15,UI_NOTCH_PREVIEW_PAGE=17,UI_INPUT_SETTINGS_PAGE=14,
+      APPEARANCE_DRAWER=6,CONNECTION_OPTIONS=6,CONTROL_OPTION_COUNT=8};
+static const int proto_settings_order[]={0};
+static size_t privacy_count(const UiView *v){(void)v;return 0;}
+static size_t audio_picker_count(void){return 0;}
+'''
+source+=cut(ui,'size_t ui_settings_count(', '\n}\n')+'\n}\n'
 source+=line(ui,'static const Rect proto_settings_back')+'\n'+cut(ui,'static Rect language_choice(', 'static const Rect touch_pref_card')
 source+=cut(ui,'static void draw_language_settings(', 'static void draw_controller_settings(')
 source+='static void choose(size_t index){if(0){\n'+cut(main,'                } else if (!view.settings_page && index==UI_LANGUAGE_SETTINGS_TILE)','                } else if (!view.settings_page) {')+'}}\n'
@@ -46,7 +57,8 @@ int main(int argc,char **argv){
     choose(UI_LANGUAGE_SETTINGS_TILE);assert(view.settings_page==18 && view.settings_selected==1 && cue==SOUND_OPEN);
     assert(cc_language_mode()==CC_LANG_SPANISH); /* opening a tile must never cycle */
     n=0;draw_language_settings(&view);assert(has("Idioma") && has("Seleccionar aquí") && has("Select here") && has("English") && has("Español"));
-    for(unsigned i=0;i<3;++i){
+    assert(ui_settings_count(&view)==3);
+    for(unsigned i=0;i<ui_settings_count(&view);++i){
         Rect r=language_choice(i);
         assert(language_touch(r.x+1,r.y+1)==(int)i && language_touch(r.x+r.w-1,r.y+r.h-1)==(int)i);
         assert(language_touch(r.x,r.y+r.h)==UI_NONE);
@@ -61,7 +73,6 @@ int main(int argc,char **argv){
 }
 '''
 assert 'previous==UI_LANGUAGE_PAGE ? UI_LANGUAGE_SETTINGS_TILE' in main
-assert 'if (v->settings_page==UI_LANGUAGE_PAGE) return 3;' in ui
 with tempfile.TemporaryDirectory() as tmp:
     d=Path(tmp);mount=d/'sd';(mount/'wiiu/apps/Cream_Cloud/confi').mkdir(parents=True)
     (d/'language.c').write_text(source,encoding='utf8')

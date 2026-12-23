@@ -1,4 +1,8 @@
 #include "runtime_health.h"
+#include "debug_view.h"
+#ifdef _WIN32
+#include <direct.h>
+#endif
 #include "video.h"
 #include "cream_paths.h"
 #include <pthread.h>
@@ -11,7 +15,7 @@
 #include <coreinit/thread.h>
 #include <coreinit/time.h>
 
-enum { LOG_CAP = 128, LOG_LINE = 160, LOG_BYTES = 128*1024 };
+enum { LOG_CAP = 128, LOG_LINE = 208, LOG_BYTES = 128*1024 };
 static char log_path[512], old_path[512];
 static char ring[LOG_CAP][LOG_LINE];
 static atomic_uint head, tail;
@@ -25,29 +29,15 @@ static unsigned dropped;
 static unsigned decoded_snapshot,dropped_snapshot,unique_snapshot;
 static VideoWork work_snapshot;
 
+#include "runtime_debug.inc"
+
 static void enqueue(const char *line)
 {
     if (!running) return;
     const unsigned h = atomic_load_explicit(&head,memory_order_relaxed);
     if (h-atomic_load_explicit(&tail,memory_order_acquire)>=LOG_CAP) { ++dropped; return; }
-    snprintf(ring[h%LOG_CAP],LOG_LINE,"%s",line);
+    snprintf(ring[h%LOG_CAP],LOG_LINE,"time=%lld %s",(long long)time(NULL),line);
     atomic_store_explicit(&head,h+1,memory_order_release);
-}
-static FILE *open_log(unsigned *size)
-{
-    struct stat st;
-    if (stat(log_path,&st)==0 && st.st_size>=LOG_BYTES) {
-        /* Only the two app-owned diagnostic files can be rotated. */
-        if (remove(old_path)!=0 && stat(old_path,&st)==0) return NULL;
-        if (rename(log_path,old_path)!=0) return NULL;
-    }
-    FILE *f=fopen(log_path,"ab");
-    if(!f)return NULL;
-    if(fseek(f,0,SEEK_END)!=0){fclose(f);return NULL;}
-    long n=ftell(f);
-    if(n<0 || n>LOG_BYTES){fclose(f);return NULL;}
-    *size=(unsigned)n;
-    return f;
 }
 static void *log_worker(void *unused)
 {
@@ -55,7 +45,7 @@ static void *log_worker(void *unused)
     OSThread *self=OSGetCurrentThread();
     if(self)OSSetThreadPriority(self,28);
     unsigned bytes=0;
-    FILE *f=open_log(&bytes);
+    FILE *f=dbg_session_file(&bytes);
     while (1) {
         unsigned t=atomic_load_explicit(&tail,memory_order_relaxed);
         unsigned h=atomic_load_explicit(&head,memory_order_acquire);
@@ -63,22 +53,20 @@ static void *log_worker(void *unused)
         while(t!=h) {
             const char *line=ring[t%LOG_CAP];
             unsigned size=(unsigned)strlen(line);
-            if(f && bytes+size+1>LOG_BYTES) {
-                fclose(f);f=NULL;
-                /* Full log rotates on next open, never grow indefinitely. */
-                struct stat st;
-                if(remove(old_path)==0 || stat(old_path,&st)!=0)
-                    if(rename(log_path,old_path)==0)f=open_log(&bytes);
-            }
+            if(f && bytes+size+1>LOG_BYTES)f=dbg_compact(f,&bytes);
+            dbg_observe(0,line);
             if(f && fputs(line,f)>=0 && fputc('\n',f)!=EOF){bytes+=size+1;wrote=true;}
             else if(f){fclose(f);f=NULL;}
             atomic_store_explicit(&tail,++t,memory_order_release);
         }
         if(f && wrote && fflush(f)!=0){fclose(f);f=NULL;}
-        if(atomic_load_explicit(&stopping,memory_order_acquire))break;
+        dbg_jobs();
+        if(atomic_load_explicit(&stopping,memory_order_acquire)&&
+           atomic_load_explicit(&head,memory_order_acquire)==atomic_load(&tail))break;
         OSSleepTicks(OSMillisecondsToTicks(100));
     }
-    if(f)fclose(f);
+    if(f && bytes+64>LOG_BYTES)f=dbg_compact(f,&bytes);
+    if(f){fprintf(f,"time=%lld session-end\n",(long long)time(NULL));fclose(f);}
     return NULL;
 }
 
@@ -106,6 +94,11 @@ void cc_runtime_init(const char *mount)
     unsigned cleaned=stale_scratch(mount,CREAM_CONFIG_DIR "/cache/media/pending.tmp",now);
     cleaned+=stale_scratch(mount,CREAM_TEMP_DIR "/drive-system-metadata.part",now);
     cleaned+=stale_scratch(mount,CREAM_TEMP_DIR "/drive-tree.part",now);
+    snprintf(dbg_root,sizeof(dbg_root),"%s" CREAM_SD_DIR "/Debug",mount);
+    snprintf(dbg_pref,sizeof(dbg_pref),"%s" CREAM_CONFIG_DIR "/debug-verbose.cfg",mount);
+    FILE *pref=fopen(dbg_pref,"rb");atomic_store(&dbg_verbose,pref&&fgetc(pref)=='1');if(pref)fclose(pref);
+    memset(debug_sessions,0,sizeof(debug_sessions));debug_frozen.total=0;
+    atomic_store(&dbg_done,0);atomic_store(&dbg_request,0);
     atomic_store(&head,0);atomic_store(&tail,0);atomic_store(&stopping,false);
     atomic_store(&pressure,false);
     running=pthread_create(&worker,NULL,log_worker,NULL)==0;
@@ -127,7 +120,7 @@ void cc_runtime_present(uint32_t us)
 void cc_runtime_event(CcRuntimeEvent event,int result)
 {
     char line[LOG_LINE];
-    if(event<CC_LOG_UPLOAD || event>CC_LOG_MUSIC_CALLBACK_GAP)return;
+    if(event<CC_LOG_UPLOAD || event>CC_LOG_DISCOVERY)return;
     snprintf(line,sizeof(line),"event=%u result=%d tick=%llu",(unsigned)event,result,
         (unsigned long long)OSTicksToMilliseconds(OSGetSystemTime()));
     enqueue(line);
@@ -152,7 +145,7 @@ void cc_runtime_tick(unsigned status,unsigned backend,unsigned fallbacks,bool vi
     char line[LOG_LINE];
     snprintf(line,sizeof(line),"tick=%llu interval=%llu present=%u max-render-us=%u slow=%u audio-buffer=%u jobs=%u backend=%u fallbacks=%u dropped-log=%u",
         (unsigned long long)now,(unsigned long long)(now-sample_since),frames,render_max,slow_frames,audio_pending,jobs,backend,fallbacks,dropped);
-    enqueue(line);
+    if(cc_debug_verbose())enqueue(line);
     /* Presentation count above includes every scan-out, including repeated
      * cached images. These independent counters report actual pictures. */
     const unsigned decoded=video_decoded_frames(),skipped=video_dropped_frames(),unique=video_unique_presented_frames();
@@ -163,8 +156,8 @@ void cc_runtime_tick(unsigned status,unsigned backend,unsigned fallbacks,bool vi
         enqueue(line);
     }
     const VideoWork work=video_work();
-    if(video_busy || work.decode!=work_snapshot.decode || work.upload!=work_snapshot.upload ||
-       work.scene!=work_snapshot.scene) {
+    if(cc_debug_verbose() && (video_busy || work.decode!=work_snapshot.decode || work.upload!=work_snapshot.upload ||
+       work.scene!=work_snapshot.scene)) {
         snprintf(line,sizeof(line),"video-work decode-us=%u convert-us=%u upload-us=%u scene-redraws=%u",
             work.decode-work_snapshot.decode,work.convert-work_snapshot.convert,
             work.upload-work_snapshot.upload,work.scene-work_snapshot.scene);
@@ -175,6 +168,18 @@ void cc_runtime_tick(unsigned status,unsigned backend,unsigned fallbacks,bool vi
         snprintf(line,sizeof(line),"video-drops seek=%u rate=%u late=%u pts-backwards=%u",
             work.seek_drop-work_snapshot.seek_drop,work.rate_drop-work_snapshot.rate_drop,work.late_drop-work_snapshot.late_drop,
             work.pts_backwards-work_snapshot.pts_backwards);
+        enqueue(line);
+    }
+    if(video_busy || work.decode_late!=work_snapshot.decode_late || work.queue_late!=work_snapshot.queue_late ||
+       work.native_reorder!=work_snapshot.native_reorder) {
+        snprintf(line,sizeof(line),"video-timing decoder-late=%u queue-late=%u hw-reordered=%u",
+            work.decode_late-work_snapshot.decode_late,work.queue_late-work_snapshot.queue_late,
+            work.native_reorder-work_snapshot.native_reorder);
+        enqueue(line);
+    }
+    if(video_busy || work.parallel_pictures!=work_snapshot.parallel_pictures || work.queue_full_ms!=work_snapshot.queue_full_ms){
+        snprintf(line,sizeof(line),"video-pipeline dual-core-pictures=%u presenter-queue-full-ms=%u",
+            work.parallel_pictures-work_snapshot.parallel_pictures,work.queue_full_ms-work_snapshot.queue_full_ms);
         enqueue(line);
     }
     work_snapshot=work;
@@ -189,7 +194,7 @@ void cc_runtime_pause(void){
 void cc_runtime_shutdown(void)
 {
     if(!running)return;
-    enqueue("session-end");
+    /* The worker always appends the final marker after draining, even if the ring was full. */
     atomic_store_explicit(&stopping,true,memory_order_release);
     pthread_join(worker,NULL);running=false;
 }

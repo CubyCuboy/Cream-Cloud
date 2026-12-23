@@ -1,5 +1,7 @@
 package com.cremacloud.ui
 
+import com.cremacloud.core.tr
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -47,33 +49,33 @@ internal fun CemuExtractDialog(install: CemuInstall, connection: DriveConnection
     var result by remember { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = { if (!busy) onClose() },
-        title = { Text("Extraer partida de $emulatorName") },
+        title = { Text(tr("ui_extraer_partida_de_0c22c080", emulatorName)) },
         text = {
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 result?.let { Text(it) }
                 if (busy) LinearProgressIndicator()
                 if (!done) {
-                    CemuChoice("Juego", titles.map { it.id to "${it.name} · ${it.id}" }, gameId) { gameId = it }
-                    if (game != null) CemuChoice("Perfil en $emulatorName", game.saves.map { id ->
+                    CemuChoice(tr("ui_juego_de9aa2bb"), titles.map { it.id to "${it.name} · ${it.id}" }, gameId) { gameId = it }
+                    if (game != null) CemuChoice(tr("ui_perfil_en_d0466f61", emulatorName), game.saves.map { id ->
                         id to (install.profiles.firstOrNull { it.id == id }?.let { "${it.name} · $id" } ?: id)
                     }, profile) { profile = it }
                     if (profile != null && profile != "common") {
-                        Text("Se conserva el ID de origen. El destino se elige al restaurar.")
+                        Text(tr("ui_se_conserva_el_id_c9708e15"))
                         if (game?.saves?.contains("common") == true) Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(includeCommon, { includeCommon = it })
-                            Text("Incluir datos compartidos del juego")
+                            Text(tr("ui_incluir_datos_compartidos_del_0ebb8233"))
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(closed, { closed = it }, enabled = !busy)
-                        Text("Confirmo que $emulatorName está cerrado.")
+                        Text(tr("ui_confirmo_que_esta_cerrado_514d67b3", emulatorName))
                     }
                 }
             }
         },
         confirmButton = {
-            if (done) TextButton(onClick = onClose) { Text("Cerrar") }
+            if (done) TextButton(onClick = onClose) { Text(tr("ui_cerrar_4b0816bb")) }
             else Button(enabled = !busy && closed && game != null && profile != null, onClick = {
                 val title = game ?: return@Button
                 val account = profile ?: return@Button
@@ -82,17 +84,17 @@ internal fun CemuExtractDialog(install: CemuInstall, connection: DriveConnection
                     try {
                         val backup = CemuSaves.extractGame(install, title, account, includeCommon)
                         connection.loadReceived()
-                        result = "${backup.name} está en Recibidos. Desde ahí puedes enviarlo o guardarlo en un slot."
+                        result = tr("ui_esta_en_recibidos_desde_464b3d3a", backup.name)
                         done = true
                     } catch (failure: CancellationException) {
                         throw failure
                     } catch (failure: Exception) {
-                        result = failure.message ?: "No se pudo extraer la partida."
+                        result = failure.message ?: tr("ui_no_se_pudo_extraer_0dade05b")
                     } finally { busy = false }
                 }
-            }) { Text("Extraer") }
+            }) { Text(tr("ui_extraer_cd1dcfa4")) }
         },
-        dismissButton = { if (!done) TextButton(enabled = !busy, onClick = onClose) { Text("Cancelar") } }
+        dismissButton = { if (!done) TextButton(enabled = !busy, onClick = onClose) { Text(tr("ui_cancelar_c111e0ab")) } }
     )
 }
 
@@ -120,13 +122,13 @@ internal fun CemuRestoreDialog(backup: ReceivedBackup, game: BackupGame, onClose
         closed = false
         try {
             install = if (path == null) CemuSaves.selectEmulator(selected) else {
-                check(CemuSaves.selectedEmulator() == selected) { "Elige de nuevo el emulador." }
+                check(CemuSaves.selectedEmulator() == selected) { tr("ui_elige_de_nuevo_el_2550a6ff") }
                 CemuSaves.configure(path)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            result = e.message ?: "Revisa el permiso de la carpeta."
+            result = e.message ?: tr("ui_revisa_el_permiso_de_72c9520d")
         } finally { busy = false }
     }
 
@@ -139,79 +141,79 @@ internal fun CemuRestoreDialog(backup: ReceivedBackup, game: BackupGame, onClose
     val withCommon = games.filter { g -> g.profiles.any { it.id == "common" } }
     AlertDialog(
         onDismissRequest = { if (!busy) onClose() },
-        title = { Text("Restaurar partidas") },
+        title = { Text(tr("ui_restaurar_partidas_6a761f69")) },
         text = {
             Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 result?.let { Text(it) }
                 if (busy) LinearProgressIndicator()
                 if (!busy && !complete) {
-                    CemuChoice("Emulador", options.map { it.name to it.label }, emulator?.name) { name ->
+                    CemuChoice(tr("ui_emulador_6a4a77ac"), options.map { it.name to it.label }, emulator?.name) { name ->
                         install = null
                         target = null
                         val next = options.first { it.name == name }
                         if (next == emulator) scope.launch { discover() } else emulator = next
                     }
                     if (emulator != null) {
-                        Text("Elige un emulador por operación. Cada destino necesita su propia carpeta autorizada y su propio perfil.")
-                        Text(current?.location ?: "Elige ${emulator?.label} en el menú lateral del selector y autoriza su carpeta de datos o mlc01.")
+                        Text(tr("ui_elige_un_emulador_por_c4bf387f"))
+                        Text(current?.location ?: tr("ui_elige_en_el_menu_9a1e79ba", emulator?.label))
                         OutlinedButton(onClick = {
                             chooseCemuFolder { path -> if (path != null) scope.launch { discover(path) } }
-                        }) { Text("Elegir carpeta") }
+                        }) { Text(tr("ui_elegir_carpeta_6df3874d")) }
                     }
-                    CemuChoice("Origen · ${backup.name}", game.profiles.map { it.id to "${it.name} · ${it.id}" }, origin) {
+                    CemuChoice(tr("ui_origen_90ae39c7", backup.name), game.profiles.map { it.id to "${it.displayName} · ${it.id}" }, origin) {
                         source = it; target = null; closed = false; all = false; common = false
                     }
                     if (current != null && origin != null && origin != "common") {
-                        if (current.profiles.isEmpty()) Text("Crea o selecciona una cuenta en el emulador y vuelve a buscar.")
-                        else CemuChoice("Cuenta local", current.profiles.map { p ->
-                            p.id to ("${p.name} · ${p.id}" + if (p.id == current.activeProfileId) " · activa" else "")
+                        if (current.profiles.isEmpty()) Text(tr("ui_crea_o_selecciona_una_ddd196b3"))
+                        else CemuChoice(tr("ui_cuenta_local_b16bd3b3"), current.profiles.map { p ->
+                            p.id to ("${p.displayName} · ${p.id}" + if (p.id == current.activeProfileId) tr("ui_activa_103336a6") else "")
                         }, target) { target = it; closed = false }
                         if (matching.size > 1) Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(all, { all = it; closed = false; common = false })
-                            Text("Todo el perfil (${matching.size} juegos)")
+                            Text(tr("ui_todo_el_perfil_juegos_a90f8e41", matching.size))
                         }
                         if (withCommon.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(common, { common = it; closed = false })
-                            Text("Reemplazar también los datos compartidos de ${withCommon.size} juegos para todas las cuentas")
+                            Text(tr("ui_reemplazar_tambien_los_datos_7655003a", withCommon.size))
                         }
                     }
                     if (current != null && origin != null && destination != null) {
                         Text("${current.emulator.label} · $origin → $destination")
-                        Text(if (origin == "common") "Afecta a todas las cuentas." else "Se conserva la identidad de la cuenta local.")
-                        Text("Destino local · ${current.location}")
-                        Text("El respaldo no verifica si el guardado de Wii U estaba en USB o en memoria interna.")
+                        Text(if (origin == "common") tr("ui_afecta_a_todas_las_a6839a46") else tr("ui_se_conserva_la_identidad_64133aa3"))
+                        Text(tr("ui_destino_local_6e882c04", current.location))
+                        Text(tr("ui_el_respaldo_no_verifica_e198f8d0"))
                         games.forEach { g ->
                             val existing = current.titles.firstOrNull { it.id == g.id }?.saves.orEmpty()
-                            val action = if (destination in existing) "Reemplazar" else "Crear"
-                            val shared = if (common && g in withCommon) " + compartidos" else ""
+                            val action = if (destination in existing) tr("ui_reemplazar_b0c98489") else tr("ui_crear_48a0686f")
+                            val shared = if (common && g in withCommon) tr("ui_compartidos_176c3094") else ""
                             Text("$action · ${g.name} · ${g.id}$shared")
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(closed, { closed = it })
-                            Text("Cerré ${current.emulator.label} y revisé los destinos.")
+                            Text(tr("ui_cerre_y_revise_los_ae36a1cf", current.emulator.label))
                         }
                     }
                 }
             }
         },
         confirmButton = {
-            if (complete) TextButton(onClick = onClose) { Text("Cerrar") }
+            if (complete) TextButton(onClick = onClose) { Text(tr("ui_cerrar_4b0816bb")) }
             else Button(enabled = !busy && closed && current != null && origin != null && destination != null, onClick = {
                 if (current == null || origin == null || destination == null) return@Button
                 busy = true
                 scope.launch {
                     try {
                         val copies = CemuSaves.restoreProfile(current, backup, games, origin, destination, common)
-                        result = "Restauración verificada en ${current.emulator.label} · $destination. Copias anteriores: ${copies.size}."
+                        result = tr("ui_restauracion_verificada_en_copias_d6ea9765", current.emulator.label, destination, copies.size)
                         complete = true
                     } catch (e: CancellationException) { throw e }
-                    catch (e: Exception) { result = e.message ?: "No se pudo restaurar."; closed = false }
+                    catch (e: Exception) { result = e.message ?: tr("ui_no_se_pudo_restaurar_5b36c4f4"); closed = false }
                     finally { busy = false }
                 }
-            }) { Text("Restaurar") }
+            }) { Text(tr("ui_restaurar_f9cdc1b4")) }
         },
-        dismissButton = { if (!complete) TextButton(enabled = !busy, onClick = onClose) { Text("Cancelar") } }
+        dismissButton = { if (!complete) TextButton(enabled = !busy, onClick = onClose) { Text(tr("ui_cancelar_c111e0ab")) } }
     )
 }
 
@@ -221,7 +223,7 @@ internal fun CemuChoice(label: String, options: List<Pair<String, String>>, sele
     Text(label)
     Column {
         OutlinedButton(onClick = { expanded = true }) {
-            Text(options.firstOrNull { it.first == selected }?.second ?: "Seleccionar")
+            Text(options.firstOrNull { it.first == selected }?.second ?: tr("ui_seleccionar_2b83192b"))
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, modifier = Modifier.heightIn(max = 320.dp)) {
             options.forEach { (id, name) ->

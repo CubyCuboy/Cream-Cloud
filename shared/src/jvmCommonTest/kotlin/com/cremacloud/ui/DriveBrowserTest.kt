@@ -28,6 +28,36 @@ class DriveBrowserTest {
     }
 
     @Test
+    fun keepsLastKnownListingWhenTheConnectionIsLost() = runBlocking {
+        val account = DriveAccount("fixture@example.invalid", "root")
+        val auth = object : DriveAuthorization {
+            override fun savedAccount() = account
+            override suspend fun signIn(): String? = null
+            override suspend fun accessToken(account: DriveAccount) = "test-token"
+            override fun rememberAccount(account: DriveAccount) = Unit
+            override suspend fun signOut() = Unit
+        }
+        val item = entry("partida", "Mi partida", false)
+        var online = true
+        val drive = DriveConnection(auth, this) { _, _ ->
+            check(online) { "Sin red" }
+            listOf(item)
+        }
+        drive.refresh()
+        while (drive.busy) yield()
+        assertFalse(drive.cachedView)
+        online = false
+        drive.refresh()
+        while (drive.busy) yield()
+        assertTrue(drive.cachedView)
+        assertEquals(listOf(item), drive.files)
+        online = true
+        drive.refresh()
+        while (drive.busy) yield()
+        assertFalse(drive.cachedView)
+    }
+
+    @Test
     fun browseAncestorsPreservesCurrentListingDuringFailureAndRetries() = runBlocking {
         val first = entry("first", "Saves")
         val second = entry("second", "Mi carpeta")

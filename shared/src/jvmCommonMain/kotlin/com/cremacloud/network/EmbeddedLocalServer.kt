@@ -1,5 +1,7 @@
 package com.cremacloud.network
 
+import com.cremacloud.core.tr
+
 import com.cremacloud.core.CremaProtocol
 import com.cremacloud.core.acceptsDockProbe
 import com.cremacloud.core.DeviceType
@@ -60,6 +62,7 @@ class EmbeddedLocalServer internal constructor(
     override fun closePeer(peerIp: String): Boolean {
         if (_verifiedPeers.value.none { it.peerIp == peerIp && it.isReady }) return false
         closedPeers[peerIp] = System.nanoTime()
+        testTransferStore.clearResume(peerIp)
         probeStartTimes.remove(peerIp)
         reportedReadyIps.remove(peerIp)
         pingedIps.remove(peerIp)
@@ -71,6 +74,7 @@ class EmbeddedLocalServer internal constructor(
     private val pingedIps = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val reportedReadyIps = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val peerLastSeen = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val verifiedIdentity = java.util.concurrent.ConcurrentHashMap<String, Pair<String, DeviceType>>()
 
     private val lock = Any()
     private var serverSocket: ServerSocket? = null
@@ -112,10 +116,10 @@ class EmbeddedLocalServer internal constructor(
             pool.submit { acceptHttpLoop(httpSocket, pool) }
             pool.submit { expireInactivePeers(httpSocket) }
 
-            val udpStatusNote = if (discoveryPort >= 0) {
+            val boundDiscoveryPort = if (discoveryPort >= 0) {
                 startUdpDiscoveryResponder(discoveryPort, boundHttpPort, pool)
             } else {
-                ""
+                null
             }
 
             val ips = NetworkHelpers.enumerateLocalLanIpv4Addresses()
@@ -126,17 +130,19 @@ class EmbeddedLocalServer internal constructor(
                 deviceName = cleanName,
                 storageRoot = rootDir.absolutePath,
                 localAddresses = ips,
-                statusMessage = "Servidor activo en puerto $boundHttpPort$udpStatusNote",
+                statusKey = "core_server_active_port",
+                boundDiscoveryPort = boundDiscoveryPort,
                 lastError = null
             )
         } catch (t: Throwable) {
             stopInternal()
-            val msg = t.message ?: t::class.simpleName ?: "Error al iniciar servidor"
+            val msg = t.message ?: t::class.simpleName ?: tr("core_server_start_error")
             _state.update {
                 it.copy(
                     isRunning = false,
                     localAddresses = NetworkHelpers.enumerateLocalLanIpv4Addresses(),
-                    statusMessage = "No se pudo iniciar el servidor",
+                    statusKey = "core_server_start_failed",
+                    boundDiscoveryPort = null,
                     lastError = msg
                 )
             }
@@ -150,7 +156,8 @@ class EmbeddedLocalServer internal constructor(
             it.copy(
                 isRunning = false,
                 localAddresses = NetworkHelpers.enumerateLocalLanIpv4Addresses(),
-                statusMessage = "Servidor detenido"
+                statusKey = "core_server_stopped",
+                boundDiscoveryPort = null
             )
         }
     }
@@ -200,7 +207,7 @@ class EmbeddedLocalServer internal constructor(
         discoveryPort: Int,
         boundHttpPort: Int,
         pool: ExecutorService
-    ): String {
+    ): Int? {
         return try {
             val udp = DatagramSocket(discoveryPort, InetAddress.getByName("0.0.0.0")).apply {
                 broadcast = true
@@ -209,9 +216,9 @@ class EmbeddedLocalServer internal constructor(
                 discoverySocket = udp
             }
             pool.submit { acceptDiscoveryLoop(udp, boundHttpPort) }
-            " (LAN UDP ${udp.localPort})"
+            udp.localPort
         } catch (_: Throwable) {
-            " (solo IP directa; UDP $discoveryPort ocupado)"
+            null
         }
     }
 
@@ -336,6 +343,10 @@ class EmbeddedLocalServer internal constructor(
                 val explicitlyClosed = closedPeers.containsKey(remoteIp)
                 val mutual = !explicitlyClosed && (selfReady || reportedReady)
                 if (mutual) peerLastSeen[remoteIp] = System.nanoTime()
+                if (selfReady && mutual) {
+                    val rtt=req.headers["x-crema-live-rtt-ms"]?.toLongOrNull()?.takeIf{it in 0L..60_000L}
+                    _verifiedPeers.update { list->list.map { if(it.peerIp==remoteIp && it.isReady && rtt!=null)it.copy(liveLatencyMs=rtt) else it } }
+                }
                 val peers = _verifiedPeers.value.filter { it.peerIp == remoteIp }.map { p ->
                     jsonObjectOf(
                         "name" to p.peerName,
@@ -353,6 +364,7 @@ class EmbeddedLocalServer internal constructor(
                         "server_name" to activeDeviceName,
                         "server_device_type" to activeDeviceType.wireValue,
                         "peers" to peers,
+                        "recent_activity" to if (selfReady && mutual) testTransferStore.recentForPeer(remoteIp) else emptyList(),
                         "dock_probe_phase" to _verifiedPeers.value.firstOrNull { it.peerIp == remoteIp && it.isReady }?.dockProbe?.phase?.name,
                         "dock_probe_ms" to _verifiedPeers.value.firstOrNull { it.peerIp == remoteIp && it.isReady }?.dockProbe?.latencyMs,
                         "dock_measure_here" to _verifiedPeers.value.firstOrNull { it.peerIp == remoteIp && it.isReady }?.dockProbe?.measureHere,
@@ -369,6 +381,7 @@ class EmbeddedLocalServer internal constructor(
             req.method == "POST" && req.path == "/api/v1/connection/close" -> {
                 val departed = _verifiedPeers.value.firstOrNull { it.peerIp == remoteIp && it.isReady }
                 val wasVerified = departed != null
+                testTransferStore.clearResume(remoteIp)
                 val hadReport = reportedReadyIps.remove(remoteIp)
                 _verifiedPeers.update { list -> list.filterNot { it.peerIp == remoteIp } }
                 pingedIps.remove(remoteIp)
@@ -393,6 +406,28 @@ class EmbeddedLocalServer internal constructor(
             }
 
             req.path.startsWith("/api/v1/test-files") -> {
+                if (req.path == "/api/v1/test-files/resume" && req.method == "GET" &&
+                    _verifiedPeers.value.none { it.peerIp == remoteIp && it.isReady } &&
+                    !closedPeers.containsKey(remoteIp)) {
+                    // Capability negotiation remains interoperable with legacy unpaired clients.
+                    HttpWire.writeJson(output, 404, "Not Found", "{}")
+                    return
+                }
+                if ((req.path == "/api/v1/test-files/resume" && req.method == "POST") ||
+                    req.path.startsWith("/api/v1/test-files/outbox-block/") ||
+                    req.path.startsWith("/api/v1/test-files/outbox-ack/") ||
+                    req.path.startsWith("/api/v1/test-files/outbox-deny/")) {
+                    val verified = _verifiedPeers.value.firstOrNull { it.peerIp == remoteIp && it.isReady }
+                    val permitted = !closedPeers.containsKey(remoteIp) && verified != null
+                    if (!permitted) throw HttpParseException(403, "Verify LAN before resuming")
+                    if (verified != null && req.path == "/api/v1/test-files/resume") {
+                        val sender = req.headers["x-crema-sender"]?.let { java.net.URLDecoder.decode(it, "UTF-8") }
+                        val type = req.headers["x-crema-device-type"]
+                        if (sender != verified.peerName || type != verified.peerDeviceType.wireValue)
+                            throw HttpParseException(403, "Resume peer identity mismatch")
+                    }
+                    peerLastSeen[remoteIp] = System.nanoTime()
+                }
                 testTransferStore.handleRequest(req, remoteIp, output)
             }
 
@@ -487,6 +522,8 @@ class EmbeddedLocalServer internal constructor(
                 packetVerified = true,
                 verifiedAt = receivedAt
             )
+            val oldIdentity = verifiedIdentity.put(remoteIp, senderName to senderType)
+            if (oldIdentity != null && oldIdentity != (senderName to senderType)) testTransferStore.clearResume(remoteIp)
             _verifiedPeers.update { current ->
                 val old = current.firstOrNull { it.peerIp == remoteIp && it.peerName == senderName && it.peerDeviceType == senderType }
                 (listOf(old ?: peer) + current.filterNot { it.peerIp == remoteIp }).take(20)

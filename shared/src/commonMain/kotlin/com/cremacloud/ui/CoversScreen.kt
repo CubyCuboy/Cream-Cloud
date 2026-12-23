@@ -1,5 +1,7 @@
 package com.cremacloud.ui
 
+import com.cremacloud.core.tr
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.expandVertically
@@ -124,10 +126,10 @@ private data class CoverEntry(
 ) {
     val status: String
         get() = when (download?.phase) {
-            CoverDownloadPhase.QUEUED -> "En cola"
-            CoverDownloadPhase.DOWNLOADING -> "Descargando"
-            CoverDownloadPhase.FAILED -> "Error de descarga"
-            null -> if (saved == null) "Sin descargar" else "Guardada"
+            CoverDownloadPhase.QUEUED -> tr("ui_en_cola_89b245ca")
+            CoverDownloadPhase.DOWNLOADING -> tr("ui_descargando_3043e804")
+            CoverDownloadPhase.FAILED -> tr("ui_error_de_descarga_1679e016")
+            null -> if (saved == null) tr("ui_sin_descargar_c0b0319f") else tr("ui_guardada_a83fd9b3")
         }
 }
 
@@ -135,8 +137,11 @@ private const val CATALOG_BATCH_SIZE = 30
 
 private enum class CoverTab { CATALOG, DOWNLOADED }
 
-private enum class CatalogFilter(val label: String) {
-    ALL("Todas"), SAVED("Descargadas"), MISSING("Sin descargar");
+private enum class CatalogFilter(private val labelKey: String) {
+    ALL("ui_todas_8a3c3440"), SAVED("ui_descargadas_c3ded3d4"), MISSING("ui_sin_descargar_c0b0319f");
+
+    val label: String get() = tr(labelKey)
+
 
     fun matches(entry: CoverEntry): Boolean = when (this) {
         ALL -> true
@@ -287,8 +292,8 @@ internal fun CoversScreen(
         Column(modifier = Modifier.fillMaxSize()) {
             SelectionVisibility(!selectionActive) {
                 Column(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    CollectionTabs(listOf("Catálogo" to InteriorIcon.BUSCAR,
-                        "Descargadas (${downloaded.size})" to InteriorIcon.RECIBIDOS), activeTab.ordinal) {
+                    CollectionTabs(listOf(tr("ui_catalogo_d92b8115") to InteriorIcon.BUSCAR,
+                        tr("ui_descargadas_bb008dab", downloaded.size) to InteriorIcon.RECIBIDOS), activeTab.ordinal) {
                         activeTab = CoverTab.entries[it]
                     }
                 }
@@ -305,7 +310,7 @@ internal fun CoversScreen(
                         val activity = filtered.filterValues { it.download != null }
                         val savedGroup = filtered.filterValues { it.download == null && it.saved != null }
                         val catalogGroup = filtered.filterValues { it.download == null && it.saved == null }
-                        val groups = listOf("Actividad" to activity, "Sin descargar" to catalogGroup, "Guardadas" to savedGroup)
+                        val groups = listOf(tr("ui_actividad_399313c0") to activity, tr("ui_sin_descargar_c0b0319f") to catalogGroup, tr("ui_guardadas_68545aed") to savedGroup)
                         val shownKeys = groups.asSequence()
                             .flatMap { (_, group) -> group.keys.asSequence() }
                             .take(shownCount).toSet()
@@ -345,7 +350,7 @@ internal fun CoversScreen(
                                                 onQueryChange(it)
                                                 selectedCatalogIds.clear()
                                             },
-                                            label = { Text("Buscar por nombre o código") },
+                                            label = { Text(tr("ui_buscar_por_nombre_o_22d827d0")) },
                                             leadingIcon = { InteriorGlyph(InteriorIcon.BUSCAR, Modifier.size(18.dp), MaterialTheme.colorScheme.primary) },
                                             singleLine = true,
                                             modifier = Modifier.weight(1f)
@@ -366,17 +371,17 @@ internal fun CoversScreen(
                                     TextButton(onClick = {
                                         selectedCatalogIds.clear()
                                         isCatalogSelectMode = false
-                                    }) { Text("Cancelar") }
+                                    }) { Text(tr("ui_cancelar_c111e0ab")) }
                                     Button(enabled = selected.isNotEmpty(), onClick = {
                                         onDownloadMultiple(selected)
                                         selectedCatalogIds.clear()
                                         isCatalogSelectMode = false
-                                    }) { Text("Descargar (${selected.size})") }
+                                    }) { Text(tr("ui_descargar_a94a8a46", selected.size)) }
                                     TextButton(enabled = eligible.isNotEmpty(), onClick = {
                                         onDownloadMultiple(eligible.values.map { it.title })
                                         selectedCatalogIds.clear()
                                         isCatalogSelectMode = false
-                                    }) { Text("Descargar cargadas (${eligible.size})") }
+                                    }) { Text(tr("ui_descargar_cargadas_912dec47", eligible.size)) }
                                 }
                             }
                             LazyVerticalGrid(
@@ -439,9 +444,9 @@ internal fun CoversScreen(
                                             unavailable = showRemoteState && (catalogUnavailable || batchOffline),
                                             emptyMessage = if (filtered.isEmpty() && (!showRemoteState || !catalogLoading)) {
                                                 when (catalogFilter) {
-                                                    CatalogFilter.SAVED -> "No hay carátulas descargadas que coincidan."
-                                                    CatalogFilter.MISSING -> "No hay carátulas pendientes que coincidan."
-                                                    CatalogFilter.ALL -> "No hay carátulas que coincidan con la búsqueda."
+                                                    CatalogFilter.SAVED -> tr("ui_no_hay_caratulas_descargadas_796407d8")
+                                                    CatalogFilter.MISSING -> tr("ui_no_hay_caratulas_pendientes_6cdac3e6")
+                                                    CatalogFilter.ALL -> tr("ui_no_hay_caratulas_que_eb0e7085")
                                                 }
                                             } else null,
                                             onLoadMore = {
@@ -476,15 +481,15 @@ internal fun CoversScreen(
                                                 downloadedQuery = it
                                                 selectedDownloadedKeys.clear()
                                             },
-                                            label = { Text("Buscar descargadas") },
+                                            label = { Text(tr("ui_buscar_descargadas_9c7ca4e2")) },
                                             leadingIcon = { InteriorGlyph(InteriorIcon.BUSCAR, Modifier.size(18.dp), MaterialTheme.colorScheme.primary) },
                                             singleLine = true,
                                             modifier = Modifier.weight(1f)
                                         )
                                         if (!isDownloadedSelectMode && filteredDownloadedCovers.isNotEmpty()) {
-                                            CoverActions("Gestionar carátulas descargadas") { close ->
+                                            CoverActions(tr("ui_gestionar_caratulas_descargadas_ff05b829")) { close ->
                                                 DropdownMenuItem(
-                                                    text = { Text("Seleccionar carátulas") },
+                                                    text = { Text(tr("ui_seleccionar_caratulas_103976bc")) },
                                                     onClick = {
                                                                 close()
                                                                 isDownloadedSelectMode = true
@@ -495,7 +500,7 @@ internal fun CoversScreen(
                                                     downloads.none { (key, value) -> key.system == console && value.isPending }
                                                 ) {
                                                     DropdownMenuItem(
-                                                        text = { Text("Borrar todas de ${console.labelEs}", color = MaterialTheme.colorScheme.error) },
+                                                        text = { Text(tr("ui_borrar_todas_de_a1d723e1", console.labelEs), color = MaterialTheme.colorScheme.error) },
                                                         onClick = {
                                                                 close()
                                                                 confirmDeleteAll = true
@@ -517,7 +522,7 @@ internal fun CoversScreen(
                                                     selectedConsoleFilter = console
                                                     selectedDownloadedKeys.clear()
                                                 },
-                                                label = { Text(console?.labelEs ?: "Todas") }
+                                                label = { Text(console?.labelEs ?: tr("ui_todas_8a3c3440")) }
                                             )
                                         }
                                     }
@@ -580,9 +585,9 @@ internal fun CoversScreen(
                                 if (filteredDownloadedCovers.isEmpty()) {
                                     item(span = { GridItemSpan(maxLineSpan) }) {
                                         EmptyState(
-                                            if (downloaded.isEmpty()) "Sin carátulas descargadas" else "Sin coincidencias",
-                                            if (downloaded.isEmpty()) "Descarga una carátula desde el catálogo." else
-                                                "Prueba con otro filtro o nombre de juego."
+                                            if (downloaded.isEmpty()) tr("ui_sin_caratulas_descargadas_898073de") else tr("ui_sin_coincidencias_ff98e513"),
+                                            if (downloaded.isEmpty()) tr("ui_descarga_una_caratula_desde_99893e8b") else
+                                                tr("ui_prueba_con_otro_filtro_ee1c82b3")
                                         )
                                     }
                                 }
@@ -617,16 +622,16 @@ internal fun CoversScreen(
     confirmDeleteCover?.let { cover ->
         AlertDialog(
             onDismissRequest = { confirmDeleteCover = null },
-            title = { Text("¿Eliminar esta carátula?") },
-            text = { Text("Se eliminarán la carátula, el icono y las alternativas guardadas de este juego.") },
+            title = { Text(tr("ui_eliminar_esta_caratula_a5b3f204")) },
+            text = { Text(tr("ui_se_eliminaran_la_caratula_1085f136")) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDeleteCover = null
                     selectedDetailTitle = null
                     onDeleteCover(cover)
-                }) { Text("Eliminar", color = MaterialTheme.colorScheme.error) }
+                }) { Text(tr("ui_eliminar_54e140f9"), color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { confirmDeleteCover = null }) { Text("Cancelar") } }
+            dismissButton = { TextButton(onClick = { confirmDeleteCover = null }) { Text(tr("ui_cancelar_c111e0ab")) } }
         )
     }
 
@@ -635,23 +640,23 @@ internal fun CoversScreen(
     if (confirmDeleteAll && consoleToDelete != null) {
         AlertDialog(
             onDismissRequest = { confirmDeleteAll = false },
-            title = { Text("¿Borrar todas las carátulas?") },
-            text = { Text("Se eliminarán todas las carátulas guardadas de ${consoleToDelete.labelEs} en el dispositivo.") },
+            title = { Text(tr("ui_borrar_todas_las_caratulas_5b1b7843")) },
+            text = { Text(tr("ui_se_eliminaran_todas_las_61e6a88d", consoleToDelete.labelEs)) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDeleteAll = false
                     onDeleteAll(consoleToDelete)
-                }) { Text("Borrar todas", color = MaterialTheme.colorScheme.error) }
+                }) { Text(tr("ui_borrar_todas_b303e6fd"), color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { confirmDeleteAll = false }) { Text("Cancelar") } }
+            dismissButton = { TextButton(onClick = { confirmDeleteAll = false }) { Text(tr("ui_cancelar_c111e0ab")) } }
         )
     }
 
     if (confirmDeleteSelectedDownloaded) {
         AlertDialog(
             onDismissRequest = { confirmDeleteSelectedDownloaded = false },
-            title = { Text("¿Eliminar ${selectedDownloadedKeys.size} carátulas?") },
-            text = { Text("Se eliminarán las carátulas seleccionadas del almacenamiento.") },
+            title = { Text(tr("ui_eliminar_caratulas_b2d188be", selectedDownloadedKeys.size)) },
+            text = { Text(tr("ui_se_eliminaran_las_caratulas_295dbddc")) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDeleteSelectedDownloaded = false
@@ -659,9 +664,9 @@ internal fun CoversScreen(
                     onDeleteCovers(toDelete)
                     selectedDownloadedKeys.clear()
                     isDownloadedSelectMode = false
-                }) { Text("Eliminar", color = MaterialTheme.colorScheme.error) }
+                }) { Text(tr("ui_eliminar_54e140f9"), color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { confirmDeleteSelectedDownloaded = false }) { Text("Cancelar") } }
+            dismissButton = { TextButton(onClick = { confirmDeleteSelectedDownloaded = false }) { Text(tr("ui_cancelar_c111e0ab")) } }
         )
     }
 }
@@ -682,7 +687,7 @@ private fun CatalogFilterMenu(selected: CatalogFilter, onSelect: (CatalogFilter)
         IconButton(onClick = { expanded = true }) {
             CoverActionIcon(
                 CoverGlyph.FILTER,
-                "Filtrar carátulas. Filtro actual: ${selected.label}",
+                tr("ui_filtrar_caratulas_filtro_actual_fae8254d", selected.label),
                 tint = if (selected == CatalogFilter.ALL) MaterialTheme.colorScheme.onSurface
                     else MaterialTheme.colorScheme.primary
             )
@@ -719,12 +724,12 @@ private fun CatalogFooter(
     val colors = MaterialTheme.colorScheme
     val canLoadMore = remaining > 0
     val title = when {
-        checkingBatch -> "Cargando más carátulas…"
-        unavailable -> "Sin conexión con GameTDB"
-        canLoadMore -> "Hay más carátulas"
-        loading -> "Cargando más carátulas…"
+        checkingBatch -> tr("ui_cargando_mas_caratulas_03631bf6")
+        unavailable -> tr("ui_sin_conexion_con_gametdb_0993c576")
+        canLoadMore -> tr("ui_hay_mas_caratulas_8274ef49")
+        loading -> tr("ui_cargando_mas_caratulas_03631bf6")
         emptyMessage != null -> emptyMessage
-        else -> "No hay más carátulas para cargar"
+        else -> tr("ui_no_hay_mas_caratulas_08fab698")
     }
     Surface(
         modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 12.dp),
@@ -756,21 +761,21 @@ private fun CatalogFooter(
             when {
                 checkingBatch -> Unit
                 unavailable -> Text(
-                    if (canLoadMore) "Puedes cargar otro lote de títulos del índice guardado."
-                    else "No quedan títulos en el índice guardado. Comprueba tu conexión y reintenta.",
+                    if (canLoadMore) tr("ui_puedes_cargar_otro_lote_cfa887fe")
+                    else tr("ui_no_quedan_titulos_en_ba37a825"),
                     style = MaterialTheme.typography.bodySmall,
                     textAlign = TextAlign.Center
                 )
                 canLoadMore -> Text(
-                    "Siguiente lote: ${minOf(remaining, CATALOG_BATCH_SIZE)}",
+                    tr("ui_siguiente_lote_f8ba3e3f", minOf(remaining, CATALOG_BATCH_SIZE)),
                     style = MaterialTheme.typography.bodySmall
                 )
             }
             if (!checkingBatch) {
-                if (canLoadMore) Button(onClick = onLoadMore) { Text("Cargar más") }
-                if (unavailable) TextButton(onClick = onRetry) { Text("Reintentar") }
+                if (canLoadMore) Button(onClick = onLoadMore) { Text(tr("ui_cargar_mas_0f4ab4bc")) }
+                if (unavailable) TextButton(onClick = onRetry) { Text(tr("ui_reintentar_adec7b4f")) }
             }
-            TextButton(onClick = onOpenSource) { Text("Catálogo de GameTDB") }
+            TextButton(onClick = onOpenSource) { Text(tr("ui_catalogo_de_gametdb_1fe8fb77")) }
         }
     }
 }
@@ -796,10 +801,10 @@ private fun DownloadedSelectionActions(
     onAction: () -> Unit
 ) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        TextButton(onClick = onCancel) { Text("Cancelar") }
+        TextButton(onClick = onCancel) { Text(tr("ui_cancelar_c111e0ab")) }
         if (total > 0) {
             TextButton(onClick = onSelectAll) {
-                Text(if (selected == total) "Quitar selección" else "Todas")
+                Text(if (selected == total) tr("ui_quitar_seleccion_ee757109") else tr("ui_todas_8a3c3440"))
             }
         }
         if (selected > 0) {
@@ -809,7 +814,7 @@ private fun DownloadedSelectionActions(
                     containerColor = MaterialTheme.colorScheme.error,
                     contentColor = MaterialTheme.colorScheme.onError
                 )
-            ) { Text("Eliminar ($selected)") }
+            ) { Text(tr("ui_eliminar_1d86cab4", selected)) }
         }
     }
 }
@@ -864,7 +869,7 @@ private fun CatalogCoverCard(
                 role = Role.Button,
                 onClick = onClick,
                 onLongClick = onLongClick,
-                onLongClickLabel = "Seleccionar carátula"
+                onLongClickLabel = tr("ui_seleccionar_caratula_a68cce58")
             ),
         shape = shape,
         colors = CardDefaults.cardColors(
@@ -1046,7 +1051,7 @@ private fun GameIconImage(iconPath: String, modifier: Modifier = Modifier) {
     if (bitmap != null) {
         Image(
             bitmap = bitmap!!,
-            contentDescription = "Icono del juego",
+            contentDescription = tr("ui_icono_del_juego_805c2d23"),
             contentScale = ContentScale.Crop,
             modifier = modifier
         )
@@ -1122,7 +1127,7 @@ private fun CoverArt(
             when (state) {
                 CoverArtwork.Loading -> CoverSkeleton()
                 CoverArtwork.Unavailable -> Text(
-                    "Vista previa no disponible",
+                    tr("ui_vista_previa_no_disponible_4aab5606"),
                     modifier = Modifier.padding(8.dp),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1130,7 +1135,7 @@ private fun CoverArt(
                 )
                 is CoverArtwork.Ready -> Image(
                     bitmap = state.bitmap,
-                    contentDescription = "Carátula de ${entry.title.name}",
+                    contentDescription = tr("ui_caratula_de_c06be858", entry.title.name),
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -1152,7 +1157,7 @@ private fun CoverSkeleton() {
     val highlight = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.14f)
     Box(
         Modifier.fillMaxSize()
-            .semantics { contentDescription = "Cargando vista previa" }
+            .semantics { contentDescription = tr("ui_cargando_vista_previa_e5ac4e85") }
             .drawBehind {
                 val center = size.width * sweep
                 drawRect(base)
@@ -1170,7 +1175,7 @@ private fun CoverSkeleton() {
 @Composable
 private fun CoverStatus(entry: CoverEntry) {
     Crossfade(targetState = entry.status, animationSpec = tween(220), label = "coverStatus") { label ->
-        val downloading = label == "Descargando"
+        val downloading = label == tr("ui_descargando_3043e804")
         Column(
             modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -1179,9 +1184,9 @@ private fun CoverStatus(entry: CoverEntry) {
                 label,
                 style = MaterialTheme.typography.labelSmall,
                 color = when (label) {
-                    "Error de descarga" -> MaterialTheme.colorScheme.error
-                    "Sin descargar" -> MaterialTheme.colorScheme.onSurfaceVariant
-                    "Guardada" -> Color(0xFF2E7D32)
+                    tr("ui_error_de_descarga_1679e016") -> MaterialTheme.colorScheme.error
+                    tr("ui_sin_descargar_c0b0319f") -> MaterialTheme.colorScheme.onSurfaceVariant
+                    tr("ui_guardada_a83fd9b3") -> Color(0xFF2E7D32)
                     else -> MaterialTheme.colorScheme.primary
                 }
             )
@@ -1245,23 +1250,23 @@ private fun CoverDetails(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    gameIcon?.let { Image(it, contentDescription = "Icono del juego", modifier = Modifier.size(48.dp)) }
+                    gameIcon?.let { Image(it, contentDescription = tr("ui_icono_del_juego_805c2d23"), modifier = Modifier.size(48.dp)) }
                     OutlinedButton(enabled = !downloadingIcon && gameIcon == null, onClick = {
                         downloadingIcon = true
                         iconMessage = null
                         scope.launch {
                             try {
                                 gameIcon = withContext(Dispatchers.IO) { loadGameIcon(title, allowDownload = true) }
-                                iconMessage = if (gameIcon == null) "No se encontró un icono disponible." else null
+                                iconMessage = if (gameIcon == null) tr("ui_no_se_encontro_un_e103c4e9") else null
                             } finally {
                                 downloadingIcon = false
                             }
                         }
                     }) {
                         Text(when {
-                            downloadingIcon -> "Descargando icono…"
-                            gameIcon != null -> "Icono descargado"
-                            else -> "Descargar icono"
+                            downloadingIcon -> tr("ui_descargando_icono_e86b74a4")
+                            gameIcon != null -> tr("ui_icono_descargado_19e166e8")
+                            else -> tr("ui_descargar_icono_9d135b18")
                         })
                     }
                 }
@@ -1276,16 +1281,16 @@ private fun CoverDetails(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(formatByteSize(cover.bytes), style = MaterialTheme.typography.bodySmall)
-                        CoverActions("Opciones de la carátula") { close ->
+                        CoverActions(tr("ui_opciones_de_la_caratula_5755840c")) { close ->
                             DropdownMenuItem(
-                                text = { Text("Descargar todas las alternativas") },
+                                text = { Text(tr("ui_descargar_todas_las_alternativas_9b683b54")) },
                                 onClick = {
                                     close()
                                     onDownloadVariants()
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text("Eliminar carátula", color = MaterialTheme.colorScheme.error) },
+                                text = { Text(tr("ui_eliminar_caratula_d0e557eb"), color = MaterialTheme.colorScheme.error) },
                                 onClick = {
                                     close()
                                     onDelete()
@@ -1299,14 +1304,14 @@ private fun CoverDetails(
         confirmButton = {
             if (!pending && cover == null) {
                 Button(onClick = onDownload) {
-                    Text(if (entry.download != null) "Reintentar" else "Descargar carátula")
+                    Text(if (entry.download != null) tr("ui_reintentar_adec7b4f") else tr("ui_descargar_caratula_96e9531a"))
                 }
             } else {
-                TextButton(onClick = onClose) { Text("Cerrar") }
+                TextButton(onClick = onClose) { Text(tr("ui_cerrar_4b0816bb")) }
             }
         },
         dismissButton = {
-            if (!pending && cover == null) TextButton(onClick = onClose) { Text("Cerrar") }
+            if (!pending && cover == null) TextButton(onClick = onClose) { Text(tr("ui_cerrar_4b0816bb")) }
         }
     )
 }
@@ -1348,7 +1353,7 @@ private fun CoverCarousel(
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
         } catch (_: Exception) {
-            searchError = "No se pudieron cargar todas las alternativas."
+            searchError = tr("ui_no_se_pudieron_cargar_64c9f07c")
         } finally {
             searching = false
         }
@@ -1376,7 +1381,7 @@ private fun CoverCarousel(
                 onCheckedChange = { checked ->
                     if (checked) selected.add(current.option) else selected.remove(current.option)
                 })
-            Text("Seleccionar")
+            Text(tr("ui_seleccionar_2b83192b"))
         }
         androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
         Button(enabled = requested.isNotEmpty() && !pending && downloading == null, onClick = {
@@ -1395,7 +1400,7 @@ private fun CoverCarousel(
                     downloading = null
                 }
             }
-        }) { Text(if (selected.isEmpty()) "Descargar visible" else "Descargar (" + requested.size + ")") }
+        }) { Text(if (selected.isEmpty()) tr("ui_descargar_visible_4e3942e2") else tr("ui_descargar_957bc773") + requested.size + ")") }
     }
 
     HorizontalPager(
@@ -1419,21 +1424,21 @@ private fun CoverCarousel(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        if (option == null) "Original" else coverOptionLabel(option),
+                        if (option == null) tr("ui_original_c0a8060f") else coverOptionLabel(option),
                         style = MaterialTheme.typography.titleSmall
                     )
                     when {
-                        pinned -> Text("Principal", style = MaterialTheme.typography.labelSmall)
-                        variant != null -> Text("Descargada", style = MaterialTheme.typography.labelSmall)
+                        pinned -> Text(tr("ui_principal_f3b86b13"), style = MaterialTheme.typography.labelSmall)
+                        variant != null -> Text(tr("ui_descargada_c000cf67"), style = MaterialTheme.typography.labelSmall)
                         downloading == option && option != null ->
-                            Text("Descargando…", style = MaterialTheme.typography.labelSmall)
+                            Text(tr("ui_descargando_520107ea"), style = MaterialTheme.typography.labelSmall)
                     }
                 }
                 if ((variant != null || option == null) && !pinned && !pending) {
                     IconButton(onClick = { onPin(variant) }) {
                         CoverActionIcon(
                             CoverGlyph.PIN,
-                            if (option == null) "Restaurar carátula original" else "Fijar como carátula principal"
+                            if (option == null) tr("ui_restaurar_caratula_original_47cadebe") else tr("ui_fijar_como_caratula_principal_9c37e7c3")
                         )
                     }
                 } else if (pinned) {
@@ -1460,34 +1465,34 @@ private fun CoverCarousel(
             TextButton(
                 enabled = pager.currentPage > 0,
                 onClick = { scope.launch { pager.animateScrollToPage(pager.currentPage - 1) } }
-            ) { Text("Anterior") }
-            Text("${pager.currentPage + 1} de ${pages.size}", style = MaterialTheme.typography.labelSmall)
+            ) { Text(tr("ui_anterior_d97f1097")) }
+            Text(tr("ui_de_8188d873", pager.currentPage + 1, pages.size), style = MaterialTheme.typography.labelSmall)
             TextButton(
                 enabled = pager.currentPage < pages.lastIndex,
                 onClick = { scope.launch { pager.animateScrollToPage(pager.currentPage + 1) } }
-            ) { Text("Siguiente") }
+            ) { Text(tr("ui_siguiente_c4d83a3b")) }
         }
     }
     if (searching) {
-        Text("Buscando alternativas…", style = MaterialTheme.typography.labelSmall)
+        Text(tr("ui_buscando_alternativas_e8f1ec0e"), style = MaterialTheme.typography.labelSmall)
     } else if (searchError != null) {
         Text(searchError.orEmpty(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-        TextButton(onClick = { searchAttempt++ }) { Text("Reintentar búsqueda") }
+        TextButton(onClick = { searchAttempt++ }) { Text(tr("ui_reintentar_busqueda_07460ded")) }
     } else if (pages.size == 1 && !pending) {
-        Text("Sin alternativas disponibles", style = MaterialTheme.typography.bodySmall)
+        Text(tr("ui_sin_alternativas_disponibles_d88ccd85"), style = MaterialTheme.typography.bodySmall)
     }
     downloadError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
 }
 
 private fun coverOptionLabel(option: CoverOption): String {
     val type = when (option.type) {
-        "cover" -> "Frontal"
+        "cover" -> tr("ui_frontal_de2f88e7")
         "cover3D" -> "3D"
-        "coverM" -> "Frontal mediana"
-        "coverHQ" -> "Frontal HQ"
-        "coverfull" -> "Completa"
-        "coverfullM" -> "Completa mediana"
-        "coverfullHQ" -> "Completa HQ"
+        "coverM" -> tr("ui_frontal_mediana_92b250c7")
+        "coverHQ" -> tr("ui_frontal_hq_cb4acf44")
+        "coverfull" -> tr("ui_completa_1f4e9341")
+        "coverfullM" -> tr("ui_completa_mediana_32f2a71d")
+        "coverfullHQ" -> tr("ui_completa_hq_ca06102f")
         else -> option.type
     }
     return "$type · ${option.region}"
@@ -1505,7 +1510,7 @@ private fun RemoteAlternativeArt(option: RemoteCoverOption, modifier: Modifier) 
     ) {
         when (val state = artwork) {
             CoverArtwork.Loading -> CoverSkeleton()
-            CoverArtwork.Unavailable -> Text("Vista previa no disponible", style = MaterialTheme.typography.labelSmall)
+            CoverArtwork.Unavailable -> Text(tr("ui_vista_previa_no_disponible_4aab5606"), style = MaterialTheme.typography.labelSmall)
             is CoverArtwork.Ready -> Image(
                 state.bitmap,
                 contentDescription = coverOptionLabel(option.option),

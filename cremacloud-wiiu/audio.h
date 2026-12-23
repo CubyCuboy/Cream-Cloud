@@ -10,6 +10,12 @@ typedef enum { SOUND_KEY, SOUND_MOVE, SOUND_ACCEPT, SOUND_BACK, SOUND_START,
                SOUND_ERASE, SOUND_SPACE, SOUND_NO_RESULTS, SOUND_REST_POUR, SOUND_CUE_COUNT } SoundCue;
 void audio_init(const char *sd_mount);
 void audio_play(SoundCue cue);
+void audio_pointer_hover(bool soft);
+unsigned audio_effect_bank(void);
+unsigned audio_remote_speaker_level(void);
+void audio_next_effect_bank(void);
+void audio_next_remote_speaker(void);
+void audio_remote_channel(int channel);
 /* Idempotent continuous low-volume cue while the rest cup is being held. */
 void audio_rest_fill(bool active);
 void audio_suspend(void);
@@ -33,9 +39,13 @@ unsigned audio_music_take_recoveries(void);
 unsigned audio_music_take_callback_gaps(void);
 const char *audio_library_id(size_t index); /* Empty ID is bundled audio, NULL is no item. */
 const char *audio_library_name(size_t index);
+const char *audio_track_label(const char *id);
+bool audio_track_bundled(const char *id);
 bool audio_library_builtin(size_t index);
 bool audio_library_current(size_t index);
 bool audio_library_select(size_t index);
+bool audio_restore_system_music(void);
+bool audio_has_hidden_system_music(void);
 bool audio_library_remove(const char *id);
 const char *audio_track(size_t i);
 const char *audio_current(void);

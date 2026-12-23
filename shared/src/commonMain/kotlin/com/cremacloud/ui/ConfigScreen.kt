@@ -1,6 +1,9 @@
 package com.cremacloud.ui
 
 import com.cremacloud.core.WorkspaceCue
+import com.cremacloud.core.LanguagePreference
+import com.cremacloud.core.AppLocalization
+import com.cremacloud.core.tr
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
@@ -125,12 +128,12 @@ internal fun ConfigScreen(
             val direction = if (targetState == PreferencePage.ROOT ||
                 (initialState == PreferencePage.MUSIC && targetState == PreferencePage.SOUND)) -1 else 1
             workspacePanelMotion(direction * readingDirection, maxTravel, settings = true)
-        }, label = "Sección de Ajustes") { page ->
+        }, label = tr("ui_seccion_de_ajustes_c9d763a1")) { page ->
         Column(Modifier.fillMaxSize()) {
         WorkspaceSectionHeader(page.title, page.detail, page.icon,
             Modifier.padding(top = 13.dp, bottom = 9.dp), onBack = ::back)
         if (page != PreferencePage.ROOT) CollectionLabel(
-            if (page == PreferencePage.MUSIC) "Ajustes / Sonidos" else "Ajustes",
+            if (page == PreferencePage.MUSIC) tr("ui_ajustes_sonidos_2ccc62ac") else tr("ui_ajustes_9751f876"),
             Modifier.padding(bottom = 8.dp)
         )
         pages.SaveableStateProvider(page.name) {
@@ -141,28 +144,31 @@ internal fun ConfigScreen(
                     when (page) {
                         PreferencePage.ROOT -> {
                             val experience: @Composable () -> Unit = {
-                                PreferencePanel("Experiencia", InteriorIcon.AJUSTES) {
-                                    PreferenceLink("Personalización y temas", "Paletas, Sólido y Frutiger Aero.", InteriorIcon.LAPIZ, onOpenThemeSettings)
-                                    PreferenceLink("Notch", "Contenido visible y comportamiento.", InteriorIcon.EXPANDIR) { route = PreferencePage.NOTCH }
-                                    PreferenceLink("Sonidos", "Volumen general, efectos y música.", InteriorIcon.REPRODUCIR) { route = PreferencePage.SOUND }
-                                    PreferenceLink("Barra de navegación", "Elige el orden y los accesos visibles.", InteriorIcon.INICIO) { route = PreferencePage.NAVIGATION }
-                                    PreferenceLink("Carátulas", "Ve, busca y descarga carátulas por juego.", InteriorIcon.BIBLIOTECA, onOpenCovers)
-                                    PreferenceSwitch("Carátulas inteligentes", "Descarga automáticamente si reconoce el juego en un respaldo.",
+                                PreferencePanel(tr("ui_experiencia_fbb04c1a"), InteriorIcon.AJUSTES) {
+                                    PreferenceLink(tr("ui_personalizacion_y_temas_6594e45b"), tr("ui_paletas_solido_y_frutiger_945fa0b4"), InteriorIcon.LAPIZ, onOpenThemeSettings)
+                                    PreferenceLink(tr("ui_notch_4ed1f46b"), tr("ui_contenido_visible_y_comportamiento_8e72cdb0"), InteriorIcon.EXPANDIR) { route = PreferencePage.NOTCH }
+                                    PreferenceLink(tr("settings_language"), tr("settings_language_detail"), InteriorIcon.INFO) {
+                                        route = PreferencePage.LANGUAGE
+                                    }
+                                    PreferenceLink(tr("ui_sonidos_2d17a568"), tr("ui_volumen_general_efectos_y_0ff220ff"), InteriorIcon.REPRODUCIR) { route = PreferencePage.SOUND }
+                                    PreferenceLink(tr("ui_barra_de_navegacion_ebf97f99"), tr("ui_elige_el_orden_y_0c5f6fd7"), InteriorIcon.INICIO) { route = PreferencePage.NAVIGATION }
+                                    PreferenceLink(tr("ui_caratulas_b5f86887"), tr("ui_ve_busca_y_descarga_44d0d7c2"), InteriorIcon.BIBLIOTECA, onOpenCovers)
+                                    PreferenceSwitch(tr("ui_caratulas_inteligentes_c6fe45b2"), tr("ui_descarga_automaticamente_si_reconoce_36b79db5"),
                                         smartDownload, onChange = onSmartDownloadChange)
-                                    PreferenceLink("Emuladores", "Detecta emuladores y revisa el acceso a tus partidas.",
+                                    PreferenceLink(tr("ui_emuladores_157aabd0"), tr("ui_detecta_emuladores_y_revisa_163be5c6"),
                                         InteriorIcon.PARTIDAS, onOpenEmulator)
                                 }
                             }
                             val other: @Composable () -> Unit = {
-                                PreferencePanel("Privacidad y recepción", InteriorIcon.LAN) {
-                                    PreferenceSwitch("Ocultar IP por defecto", "Cada IP se puede mostrar por separado en LAN.", !showLan,
+                                PreferencePanel(tr("ui_privacidad_y_recepcion_79921b1d"), InteriorIcon.LAN) {
+                                    PreferenceSwitch(tr("ui_ocultar_ip_por_defecto_914ce9a1"), tr("ui_cada_ip_se_puede_1be8ac0e"), !showLan,
                                         onChange = { keepHidden -> scope.launch { setShowLanAddresses(!keepHidden) } })
-                                    PreferenceLink("Archivos recibidos", "Regla de recepción, carpeta e historial.", InteriorIcon.RECIBIDOS) { route = PreferencePage.FILES }
+                                    PreferenceLink(tr("ui_archivos_recibidos_6be8fcee"), tr("ui_regla_de_recepcion_carpeta_4ace7a5e"), InteriorIcon.RECIBIDOS) { route = PreferencePage.FILES }
                                 }
-                                PreferencePanel("Almacenamiento y proyecto", InteriorIcon.SD) {
-                                    PreferenceLink("Caché y almacenamiento", "Preferencias, Google Drive y espacio usado por las carátulas.", InteriorIcon.SD) { route = PreferencePage.STORAGE }
-                                    if (mobile) PreferenceLink("Actualizaciones", "Busca versiones nuevas de CreamCloud.", InteriorIcon.RECIBIDOS) { route = PreferencePage.UPDATES }
-                                    PreferenceLink("Sobre nosotros", "Acerca de, agradecimientos, licencia y términos.", InteriorIcon.INFO) { route = PreferencePage.ABOUT }
+                                PreferencePanel(tr("ui_almacenamiento_y_proyecto_dea7161a"), InteriorIcon.SD) {
+                                    PreferenceLink(tr("ui_cache_y_almacenamiento_5e4feb61"), tr("ui_preferencias_google_drive_y_9dde4457"), InteriorIcon.SD) { route = PreferencePage.STORAGE }
+                                    PreferenceLink(tr("ui_actualizaciones_e48d6440"), tr("ui_busca_versiones_nuevas_de_3177fa9b"), InteriorIcon.RECIBIDOS) { route = PreferencePage.UPDATES }
+                                    PreferenceLink(tr("ui_sobre_nosotros_f4d4e9f6"), tr("ui_acerca_de_agradecimientos_licencia_b9f81588"), InteriorIcon.INFO) { route = PreferencePage.ABOUT }
                                 }
                             }
                             if (wide) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -172,17 +178,18 @@ internal fun ConfigScreen(
                                 experience()
                                 other()
                             }
-                            PreferencePanel("Dispositivo y servicios", InteriorIcon.PC) {
-                                PreferenceLink("Dispositivo", "Nombre visible y modo de interfaz.", InteriorIcon.PC) { route = PreferencePage.DEVICE }
-                                PreferenceLink("Google Drive", "Gestiona tu cuenta vinculada.", InteriorIcon.NUBE) { route = PreferencePage.DRIVE }
+                            PreferencePanel(tr("ui_dispositivo_y_servicios_8e2df050"), InteriorIcon.PC) {
+                                PreferenceLink(tr("ui_dispositivo_bf8bd2d1"), tr("ui_nombre_visible_y_modo_652e631b"), InteriorIcon.PC) { route = PreferencePage.DEVICE }
+                                PreferenceLink(tr("ui_google_drive_07c2964c"), tr("ui_gestiona_tu_cuenta_vinculada_4696ee2c"), InteriorIcon.NUBE) { route = PreferencePage.DRIVE }
                             }
-                            PreferencePanel("Asistente", InteriorIcon.INICIO) {
-                                PreferenceLink("Volver al asistente", "Prueba la primera apertura sin cambiar tus datos.",
+                            PreferencePanel(tr("ui_asistente_39d53799"), InteriorIcon.INICIO) {
+                                PreferenceLink(tr("ui_volver_al_asistente_1a617c9e"), tr("p2_wizard_detail"),
                                     InteriorIcon.INICIO, onReplaySetup)
                             }
                         }
                         PreferencePage.UPDATES -> AppUpdatesPanel(mobile)
                         PreferencePage.NOTCH -> WorkspaceNotchSettings(wide)
+                        PreferencePage.LANGUAGE -> LanguagePreferences()
                         PreferencePage.NAVIGATION -> NavigationPreferences(mobile)
                         PreferencePage.SOUND -> WorkspaceSoundsSettings(wide) { route = PreferencePage.MUSIC }
                         PreferencePage.MUSIC -> WorkspaceMusicLibrarySettings()
@@ -199,30 +206,30 @@ internal fun ConfigScreen(
                         )
                         PreferencePage.ABOUT -> CreamCloudAbout()
                         PreferencePage.DRIVE -> {
-                            PreferencePanel("Google Drive", InteriorIcon.NUBE) { DriveAccountControls(driveConnection, onOpenDrive) }
+                            PreferencePanel(tr("ui_google_drive_07c2964c"), InteriorIcon.NUBE) { DriveAccountControls(driveConnection, onOpenDrive) }
                         }
                         PreferencePage.DEVICE -> {
-                            PreferencePanel("Identidad del equipo", if (mobile) InteriorIcon.CELULAR else InteriorIcon.PC) {
+                            PreferencePanel(tr("ui_identidad_del_equipo_4e8815c9"), if (mobile) InteriorIcon.CELULAR else InteriorIcon.PC) {
                                 Row(Modifier.fillMaxWidth().padding(vertical = 5.dp),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                                     PreferenceGlyph(if (mobile) InteriorIcon.CELULAR else InteriorIcon.PC, 44)
                                     Column(Modifier.weight(1f)) {
-                                        Text(currentName.ifBlank { if (mobile) "Este Android" else "Este PC" },
+                                        Text(currentName.ifBlank { if (mobile) tr("ui_este_android_4eab3048") else tr("ui_este_pc_70d6c2b6") },
                                             style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                        SettingsDescription(if (mobile) "Android · Dispositivo local" else "PC · Dispositivo local")
+                                        SettingsDescription(if (mobile) tr("ui_android_dispositivo_local_803991d7") else tr("ui_pc_dispositivo_local_b2e36d83"))
                                     }
                                 }
-                                SettingsDescription("El nombre aparece cuando este equipo se conecta a otros dispositivos.")
-                                OutlinedTextField(name, { name = it }, label = { Text("Nombre del dispositivo") },
+                                SettingsDescription(tr("ui_el_nombre_aparece_cuando_ab38d766"))
+                                OutlinedTextField(name, { name = it }, label = { Text(tr("ui_nombre_del_dispositivo_274d50f9")) },
                                     modifier = Modifier.fillMaxWidth(), singleLine = true)
-                                Button(onClick = { onSave(name.trim()); onNotify("Nombre guardado") },
-                                    enabled = name.isNotBlank() && name.trim() != currentName) { Text("Guardar nombre") }
+                                Button(onClick = { onSave(name.trim()); onNotify(tr("ui_nombre_guardado_7084c94d")) },
+                                    enabled = name.isNotBlank() && name.trim() != currentName) { Text(tr("ui_guardar_nombre_f0c6e6e0")) }
                             }
-                            PreferencePanel("Modo de interfaz", InteriorIcon.INICIO) {
-                                IncomingRule("Simple", "Muestra las funciones esenciales sin los controles técnicos.", uiMode == UiMode.SIMPLE) {
+                            PreferencePanel(tr("ui_modo_de_interfaz_0abcabc2"), InteriorIcon.INICIO) {
+                                IncomingRule(tr("ui_simple_de72ea9e"), tr("ui_muestra_las_funciones_esenciales_c45f5f7d"), uiMode == UiMode.SIMPLE) {
                                     onUiModeChange(UiMode.SIMPLE)
                                 }
-                                IncomingRule("Avanzado", "Incluye herramientas de diagnóstico y más opciones de conexión.", uiMode == UiMode.ADVANCED) {
+                                IncomingRule(tr("ui_avanzado_980a92c1"), tr("ui_incluye_herramientas_de_diagnostico_2723d429"), uiMode == UiMode.ADVANCED) {
                                     onUiModeChange(UiMode.ADVANCED)
                                 }
                             }
@@ -241,42 +248,42 @@ internal fun ConfigScreen(
 private fun IncomingFilePreferences(always: Boolean, allowThisSession: Boolean, folder: String?, onRule: (Boolean) -> Unit,
     onPickFolder: () -> Unit, onOpenFolder: () -> Boolean, onRescan: () -> Unit, onClear: () -> Unit, onNotify: (String) -> Unit) {
     var confirmHistory by rememberSaveable { mutableStateOf(false) }
-    PreferencePanel("Regla de recepción", InteriorIcon.RECIBIDOS) {
-        SettingsDescription("Cuando otro equipo te envía un archivo, CreamCloud aplica la regla que elijas aquí.")
+    PreferencePanel(tr("ui_regla_de_recepcion_f69830d4"), InteriorIcon.RECIBIDOS) {
+        SettingsDescription(tr("ui_cuando_otro_equipo_te_a6a5d1b2"))
         Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            IncomingRule("Preguntar siempre", "Tú decides si aceptas cada archivo.", !always && !allowThisSession) { onRule(false) }
-            IncomingRule("Aceptar siempre", "Los archivos entrantes se guardan sin pedir confirmación.", always) { onRule(true) }
+            IncomingRule(tr("ui_preguntar_siempre_2e41f3d4"), tr("ui_tu_decides_si_aceptas_21adb6fb"), !always && !allowThisSession) { onRule(false) }
+            IncomingRule(tr("ui_aceptar_siempre_2cf940b1"), tr("ui_los_archivos_entrantes_se_8cb4c62c"), always) { onRule(true) }
         }
-        if (!always && allowThisSession) Text("La recepción automática está activa solo durante esta sesión.",
+        if (!always && allowThisSession) Text(tr("ui_la_recepcion_automatica_esta_eae62352"),
             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
     }
-    PreferencePanel("Carpeta de destino", InteriorIcon.ARCHIVOS) {
-        Text(folder ?: "Carpeta predeterminada de CreamCloud", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-        SettingsDescription("Aquí se guardan los archivos recibidos.")
+    PreferencePanel(tr("ui_carpeta_de_destino_ca2599af"), InteriorIcon.ARCHIVOS) {
+        Text(folder ?: tr("ui_carpeta_predeterminada_de_creamcloud_d2ea4b48"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+        SettingsDescription(tr("ui_aqui_se_guardan_los_10d3fde5"))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onPickFolder) { Text("Elegir carpeta") }
+            OutlinedButton(onClick = onPickFolder) { Text(tr("ui_elegir_carpeta_6df3874d")) }
             OutlinedButton(onClick = {
-                if (!onOpenFolder()) onNotify("No se pudo abrir la carpeta de archivos recibidos.")
-            }) { Text("Abrir carpeta") }
+                if (!onOpenFolder()) onNotify(tr("ui_no_se_pudo_abrir_35352bb0"))
+            }) { Text(tr("ui_abrir_carpeta_71afb608")) }
         }
     }
-    PreferencePanel("Historial de transferencias", InteriorIcon.RESTAURAR) {
-        SettingsDescription("Escanea la carpeta para volver a mostrar archivos recibidos. Limpiar el historial no borra los archivos.")
+    PreferencePanel(tr("ui_historial_de_transferencias_49e49072"), InteriorIcon.RESTAURAR) {
+        SettingsDescription(tr("ui_escanea_la_carpeta_para_e04929d6"))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { onRescan(); onNotify("Escaneando archivos recibidos.") }) { Text("Escanear carpeta") }
-            TextButton(onClick = { confirmHistory = true }) { Text("Limpiar historial") }
+            OutlinedButton(onClick = { onRescan(); onNotify(tr("ui_escaneando_archivos_recibidos_e435984a")) }) { Text(tr("ui_escanear_carpeta_ba6a94d6")) }
+            TextButton(onClick = { confirmHistory = true }) { Text(tr("ui_limpiar_historial_7d3a8294")) }
         }
     }
     if (confirmHistory) AlertDialog(
         onDismissRequest = { confirmHistory = false },
-        title = { Text("¿Limpiar historial?") },
-        text = { Text("Se quitarán las entradas del historial, pero tus archivos descargados se conservan.") },
+        title = { Text(tr("ui_limpiar_historial_de1b9332")) },
+        text = { Text(tr("ui_se_quitaran_las_entradas_e1641696")) },
         confirmButton = { TextButton(onClick = {
             confirmHistory = false
             onClear()
-            onNotify("Historial limpiado. Tus archivos se conservan.")
-        }) { Text("Limpiar") } },
-        dismissButton = { TextButton(onClick = { confirmHistory = false }) { Text("Cancelar") } }
+            onNotify(tr("ui_historial_limpiado_tus_archivos_efc3bf2c"))
+        }) { Text(tr("ui_limpiar_f3b22578")) } },
+        dismissButton = { TextButton(onClick = { confirmHistory = false }) { Text(tr("ui_cancelar_c111e0ab")) } }
     )
 }
 
@@ -300,18 +307,76 @@ private fun IncomingRule(title: String, detail: String, selected: Boolean, onSel
     }
 }
 
-private enum class PreferencePage(val title: String, val detail: String, val icon: InteriorIcon) {
-    ROOT("Ajustes", "Personaliza tu espacio de trabajo.", InteriorIcon.AJUSTES),
-    NOTCH("Notch", "Elige los indicadores y cómo se abre.", InteriorIcon.EXPANDIR),
-    SOUND("Sonidos", "Controla el audio de CreamCloud, no el del equipo.", InteriorIcon.REPRODUCIR),
-    MUSIC("Biblioteca de música", "Elige o añade una pista de tu equipo.", InteriorIcon.REPRODUCIR),
-    NAVIGATION("Barra de navegación", "Elige los accesos, ordénalos u oculta la barra.", InteriorIcon.INICIO),
-    FILES("Archivos recibidos", "Reglas, carpeta e historial.", InteriorIcon.RECIBIDOS),
-    STORAGE("Caché y almacenamiento", "Preferencias, cuenta y espacio ocupado.", InteriorIcon.SD),
-    UPDATES("Actualizaciones", "Busca paquetes publicados en GitHub.", InteriorIcon.RECIBIDOS),
-    ABOUT("Sobre nosotros", "Acerca de Cream Cloud.", InteriorIcon.INFO),
-    DEVICE("Dispositivo", "Identidad del equipo y modo de interfaz.", InteriorIcon.PC),
-    DRIVE("Google Drive", "Administra la conexión con la nube.", InteriorIcon.NUBE)
+private enum class PreferencePage(
+    private val titleKey: String, private val detailKey: String, val icon: InteriorIcon
+) {
+    ROOT("preference_page_root_title", "preference_page_root_detail", InteriorIcon.AJUSTES),
+    NOTCH("preference_page_notch_title", "preference_page_notch_detail", InteriorIcon.EXPANDIR),
+    SOUND("preference_page_sound_title", "preference_page_sound_detail", InteriorIcon.REPRODUCIR),
+    MUSIC("preference_page_music_title", "preference_page_music_detail", InteriorIcon.REPRODUCIR),
+    NAVIGATION("preference_page_navigation_title", "preference_page_navigation_detail", InteriorIcon.INICIO),
+    FILES("preference_page_files_title", "preference_page_files_detail", InteriorIcon.RECIBIDOS),
+    STORAGE("preference_page_storage_title", "preference_page_storage_detail", InteriorIcon.SD),
+    UPDATES("preference_page_updates_title", "preference_page_updates_detail", InteriorIcon.RECIBIDOS),
+    ABOUT("preference_page_about_title", "preference_page_about_detail", InteriorIcon.INFO),
+    DEVICE("preference_page_device_title", "preference_page_device_detail", InteriorIcon.PC),
+    DRIVE("preference_page_drive_title", "preference_page_drive_detail", InteriorIcon.NUBE),
+    LANGUAGE("settings_language", "settings_language_detail", InteriorIcon.INFO);
+
+    val title: String get() = tr(titleKey)
+    val detail: String get() = tr(detailKey)
+}
+
+@Composable
+private fun LanguagePreferences() {
+    val scope = rememberCoroutineScope()
+    val selected = AppLocalization.preference
+    var saving by remember { mutableStateOf(false) }
+    var saveFailed by remember { mutableStateOf(false) }
+    PreferencePanel(tr("settings_language"), InteriorIcon.INFO) {
+        Column(
+            Modifier.fillMaxWidth().selectableGroup(),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            LanguagePreference.entries.forEach { option ->
+                val active = selected == option
+                val enabled = !saving && AppLocalization.supports(option)
+                Row(
+                    Modifier.fillMaxWidth()
+                        .selectable(
+                            selected = active,
+                            enabled = enabled,
+                            role = Role.RadioButton,
+                            onClick = {
+                                if (!active && !saving) {
+                                    saving = true
+                                    saveFailed = false
+                                    scope.launch {
+                                        try { saveFailed = !AppLocalization.choose(option) }
+                                        finally { saving = false }
+                                    }
+                                }
+                            }
+                        ).padding(horizontal = 8.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    RadioButton(selected = active, enabled = enabled, onClick = null)
+                    Column {
+                        Text(
+                            option.displayName,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled || saving) 1f else 0.45f)
+                        )
+                        if (option == LanguagePreference.SYSTEM) {
+                            Text(tr("language_system_detail"), style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        }
+        if (saveFailed) Text(tr("language_save_error"), color = MaterialTheme.colorScheme.error)
+    }
 }
 
 @Composable
@@ -321,31 +386,31 @@ private fun NavigationPreferences(mobile: Boolean) {
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
     val ink = workspaceReadableInk(colors.onSurface, colors.surface)
-    PreferencePanel("Visibilidad", InteriorIcon.EXPANDIR) {
-        PreferenceSwitch("Mostrar barra de navegación",
-            if (mobile) "Barra inferior de Android." else "Barra lateral del PC.",
+    PreferencePanel(tr("ui_visibilidad_18fdd7f5"), InteriorIcon.EXPANDIR) {
+        PreferenceSwitch(tr("ui_mostrar_barra_de_navegacion_b9970cc0"),
+            if (mobile) tr("ui_barra_inferior_de_android_fa164e88") else tr("ui_barra_lateral_del_pc_93cc70ec"),
             prefs.visible) { scope.launch { setWorkspaceNavVisible(it) } }
-        SettingsDescription("Si ocultas la barra o quitas Inicio o Ajustes, podrás seguir entrando desde el encabezado superior.")
+        SettingsDescription(tr("ui_si_ocultas_la_barra_fc0ce142"))
     }
-    PreferencePanel("Accesos en la barra", InteriorIcon.INICIO) {
-        if (prefs.entries.isEmpty()) SettingsDescription("Aún no has añadido accesos.")
+    PreferencePanel(tr("ui_accesos_en_la_barra_b2ab1af4"), InteriorIcon.INICIO) {
+        if (prefs.entries.isEmpty()) SettingsDescription(tr("ui_aun_no_has_anadido_55b0020c"))
         prefs.entries.forEachIndexed { index, destination ->
             Row(Modifier.fillMaxWidth().padding(start = 3.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 PreferenceGlyph(destination.icon, size = 29)
                 Text(destination.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                 IconButton(onClick = { scope.launch { editWorkspaceNav(mobile) { it.moveNavEntry(destination, -1) } } },
-                    enabled = index > 0, modifier = Modifier.size(41.dp).semantics { contentDescription = "Subir ${destination.label}" }) {
+                    enabled = index > 0, modifier = Modifier.size(41.dp).semantics { contentDescription = tr("ui_subir_90b6c8ce", destination.label) }) {
                     InteriorGlyph(InteriorIcon.EXPANDIR, Modifier.size(16.dp).rotate(180f),
                         if (index > 0) ink else ink.copy(alpha = .38f))
                 }
                 IconButton(onClick = { scope.launch { editWorkspaceNav(mobile) { it.moveNavEntry(destination, 1) } } },
-                    enabled = index < prefs.entries.lastIndex, modifier = Modifier.size(41.dp).semantics { contentDescription = "Bajar ${destination.label}" }) {
+                    enabled = index < prefs.entries.lastIndex, modifier = Modifier.size(41.dp).semantics { contentDescription = tr("ui_bajar_fc217308", destination.label) }) {
                     InteriorGlyph(InteriorIcon.EXPANDIR, Modifier.size(16.dp),
                         if (index < prefs.entries.lastIndex) ink else ink.copy(alpha = .38f))
                 }
                 IconButton(onClick = { scope.launch { editWorkspaceNav(mobile) { it - destination } } },
-                    modifier = Modifier.size(41.dp).semantics { contentDescription = "Quitar ${destination.label} de la barra" }) {
+                    modifier = Modifier.size(41.dp).semantics { contentDescription = tr("ui_quitar_de_la_barra_bea12e11", destination.label) }) {
                     InteriorGlyph(InteriorIcon.PAPELERA, Modifier.size(17.dp), ink)
                 }
             }
@@ -353,14 +418,14 @@ private fun NavigationPreferences(mobile: Boolean) {
         }
     }
     val available = WorkspaceDestination.entries.filterNot { it in prefs.entries }
-    if (available.isNotEmpty()) PreferencePanel("Añadir accesos", InteriorIcon.AJUSTES) {
+    if (available.isNotEmpty()) PreferencePanel(tr("ui_anadir_accesos_f04c0324"), InteriorIcon.AJUSTES) {
         available.forEach { destination ->
-            PreferenceLink(destination.label, "Añadir a la barra", destination.icon) {
+            PreferenceLink(destination.label, tr("ui_anadir_a_la_barra_4238db22"), destination.icon) {
                 scope.launch { editWorkspaceNav(mobile) { it + destination } }
             }
         }
     }
-    OutlinedButton(onClick = { scope.launch { resetWorkspaceNav(mobile) } }) { Text("Restablecer barra") }
+    OutlinedButton(onClick = { scope.launch { resetWorkspaceNav(mobile) } }) { Text(tr("ui_restablecer_barra_64942f73")) }
 }
 
 @Composable
@@ -395,7 +460,7 @@ internal fun PreferenceLink(title: String, detail: String, icon: InteriorIcon, o
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1f else -1f
-    val travel by animateFloatAsState(if (pressed) 3f * direction else 0f, tween(115), label = "Pulsación de ajuste")
+    val travel by animateFloatAsState(if (pressed) 3f * direction else 0f, tween(115), label = tr("ui_pulsacion_de_ajuste_ac8724c8"))
     Surface(onClick = workspaceSoundAction(WorkspaceCue.OPEN, onClick), color = scheme.surface, shape = RoundedCornerShape(9.dp),
         interactionSource = interaction) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 5.dp, vertical = 6.dp),
@@ -461,59 +526,59 @@ private fun StoragePreferences(
                 if (clean) clearCoverPreviewCache()
                 StorageInventory(coverStorageBreakdown(listDownloadedCovers()), coverPreviewStorage())
             }
-            if (clean) status = if (inventory?.previews?.files == 0) "Vistas previas limpiadas. Tus carátulas descargadas se conservaron."
-                else "Quedaron vistas previas en la caché."
+            if (clean) status = if (inventory?.previews?.files == 0) tr("ui_vistas_previas_limpiadas_tus_60c8e0d1")
+                else tr("ui_quedaron_vistas_previas_en_4bea4201")
         } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
-          catch (_: Exception) { status = "No se pudo consultar todo el almacenamiento." }
+          catch (_: Exception) { status = tr("ui_no_se_pudo_consultar_d1432737") }
         finally { busy = false }
     }
     LaunchedEffect(Unit) { update() }
 
-    PreferencePanel("Configuraciones guardadas", InteriorIcon.AJUSTES) {
-        SettingsDescription("Son preferencias de la app, no archivos temporales. Limpiar carátulas no las restablece.")
-        StorageLine("Tema y estilo", "${theme.displayName} · ${style.displayName}")
-        StorageLine("Modo de interfaz", if (mode == UiMode.SIMPLE) "Simple" else "Avanzado")
-        StorageLine("Sonido", "${sounds.masterVolume}% general · " + if (sounds.effects) "${sounds.effectsVolume}% efectos" else "Efectos apagados")
-        StorageLine("Música", if (sounds.music) "${workspaceSelectedTrack(sounds).name} · ${sounds.musicVolume}%" else "Apagada · ${sounds.library.size} pistas propias")
+    PreferencePanel(tr("ui_configuraciones_guardadas_f93d6b5e"), InteriorIcon.AJUSTES) {
+        SettingsDescription(tr("ui_son_preferencias_de_la_aaa71e7a"))
+        StorageLine(tr("ui_tema_y_estilo_a949b4d3"), "${theme.displayName} · ${style.displayName}")
+        StorageLine(tr("ui_modo_de_interfaz_0abcabc2"), if (mode == UiMode.SIMPLE) tr("ui_simple_de72ea9e") else tr("ui_avanzado_980a92c1"))
+        StorageLine(tr("ui_sonido_cc8b7370"), tr("ui_general_cd4cdaa8", sounds.masterVolume) + if (sounds.effects) tr("ui_efectos_81304b6a", sounds.effectsVolume) else tr("ui_efectos_apagados_77837a0f"))
+        StorageLine(tr("ui_musica_578afe0c"), if (sounds.music) "${workspaceSelectedTrack(sounds)?.name ?: tr("music_system_empty")} · ${sounds.musicVolume}%" else tr("ui_apagada_pistas_propias_0b8e640c", sounds.library.size))
         val visible = NotchIndicator.entries.count(notch::shows)
-        StorageLine("Notch", if (notch.visible) "$visible indicadores · " + if (notch.expandable) "Expandible" else "Compacto" else "Oculto")
+        StorageLine(tr("ui_notch_4ed1f46b"), if (notch.visible) tr("ui_indicadores_1c3bbb76", visible) + if (notch.expandable) tr("ui_expandible_4c2e428d") else tr("ui_compacto_a299f9f5") else tr("ui_oculto_d5e7c4ef"))
     }
-    PreferencePanel("Cuenta de Google Drive", InteriorIcon.NUBE) {
+    PreferencePanel(tr("ui_cuenta_de_google_drive_a061b763"), InteriorIcon.NUBE) {
         val linked = drive.account != null
-        StorageLine("Inicio de sesión", if (linked) "Cuenta vinculada" else "Sin cuenta vinculada")
-        if (linked) drive.files?.let { StorageLine("Listado actual en memoria", "${it.size} elementos") }
-        SettingsDescription(if (linked) "La sesión se conserva para Google Drive. Aquí no se muestran credenciales."
-            else "CreamCloud no tiene una sesión de Google Drive guardada en este dispositivo.")
-        PreferenceLink("Gestionar cuenta", "Abre los ajustes de vinculación de Google Drive.", InteriorIcon.CUENTA, onDriveSettings)
+        StorageLine(tr("ui_inicio_de_sesion_b3e4ba24"), if (linked) tr("ui_cuenta_vinculada_8ea97d5c") else tr("ui_sin_cuenta_vinculada_1907355a"))
+        if (linked) drive.files?.let { StorageLine(tr("ui_listado_actual_en_memoria_f7455199"), tr("ui_elementos_672575b5", it.size)) }
+        SettingsDescription(if (linked) tr("ui_la_sesion_se_conserva_8500fa3f")
+            else tr("ui_creamcloud_no_tiene_una_543a63a4"))
+        PreferenceLink(tr("ui_gestionar_cuenta_61abfd6a"), tr("ui_abre_los_ajustes_de_3107be0e"), InteriorIcon.CUENTA, onDriveSettings)
     }
-    PreferencePanel("Carátulas y vistas previas", InteriorIcon.BIBLIOTECA) {
-        SettingsDescription("Las carátulas descargadas y sus variantes ocupan almacenamiento. Solo las vistas previas son caché temporal.")
+    PreferencePanel(tr("ui_caratulas_y_vistas_previas_d2cb29fc"), InteriorIcon.BIBLIOTECA) {
+        SettingsDescription(tr("ui_las_caratulas_descargadas_y_e7993539"))
         if (busy) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
         inventory?.let { data ->
-            StorageLine("Carátulas descargadas", "${data.saved.sumOf { it.titles }} juegos · ${storageSize(data.saved.sumOf { it.coverBytes })}")
+            StorageLine(tr("ui_caratulas_descargadas_270db820"), tr("ui_juegos_7fc77141", data.saved.sumOf { it.titles }, storageSize(data.saved.sumOf { it.coverBytes })))
             data.saved.forEach { row ->
-                val label = if (row.system == GameSystem.DS) "DS · descargas anteriores" else row.system.labelEs
-                StorageLine(label, "${row.titles} juegos · ${row.coverFiles} imágenes · ${storageSize(row.coverBytes)}")
-                if (row.icons > 0) SettingsDescription("${row.icons} iconos de $label (no incluidos en el tamaño de las imágenes).")
+                val label = if (row.system == GameSystem.DS) tr("ui_ds_descargas_anteriores_a5936777") else row.system.labelEs
+                StorageLine(label, tr("ui_juegos_imagenes_2dafb287", row.titles, row.coverFiles, storageSize(row.coverBytes)))
+                if (row.icons > 0) SettingsDescription(tr("ui_iconos_de_no_incluidos_126a8182", row.icons, label))
             }
-            StorageLine("Caché de vistas previas", "${data.previews.files} archivos · ${storageSize(data.previews.bytes)}")
+            StorageLine(tr("ui_cache_de_vistas_previas_1907ecff"), tr("ui_archivos_23b9fc28", data.previews.files, storageSize(data.previews.bytes)))
         }
         status?.let { SettingsDescription(it) }
-        if (!busy && inventory == null) OutlinedButton(onClick = { scope.launch { update() } }) { Text("Volver a consultar") }
+        if (!busy && inventory == null) OutlinedButton(onClick = { scope.launch { update() } }) { Text(tr("ui_volver_a_consultar_cc017ca4")) }
         OutlinedButton(enabled = !busy && (inventory?.previews?.files ?: 0) > 0,
-            onClick = { confirmCleanup = true }) { Text("Limpiar vistas previas") }
-        PreferenceLink("Abrir Carátulas", "Gestiona las imágenes guardadas.", InteriorIcon.BIBLIOTECA, onCovers)
+            onClick = { confirmCleanup = true }) { Text(tr("ui_limpiar_vistas_previas_23517a8c")) }
+        PreferenceLink(tr("ui_abrir_caratulas_39058c61"), tr("ui_gestiona_las_imagenes_guardadas_fb0af31b"), InteriorIcon.BIBLIOTECA, onCovers)
     }
-    PreferencePanel("Carpeta de CreamCloud", InteriorIcon.ARCHIVOS) {
-        StorageLine("Destino de archivos", folder ?: "Carpeta predeterminada")
-        PreferenceLink("Archivos recibidos", "Abre o cambia la carpeta de destino.", InteriorIcon.RECIBIDOS, onReceived)
+    PreferencePanel(tr("ui_carpeta_de_creamcloud_cda11a7d"), InteriorIcon.ARCHIVOS) {
+        StorageLine(tr("ui_destino_de_archivos_bef5e33d"), folder ?: tr("ui_carpeta_predeterminada_803a54cb"))
+        PreferenceLink(tr("ui_archivos_recibidos_6be8fcee"), tr("ui_abre_o_cambia_la_acff1746"), InteriorIcon.RECIBIDOS, onReceived)
     }
     if (confirmCleanup) AlertDialog(
         onDismissRequest = { confirmCleanup = false },
-        title = { Text("¿Limpiar vistas previas?") },
-        text = { Text("No se borrarán tus carátulas descargadas, preferencias ni la sesión de Google Drive.") },
-        confirmButton = { TextButton(onClick = { confirmCleanup = false; scope.launch { update(clean = true) } }) { Text("Limpiar") } },
-        dismissButton = { TextButton(onClick = { confirmCleanup = false }) { Text("Cancelar") } }
+        title = { Text(tr("ui_limpiar_vistas_previas_d25ae3e0")) },
+        text = { Text(tr("ui_no_se_borraran_tus_70c7c3f4")) },
+        confirmButton = { TextButton(onClick = { confirmCleanup = false; scope.launch { update(clean = true) } }) { Text(tr("ui_limpiar_f3b22578")) } },
+        dismissButton = { TextButton(onClick = { confirmCleanup = false }) { Text(tr("ui_cancelar_c111e0ab")) } }
     )
 }
 
@@ -546,28 +611,53 @@ private fun SettingsDescription(text: String) {
 @Composable
 private fun CreamCloudAbout() {
     val uri = LocalUriHandler.current
-    var section by rememberSaveable { mutableStateOf("Acerca de") }
+    var section by rememberSaveable { mutableStateOf(tr("ui_acerca_de_8669f038")) }
     val sections = listOf(
-        "Acerca de" to "Versión $CREAM_CLOUD_VERSION. Cream Cloud es un proyecto abierto y gratuito para transferir partidas y cuentas entre Wii U y sus emuladores. Puedes usar la red local o elegir Google Drive.",
-        "Agradecimientos" to "Gracias a la comunidad de Wii U, Aroma, Tiramisu, Cemu, Pretendo Network, Protarium, Dumpling y GameTDB. Gracias también a quienes desarrollan SDL2, SDL_ttf, libpng, qrcodegen y Google Drive API.",
-        "Licencia" to "Consulta los avisos de licencia del repositorio y de cada componente. Los efectos reutilizan Button Sounds de Josh Comeau (MIT). Cream Cloud no está afiliada a Nintendo, Pretendo ni Cemu.",
-        "Términos de uso" to "Haz copias de seguridad antes de modificar partidas o perfiles. Usa únicamente archivos a los que tengas derecho. Vincular Google Drive es opcional."
+        tr("ui_acerca_de_8669f038") to tr("ui_version_cream_cloud_es_d0fda5fb", CREAM_CLOUD_VERSION),
+        tr("ui_agradecimientos_e3fb25a2") to tr("ui_gracias_a_la_comunidad_ad49a53f"),
+        tr("ui_licencia_f0a828ae") to tr("ui_consulta_los_avisos_de_c6535879"),
+        tr("ui_terminos_de_uso_e1150b9e") to tr("ui_haz_copias_de_seguridad_074addc7")
     )
-    PreferencePanel("Sobre Cream Cloud", InteriorIcon.INFO) {
+    PreferencePanel(tr("ui_sobre_cream_cloud_d3fb9628"), InteriorIcon.INFO) {
         sections.forEach { (title, body) ->
             PreferenceLink(title, "", InteriorIcon.INFO) { section = if (section == title) "" else title }
             if (section == title) Column(Modifier.padding(horizontal = 7.dp, vertical = 7.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 SettingsDescription(body)
-                if (title == "Acerca de") Row(horizontalArrangement = Arrangement.spacedBy(10.dp),
+                if (title == tr("ui_agradecimientos_e3fb25a2")) CreamThirdPartyCredits()
+                if (title == tr("ui_acerca_de_8669f038")) Row(horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Image(painterResource(Res.drawable.cc_project_qr), "Código QR del repositorio",
+                    Image(painterResource(Res.drawable.cc_project_qr), tr("ui_codigo_qr_del_repositorio_22a16da6"),
                         Modifier.size(76.dp))
                     OutlinedButton(onClick = {
                         runCatching { uri.openUri("https://github.com/CubyCuboy/Cream-Cloud") }
-                    }) { Text("Proyecto en GitHub") }
+                    }) { Text(tr("ui_proyecto_en_github_f3c26586")) }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CreamThirdPartyCredits() {
+    val uri = LocalUriHandler.current
+    var openGroup by rememberSaveable { mutableStateOf("music") }
+    creamCredits.groupBy { it.group }.forEach { (group, entries) ->
+        PreferenceLink(tr("credit_group_" + group), entries.size.toString(), InteriorIcon.INFO) {
+            openGroup = if (openGroup == group) "" else group
+        }
+        if (openGroup == group) entries.forEach { entry ->
+            Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(entry.work, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(entry.creator, style = MaterialTheme.typography.bodyMedium)
+                Text(entry.license, style = MaterialTheme.typography.bodySmall)
+                if (entry.work == "Lobby Time") SettingsDescription(tr("credit_lobby_changes"))
+                OutlinedButton(onClick = { runCatching { uri.openUri(entry.url) } }) {
+                    Text(tr("credit_source"))
+                }
+            }
+            HorizontalDivider()
         }
     }
 }
@@ -577,27 +667,27 @@ private fun WorkspaceNotchSettings(wide: Boolean) {
     val prefs by notchPreferences.collectAsState(NotchPreferences())
     val scope = rememberCoroutineScope()
     val behavior: @Composable () -> Unit = {
-        PreferencePanel("Comportamiento", InteriorIcon.EXPANDIR) {
-            PreferenceSwitch("Mostrar notch", "Al apagarlo queda solo la campana.", prefs.visible) { scope.launch { setNotchVisible(it) } }
-            PreferenceSwitch("Permitir expansión", "Si lo desactivas, el notch permanece compacto.",
+        PreferencePanel(tr("ui_comportamiento_c607194d"), InteriorIcon.EXPANDIR) {
+            PreferenceSwitch(tr("ui_mostrar_notch_cf1f08be"), tr("ui_al_apagarlo_queda_solo_f46467fa"), prefs.visible) { scope.launch { setNotchVisible(it) } }
+            PreferenceSwitch(tr("ui_permitir_expansion_7fc51fe3"), tr("ui_si_lo_desactivas_el_3978a870"),
                 prefs.visible && prefs.expandable, prefs.visible) { scope.launch { setNotchExpansion(it) } }
-            PreferenceSwitch("Brillo de la campana", "No afecta al contador ni a la bandeja.",
+            PreferenceSwitch(tr("ui_brillo_de_la_campana_2f834ab6"), tr("ui_no_afecta_al_contador_add868fe"),
                 prefs.visible && prefs.bellGlow, prefs.visible) { scope.launch { setNotchBellGlow(it) } }
-            SettingsDescription("Ocultar un indicador no detiene las transferencias ni desconecta los equipos.")
+            SettingsDescription(tr("ui_ocultar_un_indicador_no_95269e89"))
         }
     }
     val content: @Composable () -> Unit = {
-        PreferencePanel("Qué se muestra", InteriorIcon.AVISOS) {
-            PreferenceSwitch("Equipos por nombre", "Muestra los nombres en lugar de agruparlos.",
+        PreferencePanel(tr("ui_que_se_muestra_ae913fd8"), InteriorIcon.AVISOS) {
+            PreferenceSwitch(tr("ui_equipos_por_nombre_a43cbffe"), tr("ui_muestra_los_nombres_en_73d780dc"),
                 prefs.visible && prefs.individualDevices, prefs.visible) { scope.launch { setNotchIndividualDevices(it) } }
             NotchIndicator.entries.forEach { option ->
                 val detail = when (option) {
-                    NotchIndicator.USB -> "Equipos conectados por cable."
-                    NotchIndicator.LAN -> "Equipos conectados a tu red local."
-                    NotchIndicator.UPLOAD -> "Número de subidas activas."
-                    NotchIndicator.DOWNLOAD -> "Número de bajadas activas."
-                    NotchIndicator.ACTIVITY -> "Nombre, progreso y chincheta."
-                    NotchIndicator.NOTICES -> "Campana y avisos pendientes."
+                    NotchIndicator.USB -> tr("ui_equipos_conectados_por_cable_eb456577")
+                    NotchIndicator.LAN -> tr("ui_equipos_conectados_a_tu_3ca7ab46")
+                    NotchIndicator.UPLOAD -> tr("ui_numero_de_subidas_activas_2de81b35")
+                    NotchIndicator.DOWNLOAD -> tr("ui_numero_de_bajadas_activas_d00e7131")
+                    NotchIndicator.ACTIVITY -> tr("ui_nombre_progreso_y_chincheta_488190c6")
+                    NotchIndicator.NOTICES -> tr("ui_campana_y_avisos_pendientes_ede5a584")
                 }
                 PreferenceSwitch(option.label, detail, prefs.visible && prefs.shows(option), prefs.visible) {
                     scope.launch { setNotchIndicator(option, it) }

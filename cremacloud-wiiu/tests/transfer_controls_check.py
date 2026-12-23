@@ -14,8 +14,10 @@ source=r"""
 enum { QUEUE_BATCHES=4 };
 typedef enum { QUEUED,PACKING,UPLOADING,SENT,OFFERED,SEND_REJECTED,SEND_FAILED,SEND_CANCELLED,RECONNECTING } SendState;
 typedef enum {TRANSFER_PAUSE,TRANSFER_RESUME,TRANSFER_CANCEL,TRANSFER_PRIORITIZE} TransferControl;
-typedef struct { SendState state;bool paused,pause_requested,can_pause,priority,yielded,interrupted;uint64_t rank,ended_at,offset; } Destination;
+typedef struct { SendState state;bool paused,pause_requested,can_pause,priority,yielded,interrupted,recovered;long recorded_offset;struct{long offset;}resume;uint64_t rank,ended_at,offset; } Destination;
 typedef struct { unsigned id;bool working;size_t count;Destination targets[3]; } Batch;
+static void ticket_retire(Batch*b,Destination*d){}
+static bool ticket_write(Batch*b,Destination*d,bool a){return true;}
 static Batch batches[QUEUE_BATCHES],*active_batch;
 static size_t active_target;
 static bool stopping;
@@ -31,7 +33,7 @@ static void pthread_cond_wait(int *p,int *l){(void)p;(void)l;
     assert(active_batch->targets[active_target].paused);
     active_batch->targets[active_target].pause_requested=false;
 }
-""" + cut("static bool unfinished(","static bool running(") + cut("static bool transfer_checkpoint(","static void reconnecting(") + cut("static Batch *next_batch(","static void *worker(") + cut("bool send_queue_control(","void send_queue_shutdown(") + r"""
+""" + cut("static bool unfinished(","static bool running(") + cut("static bool transfer_checkpoint(","static void reconnecting(") + cut("static Batch *next_batch(","static void *worker(") + cut("bool send_queue_control(","void send_queue_load_interrupted(") + r"""
 int main(void){
     batches[0]=(Batch){.id=1,.count=2,.targets={{.state=UPLOADING,.offset=524288},{.state=QUEUED}}};
     batches[1]=(Batch){.id=2,.count=1,.targets={{.state=QUEUED}}};
@@ -64,6 +66,15 @@ int main(void){
     preview_front(&demo,2,dead|done,&paused,&priority);assert(!paused);dead|=4;
     preview_advance(&demo,19300,9,paused,dead,&done);assert(done&1);assert(demo.elapsed[0]==preview_duration(0));
     assert(preview_order_at(&demo,0,0,dead|done,paused)==1);
+    /* Dashboard freeze suppresses both lanes without losing per-file state
+       or fast-forwarding across the paused interval when time resumes. */
+    preview_reset(&demo,30000);paused=2;dead=done=0;
+    preview_advance(&demo,30100,9,paused,dead,&done);
+    uint64_t rx=demo.elapsed[0],tx=demo.elapsed[3];
+    preview_advance(&demo,90100,0,paused,dead,&done);
+    assert(demo.elapsed[0]==rx && demo.elapsed[3]==tx && !done && paused==2);
+    preview_advance(&demo,90180,9,paused,dead,&done);
+    assert(demo.elapsed[0]==rx+80 && demo.elapsed[3]==tx+80);
     return 0;
 }
 """

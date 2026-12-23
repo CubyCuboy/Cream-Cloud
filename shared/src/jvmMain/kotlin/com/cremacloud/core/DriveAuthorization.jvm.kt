@@ -41,7 +41,7 @@ private class DesktopDriveAuthorization : DriveAuthorization {
     override suspend fun signIn(): String? = withContext(Dispatchers.IO) {
         val (clientId, clientSecret) = credentials()
         check(System.getProperty("os.name").lowercase(Locale.ROOT).startsWith("windows")) {
-            "La vinculación de escritorio está disponible en Windows."
+            tr("desktop_drive_windows")
         }
         val verifier = randomToken()
         val state = randomToken()
@@ -62,9 +62,9 @@ private class DesktopDriveAuthorization : DriveAuthorization {
                     exchange.requestURI.path == "/oauth/callback" && params["state"] == state &&
                     (params["code"] != null || params["error"] != null)
                 val message = when {
-                    !valid -> "Solicitud no válida."
-                    params["code"] == null -> "Vinculación cancelada. Puedes volver a Cream Cloud."
-                    else -> "Vuelve a Cream Cloud para completar la vinculación."
+                    !valid -> tr("desktop_drive_invalid_request")
+                    params["code"] == null -> tr("desktop_drive_cancelled")
+                    else -> tr("desktop_drive_callback")
                 }.encodeToByteArray()
                 try {
                     exchange.responseHeaders.set("Content-Type", "text/plain; charset=UTF-8")
@@ -89,7 +89,7 @@ private class DesktopDriveAuthorization : DriveAuthorization {
                 "client_id" to clientId, "client_secret" to clientSecret, "code" to code,
                 "redirect_uri" to redirect, "code_verifier" to verifier, "grant_type" to "authorization_code")
             pendingRefresh = token.stringOrNull("refresh_token")
-                ?: error("Google no concedió acceso para futuras sesiones.")
+                ?: error(tr("desktop_drive_no_refresh"))
             token.string("access_token")
         } finally {
             server.stop(0)
@@ -99,7 +99,7 @@ private class DesktopDriveAuthorization : DriveAuthorization {
     override suspend fun accessToken(account: DriveAccount): String = withContext(Dispatchers.IO) {
         val (clientId, clientSecret) = credentials()
         val encrypted = preferences.getByteArray("refresh", null)
-            ?: error("Vuelve a vincular tu cuenta de Google Drive.")
+            ?: error(tr("desktop_drive_relink"))
         val refresh = Crypt32Util.cryptUnprotectData(encrypted).decodeToString()
         post(GOOGLE_TOKEN,
             "client_id" to clientId, "client_secret" to clientSecret,
@@ -128,26 +128,26 @@ private class DesktopDriveAuthorization : DriveAuthorization {
         val environmentSecret = System.getenv("CREMACLOUD_DRIVE_CLIENT_SECRET")?.trim()
         if (environmentId != null || environmentSecret != null) {
             check(!environmentId.isNullOrEmpty() && !environmentSecret.isNullOrEmpty()) {
-                "Configura el ID y el secreto del cliente de Google Drive para Windows."
+                tr("desktop_drive_configure_client")
             }
             return environmentId to environmentSecret
         }
 
         val profile = System.getenv("LOCALAPPDATA")
-            ?: error("Windows no indicó la carpeta privada del usuario.")
+            ?: error(tr("desktop_drive_no_private_folder"))
         val file = File(profile, "CreamCloud/Credenciales/Windows/cliente-oauth.json")
         check(file.isFile) {
-            "Falta el cliente OAuth de Windows en CreamCloud/Credenciales/Windows/cliente-oauth.json."
+            tr("desktop_drive_missing_oauth")
         }
         val client = try {
             JsonCodec.parseObject(file.readText()).objOrNull("installed")
         } catch (_: Exception) {
-            error("No se pudo leer el JSON del cliente OAuth de escritorio.")
+            error(tr("desktop_drive_unreadable_json"))
         }
         val id = client?.stringOrNull("client_id")?.trim()
         val secret = client?.stringOrNull("client_secret")?.trim()
         check(!id.isNullOrEmpty() && !secret.isNullOrEmpty()) {
-            "El JSON debe corresponder a un cliente OAuth de aplicación de escritorio."
+            tr("desktop_drive_invalid_client")
         }
         return id to secret
     }
@@ -171,7 +171,7 @@ private class DesktopDriveAuthorization : DriveAuthorization {
             connection.setFixedLengthStreamingMode(body.size)
             connection.outputStream.use { it.write(body) }
             val status = connection.responseCode
-            check(status in 200..299) { "Google no aceptó la autorización. Revisa la cuenta e inténtalo de nuevo." }
+            check(status in 200..299) { tr("desktop_drive_denied") }
             val payload = connection.inputStream.bufferedReader().use { it.readText() }
             return if (payload.isBlank()) jsonObjectOf() else JsonCodec.parseObject(payload)
         } finally {

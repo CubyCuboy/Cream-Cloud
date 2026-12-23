@@ -5,6 +5,8 @@ root=Path(__file__).resolve().parents[1]
 main=(root/'main.c').read_text('utf8');ui=(root/'ui.c').read_text('utf8')
 row=ui[ui.index('NoticeRow ui_inbox_row('):ui.index('unsigned ui_alert_item_count(',ui.index('NoticeRow ui_inbox_row('))]
 gate=main[main.index('        const bool sim_alerts='):main.index('        /* Dedicated preview consumes')]
+# Execute the actual scene/overlay routing against inexpensive draw spies.
+overlay=ui[ui.index('    const bool modal=view->drop_plan||'):ui.index('    if (view->toast_started',ui.index('    const bool modal=view->drop_plan||'))]
 code=r'''
 #include <assert.h>
 #include <string.h>
@@ -56,9 +58,33 @@ static int dispatch(int hit,unsigned buttons){
 '''+gate+r'''
  return dirty;
 }
+static struct {int px;} rail_motion;
+static bool compact_drawer,alerts_backdrop_ready,alerts_composing;static bool capture;
+enum {LAN_MOTION_NONE};static struct {int kind;} lan_motion;static int motion_count;
+static char passes[32];static unsigned pass_count;
+static void record(char c){assert(pass_count+1<sizeof(passes));passes[pass_count++]=c;passes[pass_count]=0;}
+static int ui_workspace_section(const UiView *v){(void)v;return 0;}
+#define draw_scene(v) record('S')
+#define draw_clock_layer(...) do{assert(alerts_composing); record('C');}while(0)
+#define draw_rest_controls_layer(...) do{assert(alerts_composing); record('R');}while(0)
+#define alerts_blur() do{assert(!alerts_composing); record('B'); alerts_backdrop_ready=true;}while(0)
+#define draw_workspace_rail(...) record('W')
+#define draw_closed_tab(v) ((void)0)
+#define draw_drop(...) record('D')
+#define draw_alerts_modal(...) record('N')
+static void render_overlay(const UiView *view){pass_count=0;passes[0]=0;
+'''+overlay+r'''
+}
+static void expect_frame(const char *s){render_overlay(&view);assert(!strcmp(passes,s));}
 static void tap(unsigned at,unsigned col){dispatch(NB_ROW-(4*at+col),0);}
 static void option(unsigned j){dispatch(NB_ACTION-j,0);}
 int main(void){
+ /* Cold scene; drawer; convert drawer to notification without reusing its
+    backdrop; reuse the notification snapshot on a second frame; then close. */
+ expect_frame("S");compact_drawer=true;view.workspace_nav=true;expect_frame("SCRBW");expect_frame("BW");
+ view.alerts_modal=true;expect_frame("SCRBN");expect_frame("BN");
+ view.alerts_modal=false;expect_frame("SCRBW");view.workspace_nav=false;expect_frame("S");
+ view.drop_plan=(void *)&view;expect_frame("SCRBD");view.drop_plan=NULL;expect_frame("S");compact_drawer=false;
  view.queue=&queue_view;view.queue_open=view.dock_details=true;view.dock_tab=2;
  view.issue_count=3;
  view.issues[0]=(TransferIssue){.serial=20,.notice_kind=NC_SEND_FAIL,.retry_batch=8,.queue_attempt=1};
@@ -84,16 +110,23 @@ int main(void){
  memmove(view.issues+1,view.issues,3*sizeof(*view.issues));view.issues[0]=(TransferIssue){.serial=31};++view.issue_count;
  tap(1,NC_READ);assert(view.issues[1].read&&!view.issues[0].read);
  tap(1,NC_READ);assert(!view.issues[1].read);
+ int trash=NB_ROW-4-NC_DELETE;uint64_t touch_id=inbox_hit_id(trash);
+ paint();assert(inbox_safe_release(trash,touch_id,trash)==UI_NONE);
+ assert(inbox_safe_release(trash,inbox_hit_id(trash),trash)==trash);
  paint();dispatch(NB_FOOT-NC_ALL,0);dispatch(NB_FOOT-NC_BULK_READ,0);assert(view.offer_read&&view.issues[3].read);
  dispatch(NB_FOOT-NC_BULK_DELETE,0);assert(view.inbox.popup==NP_DELETE&&view.issue_count==4);
  dispatch(NB_NO,0);assert(view.issue_count==4);
- dispatch(NB_FOOT-NC_BULK_DELETE,0);dispatch(NB_YES,0);
+ dispatch(NB_FOOT-NC_BULK_DELETE,0);dispatch(NB_YES,VPAD_BUTTON_A);
  assert(view.inbox.exit_ms&&view.issue_count==4);
  now+=96;dispatch(UI_NONE,0);assert(view.inbox.exit_frame>30&&view.issue_count==4);
  now+=100;dispatch(UI_NONE,0);assert(!view.inbox.exit_ms&&!view.issue_count&&view.offer_pending&&offers==1&&mutations==6);
  view.issues[0]=(TransferIssue){.notice_kind=NC_OUT,.serial=33,.retry_batch=8,.queue_attempt=1};
  view.issue_count=1;queue_view.rows[0].state=OFFERED;queue_view.rows[0].attempts=1;
  paint();tap(1,NC_MENU);assert(!view.inbox.popup&&withdraws==0);
+ tap(1,NC_DELETE);assert(view.inbox.popup==NP_DELETE);dispatch(UI_NONE,VPAD_BUTTON_DOWN);dispatch(UI_NONE,VPAD_BUTTON_DOWN);assert(view.inbox.yes);
+ dispatch(NB_NO,VPAD_BUTTON_A);assert(!view.inbox.popup&&view.issue_count==1);
+ reduced=true;tap(1,NC_DELETE);dispatch(NB_YES,VPAD_BUTTON_A);assert(!view.issue_count&&view.offer_pending&&withdraws==0);
+ reduced=false;
  dispatch(UI_DOCK_ALERTS,0);assert(!view.alerts_modal&&view.dock_tab==2&&view.queue_open&&view.dock_details);
  unsigned before=mutations;
  view.settings_open=true;view.settings_page=UI_NOTCH_PREVIEW_PAGE;view.notch_preview_level=2;
@@ -106,7 +139,7 @@ int main(void){
  tap(3,NC_MENU);option(1);assert(view.notch_preview_probe&&mutations==before);
  now+=3000;dispatch(UI_NONE,0);paint();assert(ui_inbox_model(&view)->issue_count==3);
  reduced=true;dispatch(NB_FOOT-NC_ALL,0);dispatch(NB_FOOT-NC_BULK_DELETE,0);dispatch(NB_YES,0);
- assert(!view.inbox.exit_ms&&ui_inbox_model(&view)->issue_count==1&&view.offer_pending&&view.issue_count==1);
+ assert(!view.inbox.exit_ms&&ui_inbox_model(&view)->issue_count==0&&view.offer_pending&&view.issue_count==0);
  dispatch(UI_DOCK_ALERTS,0);assert(!view.alerts_modal&&view.notch_preview_level==2);
  return 0;
 }
@@ -115,6 +148,5 @@ with tempfile.TemporaryDirectory() as d:
  p=Path(d);(p/'check.c').write_text(code,'utf8');exe='check.exe' if os.name=='nt' else 'check'
  subprocess.run(['cl','/nologo','/utf-8','/std:c11','/I'+str(root),'check.c'] if shutil.which('cl') else ['cc','-std=c11','-I'+str(root),'check.c','-o',exe],cwd=p,check=True)
  subprocess.run([str(p/exe)],cwd=p,check=True)
-assert 'alerts_blur();if(view->drop_plan)draw_drop(view->drop_plan);else draw_alerts_modal(view);' in ui and 'if(!modal || !alerts_backdrop_ready)' in ui
 assert 'sc_open(SC_ALERTS,alerts_clip' in ui and 'row.read?NV_OPEN:NV_CLOSED' in ui
 print('Notification actions: stable IDs, per-row/bulk read and select, confirmation, pending consent, stale retry and isolated simulation passed.')

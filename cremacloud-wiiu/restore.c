@@ -406,6 +406,7 @@ bool restore_probe(uint64_t title, uint32_t target, RestoreStorage volumes[2])
         v->installed = directory(ctx,path) == 1;
         v->base = directory(ctx,ctx->base) == 1;
         if (!v->base) continue;
+        v->space_known = FSGetFreeSpaceSize(&ctx->fs,&ctx->cmd,ctx->base,&v->free_bytes,FS_ERROR_FLAG_ALL)==FS_STATUS_OK;
         destination(ctx,target,path,sizeof(path));
         v->target_dir = directory(ctx,path);
         uint32_t count=0;

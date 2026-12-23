@@ -11,7 +11,9 @@ internal enum class OnlineNetwork(val id: String, val label: String) {
     }
 }
 
-internal data class AccountProfileInfo(val id: String, val name: String)
+internal data class AccountProfileInfo(val id: String, val name: String) {
+    val displayName: String get() = displayProfileName(id, name)
+}
 
 internal data class AccountBackupSummary(
     val backupId: String,
@@ -66,5 +68,7 @@ internal data class AccountBackupSummary(
 }
 
 internal expect object AccountBackups {
+    suspend fun importArchive(name: String, bytes: ByteArray): ReceivedBackup
     suspend fun list(): List<AccountBackupSummary>
+    suspend fun isAccountArchive(bytes: ByteArray): Boolean
 }

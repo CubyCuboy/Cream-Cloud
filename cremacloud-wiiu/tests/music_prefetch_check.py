@@ -3,6 +3,8 @@ from pathlib import Path
 import os, shutil, subprocess, tempfile
 root=Path(__file__).resolve().parents[1]
 a=(root/'audio.c').read_text(encoding='utf8')
+# Music-only fixture: the effect-bank module is separately compiled and tested.
+a = a.replace('#include "sound_bank_runtime.inc"', '')
 def cut(start,end):
     i=a.index(start);return a[i:a.index(end,i)]
 source=r'''
@@ -27,7 +29,7 @@ static int drmp3_seek_to_pcm_frame(drmp3 *d,int pos){if(pos)return 0;if(seek_fai
 static drmp3 *decoder;
 static FILE *music;
 static MusicWav music_wav;
-static atomic_bool muted,repeat_track=true,music_finished,music_restart_requested,video_focus;
+static atomic_bool muted,repeat_track=true,music_finished,music_restart_requested,video_focus,os_audio_suspended,clear_transients;
 static bool music_silenced,music_ready,music_played,music_starved,music_read_missing;
 static atomic_bool music_buffering=true,music_io_wait,rest_fill_active;
 static atomic_uint music_underruns,music_recoveries;
@@ -39,7 +41,7 @@ static unsigned phase,music_rate=48000;
 static size_t music_bytes,music_cursor,decoded_index,decoded_count;
 static Uint8 music_buffer[32],effect_bytes[]={0x10,0x00,0x10,0x00,0x10,0x00,0x10,0x00};
 static const Uint8 *effect=effect_bytes;
-static unsigned effect_position,effect_length,effect_step=256;
+static unsigned effect_position,effect_length,effect_step=256,effect_gain=256;
 static Sint16 music_left,music_right,decoded[2048],clip_ring[64];
 static int levels[3]={100,100,100};
 enum { CLIP_RING_FRAMES=32,AUDIO_SPECTRUM_BARS=8 };
@@ -66,7 +68,11 @@ int main(void){
     assert(music_fill_locked()==3 && atomic_load(&music_finished));
     assert(music_prefetch_pending(&music_prefetch)==3);
     unsigned before=reads;
+    effect_length=128;atomic_store(&clear_transients,true);atomic_store(&os_audio_suspended,true);
+    frame(out);assert(!out[0] && !out[1] && music_prefetch_pending(&music_prefetch)==3 && reads==before && effect_length==128);
+    atomic_store(&os_audio_suspended,false);
     frame(out);assert(out[0]==250&&out[1]==250 && reads==before);
+    assert(!effect_length && !atomic_load(&clear_transients));
     muted=true;frame(out);assert(!out[0] && music_prefetch_pending(&music_prefetch)==2);
     muted=false;music_silenced=true;
     frame(out);assert(!out[0] && music_prefetch_pending(&music_prefetch)==1);

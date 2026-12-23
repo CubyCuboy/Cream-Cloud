@@ -581,6 +581,9 @@ static CURLcode run_request(CURL *curl, long *status, bool (*running)(void), boo
     return running() ? result : CURLE_ABORTED_BY_CALLBACK;
 }
 
+typedef struct {LanServer device; OSTime when; int ms;} QualitySample;
+static QualitySample quality_sample[LAN_MAX_SERVERS];
+static pthread_mutex_t quality_lock=PTHREAD_MUTEX_INITIALIZER;
 static bool request_with_pump(const LanServer *server, const char *path, const void *body, size_t size,
                               long expected_status, LanResponse *response, bool show_error,
                               bool (*running)(void), bool poll_host)
@@ -598,7 +601,20 @@ static bool request_with_pump(const LanServer *server, const char *path, const v
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 5000L);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, read_response);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, response);
+    const bool heartbeat=!body && !strcmp(path,"/api/v1/verify-status");
+    const OSTime began=OSGetSystemTime();
     struct curl_slist *headers = NULL;
+    if(heartbeat){
+        char sample[64]={0};pthread_mutex_lock(&quality_lock);
+        for(unsigned i=0;i<LAN_MAX_SERVERS;i++){QualitySample *q=&quality_sample[i];
+            if(q->when && began-q->when<=OSSecondsToTicks(12) && q->device.port==server->port &&
+               !strcmp(q->device.host,server->host)&&!strcmp(q->device.name,server->name)&&!strcmp(q->device.type,server->type)){
+                snprintf(sample,sizeof(sample),"X-Crema-Live-Rtt-Ms: %d",q->ms);break;
+            }
+        }
+        pthread_mutex_unlock(&quality_lock);
+        if(sample[0]){headers=curl_slist_append(NULL,sample);curl_easy_setopt(curl,CURLOPT_HTTPHEADER,headers);}
+    }
     if (body) {
         headers = curl_slist_append(NULL, expected_status == 201
             ? "Content-Type: application/octet-stream" : "Content-Type: application/json");
@@ -609,6 +625,19 @@ static bool request_with_pump(const LanServer *server, const char *path, const v
 
     long status = 0;
     CURLcode result = run_request(curl, &status, running, poll_host);
+    if(heartbeat){
+        const OSTime end=OSGetSystemTime();
+        bool valid=result==CURLE_OK&&status==expected_status&&json_matches(response->text,"mutual_verified","true")&&
+            json_matches(response->text,"server_name",server->name)&&json_matches(response->text,"server_device_type",server->type);
+        pthread_mutex_lock(&quality_lock);
+        unsigned chosen=0;
+        for(unsigned i=0;i<LAN_MAX_SERVERS;i++){
+            if(quality_sample[i].device.port==server->port&&!strcmp(quality_sample[i].device.host,server->host)){chosen=i;break;}
+            if(quality_sample[i].when<quality_sample[chosen].when)chosen=i;
+        }
+        quality_sample[chosen]=(QualitySample){.device=*server,.when=valid?end:0,.ms=(int)OSTicksToMilliseconds(end-began)};
+        pthread_mutex_unlock(&quality_lock);
+    }
     curl_easy_cleanup(curl);
     curl_slist_free_all(headers);
     if (show_error) {
@@ -706,6 +735,10 @@ void lan_clear_verified(const LanServer *server)
     if (inet_pton(AF_INET, server->host, &address) == 1) remove_verified(address.s_addr);
 }
 
+bool lan_recovery_peer_matches(const LanServer *s,bool (*running)(void)){
+    LanResponse response;char name[80],type[24];
+    return s && *s->name && *s->type && !lan_peer_excluded(s) && request_with_pump(s,"/api/v1/ping",NULL,0,200,&response,false,running,false) && compatible(response.text) && json_string(response.text,"device_name",name,sizeof(name)) && json_string(response.text,"device_type",type,sizeof(type)) && !strcmp(name,s->name) && !strcmp(type,s->type) && verified(s,running,false);
+}
 bool lan_is_verified_background(const LanServer *server, bool (*running)(void))
 {
     return verified(server, running, false);
@@ -868,6 +901,7 @@ enum { LAN_ZIP_LIMIT = 0x7fffffff, OUTBOX_LIMIT = 16 };
 typedef struct {
     uint32_t address;
     OSTime expires;
+    bool receipt_error;
     long size;
     char id[48], filename[160], path[480], hash[65], created[32], mime[48];
 } OutboxFile;
@@ -882,6 +916,7 @@ static size_t outbox_peer_slot(uint32_t ip){size_t i=0;while(i<LAN_MAX_SERVERS&&
 static char delivered_offers[128][48];
 static uint32_t delivered_addresses[128];
 static char delivered_sha[128][65];
+static bool declined_offers[128];
 static unsigned delivered_cursor;
 
 int lan_offer_result(const char *id)
@@ -889,9 +924,9 @@ int lan_offer_result(const char *id)
     int state=2;
     pthread_mutex_lock(&outbox_lock);
     for (size_t i=0;i<OUTBOX_LIMIT;++i)
-        if (offers[i].address && !strcmp(offers[i].id,id)) state=0;
+        if (offers[i].address && !strcmp(offers[i].id,id)) state=offers[i].receipt_error?4:0;
     for (size_t i=0;i<128;++i)
-        if (!strcmp(delivered_offers[i],id)) state=1;
+        if (!strcmp(delivered_offers[i],id)) state=declined_offers[i]?3:1;
     pthread_mutex_unlock(&outbox_lock);
     return state;
 }
@@ -936,6 +971,15 @@ static bool ready_client(uint32_t address)
     return false;
 }
 
+/* A human decision has no countdown. Only reap abandoned, unobserved spools;
+ * a verified peer's normal heartbeat keeps its private, bounded outbox alive. */
+static void refresh_offer_lease(uint32_t address)
+{
+    pthread_mutex_lock(&outbox_lock);
+    for(size_t i=0;i<OUTBOX_LIMIT;++i) if(offers[i].address==address)
+        offers[i].expires=OSGetSystemTime()+OSSecondsToTicks(900);
+    pthread_mutex_unlock(&outbox_lock);
+}
 static void expire_offers(void)
 {
     OSTime now = OSGetSystemTime();
@@ -1302,6 +1346,21 @@ static char outgoing[16384];
 static size_t received, sent, response_size;
 static size_t upload_remaining, upload_total;
 static int upload_socket = -1;
+/* -2: final payload held privately pending a negotiated asynchronous decision.
+ * No HTTP worker or active request is held open while the user decides. */
+#define CONSENT_DETACHED (-2)
+static bool upload_busy(void){return upload_socket!=-1;}
+static char upload_consent_id[33];
+typedef struct {uint32_t address; char id[33],body[256]; int status; OSTime seen;} ConsentReply;
+static ConsentReply consent_replies[16];
+static unsigned consent_cursor;
+static ConsentReply *active_consent;
+static int consent_ack_socket=-1;
+static char consent_ack_buf[256];
+static size_t consent_ack_offset,consent_ack_size;
+static OSTime consent_ack_until;
+static void serve_consent(const char *id,bool cancel);
+static void close_consent_ack(void){if(consent_ack_socket>=0)close(consent_ack_socket);consent_ack_socket=-1;}
 static uint32_t upload_address;
 static OSTime upload_deadline,upload_started;
 static char upload_buffer[32768], upload_response[512];
@@ -1327,7 +1386,7 @@ static struct {
     OSTime deadline;
     size_t sent, size;
     long remaining, total, base_offset, segment;
-    bool chunked;
+    bool chunked,receipt_required;
     char id[48];
     char buffer[16384];
 } download;
@@ -1373,12 +1432,12 @@ static void poll_download(void)
             close_download();
             // Legacy endpoints retain their former semantics. A negotiated block
             // transfer is delivered only by the verified full-file ACK.
-            if(!download.chunked){
+            if(!download.chunked&&!download.receipt_required){
                 pthread_mutex_lock(&outbox_lock);
                 for (size_t i=0;i<OUTBOX_LIMIT;++i) {
                     if (!offers[i].address || strcmp(offers[i].id,download.id)) continue;
                     unsigned slot=delivered_cursor++%128;
-                    strcpy(delivered_offers[slot],offers[i].id);
+                    declined_offers[slot]=false;strcpy(delivered_offers[slot],offers[i].id);
                     delivered_addresses[slot]=offers[i].address;
                     strcpy(delivered_sha[slot],offers[i].hash);
                     remove(offers[i].path);
@@ -1397,7 +1456,8 @@ static void detach_receives(uint32_t address);
 static void clear_client(uint32_t address)
 {
     detach_receives(address);
-    if(upload_socket>=0&&(!address||upload_address==address))close_upload();
+    if(upload_busy()&&(!address||upload_address==address))close_upload();
+    for(size_t i=0;i<16;i++)if(!address||consent_replies[i].address==address)consent_replies[i]=(ConsentReply){0};
     if (download.file && (!address || download.address == address)) close_download();
     pthread_mutex_lock(&outbox_lock);
     for (size_t i = 0; i < LAN_MAX_SERVERS; ++i)
@@ -1510,6 +1570,7 @@ void lan_host_probe_expire(const LanServer *server)
     }
 }
 
+static bool read_upload_header(const char *key,char *out,size_t capacity,bool decode);
 static void host_outbox(const char *id)
 {
     LanPeer *peer = find_peer(client_address, false);
@@ -1518,6 +1579,7 @@ static void host_outbox(const char *id)
         return;
     }
     if (peer) peer->seen = OSGetSystemTime();
+    refresh_offer_lease(client_address);
     pthread_mutex_lock(&outbox_lock);
     expire_offers();
     if (!id) {
@@ -1535,6 +1597,7 @@ static void host_outbox(const char *id)
             cJSON_AddNumberToObject(entry, "size_bytes", item->size);
             cJSON_AddStringToObject(entry, "sha256", item->hash);
             cJSON_AddStringToObject(entry, "created_at", item->created);
+            cJSON_AddNumberToObject(entry,"receipt_version",1);
         }
         pthread_mutex_unlock(&outbox_lock);
         char *body = files ? cJSON_PrintUnformatted(root) : NULL;
@@ -1561,6 +1624,7 @@ static void host_outbox(const char *id)
         download.sent = 0;
         download.total = download.remaining = item->size;
         download.segment=item->size;download.base_offset=0;download.chunked=false;
+        char version[8];download.receipt_required=read_upload_header("X-Crema-Receipt-Version",version,sizeof(version),false)&&!strcmp(version,"1");
         strcpy(download.id,item->id);
         download.deadline = OSGetSystemTime() + OSSecondsToTicks(15);
         download.size = (size_t)snprintf(download.buffer, sizeof(download.buffer),
@@ -1698,6 +1762,42 @@ static void handle_host_packet(const char *body)
 
 static bool read_upload_header(const char *key,char *out,size_t capacity,bool decode);
 static bool decimal_size(const char *value,size_t *out);
+/* The receiver could not store this offer. This is not consent, a cancellation
+   or a delivery receipt: keep the same staged bytes available for a retry. */
+static void host_receipt_error(const char *id){
+    LanPeer *p=find_peer(client_address,false);char sha[65];
+    if(disconnected(client_address)||(!(p&&p->ready)&&!remote_verified(client_address))){http_reply(403,"Forbidden","{}");return;}
+    if(!id||!*id||strlen(id)>=sizeof(offers[0].id)||!read_upload_header("X-Crema-Sha256",sha,sizeof(sha),false)
+      ||strlen(sha)!=64||strspn(sha,"0123456789abcdefABCDEF")!=64){http_reply(400,"Bad Request","{}");return;}
+    pthread_mutex_lock(&outbox_lock);expire_offers();
+    bool found=false;
+    for(unsigned i=0;i<OUTBOX_LIMIT;++i)if(offers[i].address==client_address&&!strcmp(id,offers[i].id)&&!strcasecmp(sha,offers[i].hash)){
+        offers[i].receipt_error=true;found=true;break;
+    }
+    pthread_mutex_unlock(&outbox_lock);
+    http_reply(found?200:404,found?"OK":"Not Found","{}");
+}
+static void host_decline_offer(const char *id)
+{
+    LanPeer *peer=find_peer(client_address,false);char sha[65];
+    if(disconnected(client_address)||(!(peer&&peer->ready)&&!remote_verified(client_address))||
+       !read_upload_header("X-Crema-Sha256",sha,sizeof(sha),false)){http_reply(403,"Forbidden","{}");return;}
+    bool found=false;
+    pthread_mutex_lock(&outbox_lock);
+    for(size_t i=0;i<OUTBOX_LIMIT&&!found;i++){
+        OutboxFile *row=&offers[i];
+        if(row->address!=client_address||strcmp(row->id,id)||strcasecmp(row->hash,sha))continue;
+        if(download.file&&!strcmp(download.id,id))break;
+        if(remove(row->path)!=0 && errno!=ENOENT)break;
+        unsigned j=delivered_cursor++%128;declined_offers[j]=true;
+        strcpy(delivered_offers[j],row->id);delivered_addresses[j]=row->address;strcpy(delivered_sha[j],row->hash);
+        row->address=0;found=true;
+    }
+    if(!found)for(size_t j=0;j<128;++j)
+        if(declined_offers[j]&&delivered_addresses[j]==client_address&&!strcmp(id,delivered_offers[j])&&!strcasecmp(sha,delivered_sha[j]))found=true;
+    pthread_mutex_unlock(&outbox_lock);
+    http_reply(found?200:404,found?"OK":"Not Found",found?"{\"declined\":true}":"{}");
+}
 static void host_outbox_block(const char *id,bool ack)
 {
     LanPeer *peer=find_peer(client_address,false);
@@ -1717,11 +1817,11 @@ static void host_outbox_block(const char *id,bool ack)
         bool found=false;
         if(item){
             unsigned slot=delivered_cursor++%128;
-            strcpy(delivered_offers[slot],item->id);
+            declined_offers[slot]=false;strcpy(delivered_offers[slot],item->id);
             delivered_addresses[slot]=item->address;
             strcpy(delivered_sha[slot],item->hash);
             remove(item->path);item->address=0;found=true;
-        }else for(size_t i=0;i<128;++i)if(delivered_addresses[i]==client_address&&
+        }else for(size_t i=0;i<128;++i)if(!declined_offers[i]&&delivered_addresses[i]==client_address&&
             !strcmp(delivered_offers[i],id)&&!strcasecmp(delivered_sha[i],sha)){found=true;break;}
         pthread_mutex_unlock(&outbox_lock);
         http_reply(found?200:404,found?"OK":"Not Found",found?"{\"stored\":true}":"{}");
@@ -1800,6 +1900,7 @@ static void handle_host_request(const char *body)
         LanPeer *peer = find_peer(client_address, false);
         bool ready = !disconnected(client_address) && ((peer && peer->ready) || remote_verified(client_address));
         if (peer && ready) peer->seen = OSGetSystemTime();
+        if (ready) refresh_offer_lease(client_address);
         char status[340],dock[155]="";
         if(ready && peer && peer->probe.requested_by_host && peer->probe.phase==LAN_PROBE_RUNNING) {
             snprintf(dock,sizeof(dock),",\"dock_probe_phase\":\"RUNNING\",\"dock_measure_here\":true,"
@@ -1818,10 +1919,16 @@ static void handle_host_request(const char *body)
         cJSON_free(rich);cJSON_Delete(root);
     } else if (!strcmp(method, "POST") && !strcmp(path, "/api/v1/verify-report")) {
         handle_host_verify_report(body);
+    } else if ((!strcmp(method,"GET")||!strcmp(method,"POST")) && !strncmp(path,"/api/v1/test-files/consent/",27)) {
+        serve_consent(path+27,!strcmp(method,"POST"));
+    } else if(!strcmp(method,"POST")&&!strncmp(path,"/api/v1/test-files/outbox-deny/",31)){
+        host_decline_offer(path+31);
     } else if (!strcmp(method,"GET") && !strcmp(path,RESUME_PATH)) {
         http_reply(200,"OK","{\"resume_version\":1}");
     } else if (!strcmp(method,"GET") && !strncmp(path,"/api/v1/test-files/outbox-block/",sizeof("/api/v1/test-files/outbox-block/")-1)) {
         host_outbox_block(path+sizeof("/api/v1/test-files/outbox-block/")-1,false);
+    } else if (!strcmp(method,"POST") && !strncmp(path,"/api/v1/test-files/outbox-error/",sizeof("/api/v1/test-files/outbox-error/")-1)) {
+        host_receipt_error(path+sizeof("/api/v1/test-files/outbox-error/")-1);
     } else if (!strcmp(method,"POST") && !strncmp(path,"/api/v1/test-files/outbox-ack/",sizeof("/api/v1/test-files/outbox-ack/")-1)) {
         host_outbox_block(path+sizeof("/api/v1/test-files/outbox-ack/")-1,true);
     } else if (!strcmp(method, "GET") && !strcmp(path, "/api/v1/test-files/outbox")) {
@@ -1938,7 +2045,7 @@ bool lan_cycle_rule(void)
 static int resume_incoming_progress(const char **name,bool *reconnecting);
 bool lan_transfer_active(void)
 {
-    return download.file != NULL || upload_socket >= 0;
+    return download.file != NULL || upload_busy();
 }
 
 const char *lan_incoming_name(void)
@@ -1950,7 +2057,7 @@ const char *lan_incoming_name(void)
 
 int lan_progress(bool *incoming)
 {
-    *incoming = upload_socket >= 0 && upload_total && !upload_response_size;
+    *incoming = upload_busy() && upload_total && !upload_response_size;
     if (*incoming) return (int)((uint64_t)(upload_total-upload_remaining)*100/upload_total);
     int partial=resume_incoming_progress(NULL,NULL);
     if(partial>=0){*incoming=true;return partial;}
@@ -2109,6 +2216,8 @@ static void resume_result(bool stored);
 static void close_upload(void)
 {
     if(awaiting_permission)resume_result(false);
+    if(active_consent){active_consent->status=410;strcpy(active_consent->body,"{}");active_consent=NULL;}
+    upload_consent_id[0]=0;
     awaiting_permission = false;
     reset_incoming_zip();
     if (upload_socket >= 0) close(upload_socket);
@@ -2119,6 +2228,12 @@ static void close_upload(void)
 
 static void reply_to_upload(int status, const char *reason, const char *body)
 {
+    if(upload_socket==CONSENT_DETACHED && active_consent){
+        active_consent->status=status;
+        snprintf(active_consent->body,sizeof(active_consent->body),"%s",body);
+        active_consent->seen=OSGetSystemTime();active_consent=NULL;
+        close_upload();return;
+    }
     int length = snprintf(upload_response, sizeof(upload_response),
         "HTTP/1.1 %d %s\r\nContent-Type: application/json; charset=utf-8\r\n"
         "Content-Length: %u\r\nConnection: close\r\n\r\n%s",
@@ -2134,7 +2249,7 @@ static bool receive_notice_pending;
 static LanNoticeObject notice_object;
 const LanNoticeObject *lan_last_notice_object(void){return &notice_object;}
 static void stamp_receipt(bool stored){
-    notice_object=(LanNoticeObject){.peer=upload_socket>=0?upload_address:client_address,.stored=stored};
+    notice_object=(LanNoticeObject){.peer=upload_busy()?upload_address:client_address,.stored=stored};
     snprintf(notice_object.name,sizeof(notice_object.name),"%s",incoming_name);
     snprintf(notice_object.sender,sizeof(notice_object.sender),"%s",incoming_sender);
     if(strlen(incoming_sha)==64)for(size_t j=0;j<64;++j)
@@ -2161,6 +2276,7 @@ typedef struct {
     char id[33],name[160],sender[80],mime[96],type[24],sha[65],path[380],last_hash[65];
     size_t total,offset,last_offset;
     OSTime updated,started,priority_seen;
+    int64_t completed_epoch;
     uint64_t key,rank;
     mbedtls_sha256_context digest;
     bool hash_active,done,denied,paused,pause_capable,detached,verified_spool;
@@ -2169,7 +2285,7 @@ static ResumeReceive resume_slots[RESUME_SLOTS];
 static ResumeReceive *resolving_resume;
 static uint64_t receive_generation,receive_rank;
 static bool receive_live(const ResumeReceive *r){return r->address&&!r->done&&!r->detached&&r->total>0;}
-static bool legacy_receiving(void){return !resolving_resume&&upload_socket>=0&&upload_total&&!upload_response_size;}
+static bool legacy_receiving(void){return !resolving_resume&&upload_busy()&&upload_total&&!upload_response_size;}
 /* Legacy single POST has no block checkpoint. A serialized sender cannot
    advance a second file while its own first request is waiting, either. */
 static bool receive_can_prioritize(const ResumeReceive *chosen){
@@ -2360,6 +2476,7 @@ static void resume_result(bool stored)
     if(!resolving_resume)return;
     resolving_resume->done=true;
     resolving_resume->denied=!stored;
+    resolving_resume->completed_epoch=stored?(int64_t)time(NULL):0;
     resolving_resume->updated=OSGetSystemTime();
     resolving_resume=NULL;
 }
@@ -2367,16 +2484,17 @@ static void resume_result(bool stored)
 static void commit_offer(void)
 {
     char source[100];
+    const uint64_t elapsed=upload_started?(uint64_t)OSTicksToMilliseconds(OSGetSystemTime()-upload_started):0;
     snprintf(source, sizeof(source), "%.60s · %s", incoming_sender, pending_offer.address);
     int save;
     if (incoming_tree) {
         char path[420], title[160];
         snprintf(path,sizeof(path),"%s.restore",incoming_zip_path);
         snprintf(title,sizeof(title),"%.150s.zip",incoming_name);
-        save = save_tree_to_zip(incoming_zip_path,path) ? drive_lan_received(path,title,pending_digest,source) : -1;
+        save = save_tree_to_zip(incoming_zip_path,path) ? drive_lan_received(path,title,pending_digest,source,elapsed) : -1;
         remove(path);
-    } else save = drive_lan_received(incoming_zip_path, incoming_name, pending_digest, source);
-    bool stored = save > 0 || (!incoming_tree && !save && media_store(incoming_zip_path,incoming_name,pending_digest,source,"LAN"));
+    } else save = drive_lan_received(incoming_zip_path, incoming_name, pending_digest, source,elapsed);
+    bool stored = save > 0 || (!incoming_tree && !save && media_store(incoming_zip_path,incoming_name,pending_digest,source,"LAN",elapsed));
     snprintf(receive_notice,sizeof(receive_notice),"%s · %.35s · %.67s",
              stored ? (save > 0 ? "Recibido: partida" : "Recibido") :
                       incoming_tree ? "No se pudo importar la partida" : "Error al guardar en SD",
@@ -2385,7 +2503,7 @@ static void commit_offer(void)
     resume_result(stored);
     if (stored) {
         char response[160];
-        snprintf(response, sizeof(response), "{\"id\":\"%s\",\"status\":\"stored\",\"verified_sha256\":true}", pending_digest);
+        snprintf(response, sizeof(response), "{\"id\":\"%s\",\"status\":\"stored\",\"verified_sha256\":true,\"received_epoch\":%lld}", pending_digest,(long long)time(NULL));
         reply_to_upload(201, "Created", response);
     } else reply_to_upload(422, "Unprocessable Entity", incoming_tree ?
         "{\"error\":\"Wii U no pudo validar o guardar la partida en Recibidos\"}" :
@@ -2412,6 +2530,50 @@ void lan_resolve_offer(LanPermission permission)
     }
 }
 
+static void serve_consent(const char *id,bool cancel)
+{
+    if(strlen(id)!=32||strspn(id,"0123456789abcdef")!=32||disconnected(client_address)){
+        http_reply(404,"Not Found","{}");return;
+    }
+    LanPeer *peer=find_peer(client_address,false);
+    if(!(peer&&peer->ready)&&!remote_verified(client_address)){http_reply(403,"Forbidden","{}");return;}
+    for(size_t i=0;i<16;i++){
+        ConsentReply *row=&consent_replies[i];
+        if(row->address!=client_address||strcmp(row->id,id)||
+           (!row->status && row!=active_consent))continue;
+        if(row!=active_consent && OSGetSystemTime()-row->seen>OSSecondsToTicks(900))continue;
+        if(peer)peer->seen=OSGetSystemTime();
+        row->seen=OSGetSystemTime();
+        if(cancel&&row==active_consent&&awaiting_permission)lan_resolve_offer(LAN_DENY);
+        if(row==active_consent)http_reply(202,"Accepted","{\"status\":\"awaiting_consent\"}");
+        else http_reply(row->status,row->status<300?"OK":"Not Accepted",row->body);
+        return;
+    }
+    http_reply(404,"Not Found","{}");
+}
+
+static void read_consent_id(void)
+{
+    upload_consent_id[0]=0;
+    if(!read_upload_header("X-Crema-Consent-Id",upload_consent_id,sizeof(upload_consent_id),false)||
+       strlen(upload_consent_id)!=32||strspn(upload_consent_id,"0123456789abcdef")!=32)
+        upload_consent_id[0]=0;
+}
+
+static void begin_consent_wait(void)
+{
+    pending_offer.serial=++consent_sequence; awaiting_permission=true;
+    if(!upload_consent_id[0])return; /* legacy: retain the single socket until decision/disconnect */
+    close_consent_ack();
+    ConsentReply *row=&consent_replies[consent_cursor++%16];
+    *row=(ConsentReply){.address=upload_address,.seen=OSGetSystemTime()};
+    strcpy(row->id,upload_consent_id);active_consent=row;
+    const char *msg="{\"status\":\"awaiting_consent\"}";
+    consent_ack_size=(size_t)snprintf(consent_ack_buf,sizeof(consent_ack_buf),
+        "HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\nContent-Length: %u\r\nConnection: close\r\n\r\n%s",(unsigned)strlen(msg),msg);
+    consent_ack_socket=upload_socket;upload_socket=CONSENT_DETACHED;consent_ack_offset=0;
+    consent_ack_until=OSGetSystemTime()+OSSecondsToTicks(5);
+}
 static void receive_zip_bytes(const char *data, size_t size)
 {
     if (size > upload_remaining || fwrite(data, 1, size, incoming_zip) != size ||
@@ -2449,8 +2611,7 @@ static void receive_zip_bytes(const char *data, size_t size)
             return;
         }
         if (global_rule==1 || allow_sender()) { commit_offer(); return; }
-        pending_offer.serial=++consent_sequence;awaiting_permission = true;
-        upload_deadline = OSGetSystemTime() + OSSecondsToTicks(90);
+        begin_consent_wait();
         return;
     }
     reset_incoming_zip();
@@ -2458,26 +2619,32 @@ static void receive_zip_bytes(const char *data, size_t size)
 
 static void poll_upload(void)
 {
-    if (upload_socket < 0) return;
-    if (disconnected(upload_address)) {
+    OSTime now=OSGetSystemTime();
+    if(consent_ack_socket>=0){
+        ssize_t n=send(consent_ack_socket,consent_ack_buf+consent_ack_offset,consent_ack_size-consent_ack_offset,0);
+        if(n>0)consent_ack_offset+=(size_t)n;
+        if(consent_ack_offset==consent_ack_size||now>=consent_ack_until||
+           (n<0&&errno!=EAGAIN&&errno!=EWOULDBLOCK&&errno!=EINTR))close_consent_ack();
+    }
+    if(!upload_busy())return;
+    if(disconnected(upload_address)){
         if (!upload_response_size) receive_error("Se perdió la conexión LAN");
-        close_upload();
+        close_upload();return;
+    }
+    if(awaiting_permission){
+        if(active_consent){
+            /* Lease monitors liveness, never elapsed human decision time. */
+            if(now-active_consent->seen>OSSecondsToTicks(180))close_upload();
+        }else{
+            char c;ssize_t n=recv(upload_socket,&c,1,MSG_PEEK);
+            if(n==0||(n<0&&errno!=EAGAIN&&errno!=EWOULDBLOCK&&errno!=EINTR))close_upload();
+        }
         return;
     }
-    if (OSGetSystemTime() >= upload_deadline) {
-        if (awaiting_permission) {
-            awaiting_permission = false;
-            resume_result(false);
-            reset_incoming_zip();
-            reply_to_upload(408, "Request Timeout", "{\"error\":\"Tiempo de confirmación agotado en Wii U\"}");
-        }
-        else {
-            if (upload_remaining) receive_error("La recepción LAN agotó el tiempo");
-            close_upload();
-            return;
-        }
+    if(now>=upload_deadline){
+        if(upload_remaining)receive_error("La recepción LAN agotó el tiempo");
+        close_upload();return;
     }
-    if (awaiting_permission) return;
     if (incoming_zip) {
         size_t bytes = upload_remaining < sizeof(upload_buffer) ? upload_remaining : sizeof(upload_buffer);
         ssize_t n = recv(upload_socket, upload_buffer, bytes, 0);
@@ -2495,7 +2662,7 @@ static void poll_upload(void)
 
 static bool start_zip_receive(size_t body_size)
 {
-    if (upload_socket >= 0) {
+    if (upload_busy()) {
         http_reply(503, "Service Unavailable", "{\"error\":\"La Wii U ya está recibiendo otro archivo\"}");
         return false;
     }
@@ -2547,7 +2714,7 @@ static bool start_zip_receive(size_t body_size)
         return false;
     }
     upload_total = upload_remaining = body_size;
-    upload_started=OSGetSystemTime();
+    read_consent_id(); upload_started=OSGetSystemTime();
     upload_socket = host_client;
     upload_address = client_address;
     upload_deadline = OSGetSystemTime() + OSSecondsToTicks(15);
@@ -2646,12 +2813,17 @@ static void resume_receive(const char *block,size_t size)
     }
     slot->updated=OSGetSystemTime();
     bool duplicate=offset==slot->last_offset&&!strcasecmp(slot->last_hash,block_hash);
-    if(slot==resolving_resume){http_reply(503,"Service Unavailable","{\"error\":\"Esperando confirmacion\"}");return;}
+    if(slot==resolving_resume){
+        char key[33];if(duplicate && active_consent &&
+           read_upload_header("X-Crema-Consent-Id",key,sizeof(key),false)&&!strcmp(key,active_consent->id)){
+            active_consent->seen=OSGetSystemTime();http_reply(202,"Accepted","{\"status\":\"awaiting_consent\"}");
+        }else http_reply(503,"Service Unavailable","{\"error\":\"Esperando confirmacion\"}");return;
+    }
     if(slot->done){
         if(slot->denied){http_reply(403,"Forbidden","{\"error\":\"Recepcion rechazada o fallida\"}");return;}
         if(!duplicate){http_reply(409,"Conflict","{}");return;}
         char response[160];
-        snprintf(response,sizeof(response),"{\"id\":\"%s\",\"status\":\"stored\",\"verified_sha256\":true}",slot->sha);
+        snprintf(response,sizeof(response),"{\"id\":\"%s\",\"status\":\"stored\",\"verified_sha256\":true,\"received_epoch\":%lld}",slot->sha,(long long)slot->completed_epoch);
         http_reply(200,"OK",response);return;
     }
     if(slot->detached){
@@ -2663,7 +2835,7 @@ static void resume_receive(const char *block,size_t size)
     if(slot->rank)slot->priority_seen=OSGetSystemTime();
     if(!duplicate){
         if(offset!=slot->offset){http_reply(409,"Conflict","{\"error\":\"Limite de reanudacion invalido\"}");return;}
-        if(offset+size==total&&upload_socket>=0){http_reply(503,"Service Unavailable","{}");return;}
+        if(offset+size==total&&upload_busy()){http_reply(503,"Service Unavailable","{}");return;}
         FILE *f=fopen(slot->path,"r+b");
         bool ok=f&&fseek(f,(long)offset,SEEK_SET)==0&&fwrite(block,1,size,f)==size&&fflush(f)==0;
         if(f)ok=fclose(f)==0&&ok;
@@ -2677,7 +2849,7 @@ static void resume_receive(const char *block,size_t size)
         snprintf(response,sizeof(response),"{\"status\":\"partial\",\"offset\":%u}",(unsigned)slot->offset);
         http_reply(200,"OK",response);return;
     }
-    if(upload_socket>=0){http_reply(503,"Service Unavailable","{}");return;}
+    if(upload_busy()){http_reply(503,"Service Unavailable","{}");return;}
     if(!slot->verified_spool){
         bool ok=mbedtls_sha256_finish_ret(&slot->digest,digest)==0;
         mbedtls_sha256_free(&slot->digest);slot->hash_active=false;
@@ -2691,7 +2863,7 @@ static void resume_receive(const char *block,size_t size)
     strcpy(incoming_name,name);strcpy(incoming_sender,sender);strcpy(incoming_sha,verified);
     incoming_tree=!strcmp(mime,SAVE_TREE_MIME);
     upload_total=total;upload_remaining=0;
-    upload_started=slot->started;upload_socket=host_client;host_client=-1;upload_address=client_address;
+    read_consent_id();upload_started=slot->started;upload_socket=host_client;host_client=-1;upload_address=client_address;
     struct in_addr ip={.s_addr=upload_address};
     inet_ntop(AF_INET,&ip,pending_offer.address,sizeof(pending_offer.address));
     snprintf(pending_offer.device,sizeof(pending_offer.device),"%s",sender);
@@ -2703,8 +2875,7 @@ static void resume_receive(const char *block,size_t size)
         resume_result(false);reset_incoming_zip();reply_to_upload(403,"Forbidden","{\"error\":\"Recepcion rechazada\"}");return;
     }
     if(global_rule==1||allow_sender()){commit_offer();return;}
-    pending_offer.serial=++consent_sequence;awaiting_permission=true;
-    upload_deadline=OSGetSystemTime()+OSSecondsToTicks(90);
+    begin_consent_wait();
 }
 
 static void close_host_client(void)
@@ -2800,7 +2971,7 @@ bool lan_host_start(void)
 void lan_host_stop(void)
 {
     close_host_client();
-    clear_client(0);
+    clear_client(0);close_consent_ack();
     close_upload();
     if (host_tcp >= 0) close(host_tcp);
     if (host_udp >= 0) close(host_udp);

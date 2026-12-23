@@ -2,6 +2,9 @@
 #include "home_menu.h"
 #include "cream_paths.h"
 #include "drive.h"
+#include "debug_packet.h"
+#include "activity_peer.h"
+#include "localization.h"
 #include "backup_history.h"
 #include "cloud_mii.h"
 #include "runtime_health.h"
@@ -28,7 +31,7 @@
 #include <strings.h>
 #include <stdint.h>
 
-enum { CODE, TOKEN, UPLOAD, REPLACE_SLOT, LIST, DOWNLOAD, RENAME, TRASH, OPEN_BACKUP, EXPORT, APPLY, RECOVER, RETRY, DISCARD, VERSION_HISTORY, VERSION_COMPARE, MII_LOOKUP };
+enum { CODE, TOKEN, UPLOAD, REPLACE_SLOT, LIST, DOWNLOAD, RENAME, TRASH, OPEN_BACKUP, EXPORT, APPLY, RECOVER, RETRY, DISCARD, VERSION_HISTORY, VERSION_COMPARE, MII_LOOKUP, RESTORE_PREFLIGHT };
 enum { DRIVE_DOWNLOAD_LIMIT = 0x7fffffff };
 #define DRIVE_META_NAME ".creamcloud-meta-v1.txt"
 #define DRIVE_META_KIND "cc_meta_v1"
@@ -36,8 +39,13 @@ static DriveView view;
 static pthread_t thread;
 static atomic_bool done, cancel, transfer_pause_requested, transfer_paused, transfer_can_pause;
 static OSTime transfer_started;
+static uint64_t drive_elapsed_since(OSTime start){
+    OSTime now=OSGetSystemTime();
+    return start&&now>start?(uint64_t)OSTicksToMilliseconds(now-start):0;
+}
 static bool active;
 static int action;
+static bool setup_auth_owned,setup_auth_ready,setup_auth_discard;
 static long http, interval = 5;
 static OSTime next_poll, expires, token_expires;
 static char refresh_token[2200];
@@ -64,11 +72,25 @@ static const CloudMii *known_mii(const char *id) {
 static char received_dir[254], received_media_dir[254], received_index[254];
 typedef struct {
     char name[160], key[256], origin[104], channel[24];
-    int64_t date;
+    int64_t date;uint64_t elapsed_ms;
     unsigned kind;
 } ReceivedEntry;
 static ReceivedEntry received[DRIVE_ENTRIES];
 static size_t received_count;
+static struct {char key[320];int64_t finished;} session_keys[DRIVE_ENTRIES];
+static size_t session_keys_n,session_key_next,session_rows[DRIVE_ENTRIES],session_rows_n;
+static int64_t session_clock[DRIVE_ENTRIES];
+static pthread_mutex_t session_rx_lock=PTHREAD_MUTEX_INITIALIZER;
+void drive_note_session_receipt(const char *key,int64_t completed){
+    if(!key||!*key||strlen(key)>=sizeof(session_keys[0].key))return;
+    pthread_mutex_lock(&session_rx_lock);
+    size_t i=0;for(;i<session_keys_n;i++)if(!strcmp(key,session_keys[i].key))break;
+    if(i==session_keys_n){if(session_keys_n<DRIVE_ENTRIES)++session_keys_n;else i=session_key_next++%DRIVE_ENTRIES;}
+    strcpy(session_keys[i].key,key);session_keys[i].finished=completed;
+    pthread_mutex_unlock(&session_rx_lock);drive_invalidate_received();
+}
+size_t drive_activity_session_count(void){return session_rows_n;}
+size_t drive_activity_session_index(size_t ordinal){return ordinal<session_rows_n?session_rows[ordinal]:DRIVE_ENTRIES;}
 static bool received_loaded, received_media_open;
 static atomic_uint received_revision;
 static unsigned indexed_revision;
@@ -132,8 +154,16 @@ static unsigned history_walk_count;
 static RestoreIncident restore_result;
 static RestoreMap maps[BACKUP_PROFILES];
 static size_t map_count;
-static bool clone_all, manual_storage;
+static bool clone_all, manual_storage, restore_ok;
 static unsigned comparison_same;
+/* ACP/USB inspection runs on the worker; A cannot confirm before join. */
+static struct {
+    uint64_t title, free_bytes;
+    bool usb, automatic, history;
+    uint32_t missing;
+    CcTextId error;
+} preflight;
+static void run_restore_preflight(void);
 static int failed = -1;
 static unsigned failure_sequence, failure_ticket, issue_ticket, retrying_ticket, resolved_ticket;
 static struct {
@@ -163,7 +193,7 @@ const uint8_t *drive_cloud_mii(size_t index) {
 }
 
 bool drive_cloud_media(void) { return cloud_library == DRIVE_LIB_MEDIA; }
-static const char *const library_names[] = {"Saves", "Multimedia", "Cuentas"};
+static const char *const library_names[] = {"Saves", "Multimedia", "Cuentas", "Debug"};
 static char library_ids[DRIVE_LIB_COUNT][160];
 static atomic_bool new_receipt;
 static pthread_mutex_t receipt_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -490,10 +520,11 @@ static bool digest_zip(const char *path, char digest[65])
     return ok;
 }
 
-static bool save_receipt(const char *path, const char *name, const char *digest, const char *source)
+static bool save_receipt(const char *path, const char *name, const char *digest, const char *source,uint64_t elapsed_ms)
 {
     char folder[360], target[540], meta[400];
     snprintf(folder, sizeof(folder), "%s/%s", received_dir, digest);
+    struct stat transfer_stat;uint64_t bytes=stat(path,&transfer_stat)==0 && transfer_stat.st_size>0?(uint64_t)transfer_stat.st_size:0;
     pthread_mutex_lock(&receipt_lock);
     mkdir(folder, 0777);
     DIR *dir = opendir(folder);
@@ -507,7 +538,7 @@ static bool save_receipt(const char *path, const char *name, const char *digest,
     else if (ok) {
         snprintf(meta, sizeof(meta), "%s/origen.txt", folder);
         FILE *receipt = fopen(meta, "w");
-        ok = receipt && fputs(source,receipt) >= 0;
+        ok = receipt && fprintf(receipt,"%.*s\nelapsed_ms=%llu\n",(int)strcspn(source,"\r\n"),source,(unsigned long long)elapsed_ms)>=0;
         if (receipt && fclose(receipt) != 0) ok = false;
         snprintf(target, sizeof(target), "%s/%s", folder, name);
         if (ok) {
@@ -517,6 +548,8 @@ static bool save_receipt(const char *path, const char *name, const char *digest,
         }
     }
     pthread_mutex_unlock(&receipt_lock);
+    if(ok){drive_note_session_receipt(digest,(int64_t)time(NULL));
+        media_record_received_backup(name,source,strstr(source,"Red local")?"LAN":"Google Drive",bytes,elapsed_ms);}
     return ok;
 }
 
@@ -553,7 +586,7 @@ static void download(void)
                  remote_source[0] ? remote_source : "Cuenta de Drive",
                  valid ? "" : " · ZIP sin validar");
         if (!downloaded || !digest_zip(temporary,digest)) result = CURLE_WEIRD_SERVER_REPLY;
-        else if (!save_receipt(temporary,filename,digest,origin)) result = CURLE_WRITE_ERROR;
+        else if (!save_receipt(temporary,filename,digest,origin,drive_elapsed_since(transfer_started))) result = CURLE_WRITE_ERROR;
         else if(valid) {
             char stored[600];
             int n=snprintf(stored,sizeof(stored),"%s/%s/%s",received_dir,digest,filename);
@@ -1328,7 +1361,7 @@ static void download_tree(void)
     remove(part);
     BackupInfo info;
     mkdir(received_dir, 0777);
-    if (restored && backup_read(path,&info,NULL,NULL) && digest_zip(path,digest) && save_receipt(path,name,digest,source)) {
+    if (restored && backup_read(path,&info,NULL,NULL) && digest_zip(path,digest) && save_receipt(path,name,digest,source,drive_elapsed_since(transfer_started))) {
         strcpy(completed_receipt,digest);
         result = CURLE_OK;
         http = 200;
@@ -1339,7 +1372,9 @@ static void download_tree(void)
 static void upload(void)
 {
     char parent[160];
-    if (!find_folder() || !ensure_folder(folder_id, media_upload ? "Multimedia" : "Saves", parent)) return;
+    char debug_day[11]="";const bool debug=media_upload&&media_total==1&&cc_dbg_packet(media_batch[0].path,media_batch[0].name,debug_day);
+    if (!find_folder() || !ensure_folder(folder_id, debug?"Debug":media_upload ? "Multimedia" : "Saves", parent)) return;
+    if(debug){char group[160];if(!ensure_folder(parent,debug_day,group))return;strcpy(parent,group);}
     if (media_upload) {
         for (size_t i = 0; i < media_total; ++i) {
             struct stat info;
@@ -1356,9 +1391,10 @@ static void upload(void)
         for (; media_cursor < media_total && drive_running(); ++media_cursor) {
             atomic_store(&media_display_index,(unsigned)media_cursor);
             const MediaItem *item = &media_batch[media_cursor];
-            upload_blob(item->path,item->name,parent,NULL,media_mime(item->name));
+            OSTime item_started=OSGetSystemTime();
+            upload_blob(item->path,item->name,parent,NULL,debug?"text/plain":media_mime(item->name));
             if (!ok()) return;
-            media_record_send(item->path,item->name,"Google Drive","CreamCloud/Multimedia",false);
+            media_record_send_measured(item->path,item->name,"Google Drive",debug?"CreamCloud/Debug":"CreamCloud/Multimedia",false,item->bytes,drive_elapsed_since(item_started),"drive",NULL);
         }
         if (!drive_running()) result = CURLE_ABORTED_BY_CALLBACK;
         return;
@@ -1417,7 +1453,7 @@ static void upload(void)
             if (cancelled) atomic_store(&cancel,true);
             result = failure;
             http = code;
-        } else media_record_send(NULL, info.title, "Google Drive", "CreamCloud/Saves", false);
+        } else media_record_send_measured(NULL,info.title,"Google Drive","CreamCloud/Saves",false,total_bytes,drive_elapsed_since(transfer_started),"drive",NULL);
     }
     free(tree);
 }
@@ -1497,7 +1533,7 @@ static void upload_account(void)
                 if (cancelled) atomic_store(&cancel, true);
                 result = failure;
                 http = code;
-            } else media_record_send(NULL, label, "Google Drive", "CreamCloud/Cuentas", false);
+            } else media_record_send_measured(NULL,label,"Google Drive","CreamCloud/Cuentas",false,total_bytes,drive_elapsed_since(transfer_started),"drive",NULL);
         }
     }
     remove(online);
@@ -1720,7 +1756,7 @@ static void *run(void *unused)
         else if (remote_kind == DRIVE_MEDIA) {
             char path[350], digest[65];
             snprintf(path,sizeof(path),"%s" CREAM_TEMP_DIR "/.drive-media.part",mount_path);
-            if (fetch_blob(selected_id,path) && (!digest_zip(path,digest) || !media_store(path,filename,digest,remote_source,"Google Drive")))
+            if (fetch_blob(selected_id,path) && (!digest_zip(path,digest) || !media_store(path,filename,digest,remote_source,"Google Drive",drive_elapsed_since(transfer_started))))
                 result = CURLE_WRITE_ERROR;
             remove(path);
         } else download();
@@ -1730,13 +1766,14 @@ static void *run(void *unused)
         result = backup_read_game(opened_path, inspect_game, &inspected) ? CURLE_OK : CURLE_READ_ERROR;
     } else if (action == EXPORT) result = export_zip() ? CURLE_OK : CURLE_WRITE_ERROR;
     else if(action==VERSION_HISTORY) result=scan_version_history()?CURLE_OK:CURLE_READ_ERROR;
+    else if(action==RESTORE_PREFLIGHT) run_restore_preflight();
     else if(action==VERSION_COMPARE) result=restore_compare(opened_path,view.backup.title_id,view.usb,maps,map_count,
                                                             &comparison_same)?CURLE_OK:CURLE_READ_ERROR;
     else if(action>=APPLY && action<=DISCARD) {
-        if (action == APPLY) restore_apply(mount_path, opened_path, view.backup.title_id, view.usb,
+        if (action == APPLY) restore_ok=restore_apply(mount_path, opened_path, view.backup.title_id, view.usb,
                                            maps, map_count, &restore_result);
         else if (action == RECOVER) restore_recover(mount_path, &restore_result);
-        else if (action == RETRY) restore_retry(mount_path, &restore_result);
+        else if (action == RETRY) restore_ok=restore_retry(mount_path, &restore_result);
         else restore_discard(mount_path, &restore_result);
     } else {
         CURL *curl=connection(action==CODE?"https://oauth2.googleapis.com/device/code":"https://oauth2.googleapis.com/token");
@@ -1760,8 +1797,9 @@ static bool start(int job)
     if(active) return false;
     home_menu_protect();
     action=job;
+    if(job==APPLY || job==RETRY || job==OPEN_BACKUP || job==RESTORE_PREFLIGHT)view.restore_finished=false;
     if(job==MII_LOOKUP) {memset(&mii_pending,0,sizeof(mii_pending));strcpy(mii_pending.id,mii_job_id);}
-    if (job == APPLY || job == RETRY || job==VERSION_COMPARE) restore_clear_cancel();
+    if (job == APPLY || job == RETRY || job==VERSION_COMPARE || job==RESTORE_PREFLIGHT) restore_clear_cancel();
     atomic_store(&done,false);atomic_store(&cancel,false);
     atomic_store(&transfer_pause_requested,false);atomic_store(&transfer_paused,false);atomic_store(&transfer_can_pause,false);
     view.transfer_paused=view.transfer_pause_requested=view.transfer_can_pause=false;
@@ -1914,6 +1952,9 @@ static bool scan_received_dir(const char *directory, const char *parent, bool me
                 entry.channel[strcspn(entry.channel, "\r\n")] = 0;
             if (fgets(entry.origin, sizeof(entry.origin), receipt))
                 entry.origin[strcspn(entry.origin, "\r\n")] = 0;
+            char timing[64];unsigned long long ms;
+            if(fgets(timing,sizeof(timing),receipt)&&sscanf(timing,"elapsed_ms=%llu",&ms)==1)
+                entry.elapsed_ms=(uint64_t)ms;
             fclose(receipt);
         }
         add_received(&entry);
@@ -1956,7 +1997,7 @@ static void read_received(void)
     if (!received_index[0]) return;
     const unsigned revision = atomic_load(&received_revision);
     if (received_loaded && indexed_revision == revision) return;
-    const ReceivedIndex expected = {2, 0, directory_modified(received_dir), directory_modified(received_media_dir)};
+    const ReceivedIndex expected = {3, 0, directory_modified(received_dir), directory_modified(received_media_dir)};
     if (!received_loaded && revision == 0 && load_received_index(&expected)) {
         received_loaded = true;
         return;
@@ -1986,6 +2027,11 @@ static void read_received(void)
     remove(part);
 }
 
+bool drive_activity_receipt(size_t ordinal,ActivityReceipt *r){
+    if(!r||view.page!=DRIVE_RECEIVED||ordinal>=received_count)return false;
+    const ReceivedEntry *e=&received[ordinal];
+    *r=(ActivityReceipt){e->origin,e->key,e->channel,session_clock[ordinal]?session_clock[ordinal]:e->date,e->elapsed_ms};return true;
+}
 static void show_received(void)
 {
     read_received();
@@ -1993,7 +2039,7 @@ static void show_received(void)
         const ReceivedEntry *entry = &received[i];
         strcpy(view.files[i], entry->name);
         view.kinds[i] = entry->kind;
-        snprintf(view.uploaded_from[i],sizeof(view.uploaded_from[i]),"%.60s",entry->origin);
+        char hidden_host[16];activity_peer_name(entry->origin,view.uploaded_from[i],sizeof(view.uploaded_from[i]),hidden_host);
         view.sizes[i][0]=0;
         /* Read actual file size from the validated receipt path, never the archive payload. */
         char path[600];
@@ -2011,9 +2057,14 @@ static void show_received(void)
         char date[32] = "";
         if (localtime_r(&time, &local)) strftime(date, sizeof(date), "%d/%m/%Y %H:%M", &local);
         snprintf(view.details[i], sizeof(view.details[i]), "%.75s%s%.20s · %s",
-                 entry->origin[0] ? entry->origin : "En la SD",
+                 view.uploaded_from[i][0] ? view.uploaded_from[i] : (hidden_host[0] ? cc_text(CC_TX_LAN_DEVICE_0423) : "En la SD"),
                  entry->channel[0] ? " · " : "", entry->channel, date);
     }
+    /* Resolve the bounded index once per refreshed catalog, not every frame. */
+    pthread_mutex_lock(&session_rx_lock);session_rows_n=0;memset(session_clock,0,sizeof(session_clock));
+    for(size_t i=0;i<received_count;++i)for(size_t k=0;k<session_keys_n;++k)
+        if(!strcmp(received[i].key,session_keys[k].key)){session_rows[session_rows_n++]=i;session_clock[i]=session_keys[k].finished;break;}
+    pthread_mutex_unlock(&session_rx_lock);
     view.count = received_count;
 }
 
@@ -2460,6 +2511,11 @@ bool drive_tick(void)
     }
     if(active && atomic_load(&done)) {
         pthread_join(thread,NULL);
+        if(setup_auth_discard && (action==CODE || action==TOKEN)){
+            setup_auth_discard=false;view.busy=active=false;view.pending=false;
+            *device=*access_token=*refresh_token=0;view.url[0]=view.code[0]=0;view.qr[0]=0;
+            return true;
+        }
         if(action==LIST && cloud_library==DRIVE_LIB_ACCOUNTS && !folder_depth && ok())
             memset(mii_cache,0,sizeof(mii_cache));
         if(action==MII_LOOKUP) {
@@ -2517,6 +2573,34 @@ bool drive_tick(void)
             snprintf(view.status,sizeof(view.status),result!=CURLE_OK ? "Lectura parcial de la SD." :
                      history_truncated ? "Últimas versiones disponibles · lista limitada." :
                      "%u versiones · de reciente a antigua.",(unsigned)view.count);
+        } else if(action==RESTORE_PREFLIGHT) {
+            view.usb=preflight.usb;
+            const char *volume=view.usb?"USB":cc_text(CC_TX_CONSOLE_0309);
+            if(preflight.error || atomic_load(&cancel)) {
+                view.review=clone_all=false; view.storage_summary[0]=0;
+                if(preflight.error==CC_TX_RESTORE_MISSING)
+                    snprintf(view.status,sizeof(view.status),cc_text(preflight.error),preflight.missing,volume);
+                else if(preflight.error==CC_TX_RESTORE_SHARED_MISSING)
+                    snprintf(view.status,sizeof(view.status),cc_text(preflight.error),volume);
+                else snprintf(view.status,sizeof(view.status),"%s",cc_text(preflight.error?preflight.error:CC_TX_CANCEL_0254));
+            } else {
+                char available[24];file_browser_size(available,sizeof(available),preflight.free_bytes);
+                snprintf(view.storage_summary,sizeof(view.storage_summary),cc_text(CC_TX_RESTORE_REVIEW_SUMMARY),
+                    (unsigned)map_count,volume,available);
+                view.restore_destinations=(unsigned)map_count;view.restore_cloned=clone_all;view.review_cursor=0;
+                uint32_t ids[12];char names[12][64];size_t n=saves_accounts(ids,names);
+                for(size_t i=0;i<map_count;++i){
+                    const char *src="common", *dst=src;
+                    for(size_t j=0;j<view.backup.count;++j)if(view.backup.profiles[j].id==maps[i].source){src=view.backup.profiles[j].name;break;}
+                    for(size_t j=0;j<n;++j)if(ids[j]==maps[i].target){dst=names[j];break;}
+                    snprintf(view.review_rows[i].from,sizeof(view.review_rows[i].from),"%s",src);
+                    snprintf(view.review_rows[i].to,sizeof(view.review_rows[i].to),"%s",dst);
+                    view.review_rows[i].source=maps[i].source;view.review_rows[i].target=maps[i].target;
+                }
+                view.review=true;
+                snprintf(view.status,sizeof(view.status),"%s",cc_text(CC_TX_RESTORE_READY));
+                if(preflight.history && !start(VERSION_COMPARE))view.review=clone_all=false;
+            }
         } else if(action==VERSION_COMPARE) {
             if(result==CURLE_OK) {
                 snprintf(view.status,sizeof(view.status),"%s · %u coinciden · %u diferentes · A restaura / B cancela",
@@ -2527,6 +2611,7 @@ bool drive_tick(void)
             }
         } else if (action >= APPLY && action<=DISCARD) {
             view.restore = restore_result;
+            if(action==APPLY || action==RETRY){view.restore_finished=true;view.restore_failed=!restore_ok;}
             if (*view.restore.message)
                 snprintf(view.status, sizeof(view.status), "%.149s", view.restore.message);
             if (view.restore.pending || view.restore.can_retry) {
@@ -2579,10 +2664,11 @@ bool drive_tick(void)
             snprintf(view.status,sizeof(view.status),"Introduce el código en tu teléfono o PC.");
         } else if(action==TOKEN && result==CURLE_OK && http==200 &&
                   field(response.body,"access_token",access_token,sizeof(access_token))) {
-            view.pending=false;view.linked=true;
+            view.pending=false;view.linked=!setup_auth_owned;
             field(response.body,"refresh_token",refresh_token,sizeof(refresh_token));
             long seconds = number("\"expires_in\"",3600);
             token_expires = now+OSSecondsToTicks(seconds > 15 ? seconds-10 : seconds);
+            if(setup_auth_owned){setup_auth_ready=true;view.code[0]=view.url[0]=0;view.qr[0]=0;return true;}
             view.page = DRIVE_CLOUD;
             bool persisted = save_session();
             drive_refresh();
@@ -2598,7 +2684,7 @@ bool drive_tick(void)
                      (media_upload ? "Multimedia guardada en Google Drive." : "Respaldo guardado en Google Drive.") :
                      "Slot actualizado en Google Drive.");
             if (action == REPLACE_SLOT)
-                media_record_send(NULL, filename, "Google Drive", "CreamCloud/Saves", false);
+                media_record_send_measured(NULL,filename,"Google Drive","CreamCloud/Saves",false,total_bytes,drive_elapsed_since(transfer_started),"drive",NULL);
             bool from_console = console_upload.count || console_upload.game_count;
             if (action == UPLOAD) {
                 clear_console_upload(&console_upload);
@@ -2795,7 +2881,10 @@ bool drive_tick(void)
 void drive_select(int direction)
 {
     if (view.detail) {
-        if (!active && view.backup.count)
+        if(!active && view.review && view.restore_destinations) {
+            size_t n=view.restore_destinations;
+            view.review_cursor=(view.review_cursor+n+(direction>0?1:n-1))%n;
+        } else if (!active && view.backup.count)
             view.profile = (view.profile + view.backup.count + (direction > 0 ? 1 : view.backup.count-1)) % view.backup.count;
         return;
     }
@@ -2804,7 +2893,8 @@ void drive_select(int direction)
 
 void drive_choose(size_t index)
 {
-    if (view.detail && !active && index < view.backup.count) view.profile = index;
+    if(view.detail && view.review && !active && index<view.restore_destinations)view.review_cursor=index;
+    else if (view.detail && !active && index < view.backup.count) view.profile = index;
     else if (!view.detail && index < view.count) {
         if (view.selected != index) {
             if (view.page == DRIVE_INCIDENTS) view.review = false;
@@ -3034,6 +3124,25 @@ void drive_replace_slot(void)
     if (start(REPLACE_SLOT)) snprintf(view.status,sizeof(view.status),"Reemplazando el contenido del slot…");
 }
 
+bool drive_setup_begin(void){
+    if(view.linked || setup_auth_ready || view.pending || active || !client[0] || !secret[0])return false;
+    setup_auth_discard=false;setup_auth_owned=true;
+    if(start(CODE))return true;
+    setup_auth_owned=false;return false;
+}
+bool drive_setup_ready(void){return view.linked || setup_auth_ready;}
+bool drive_setup_finish(bool commit){
+    if(!setup_auth_owned)return true;
+    if(commit && setup_auth_ready){
+        if(!save_session())return false;
+        view.linked=true;setup_auth_ready=setup_auth_owned=false;return true;
+    }
+    setup_auth_ready=setup_auth_owned=false;view.pending=false;view.url[0]=view.code[0]=0;view.qr[0]=0;
+    if(active && (action==CODE || action==TOKEN)){setup_auth_discard=true;atomic_store(&cancel,true);}
+    else {*device=*access_token=*refresh_token=0;}
+    return true;
+}
+
 void drive_link_for_upload(void)
 {
     if (active) return;
@@ -3147,6 +3256,19 @@ unavailable:
     return false;
 }
 
+bool drive_upload_debug(const char *path,const char *name)
+{
+    char day[11];struct stat st;
+    const char *dir=cc_dbg_packet(path,name,day);
+    if(active||!view.linked||!dir || dir-path!=(ptrdiff_t)strlen(mount_path)||strncmp(path,mount_path,strlen(mount_path))||
+       stat(path,&st)!=0||st.st_size<=0||st.st_size>128*1024)return false;
+    clear_console_upload(&console_upload);
+    media_batch[0]=(MediaItem){0};snprintf(media_batch[0].path,sizeof(media_batch[0].path),"%s",path);
+    snprintf(media_batch[0].name,sizeof(media_batch[0].name),"%s",name);media_batch[0].bytes=(uint64_t)st.st_size;
+    snprintf(filename,sizeof(filename),"%s",name);media_total=1;media_cursor=0;media_upload=true;
+    return start(UPLOAD);
+}
+
 bool drive_upload_media(size_t selected, bool multiple,bool visible_drc)
 {
     if (active || !view.linked || !mount_path[0] || media_mark_count() > sizeof(media_batch) / sizeof(media_batch[0])) return false;
@@ -3211,8 +3333,8 @@ void drive_back(void)
         if(action==LIST && view.page==DRIVE_CLOUD && folder_depth && !view.slot_review) {
             pending_cloud_back=true;
             atomic_store(&cancel,true);
-        } else if (action == APPLY || action == RETRY || action==VERSION_COMPARE) {
-            restore_request_cancel();
+        } else if (action == APPLY || action == RETRY || action==VERSION_COMPARE || action==RESTORE_PREFLIGHT) {
+        atomic_store(&cancel,true);restore_request_cancel();
             snprintf(view.status, sizeof(view.status), "Cancelando y verificando el estado anterior…");
         } else if (action == EXPORT || action==VERSION_HISTORY) {
             atomic_store(&cancel,true);
@@ -3305,51 +3427,41 @@ void drive_toggle_profile(void)
     else view.include[i] = !view.include[i];
 }
 
-static bool prefer_usb(RestoreStorage mlc, RestoreStorage usb)
+static void run_restore_preflight(void)
 {
-    // Follow existing player saves first, even for a brand-new account.
-    if (!!usb.profiles != !!mlc.profiles) return usb.profiles != 0;
-    if (!usb.profiles && usb.common != mlc.common) return usb.common;
-    if (usb.installed != mlc.installed) return usb.installed;
-    if (usb.target_data != mlc.target_data) return usb.target_data;
-    if (usb.profiles != mlc.profiles) return usb.profiles > mlc.profiles;
-    return usb.base && !mlc.base;
+    bool valid[2]={true,true};
+    uint32_t first_missing[2]={0,0};
+    RestoreStorage volumes[2]={{0}};
+    for(size_t i=0;i<map_count;++i){
+        if(atomic_load(&cancel) || !restore_probe(preflight.title,maps[i].target,volumes)){
+            preflight.error=CC_TX_RESTORE_PROBE_FAILED;return;
+        }
+        for(unsigned v=0;v<2;++v){
+            if(valid[v] && (!volumes[v].base || !volumes[v].target_data || volumes[v].target_dir!=1)){
+                valid[v]=false;first_missing[v]=maps[i].target;
+            }
+        }
+    }
+    if(preflight.automatic){
+        if(valid[0]!=valid[1])preflight.usb=valid[1];
+        else if(volumes[0].installed!=volumes[1].installed)preflight.usb=volumes[1].installed;
+    }
+    unsigned v=preflight.usb;
+    if(!valid[v]){
+        preflight.missing=first_missing[v];
+        preflight.error=preflight.missing?CC_TX_RESTORE_MISSING:CC_TX_RESTORE_SHARED_MISSING;
+    }else if(!volumes[v].space_known)preflight.error=CC_TX_RESTORE_NO_ROOM;
+    else preflight.free_bytes=volumes[v].free_bytes;
 }
 
-static bool review_storage(uint32_t target, bool single)
+static void start_restore_preview(void)
 {
-    RestoreStorage volumes[2];
-    if (!restore_probe(view.backup.title_id,single ? target : 0,volumes)) {
-        snprintf(view.status,sizeof(view.status),"No se pudo revisar el almacenamiento.");
-        return false;
-    }
-    if (!manual_storage) view.usb = prefer_usb(volumes[0],volumes[1]);
-    const RestoreStorage *chosen = &volumes[view.usb];
-    if (!chosen->base || (single && chosen->target_dir < 0)) {
-        snprintf(view.status,sizeof(view.status),"Comprueba el guardado en %s.",view.usb ? "USB" : "consola");
-        return false;
-    }
-    if (single && target && view.usb && !chosen->target_data) {
-        snprintf(view.status,sizeof(view.status),"USB · Guarda primero en el juego con esa cuenta.");
-        return false;
-    }
-    view.create_profile = single && chosen->target_dir == 0;
-    snprintf(view.storage_summary,sizeof(view.storage_summary),
-             "Perfiles con datos · Consola %u · USB %u",volumes[0].profiles,volumes[1].profiles);
-    return true;
-}
-
-static void preview_version(void)
-{
-    if(view.page!=DRIVE_HISTORY)return;
-    if(!clone_all) {
-        map_count=0;
-        for(size_t i=0;i<view.backup.count;++i)
-            if(view.include[i])maps[map_count++]=(RestoreMap){view.backup.profiles[i].id,view.targets[i]};
-    }
-    if(start(VERSION_COMPARE))
-        snprintf(view.status,sizeof(view.status),"Comparando la versión con las partidas actuales…");
-    else view.review=clone_all=false;
+    memset(&preflight,0,sizeof(preflight));
+    preflight.title=view.backup.title_id;preflight.usb=view.usb;
+    preflight.automatic=!manual_storage;preflight.history=view.page==DRIVE_HISTORY;
+    view.review=false;view.create_profile=false;view.storage_summary[0]=0;
+    if(!start(RESTORE_PREFLIGHT))clone_all=false;
+    else snprintf(view.status,sizeof(view.status),"%s",cc_text(CC_TX_RESTORE_PREFLIGHT));
 }
 
 void drive_clone_all(void)
@@ -3368,11 +3480,8 @@ void drive_clone_all(void)
     for (size_t i = 0; i < count; ++i)
         if (ids[i]) maps[map_count++] = (RestoreMap){source,ids[i]};
     if (!map_count) return;
-    if (!review_storage(maps[0].target,map_count == 1)) return;
-    clone_all = view.review = true;
-    snprintf(view.status,sizeof(view.status),"A · %u cuentas en %s.",
-             (unsigned)map_count,view.usb ? "USB" : "la consola");
-    preview_version();
+    clone_all=true;
+    start_restore_preview();
 }
 
 void drive_prepare_restore(void)
@@ -3383,28 +3492,23 @@ void drive_prepare_restore(void)
         return;
     }
     size_t total = 0;
-    uint32_t target = 0;
     for (size_t i = 0; i < view.backup.count; ++i) {
         if (!view.include[i]) continue;
         for (size_t j = 0; j < i; ++j) if (view.include[j] && view.targets[i] == view.targets[j]) {
             snprintf(view.status, sizeof(view.status), "Elige un destino diferente para cada perfil.");
             return;
         }
-        target = view.targets[i];
         ++total;
     }
     if (!total) {
         snprintf(view.status, sizeof(view.status), "Selecciona al menos un perfil y un destino.");
         return;
     }
-    if (!review_storage(target,total == 1)) return;
-    clone_all = false;
-    view.review = true;
-    if (total == 1 && target)
-        snprintf(view.status,sizeof(view.status),"A · %s · Cuenta %08x",view.usb ? "USB" : "Consola",(unsigned)target);
-    else snprintf(view.status, sizeof(view.status), "A confirma %u destinos en %s. B vuelve sin escribir.",
-             (unsigned)total, view.usb ? "USB" : "memoria interna");
-    preview_version();
+    map_count=0;
+    for(size_t i=0;i<view.backup.count;++i)
+        if(view.include[i])maps[map_count++]=(RestoreMap){view.backup.profiles[i].id,view.targets[i]};
+    clone_all=false;
+    start_restore_preview();
 }
 
 void drive_storage(void)
@@ -3465,14 +3569,14 @@ bool drive_lan_temporary(char *path, size_t capacity)
     return n > 0 && (size_t)n < capacity;
 }
 
-int drive_lan_received(const char *path, const char *name, const char *digest, const char *source)
+int drive_lan_received(const char *path, const char *name, const char *digest, const char *source,uint64_t elapsed_ms)
 {
     if (!zip_name(name) || !safe_id(digest) || strlen(digest) != 64) return 0;
     BackupInfo info;
     if (!backup_read(path, &info, NULL, NULL)) return 0;
     char origin[100];
-    snprintf(origin,sizeof(origin),"%.65s · Red local",source);
-    if (!save_receipt(path,name,digest,origin)) return -1;
+    snprintf(origin,sizeof(origin),"%.80s · Red local",source);
+    if (!save_receipt(path,name,digest,origin,elapsed_ms)) return -1;
     /* The old receipt may use a different filename for this digest: in that
      * case ordinary notice is safer than guessing a target. */
     char stored[600];

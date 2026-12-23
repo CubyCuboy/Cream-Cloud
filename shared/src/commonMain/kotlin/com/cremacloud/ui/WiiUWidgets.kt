@@ -1,5 +1,7 @@
 package com.cremacloud.ui
 
+import com.cremacloud.core.tr
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
@@ -49,9 +51,12 @@ import com.cremacloud.core.WorkspaceCue
  *   `frutiger-aero-design`: vidrio Aero, botones gel con reflejo al 50%,
  *   resplandor exterior acuático y bordes luminosos.
  */
-enum class ButtonStyle(val displayName: String, val storageValue: String) {
-    SOLIDO("Sólido", "solido"),
-    FRUTIGER("Frutiger Aero", "frutiger");
+enum class ButtonStyle(private val displayNameKey: String, val storageValue: String) {
+    SOLIDO("ui_solido_b93e1ba5", "solido"),
+    FRUTIGER("ui_frutiger_aero_02de380f", "frutiger");
+
+    val displayName: String get() = tr(displayNameKey)
+
 
     companion object {
         fun fromStored(value: String?): ButtonStyle =
@@ -128,15 +133,15 @@ private fun FrutigerFilledButton(
     shape: Shape,
     content: @Composable RowScope.() -> Unit
 ) {
-    val primary = lerp(MaterialTheme.colorScheme.primary, Color(0xFF00325A), 0.68f)
+    val primary = lerp(MaterialTheme.colorScheme.primary, Color(0xFF111820), 0.66f)
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val bodyGradient = Brush.verticalGradient(
         colorStops = arrayOf(
-            0.00f to lerp(primary, AquaDeep, 0.35f),
+            0.00f to lerp(primary, MaterialTheme.colorScheme.primary, 0.13f),
             0.48f to primary,
-            0.50f to lerp(primary, Color(0xFF001D35), 0.40f),
-            1.00f to lerp(primary, Color(0xFF007C93), 0.35f)
+            0.50f to lerp(primary, Color.Black, 0.30f),
+            1.00f to lerp(primary, MaterialTheme.colorScheme.primary, 0.16f)
         )
     )
     Box(
@@ -207,7 +212,7 @@ private fun FrutigerOutlinedButton(
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        lerp(surface, Color(0xFF48DBFB), if (dark) 0.16f else 0.10f).copy(alpha = 0.88f),
+                        lerp(surface, primary, if (dark) 0.12f else 0.09f).copy(alpha = 0.88f),
                         surface.copy(alpha = 0.40f)
                     )
                 )
@@ -289,7 +294,7 @@ fun GlassSurface(
     containerColor: Color = MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
     borderColor: Color = MaterialTheme.colorScheme.outlineVariant,
     elevation: Dp = 8.dp,
-    effectTint: Color = AquaDeep,
+    effectTint: Color = MaterialTheme.colorScheme.primary,
     content: @Composable () -> Unit
 ) {
     if (LocalButtonStyle.current == ButtonStyle.SOLIDO) {

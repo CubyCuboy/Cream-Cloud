@@ -10,11 +10,16 @@ def properties_text(value):
 
 
 def package_fields(platform, package, version, build, notes):
-    extension = "apk"
+    extension = {"android": "apk", "windows": "msi"}[platform]
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,90}[.]" + extension, package.name) or ".." in package.name:
         raise ValueError(f"Invalid {platform} asset name: {package.name}. Use letters, digits, dots, dashes or underscores.")
     if len(version) > 32 or not re.fullmatch(r"[0-9]+[.][0-9]+(?:[.][0-9]+)?", version):
         raise ValueError(f"Invalid version: {version}")
+    if platform == "windows":
+        parts = [int(x) for x in version.split(".")]
+        if len(parts) != 3 or max(parts) > 999:
+            raise ValueError("Windows requires exactly three components in 0..999.")
+        build = sum(x * weight for x, weight in zip(parts, [1000000, 1000, 1]))
     if build is None or not 1 <= build <= 2147483647:
         raise ValueError(f"Invalid or missing build for {platform}.")
     if len(notes) > 4000:
@@ -37,16 +42,27 @@ def package_fields(platform, package, version, build, notes):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--android", metavar="PACKAGE", type=Path, required=True)
-    parser.add_argument("--android-version", required=True)
-    parser.add_argument("--android-notes", type=Path)
+    for key in ["android", "windows"]:
+        parser.add_argument(f"--{key}", metavar="PACKAGE", type=Path)
+        parser.add_argument(f"--{key}-version")
+        parser.add_argument(f"--{key}-notes", type=Path)
     parser.add_argument("--android-build", type=int)
     parser.add_argument("--output", type=Path, default=Path("creamcloud-updates.properties"))
     args = parser.parse_args()
+    if not args.android and not args.windows:
+        parser.error("Specify --android or --windows.")
     lines = ["schema=1"]
     try:
-        lines += package_fields("android", args.android, args.android_version, args.android_build,
-                                args.android_notes.read_text(encoding="utf8") if args.android_notes else "")
+        for key in ["android", "windows"]:
+            path = getattr(args, key)
+            if not path:
+                continue
+            version = getattr(args, f"{key}_version")
+            if not version:
+                parser.error(f"--{key}-version is required.")
+            notes_file = getattr(args, f"{key}_notes")
+            lines += package_fields(key, path, version, args.android_build,
+                                    notes_file.read_text(encoding="utf8") if notes_file else "")
         with args.output.open("x", encoding="utf-8", newline="\n") as stream:
             stream.write("\n".join(lines) + "\n")
     except (OSError, ValueError) as error:

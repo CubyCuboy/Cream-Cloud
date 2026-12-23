@@ -30,11 +30,11 @@ static const Palette themes_dark[]={
     {CC_TX_SLATE_1267,0x161C21FF,0xECF3F8FF,0xBBC8D2FF,0xA3BFD0FF,0x202931FF,0x2B3740FF,0x788B9AFF,0xA1D3B7FF}
 };
 enum { THEME_COUNT=sizeof(themes)/sizeof(themes[0]),
-       APPEARANCE_SOLID=THEME_COUNT+1, APPEARANCE_AERO, APPEARANCE_LIGHT, APPEARANCE_DARK, APPEARANCE_SAVE_GRID, APPEARANCE_CLOCK };
+       APPEARANCE_SOLID=THEME_COUNT+1, APPEARANCE_AERO, APPEARANCE_LIGHT, APPEARANCE_DARK, APPEARANCE_SAVE_GRID, APPEARANCE_CLOCK, APPEARANCE_DRAWER };
 enum { CLOCK_24H, CLOCK_12H, CLOCK_HIDDEN, CLOCK_MODE_COUNT };
 _Static_assert(sizeof(themes_dark)==sizeof(themes),"both modes must carry the same palettes");
 
-typedef struct { unsigned theme, notch; bool solid, dark, save_grid; unsigned clock; } AppearancePrefs;
+typedef struct { unsigned theme, notch; bool solid, dark, save_grid; unsigned clock; bool drawer; } AppearancePrefs;
 
 static inline const Palette *appearance_palette(unsigned index,bool dark)
 {
@@ -50,8 +50,8 @@ static inline AppearancePrefs appearance_read(FILE *file)
     char line[128];
     if(!fgets(line,sizeof(line),file))return prefs;
     char *pos=line;
-    unsigned long value[6]={0};
-    for(unsigned i=0;i<6;++i) {
+    unsigned long value[7]={0};
+    for(unsigned i=0;i<7;++i) {
         while(isspace((unsigned char)*pos))++pos;
         if(!isdigit((unsigned char)*pos))break;
         char *end;
@@ -66,14 +66,15 @@ static inline AppearancePrefs appearance_read(FILE *file)
     prefs.notch=(unsigned)(value[2]&127u);
     prefs.dark=value[3]==1;
     prefs.save_grid=value[4]==1;
+    prefs.drawer=value[6]==1;
     prefs.clock=value[5]<CLOCK_MODE_COUNT?(unsigned)value[5]:CLOCK_24H;
     return prefs;
 }
 static inline bool appearance_write(FILE *file,AppearancePrefs prefs)
 {
-    return file && fprintf(file,"%u %u %u %u %u %u\n",prefs.theme,(unsigned)prefs.solid,
+    return file && fprintf(file,"%u %u %u %u %u %u %u\n",prefs.theme,(unsigned)prefs.solid,
         prefs.notch&127u,(unsigned)prefs.dark,(unsigned)prefs.save_grid,
-        prefs.clock<CLOCK_MODE_COUNT?prefs.clock:CLOCK_24H)>0;
+        prefs.clock<CLOCK_MODE_COUNT?prefs.clock:CLOCK_24H,(unsigned)prefs.drawer)>0;
 }
 
 /* Palette-relative placeholder tint, used by both the software canvas and

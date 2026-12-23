@@ -1,0 +1,44 @@
+"""Probe a disposable SD image; distinguish migration from a new folder and resume a draft after a crash."""
+import os,shutil,subprocess,tempfile
+from pathlib import Path
+root=Path(__file__).resolve().parent.parent
+code=r'''
+#include "setup_wizard.h"
+#include <assert.h>
+int main(int argc,char **argv){
+ assert(argc==3); const char *sd=argv[1],*legacy=argv[2];SetupWizard w={0},restored={0};
+ assert(setup_probe(sd,&w)==SETUP_FRESH);assert(setup_probe(NULL,&w)==SETUP_FRESH);
+ assert(setup_probe(legacy,&w)==SETUP_EXISTING);assert(setup_store(legacy,&w,true));
+ assert(setup_done(legacy));assert(setup_items(&(SetupWizard){.first=true})==4);
+ w.first=true; w.prefs=(SetupOptions){.lang=0,.theme=6,.hover=1,.live=1};
+ assert(setup_edit(&w,1,1) && w.prefs.lang==2);w.step=1;
+ assert(setup_edit(&w,0,1)&&w.prefs.theme==0);assert(setup_edit(&w,0,-1)&&w.prefs.theme==6);
+ assert(setup_edit(&w,1,1)&&w.prefs.dark);assert(setup_edit(&w,3,1)&&w.prefs.drawer);
+ w.step=2;assert(setup_edit(&w,0,1)&&w.prefs.private_ips);assert(setup_edit(&w,3,1)&&w.prefs.reduce);
+ assert(setup_store(sd,&w,false));char p[512];setup_path(p,sizeof p,sd,"runtime.log");FILE *f=fopen(p,"wb");assert(f);fputs("first run log",f);fclose(f);
+ assert(setup_probe(sd,&restored)==SETUP_RESUME && restored.step==2 && !memcmp(&restored.prefs,&w.prefs,sizeof(w.prefs)));
+ w.step=4;assert(setup_store(sd,&w,false));assert(setup_probe(sd,&restored)==SETUP_RESUME && restored.step==4);
+ assert(setup_store(sd,&w,true) && setup_done(sd));assert(!setup_exists(sd,"setup.draft"));
+ assert(setup_probe(sd,&restored)==SETUP_EXISTING && setup_store(sd,&w,true));
+ assert(setup_items(&(SetupWizard){.step=4,.first=false})==3);assert(!setup_store(NULL,&w,false));
+ return 0;
+}
+'''
+with tempfile.TemporaryDirectory() as tmp:
+ d=Path(tmp)
+ for folder in ('sd','old'):
+  (d/folder/'wiiu/apps/Cream_Cloud/confi').mkdir(parents=True)
+ old=d/'old/wiiu/apps/Cream_Cloud/confi/theme.cfg';old.write_bytes(b'legacy sentinel')
+ (d/'w.c').write_text(code,encoding='utf8')
+ if shutil.which('cl'):cmd=['cl','/nologo','/std:c11','/utf-8',f'/I{root}','w.c']
+ else:cmd=['cc','-std=c11','-I',str(root),'w.c','-o','w']
+ subprocess.run(cmd,cwd=d,check=True);subprocess.run([str(d/('w.exe' if os.name=='nt' else 'w')),str(d/'sd'),str(d/'old')],cwd=d,check=True)
+ assert old.read_bytes()==b'legacy sentinel'
+main=(root/'main.c').read_text('utf8');ui=(root/'ui.c').read_text('utf8');inp=(root/'setup_input.inc').read_text('utf8')
+assert main.index('setup_probe(setup_mount,')<main.index('cc_runtime_init(setup_mount)')
+assert main.index('#include "setup_input.inc"')<main.index('const uint32_t scroll_nav=')
+assert 'goto update_input_finished' in inp and 'VPAD_BUTTON_HOME' not in inp
+assert 'if(!w->first)' in inp and 'if(w->step==SETUP_PAGES-1)' in inp
+assert 'UI_SETUP_SETTINGS_TILE' in main and 'UI_SETUP_SETTINGS_TILE' in ui
+assert 'view->setup.active' in ui and 'cc_text_in' in (root/'setup_ui.inc').read_text('utf8')
+print('Setup: fresh/migrated/missing-SD, durable draft/resume, scope, bounded choices, completion, navigation and preservation passed.')

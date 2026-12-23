@@ -1,4 +1,7 @@
 #include "update.h"
+#include "update_transaction.h"
+#include "cream_paths.h"
+#include <coreinit/dynload.h>
 #include "localization.h"
 #include "file_browser.h"
 #include "third_party/cJSON.h"
@@ -15,6 +18,8 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <time.h>
+#include <dirent.h>
 
 extern unsigned char drive_ca_begin[],drive_ca_end[];
 #define UPDATE_REPO "CubyCuboy/Cream-Cloud"
@@ -34,10 +39,43 @@ typedef struct { FILE *file; uint64_t bytes,limit; bool failed; } Download;
 static UpdateView view,worker_view;
 static UpdateOffer offer,worker_offer;
 static char mount_path[256];
+static char running_app[352],staged_app[448],result_path[448];
+static CcUpdatePolicy policy;
+static CcUpdateSession boot_session;
+static bool auto_job,boot_marked,legacy_result,foreground_seen;
+static char legacy_name[72];
+static int policy_slot=-1;
+static char policy_paths[2][448],boot_target[352],boot_backup[448],trial_path[448],boot_marker_path[448];
+static OSDynLoad_Module loader_module;
+static int (*unmount_bundle)(void);
+static bool loader_destination(void)
+{
+    char raw[352]={0},relative[352];
+    int (*get_version)(uint32_t *)=NULL;
+    int (*get_path)(char *,uint32_t)=NULL;
+    uint32_t version=0;
+    if(OSDynLoad_Acquire("homebrew_rpx_loader",&loader_module)!=OS_DYNLOAD_OK)return false;
+    if(OSDynLoad_FindExport(loader_module,OS_DYNLOAD_EXPORT_FUNC,"RL_GetVersion",(void **)&get_version)!=OS_DYNLOAD_OK ||
+       OSDynLoad_FindExport(loader_module,OS_DYNLOAD_EXPORT_FUNC,"RL_GetPathOfRunningExecutable",(void **)&get_path)!=OS_DYNLOAD_OK ||
+       OSDynLoad_FindExport(loader_module,OS_DYNLOAD_EXPORT_FUNC,"RL_UnmountCurrentRunningBundle",(void **)&unmount_bundle)!=OS_DYNLOAD_OK ||
+       !get_version||!get_path||!unmount_bundle||get_version(&version)!=0||version<2||
+       get_path(raw,sizeof(raw))!=0||!memchr(raw,0,sizeof(raw))||
+       !cc_update_app_path(raw,relative,sizeof(relative))) {
+        OSDynLoad_Release(loader_module);loader_module=NULL;unmount_bundle=NULL;
+        return false;
+    }
+    int n=snprintf(running_app,sizeof(running_app),"%s/%s",mount_path,relative);
+    if(n<=0||n>=(int)sizeof(running_app)) {
+        running_app[0]=0;OSDynLoad_Release(loader_module);loader_module=NULL;unmount_bundle=NULL;
+        return false;
+    }
+    return true;
+}
 static bool active,install_job;
 static pthread_t thread;
 static atomic_bool canceled,finished,committing;
-static atomic_uint worker_phase,worker_progress;
+static atomic_uint worker_phase,worker_progress,worker_received;
+static uint64_t download_start_ms;
 
 static bool parse_version(const char *text,Version *v)
 {
@@ -287,20 +325,17 @@ static int probe_path(const char *path,struct stat *st)
 #endif
 }
 
-static bool make_dir(const char *path)
-{
-    if(mkdir(path,0777)==0)return true;
-    if(errno!=EEXIST)return false;
-    struct stat st;
-    return probe_path(path,&st)==0 && S_ISDIR(st.st_mode);
-}
-
 static bool update_paths(char folder[352],char final[448],const UpdateOffer *update)
 {
-    if(!*mount_path || snprintf(folder,352,"%s/wiiu",mount_path)>=352 || !make_dir(folder))return false;
-    if(snprintf(folder,352,"%s/wiiu/apps",mount_path)>=352 || !make_dir(folder))return false;
-    if(snprintf(folder,352,"%s/wiiu/apps/cremacloud",mount_path)>=352 || !make_dir(folder))return false;
-    return snprintf(final,448,"%s/%s",folder,update->name)<448;
+    if(!*mount_path||!*running_app||!unmount_bundle)return false;
+    struct stat st;
+    if(probe_path(running_app,&st)!=0||!S_ISREG(st.st_mode))return false;
+    snprintf(folder,352,"%s",running_app);
+    char *slash=strrchr(folder,'/');
+    if(!slash)return false;
+    *slash=0;
+    int n=snprintf(final,448,"%s/.CreamCloud-update-%s.ready",folder,update->version);
+    return n>0 && n<448;
 }
 
 static int exclusive_file(const char *path)
@@ -320,7 +355,8 @@ static size_t download_cb(char *bytes,size_t size,size_t count,void *userdata)
     if(n>d->limit-d->bytes){d->failed=true;return 0;}
     if(fwrite(bytes,1,n,d->file)!=n){d->failed=true;return 0;}
     d->bytes+=n;
-    atomic_store(&worker_progress,(unsigned)(d->bytes*98/d->limit));
+    atomic_store(&worker_received,(unsigned)d->bytes);
+    atomic_store(&worker_progress,(unsigned)(d->bytes*100/d->limit));
     return n;
 }
 
@@ -384,7 +420,7 @@ static void install_release(void)
 {
     char folder[352],final[448],temporary[448];
     if(!update_paths(folder,final,&worker_offer)) {
-        fail(cc_text(CC_TX_NO_SD_AVAILABLE_OR_COULD_NOT_OPEN_THE_0641));
+        fail(cc_text(CC_TX_UPDATE_TARGET_UNAVAILABLE));
         return;
     }
     struct stat st;
@@ -395,8 +431,9 @@ static void install_release(void)
             const bool valid=same && verify_asset(same,NULL,&worker_offer);
             if(same)fclose(same);
             if(valid) {
+                snprintf(staged_app,sizeof(staged_app),"%s",final);
                 worker_view.phase=UPDATE_READY;worker_view.progress=100;
-                snprintf(worker_view.status,sizeof(worker_view.status),cc_text(CC_TX_THE_DOWNLOADED_VERSION_IS_ALREADY_VERI_0555));
+                snprintf(worker_view.status,sizeof(worker_view.status),"%s",cc_text(CC_TX_STAGED_UPDATE_READY));
                 return;
             }
         }
@@ -452,9 +489,10 @@ static void install_release(void)
                         if(output)fclose(output);
                     }
                     if(copied) {
+                        snprintf(staged_app,sizeof(staged_app),"%s",final);
                         worker_view.phase=UPDATE_READY;
                         worker_view.progress=100;
-                        snprintf(worker_view.status,sizeof(worker_view.status),cc_text(CC_TX_INSTALLED_ALONGSIDE_THE_OLD_COPY_OPEN_0517),worker_offer.name);
+                        snprintf(worker_view.status,sizeof(worker_view.status),"%s",cc_text(CC_TX_STAGED_UPDATE_READY));
                     } else {
                         unlink(final); /* Only the file reserved by this attempt. */
                         fail(cc_text(CC_TX_COULD_NOT_SAVE_THE_NEW_VERSION_PREVIOU_0676));
@@ -485,11 +523,13 @@ static bool launch(bool installing)
     if(active)return false;
     install_job=installing;
     atomic_store(&committing,false);atomic_store(&finished,false);atomic_store(&canceled,false);
-    atomic_store(&worker_progress,0);
+    atomic_store(&worker_progress,0);atomic_store(&worker_received,0);
+    download_start_ms=OSTicksToMilliseconds(OSGetSystemTime());
     atomic_store(&worker_phase,installing?UPDATE_DOWNLOADING:UPDATE_CHECKING);
     if(installing){worker_view=view;worker_offer=offer;}
     else{worker_view=(UpdateView){0};worker_offer=(UpdateOffer){0};view=(UpdateView){0};}
     view.phase=installing?UPDATE_DOWNLOADING:UPDATE_CHECKING;view.progress=0;view.status[0]=0;
+    view.received_bytes=view.elapsed_seconds=0;view.expected_bytes=installing?(unsigned)offer.bytes:0;
     pthread_attr_t attrs;
     if(pthread_attr_init(&attrs)==0) {
         if(pthread_attr_setstacksize(&attrs,256*1024)==0)
@@ -504,8 +544,63 @@ static bool launch(bool installing)
 }
 
 const UpdateView *update_view(void){return &view;}
-bool update_check(void){return launch(false);}
-bool update_install(void){return view.phase==UPDATE_AVAILABLE && launch(true);}
+static int64_t update_now(void){
+    time_t now=time(NULL);return now>0?(int64_t)now:0;
+}
+static bool save_policy(const CcUpdatePolicy *next){
+    int slot=policy_slot==0?1:0;
+    if(!policy_paths[slot][0]||policy.sequence==UINT32_MAX)return false;
+    uint32_t seq=policy.sequence+1;FILE *f=fopen(policy_paths[slot],"wb");
+    if(!f)return false;
+    bool ok=cc_policy_encode(f,next,seq)&&flush_file(f);
+    if(fclose(f)!=0)ok=false;
+    if(ok){policy=*next;policy.sequence=seq;policy_slot=slot;}
+    return ok;
+}
+const CcUpdatePolicy *update_policy(void){return &policy;}
+bool update_set_automatic(bool enabled){
+    CcUpdatePolicy next=policy;next.automatic=enabled;
+    if(!save_policy(&next))return false;
+    if(!enabled)boot_session.offer_pending=false;
+    return true;
+}
+bool update_check(void){
+    /* An explicit search ignores snooze/skip and never triggers a second popup. */
+    if(active)return false;
+    boot_session.session_checked=true;boot_session.offer_pending=false;auto_job=false;
+    return launch(false);
+}
+void update_startup_poll(bool network,bool quiet){
+    if(active||view.phase!=UPDATE_IDLE||!cc_policy_start(&boot_session,&policy,network,quiet))return;
+    auto_job=true;
+    if(!launch(false))auto_job=false;
+}
+bool update_take_prompt(bool quiet){
+    if(!quiet||!boot_session.offer_pending||view.phase!=UPDATE_AVAILABLE)return false;
+    boot_session.offer_pending=false;return cc_policy_offer(&policy,view.version,update_now());
+}
+void update_defer_prompt(void){if(view.phase==UPDATE_AVAILABLE)boot_session.offer_pending=true;}
+bool update_offer_action(UpdateOfferAction action){
+    if(action==UPDATE_OFFER_OPEN)return true;
+    if(action==UPDATE_OFFER_DISABLE)return update_set_automatic(false);
+    CcUpdatePolicy next=policy;
+    if(action==UPDATE_OFFER_SKIP)snprintf(next.skipped,sizeof(next.skipped),"%s",view.version);
+    else if(action==UPDATE_OFFER_LATER){
+        snprintf(next.snoozed,sizeof(next.snoozed),"%s",view.version);
+        next.snooze_until=update_now()+86400;
+    }else return false;
+    return save_policy(&next);
+}
+bool update_install(void)
+{
+    if(view.phase!=UPDATE_AVAILABLE||active)return false;
+    if(!running_app[0] && (!mount_path[0]||!loader_destination())) {
+        view.phase=UPDATE_ERROR;
+        snprintf(view.status,sizeof(view.status),"%s",cc_text(CC_TX_UPDATE_TARGET_UNAVAILABLE));
+        return false;
+    }
+    return launch(true);
+}
 bool update_cancel(void)
 {
     if(!active || atomic_load(&committing) || atomic_load(&finished))return false;
@@ -519,20 +614,90 @@ bool update_tick(void)
     if(atomic_load(&finished)) {
         pthread_join(thread,NULL);
         active=false;view=worker_view;offer=worker_offer;
+        if(!atomic_load(&canceled)){
+            CcUpdatePolicy next=policy;
+            if(!install_job)next.checked=update_now();
+            if(view.phase==UPDATE_ERROR)snprintf(next.failure,sizeof(next.failure),"%s",view.status);
+            if(!install_job||view.phase==UPDATE_ERROR)save_policy(&next);
+            if(auto_job&&view.phase==UPDATE_AVAILABLE)boot_session.offer_pending=true;
+        }
+        auto_job=false;
         return true;
     }
     UpdatePhase phase=(UpdatePhase)atomic_load(&worker_phase);
     unsigned percent=atomic_load(&worker_progress);
     bool changed=phase!=view.phase || percent!=view.progress;
     view.phase=phase;view.progress=percent;
+    if(phase==UPDATE_DOWNLOADING&&changed){
+        view.received_bytes=atomic_load(&worker_received);
+        view.elapsed_seconds=(unsigned)((OSTicksToMilliseconds(OSGetSystemTime())-download_start_ms)/1000);
+    }
     return changed;
 }
 
 void update_init(const char *mount)
 {
     if(active)return;
-    view=(UpdateView){0};offer=(UpdateOffer){0};mount_path[0]=0;
+    view=(UpdateView){0};offer=(UpdateOffer){0};mount_path[0]=0;running_app[0]=staged_app[0]=0;
+    result_path[0]=0;
     if(mount && strlen(mount)<sizeof(mount_path))snprintf(mount_path,sizeof(mount_path),"%s",mount);
+    if(mount_path[0]) {
+        int n=snprintf(result_path,sizeof(result_path),"%s" CREAM_CONFIG_DIR "/update-result.txt",mount_path);
+        if(n<=0||n>=(int)sizeof(result_path))result_path[0]=0;
+    }
+    policy=cc_policy_defaults();policy_slot=-1;boot_session=(CcUpdateSession){0};auto_job=boot_marked=false;
+    legacy_result=foreground_seen=false;legacy_name[0]=0;
+    boot_target[0]=boot_backup[0]=trial_path[0]=boot_marker_path[0]=0;
+    for(int i=0;i<2;i++){
+        policy_paths[i][0]=0;if(!mount_path[0])continue;
+        snprintf(policy_paths[i],sizeof(policy_paths[i]),"%s" CREAM_CONFIG_DIR "/update-options-%d.cfg",mount_path,i);
+        CcUpdatePolicy saved;FILE *f=fopen(policy_paths[i],"rb");
+        if(f){if(cc_policy_decode(f,&saved)&&saved.sequence>policy.sequence){policy=saved;policy_slot=i;}fclose(f);}
+    }
+    if(result_path[0]){
+        snprintf(trial_path,sizeof(trial_path),"%s" CREAM_CONFIG_DIR "/update-trial.txt",mount_path);
+        snprintf(boot_marker_path,sizeof(boot_marker_path),"%s" CREAM_CONFIG_DIR "/update-boot-ok.txt",mount_path);
+        FILE *f=fopen(trial_path,"rb");char v[35],target[354],backup[450],end[8],safe[352];
+        if(f){
+            if(cc_policy_field(f,v,sizeof(v))&&!strcmp(v,CREAM_UPDATE_VERSION)&&cc_policy_field(f,target,sizeof(target))&&
+                cc_update_app_path(target,safe,sizeof(safe))&&!strcmp(safe,target)&&cc_policy_field(f,backup,sizeof(backup))&&
+                cc_update_backup_path(backup)&&cc_policy_field(f,end,sizeof(end))&&!strcmp(end,"END")){
+                snprintf(boot_target,sizeof(boot_target),"%s",safe);snprintf(boot_backup,sizeof(boot_backup),"%s",backup);
+            }fclose(f);
+        }
+    }
+    if(result_path[0]) {
+        FILE *f=fopen(result_path,"rb");
+        if(f) {
+            int result=0;char version[32]={0};Version previous,current;
+            int fields=fscanf(f,"%d %31s",&result,version);
+            if(fields==2 && result==CC_UPDATE_APPLY_RECOVERY_VISIBLE && !strcmp(version,CREAM_UPDATE_VERSION) && boot_target[0]){
+                char sibling[448];if(cc_update_recovery_sibling(boot_target,boot_backup,sibling,sizeof(sibling)))
+                    snprintf(boot_backup,sizeof(boot_backup),"%s",sibling);
+            }
+            if(fields==2 && result==CC_UPDATE_APPLY_OK && !strcmp(version,CREAM_UPDATE_VERSION) && !boot_target[0]){
+                legacy_result=true;
+                FILE *legacy=fopen(boot_marker_path,"rb");char v[35],dst[354],backup[450],end[8],checked[352];
+                if(legacy){
+                    if(cc_policy_field(legacy,v,sizeof(v))&&!strcmp(v,version)&&cc_policy_field(legacy,dst,sizeof(dst))&&
+                        cc_update_app_path(dst,checked,sizeof(checked))&&!strcmp(dst,checked)&&
+                        cc_policy_field(legacy,backup,sizeof(backup))&&cc_update_backup_path(backup)&&
+                        cc_policy_field(legacy,end,sizeof(end))&&!strcmp(end,"END")){
+                        snprintf(boot_target,sizeof(boot_target),"%s",checked);snprintf(boot_backup,sizeof(boot_backup),"%s",backup);
+                    }
+                    fclose(legacy);
+                }
+            }
+            if(fields==2 && result<0 &&
+               parse_version(version,&previous)&&parse_version(CREAM_UPDATE_VERSION,&current)&&
+               compare_version(previous,current)>0) {
+                view.phase=UPDATE_ERROR;
+                snprintf(view.status,sizeof(view.status),"%s",cc_text(result==CC_UPDATE_APPLY_RECOVERY_REQUIRED?
+                    CC_TX_UPDATE_RECOVERY_REQUIRED:CC_TX_UPDATE_COMMIT_FAILED));
+            }
+            fclose(f);
+        }
+    }
 }
 
 void update_shutdown(void)
@@ -541,4 +706,139 @@ void update_shutdown(void)
     if(!atomic_load(&committing))atomic_store(&canceled,true);
     pthread_join(thread,NULL);
     active=false;
+}
+
+
+static bool apply_file(const char *path)
+{
+    struct stat st;return probe_path(path,&st)==0&&S_ISREG(st.st_mode);
+}
+static bool apply_absent(const char *path)
+{
+    struct stat st;return probe_path(path,&st)!=0&&errno==ENOENT;
+}
+static bool apply_verify(const char *path,void *expected)
+{
+    FILE *f=fopen(path,"rb");
+    const bool ok=f&&verify_asset(f,NULL,(const UpdateOffer *)expected);
+    if(f)fclose(f);
+    return ok;
+}
+
+const char *update_backup_name(void){return boot_backup;}
+bool update_boot_verified(void){return boot_marked;}
+void update_mark_foreground_ready(void){
+    /* Called once after a healthy foreground frame. Exact running path + version
+       prevents marking a backup or manually opened unrelated copy as installed. */
+    foreground_seen=true;
+    if(boot_marked||!boot_target[0]||!boot_backup[0]||!boot_marker_path[0])return;
+    if(!running_app[0]&&!loader_destination())return;
+    size_t root=strlen(mount_path);
+    if(strncmp(running_app,mount_path,root)||running_app[root]!='/'||strcmp(running_app+root+1,boot_target))return;
+    char full[768];snprintf(full,sizeof(full),"%s/%s",mount_path,boot_backup);
+    if(!apply_file(full))return;
+    FILE *f=fopen(boot_marker_path,"wb");if(!f)return;
+    bool ok=fprintf(f,"%s\n%s\n%s\nEND\n",CREAM_UPDATE_VERSION,boot_target,boot_backup)>0&&flush_file(f);
+    if(fclose(f)!=0)ok=false;boot_marked=ok;
+}
+/* Pre-0.9.1 receipts have no path. Never infer the "latest" backup or
+   automatically run or restore one: offer the one exact local candidate only
+   after foreground boot, require owner action, and never overwrite a file. */
+static bool legacy_basename(const char *name,char nonce[17]){
+    const char prefix[]=".CreamCloud-previous-";size_t n=strlen(name);
+    if(n<sizeof(prefix)+4||strncmp(name,prefix,sizeof(prefix)-1)||strcmp(name+n-4,".bak"))return false;
+    size_t len=n-(sizeof(prefix)-1)-4;if(!len||len>16)return false;
+    for(size_t i=0;i<len;i++)if(hex_digit((unsigned char)name[sizeof(prefix)-1+i])<0)return false;
+    memcpy(nonce,name+sizeof(prefix)-1,len);nonce[len]=0;return true;
+}
+static bool legacy_folder(char folder[352]){
+    if(!foreground_seen||!legacy_result||boot_backup[0])return false;
+    if(!running_app[0]&&!loader_destination())return false;
+    snprintf(folder,352,"%s",running_app);char *end=strrchr(folder,'/');if(!end)return false;
+    *end=0;return true;
+}
+void update_find_legacy_backup(void){
+    char folder[352],nonce[17],candidate[72]={0};legacy_name[0]=0;
+    if(!legacy_folder(folder))return;
+    DIR *dir=opendir(folder);if(!dir)return;unsigned matches=0;struct dirent *e;
+    while((e=readdir(dir))!=NULL)if(legacy_basename(e->d_name,nonce)){
+        ++matches;if(matches>1)break;snprintf(candidate,sizeof(candidate),"%s",e->d_name);
+    }
+    closedir(dir);
+    if(matches!=1)return;
+    char src[448],magic[4];snprintf(src,sizeof(src),"%s/%s",folder,candidate);
+    if(!apply_file(src))return;FILE *f=fopen(src,"rb");if(!f)return;
+    bool valid=fread(magic,1,4,f)==4&&!memcmp(magic,"WUHB",4);fclose(f);
+    if(valid)snprintf(legacy_name,sizeof(legacy_name),"%s",candidate);
+}
+const char *update_legacy_backup_name(void){return legacy_name;}
+bool update_enable_legacy_backup(void){
+    char selected[72],folder[352],nonce[17],dir[352],src[448],dst[512],relative[120];
+    snprintf(selected,sizeof(selected),"%s",legacy_name);
+    update_find_legacy_backup();
+    if(!selected[0]||strcmp(selected,legacy_name)||!legacy_basename(selected,nonce)||!legacy_folder(folder))return false;
+    snprintf(relative,sizeof(relative),"wiiu/apps/CreamCloud-Recovery/Previous-%s.wuhb",nonce);
+    if(!cc_update_backup_path(relative))return false;
+    snprintf(src,sizeof(src),"%s/%s",folder,selected);snprintf(dst,sizeof(dst),"%s/%s",mount_path,relative);
+    snprintf(dir,sizeof(dir),"%s/wiiu/apps/CreamCloud-Recovery",mount_path);
+    if(mkdir(dir,0777)!=0&&errno!=EEXIST)return false;
+    struct stat st;if(probe_path(dir,&st)!=0||!S_ISDIR(st.st_mode)||!apply_absent(dst)||rename(src,dst)!=0)return false;
+    snprintf(boot_backup,sizeof(boot_backup),"%s",relative);
+    snprintf(boot_target,sizeof(boot_target),"%s",running_app+strlen(mount_path)+1);legacy_name[0]=0;
+    update_mark_foreground_ready();return true;
+}
+static int apply_staged_update(void)
+{
+    if(view.phase!=UPDATE_READY||!staged_app[0]||!running_app[0])
+        return CC_UPDATE_APPLY_NOT_STAGED;
+    /* The content bundle is held open by Aroma, not just by our own FILEs.
+     * Only call after audio, UI, and all media workers have been destroyed.
+     * If unsupported/busy, do not touch the running package. The verified
+     * stage is preserved for retry from the previous version. */
+    if(!unmount_bundle||unmount_bundle()!=0)return CC_UPDATE_APPLY_UNMOUNT_FAILED;
+    atomic_store(&canceled,false);
+    char recovery[448],backup[448],folder[352];
+    snprintf(folder,sizeof(folder),"%s",running_app);
+    char *slash=strrchr(folder,'/');
+    if(!slash)return CC_UPDATE_APPLY_BAD_STAGE;
+    *slash=0;
+    const unsigned long long nonce=(unsigned long long)OSGetTime();
+    int r=snprintf(recovery,sizeof(recovery),"%s/CreamCloud-Recovery-%llx.wuhb",folder,nonce);
+    /* Keep the original launchable even if the new package never starts.
+       Use a new filename; never overwrite the previous known-good backup. */
+    char relative[128],backup_dir[352];
+    snprintf(relative,sizeof(relative),"wiiu/apps/CreamCloud-Recovery/Previous-%llx.wuhb",nonce);
+    int d=snprintf(backup_dir,sizeof(backup_dir),"%s/wiiu/apps/CreamCloud-Recovery",mount_path);
+    int b=snprintf(backup,sizeof(backup),"%s/%s",mount_path,relative);
+    if(d<=0||d>=(int)sizeof(backup_dir)||!cc_update_backup_path(relative))return CC_UPDATE_APPLY_BAD_STAGE;
+    if(mkdir(backup_dir,0777)!=0&&errno!=EEXIST)return CC_UPDATE_APPLY_BAD_STAGE;
+    struct stat dir_st;if(probe_path(backup_dir,&dir_st)!=0||!S_ISDIR(dir_st.st_mode))return CC_UPDATE_APPLY_BAD_STAGE;
+    if(!trial_path[0])return CC_UPDATE_APPLY_BAD_STAGE;
+    const char *target=running_app+strlen(mount_path)+1;
+    FILE *journal=fopen(trial_path,"wb");if(!journal)return CC_UPDATE_APPLY_BAD_STAGE;
+    bool journal_ok=fprintf(journal,"%s\n%s\n%s\nEND\n",offer.version,target,relative)>0&&flush_file(journal);
+    if(fclose(journal)!=0)journal_ok=false;
+    if(!journal_ok)return CC_UPDATE_APPLY_BAD_STAGE;
+    if(r<=0||r>=(int)sizeof(recovery)||b<=0||b>=(int)sizeof(backup))return CC_UPDATE_APPLY_BAD_STAGE;
+    const CcUpdateFs fs={apply_file,apply_absent,apply_verify,rename};
+    return cc_update_swap(&fs,running_app,staged_app,recovery,backup,&offer);
+}
+
+int update_apply_on_exit(void)
+{
+    const int result=apply_staged_update();
+    if(result_path[0]&&result!=CC_UPDATE_APPLY_NOT_STAGED) {
+        FILE *f=fopen(result_path,"wb");
+        if(f) {
+            fprintf(f,"%d %s\n",result,offer.version);
+            flush_file(f);fclose(f);
+        }
+    }
+    return result;
+}
+
+void update_release_loader(void)
+{
+    if(loader_module){OSDynLoad_Release(loader_module);loader_module=NULL;}
+    unmount_bundle=NULL;
 }

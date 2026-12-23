@@ -1,0 +1,80 @@
+/* Only the foreground loop owns this policy. The query merely fetches GitHub
+ * metadata; installing remains a separate, explicit in-app confirmation. */
+{
+    bool down=pad_sample && pad.tpNormal.touched!=0;
+    if(update_layer_drain){
+        if(pad_sample&&!down && !(ir.visible&&ir.held))update_layer_drain=false;
+        else if((pad_sample&&down)||(ir.visible&&ir.held)){view.controller_pointer=ir;goto update_input_finished;}
+        else if(!pad_sample&&!ir.visible)update_layer_drain=false;
+    }
+    if(graphics && update_first_draw && scroll_now>=update_poll_at){
+        update_poll_at=scroll_now+1000;
+        if(!update_mark_attempted){update_mark_attempted=true;update_mark_foreground_ready();}
+        bool quiet=view.home && !view.setup.active && !view.settings_open && !view.queue_open && !view.workspace_nav &&
+            !view.alerts_modal && !view.offer_open && !view.offer_pending && !view.drop_plan && !view.delete_dialog &&
+            !view.resting && !view.target && !view.toast_started && !view.gallery && !view.media_detail &&
+            view.transfer.page==TRANSFER_NONE && !view.update_layer && !view.lan_incoming &&
+            !drive_view()->busy && !lan_transfer_active() && !send_queue_busy() && !media_work_active() &&
+            video_status()!=VIDEO_PLAYING && video_status()!=VIDEO_LOADING &&
+            !down && !touched && !external_buttons && !(ir.visible&&ir.held) && !(pad_sample&&(pad.hold||pad.trigger));
+        update_startup_poll(network,quiet);
+        if(update_take_prompt(quiet)){
+            view.update_layer=UPDATE_LAYER_OFFER;view.update_choice=1;view.update_save_error=false;
+            update_layer_touch=down;ui_scroll_abort(1);ui_scroll_abort(2);audio_play(SOUND_RESULTS);dirty=true;
+            goto update_input_finished;
+        }
+    }
+    if(view.update_layer==UPDATE_LAYER_OFFER && (view.offer_pending||view.offer_open||view.lan_incoming||
+       drive_view()->busy||lan_transfer_active()||send_queue_busy()||video_status()==VIDEO_PLAYING)){
+        update_defer_prompt();view.update_layer=0;dirty=true;
+    }
+    uint32_t keys=(pad_sample?pad.trigger:0)|(ir.visible?(external_buttons&~VPAD_BUTTON_A):external_buttons);
+    int tap=UI_NONE;
+    const bool settings_update=view.settings_open && view.settings_page==UI_UPDATE_PAGE && !view.queue_open &&
+        !view.alerts_modal && !view.offer_open && !view.delete_dialog && !view.update_notes_full && !view.update_confirm;
+    if((view.update_layer||settings_update) && update_view()->phase!=UPDATE_READY){
+        if(graphics&&ir.visible&&ir.clicked&&!ir.grab_block)tap=ui_touch(ir.x,ir.y,&view);
+        if(graphics&&down&&!update_layer_touch&&ui_touch_enabled()){
+            VPADTouchData pt={0};VPADGetTPCalibratedPointEx(VPAD_CHAN_0,VPAD_TP_854X480,&pt,&pad.tpNormal);
+            tap=ui_touch(pt.x,pt.y,&view);
+        }
+        if(pad_sample)update_layer_touch=down;
+        if(!view.update_layer && settings_update && !update_staging(update_view()->phase) &&
+             ((keys&VPAD_BUTTON_Y)||tap==UI_UP_DIAG)){
+            update_find_legacy_backup();view.update_layer=UPDATE_LAYER_DIAGNOSTICS;view.update_choice=0;
+            view.update_save_error=false;audio_play(SOUND_OPEN);dirty=true;goto update_input_finished;
+        }
+        if(view.update_layer){
+            view.controller_pointer=ir;
+            unsigned count=view.update_layer==UPDATE_LAYER_OFFER||update_legacy_backup_name()[0]?4u:3u;
+            unsigned old=view.update_choice;
+            if(keys&VPAD_BUTTON_RIGHT)view.update_choice=(view.update_choice+1)%count;
+            else if(keys&VPAD_BUTTON_LEFT)view.update_choice=(view.update_choice+count-1)%count;
+            else if(keys&(VPAD_BUTTON_UP|VPAD_BUTTON_DOWN))view.update_choice=(view.update_choice+2)%count;
+            if(old!=view.update_choice){audio_play(SOUND_MOVE);dirty=true;}
+            int act=tap<=UI_UP_ACTION0&&tap>UI_UP_ACTION0-(int)count?UI_UP_ACTION0-tap:-1;
+            if((keys&VPAD_BUTTON_A)&&act<0)act=(int)view.update_choice;
+            if(keys&VPAD_BUTTON_B)act=view.update_layer==UPDATE_LAYER_OFFER?1:2;
+            if(act>=0){
+                bool ok=true;
+                if(view.update_layer==UPDATE_LAYER_OFFER){
+                    if(!act){view.home=false;view.settings_open=true;view.settings_page=UI_UPDATE_PAGE;
+                        view.settings_notice[0]=0;view.update_scroll=0;view.settings_selected=0;}
+                    ok=update_offer_action((UpdateOfferAction)act);
+                    /* A removable SD failure must not trap the user in the offer. */
+                    if(ok||(keys&VPAD_BUTTON_B))view.update_layer=0;
+                }else if(act==0)ok=update_set_automatic(!update_policy()->automatic);
+                else if(act==1){
+                    if(!network)network=start_network(&ac);
+                    ok=network&&update_check();
+                    if(ok){view.settings_notice[0]=0;view.update_layer=0;}
+                    else if(!network){view.update_layer=0;snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(CC_TX_OFFLINE_CHECK_THE_WII_U_CONNECTION_AND_0965));}
+                }else if(act==3){ok=update_enable_legacy_backup();view.update_choice=0;}
+                else view.update_layer=0;
+                view.update_save_error=!ok;dirty=true;audio_play(!ok?SOUND_ERROR:act==2?SOUND_BACK:SOUND_ACCEPT);
+                if(!view.update_layer){update_layer_drain=down||(ir.visible&&ir.held);touched=false;a_pending=false;}
+            }
+            goto update_input_finished;
+        }
+    }
+}

@@ -1,5 +1,7 @@
 package com.cremacloud.ui
 
+import com.cremacloud.core.tr
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -101,7 +103,7 @@ fun ClientTestTransferSection(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Transferencia de archivos e imágenes",
+                    text = tr("ui_transferencia_de_archivos_e_4e672de8"),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
@@ -114,7 +116,7 @@ fun ClientTestTransferSection(
             when {
                 !isConnectionVerified -> {
                     Text(
-                        text = "Conéctate mediante Cable USB o LAN para enviar y recibir archivos.",
+                        text = tr("ui_conectate_mediante_cable_usb_9e11e6fd"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -126,7 +128,7 @@ fun ClientTestTransferSection(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "⏳ Esperando confirmación del dispositivo remoto...",
+                            text = tr("ui_esperando_confirmacion_del_dispositivo_8baf941b"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.padding(10.dp)
@@ -141,7 +143,7 @@ fun ClientTestTransferSection(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            if (isTransferring) "Transfiriendo..." else "⇄ Enviar imagen o archivo",
+                            if (isTransferring) "Transfiriendo..." else tr("ui_enviar_imagen_o_archivo_14f616b0"),
                             fontWeight = FontWeight.SemiBold
                         )
                     }
@@ -169,7 +171,7 @@ fun ClientTestTransferSection(
                                     color = MaterialTheme.colorScheme.primary
                                 )
                                 Text(
-                                    text = "Transfiriendo archivo con CremaCloud...",
+                                    text = tr("ui_transfiriendo_archivo_con_cremacloud_4b8e8c1c"),
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = FontWeight.Medium,
                                     color = MaterialTheme.colorScheme.primary
@@ -220,12 +222,12 @@ fun ServerTestTransferSection(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Transferencia de archivos",
+                        text = tr("ui_transferencia_de_archivos_4fa3b7fc"),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Compartidos: ${outboxFiles.size} · Recibidos: ${receivedFiles.size}",
+                        text = tr("ui_compartidos_recibidos_c07fcaa2", outboxFiles.size, receivedFiles.size),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -235,7 +237,7 @@ fun ServerTestTransferSection(
                     enabled = isServerRunning && hasVerifiedPeer,
                     shape = RoundedCornerShape(10.dp)
                 ) {
-                    Text("Compartir archivo")
+                    Text(tr("ui_compartir_archivo_d12908bd"))
                 }
             }
 
@@ -252,7 +254,7 @@ fun ServerTestTransferSection(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = "Listo para cliente: ${staged.filename} (${formatByteSize(staged.sizeBytes)})",
+                            text = tr("ui_listo_para_cliente_6155f6d0", staged.filename, formatByteSize(staged.sizeBytes)),
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.weight(1f)
                         )
@@ -285,9 +287,9 @@ fun TransferredFileCard(
     val open: (() -> Unit)? = if (canOpen && savedPath != null) {
         {
             if (!openSavedFile(savedPath)) {
-                val message = "No hay una aplicación asociada a ${record.filename} (${record.mimeType})."
-                notifyAndroid("No se pudo abrir el archivo", message)
-                showDesktopNotification("No se pudo abrir el archivo", message, null)
+                val message = tr("ui_no_hay_una_aplicacion_4b0095a7", record.filename, record.mimeType)
+                notifyAndroid(tr("ui_no_se_pudo_abrir_03ce783e"), message)
+                showDesktopNotification(tr("ui_no_se_pudo_abrir_03ce783e"), message, null)
             }
         }
     } else null
@@ -351,11 +353,11 @@ fun TransferredFileCard(
                         ) {
                             Text(
                                 text = when {
-                                    record.direction == TransferDirection.STAGED_ON_SERVER -> "Compartido para descarga"
-                                    record.transport == PeerTransport.DRIVE -> if (record.direction == TransferDirection.SENT_TO_SERVER) "Subido" else "Descargado"
-                                    showTechnical && record.direction == TransferDirection.SENT_TO_SERVER -> "Enviado"
+                                    record.direction == TransferDirection.STAGED_ON_SERVER -> tr("ui_compartido_para_descarga_8be48237")
+                                    record.transport == PeerTransport.DRIVE -> if (record.direction == TransferDirection.SENT_TO_SERVER) tr("ui_subido_9b985413") else tr("ui_descargado_13f9635d")
+                                    showTechnical && record.direction == TransferDirection.SENT_TO_SERVER -> tr("ui_enviado_8fd437d0")
                                     showTechnical -> record.direction.labelEs
-                                    else -> record.storageCategory ?: "Archivo"
+                                    else -> record.storageCategory ?: tr("ui_archivo_6a2262aa")
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.SemiBold,
@@ -374,9 +376,13 @@ fun TransferredFileCard(
                             text = buildString {
                                 append(formatByteSize(record.sizeBytes))
                                 append(" · ")
-                                append(GoogleDrive.formatUploadTime(record.timestamp))
+                                if(record.sentAtUtc!=null) append(tr("ui_enviado_8fd437d0")+" "+GoogleDrive.formatUploadTime(record.sentAtUtc))
+                                if(record.sentAtUtc!=null && record.receivedAtUtc!=null)append(" · ")
+                                if(record.receivedAtUtc!=null) append(tr("ui_recibido_a66d6604")+" "+GoogleDrive.formatUploadTime(record.receivedAtUtc))
+                                if(record.sentAtUtc==null && record.receivedAtUtc==null)append(GoogleDrive.formatUploadTime(record.timestamp))
+                                record.elapsedMillis?.let { append(" · "+(it/1000).toString()+" s") }
                                 if (showTechnical && record.transport != PeerTransport.DRIVE) {
-                                    append(if (record.sha256Valid) " · SHA-256 verificado" else " · Sin verificación")
+                                    append(if (record.sha256Valid) tr("ui_sha_verificado_348c77bb") else tr("ui_sin_verificacion_5eb9743b"))
                                 }
                             },
                             style = MaterialTheme.typography.bodySmall,

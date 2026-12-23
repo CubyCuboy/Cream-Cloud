@@ -27,6 +27,7 @@ source=r"""
 #include <stdio.h>
 #include "preview_peers.h"
 typedef struct{int x,y,w,h;}Rect;
+static bool hover_probe;static Rect hover_probe_box;static int hover_x,hover_y;
 typedef struct{bool notch_demo,lan_private_ips,hosting;size_t connection_count;}UiView;
 enum{DOCK_PEER_TEST,DOCK_PEER_IP,DOCK_PEER_DROP,DOCK_SESSION_IP,DOCK_SESSION_CLOSE,DOCK_SESSION_STOP,DOCK_LINK_ACTION_COUNT};
 enum{UI_NONE=-1,UI_TEST_LINK=-20,UI_DOCK_PEER_IP=-30,UI_DROP_LINK=-40,UI_LAN_SHOW_IP=-50,UI_ALL=-60,UI_STOP=-70,UI_DOCK_CARD_TEST0=-360,UI_DOCK_PEER_IP_ROW0=-292,UI_DOCK_CARD_DROP0=-364,WIDTH=854};

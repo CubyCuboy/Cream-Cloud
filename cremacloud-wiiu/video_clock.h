@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 /* The demuxer and both decoders share this absolute, pause-aware media timeline. */
-enum { VIDEO_PCM_PER_MS=48, VIDEO_OUTPUT_LEAD_MS=33, VIDEO_AUDIO_BUFFER_MS=240 };
+enum { VIDEO_PCM_PER_MS=48, VIDEO_OUTPUT_LEAD_MS=33, VIDEO_AUDIO_BUFFER_MS=240, VIDEO_PREROLL_MS=96, VIDEO_READY_DEPTH=4 };
 typedef struct { uint32_t last; int elapsed; bool moving; } ClipClock;
 
 static inline void clip_clock_start(ClipClock *clock,uint32_t ticks,int position,int lead,bool playing)
@@ -59,6 +59,16 @@ static inline unsigned clip_nominal_step(int numerator,int denominator)
     return ms>=1 && ms<=1000?(unsigned)ms:33u;
 }
 
+/* A hidden fullscreen player has no static labels to refresh. Timer text in
+ * visible controls changes by whole seconds; the moving progress bar,
+ * pointer and actual picture are independent GPU layers. */
+static inline bool clip_defer_static_scene(bool fullscreen,bool controls,bool transient,unsigned age_ms)
+{
+    if(transient)return age_ms<250;
+    if(fullscreen && !controls)return true;
+    return age_ms<800;
+}
+
 /* Presentation of a cached scene is separate from media decoding. Gallery
  * and a selected Wii Remote retain 30Hz even with an unchanged picture. */
 static inline unsigned clip_ui_target(bool gallery,bool remote,bool ir,bool playing,unsigned source)
@@ -87,14 +97,15 @@ static inline void clip_pacer_presented(ClipPacer *p,uint64_t start,unsigned fps
     /* At 60 this leaves a ~1ms lead for scan-out submission after polling.
      * Advance from prior phase where possible. */
     const uint64_t period=1000000u/fps;
-    if(!p->deadline || p->fps!=fps || start+period/2<p->deadline)
-        p->deadline=start+period;
-    else {
-        if(start>=p->deadline) {
-            const uint64_t missed=(start-p->deadline)/period;
-            p->deadline+=(missed+1)*period;
-            if(p->deadline-start<period/2)p->deadline+=period;
-        } else p->deadline+=period;
+    if(!p->deadline || p->fps!=fps) p->deadline=start+period;
+    else if(clip_pacer_due(p,start,fps)) {
+        /* Touch, Wiimote and other UI redraws between video deadlines are
+         * extra presents, not extra media slots. A long UI paint must not
+         * move a second healthy future slot another whole period away. */
+        const uint64_t missed=start>=p->deadline?(start-p->deadline)/period:0;
+        p->deadline+=(missed+1)*period;
+        /* Don't resubmit in this same polling instant at the edge. */
+        if(p->deadline-start<2000u)p->deadline=start+2000u;
     }
     p->fps=fps;
 }

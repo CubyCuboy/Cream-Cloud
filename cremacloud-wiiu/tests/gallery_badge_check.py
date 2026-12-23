@@ -5,6 +5,7 @@ import os, subprocess, shutil, tempfile
 root=Path(__file__).resolve().parents[1]
 ui=(root/"ui.c").read_text(encoding="utf-8")
 logic=ui[ui.index("static void gallery_resolution_label("):ui.index("static void gallery_badge(size_t")]
+paint=ui[ui.index("static void gallery_badge(size_t"):ui.index("static void gallery_mark_badge(")]
 code=r'''
 #include <stdbool.h>
 #include <stdio.h>
@@ -16,7 +17,18 @@ static int TTF_SizeUTF8(void *font,const char *s,int *w,int *h) {
     (void)font;(void)h;*w=(int)strlen(s)*9;return 0;
 }
 '''+logic+r'''
+static Rect active;static unsigned draws;static int cream,ink;
+static void media_metadata(size_t index,unsigned *d,unsigned *w,unsigned *h){(void)index;*d=4000;*w=1920;*h=1080;}
+static void pill(Rect r,int radius,int color){(void)radius;(void)color;active=r;}
+static bool draw_font(void *font,int x,int y,int w,int h,int color,const char *text,bool fit){
+    (void)font;(void)color;(void)text;assert(fit && x==active.x+5 && x+w==active.x+active.w-5);
+    assert(y==active.y && h==active.h);/* center in the whole 20px badge, not a 7px-high label baseline */
+    ++draws;return true;
+}
+static void label(int x,int y,int w,int size,int color,const char *t){(void)x;(void)y;(void)w;(void)size;(void)color;(void)t;assert(0);}
+'''+paint+r'''
 int main(void) {
+    gallery_badge(0,(Rect){100,120,180,90});assert(draws==2);
     unsigned cases[][2]={{1280,720},{720,1280},{1920,1080},{1080,1920},{2560,1440},{3840,2160},{4096,2160},{7680,4320},{854,480},{1280,540},{1024,720},{100,1000},{0,0}};
     const char *names[]={"HD","HD","Full HD","Full HD","QHD","4K UHD","4K DCI","8K UHD","854x480","1280x540","1024x720","100x1000",""};
     for (int i=0;i<13;i++){

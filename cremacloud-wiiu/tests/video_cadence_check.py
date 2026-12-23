@@ -47,6 +47,9 @@ int main(void) {
     assert(clip_nominal_step(60000,1001)==17 && clip_nominal_step(24,1)==42);
     assert(!clip_same_present_slot(16,0,60) && !clip_same_present_slot(33,16,60));
     assert(clip_same_present_slot(16,0,30));
+    assert(clip_defer_static_scene(true,false,false,60000)); /* no labels in hidden viewer */
+    assert(clip_defer_static_scene(true,true,false,500) && !clip_defer_static_scene(true,true,false,810));
+    assert(!clip_defer_static_scene(false,true,true,251)); /* responsive transient status */
     assert(run(30,90000)<run(60,90000));
     assert(run(60,16667)>=356);
     /* AAC packets fed during a 32ms SDL callback period remain contiguous
@@ -59,6 +62,14 @@ int main(void) {
     assert(trims==0 && fills==0);
     assert(clip_audio_correction(-200*VIDEO_PCM_PER_MS)==-152*VIDEO_PCM_PER_MS);
     assert(clip_audio_correction(100*VIDEO_PCM_PER_MS)==52*VIDEO_PCM_PER_MS);
+    /* Early touch/UI paints may neither consume nor postpone the following
+       media slot. Late rendering keeps the first future slot, not +1 frame. */
+    ClipPacer jitter={0};clip_pacer_presented(&jitter,1000,30);
+    for(unsigned now=4000;now<=30000;now+=5000) {
+        clip_pacer_presented(&jitter,now,30);assert(jitter.deadline==34333);
+    }
+    clip_pacer_presented(&jitter,55000,30);assert(jitter.deadline==67666);
+    assert(clip_pacer_due(&jitter,67000,30));
     ClipPacer late={0};clip_pacer_presented(&late,1000,60);
     clip_pacer_presented(&late,200000,60);
     assert(!clip_pacer_due(&late,200000,60));

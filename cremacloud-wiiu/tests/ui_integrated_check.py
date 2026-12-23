@@ -36,10 +36,12 @@ typedef struct { bool downloading, transfer, linked, detail, pending, slot_sourc
 enum { DRIVE_CLOUD=1, DRIVE_RECEIVED=2 };
 typedef enum { QUEUED, PACKING, UPLOADING, SENT, OFFERED, SEND_REJECTED, SEND_FAILED, SEND_CANCELLED, RECONNECTING } SendState;
 static size_t lan_receive_count(void){return 1;}
-typedef struct { SendState state; } SendRow;
+typedef struct { SendState state;bool from_previous_session; } SendRow;
 typedef struct { size_t count; SendRow rows[8]; } QueueView;
 typedef struct { bool sent_open, queue_open, lan_incoming, offer_pending, notch_demo; int lan_receive_progress; int dock_tab; unsigned activity_tab; const QueueView *queue; } UiView;
+static bool compact_drawer;
 static DriveView drive;
+static size_t drive_activity_session_count(void){return drive.count;}
 static const DriveView *drive_view(void) { return &drive; }
 static size_t selected;
 typedef struct {
@@ -78,11 +80,11 @@ static uint64_t OSGetSystemTime(void) { return 1000; }
     line(ui,'static Rect proto_media_cell'),
     line(ui,'static Rect proto_media_filter'),
     line(ui,'static Rect sd_proto_row'),
-    line(ui,'static Rect proto_settings_tile'),
+    function(ui,'static Rect proto_settings_tile('),
     '#include "appearance_theme.h"',
     '#include "input_preferences.h"',
     line(ui_header,'enum { UI_INPUT_SETTINGS_PAGE'),
-    line(ui_header,'enum { UI_UPDATE_PAGE'),
+    line(ui_header,'enum { UI_LANGUAGE_PAGE'), 'enum {UI_DEBUG_SETTINGS_TILE=11,UI_SETUP_SETTINGS_TILE=12};', line(ui_header,'enum { UI_UPDATE_PAGE'),
     line(ui_header,'enum { UI_NOTCH_PREVIEW_PAGE'),
     line(ui,'enum { CONNECTION_OPTIONS'),
     line(ui,'static const unsigned proto_settings_order'),

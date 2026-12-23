@@ -13,7 +13,11 @@ typedef struct {
     unsigned percent, transfer_bytes;
     bool transfer_paused,transfer_can_pause,transfer_pause_requested;
     uint64_t transfer_elapsed_ms;
-    char storage_summary[96];
+    char storage_summary[128];
+    unsigned restore_destinations;
+    bool restore_cloned, restore_finished, restore_failed;
+    size_t review_cursor;
+    struct { char from[96], to[64]; uint32_t source, target; } review_rows[BACKUP_PROFILES];
     BackupInfo backup;
     RestoreIncident restore;
     size_t profile;
@@ -43,7 +47,12 @@ typedef struct {
     unsigned downloaded;
 } DriveView;
 const DriveView *drive_view(void);
-enum { DRIVE_LIB_SAVES, DRIVE_LIB_MEDIA, DRIVE_LIB_ACCOUNTS, DRIVE_LIB_COUNT };
+typedef struct {const char *origin,*key,*channel;int64_t date;uint64_t elapsed_ms;} ActivityReceipt;
+void drive_note_session_receipt(const char *key,int64_t completed);
+size_t drive_activity_session_count(void);
+size_t drive_activity_session_index(size_t ordinal);
+bool drive_activity_receipt(size_t ordinal, ActivityReceipt *receipt);
+enum { DRIVE_LIB_SAVES, DRIVE_LIB_MEDIA, DRIVE_LIB_ACCOUNTS, DRIVE_LIB_DEBUG, DRIVE_LIB_COUNT };
 void drive_library(unsigned library);
 unsigned drive_cloud_library(void);
 bool drive_cloud_loading(void);
@@ -75,9 +84,14 @@ void drive_replace_slot(void);
 void drive_upload_opened(void);
 void drive_confirm_upload(const char *name, const char *note);
 void drive_cancel_upload_prompt(void);
+bool drive_upload_debug(const char *path,const char *name);
 bool drive_upload_media(size_t selected, bool multiple,bool visible_drc);
 bool drive_take_media(void);
 void drive_link_for_upload(void);
+/* Wizard-owned authorization is not stored before final confirmation. */
+bool drive_setup_begin(void);
+bool drive_setup_ready(void);
+bool drive_setup_finish(bool commit);
 bool drive_upload_save(size_t game, size_t profile, bool all, const uint8_t *games,
                        const uint8_t *profiles, bool profile_backup);
 void drive_export_opened(void);
@@ -104,7 +118,7 @@ unsigned drive_take_resolved_ticket(void);
 bool drive_can_retry_ticket(unsigned ticket);
 bool drive_retry_snapshot(unsigned ticket);
 bool drive_lan_temporary(char *path, size_t capacity);
-int drive_lan_received(const char *path, const char *filename, const char *digest, const char *source);
+int drive_lan_received(const char *path, const char *filename, const char *digest, const char *source,uint64_t elapsed_ms);
 bool drive_transfer_control(TransferControl action);
 void drive_shutdown(void);
 

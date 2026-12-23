@@ -4,6 +4,11 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class FirstRunNavigationTest {
+    @Test fun languageComesBeforeFiles() {
+        assertEquals(SetupStep.LANGUAGE, SetupStep.entries.first())
+        assertEquals(SetupStep.FILES, nextSetupStep(SetupStep.LANGUAGE, false))
+    }
+
     @Test fun normalFlowDoesNotSkipSound() {
         assertEquals(SetupStep.SOUND, nextSetupStep(SetupStep.LOOK, false))
     }

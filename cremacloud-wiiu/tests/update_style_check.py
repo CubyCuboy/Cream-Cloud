@@ -17,7 +17,7 @@ assert 'else if(phase!=UPDATE_CHECKING&&update_ui_busy(phase)' in draw
 assert 'if(is_active&&phase!=UPDATE_CHECKING' in draw
 assert 'update_ui_busy(phase)&&!reduced&&!view->update_confirm' in draw
 assert 'update_confirm_cancel' in draw and 'update_confirm_ok' in draw
-assert tx('Paquete verificado y guardado. Abre la copia nueva desde el menú de Wii U.') in draw
+assert 'cc_text(CC_TX_UPDATE_FINALIZE_ON_EXIT)' in draw and 'cc_text(CC_TX_UPDATE_STAGE_CONSENT)' in draw
 assert tx('La versión anterior se conserva.') in draw
 code='#include <assert.h>\n#include "update.h"\n'+ui[start:end]+r"""
 int main(void){

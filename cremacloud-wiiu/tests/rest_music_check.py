@@ -4,6 +4,8 @@ import os, re, shutil, subprocess, tempfile
 
 base = Path(__file__).resolve().parents[1]
 src, ui = ((base / p).read_text(encoding="utf-8") for p in ("audio.c", "ui.c"))
+# Music-only fixture: the effect-bank module is separately compiled and tested.
+src = src.replace('#include "sound_bank_runtime.inc"', '')
 def get(begin, end):
     lo = src.index(begin)
     return src[lo:src.index(end, lo)]
@@ -27,7 +29,7 @@ static drmp3 *decoder;
 static FILE *music;
 static MusicWav music_wav;
 static bool muted,music_silenced,music_ready,repeat_track=true;
-static atomic_bool music_finished,video_focus;
+static atomic_bool music_finished,video_focus,os_audio_suspended,clear_transients;
 static atomic_bool rest_fill_active;
 static unsigned rest_fill_cursor,rest_fill_gain;
 static int rest_fill_sample(bool active){(void)active;return 0;}
@@ -36,7 +38,7 @@ static unsigned phase,music_rate=48000;
 static size_t music_bytes,music_cursor,decoded_index,decoded_count;
 static Uint8 music_buffer[32],effect_bytes[]={0x10,0x00,0x10,0x00,0x10,0x00,0x10,0x00};
 static const Uint8 *effect=effect_bytes;
-static unsigned effect_position,effect_length,effect_step=256;
+static unsigned effect_position,effect_length,effect_step=256,effect_gain=256;
 static Sint16 music_left,music_right,decoded[2048],clip_ring[64];
 static int levels[3]={100,100,100};
 enum { CLIP_RING_FRAMES=32,AUDIO_SPECTRUM_BARS=8 };
@@ -52,6 +54,9 @@ int main(void) {
     assert(music_restart());
     Sint16 out[2];
     repeat_track=false;
+    atomic_store(&os_audio_suspended,true);atomic_store(&clear_transients,true);
+    sample_frame(out);assert(out[0]==0 && out[1]==0);
+    atomic_store(&os_audio_suspended,false);
     sample_frame(out);assert(out[0]==1024 && out[1]==2048);
     music_silenced=true;effect_length=256;
     sample_frame(out);assert(out[0]==4096 && out[1]==4096); /* Effect remains; second sample still passed. */

@@ -112,6 +112,21 @@ int main(void) {
         }
     }
     assert(produced>=148 && shown>=140 && shown<=150);
+    /* Force every queue slot to cycle with distinct pixels and labels.
+     * Keep displayed and worker memory separate even on wrap and discard. */
+    discard_picture();unsigned last=0;
+    for(unsigned lap=0;lap<8;++lap) {
+        for(unsigned j=0;j<VIDEO_READY_DEPTH;++j) {
+            unsigned serial=lap*VIDEO_READY_DEPTH+j+1;
+            assert(decoded!=displayed);decoded[0]=serial;
+            publish_picture(1,1,serial*33,serial*33,false);
+        }
+        for(unsigned j=0;j<VIDEO_READY_DEPTH;++j) {
+            mock_ticks=(last+1)*33;assert(video_present_picture());
+            ++last;assert(displayed[0]==last && position==(int)(last*33));
+        }
+        assert(!queued && !pending_frame);
+    }
     ClipClock c;
     clip_clock_start(&c,100,0,33,true);
     assert(clip_clock_update(&c,133,true)==0);

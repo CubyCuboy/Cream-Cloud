@@ -25,12 +25,18 @@ internal actual fun startWorkspaceMusic(
 ): WorkspaceMusicPlayback {
     val player = MediaPlayer()
     var closed = false
+    var loop = true
+    var prepared = false
     val mixGain = if (isBundledWorkspaceTrack(track)) wiiUMusicMixGain else 1f
     var gain = level.coerceIn(0f, 1f) * mixGain
     val handle = object : WorkspaceMusicPlayback {
         override fun setVolume(level: Float) {
             gain = level.coerceIn(0f, 1f) * mixGain
             if (!closed) runCatching { player.setVolume(gain, gain) }
+        }
+        override fun setLoop(enabled: Boolean) {
+            loop = enabled
+            if (prepared && !closed) runCatching { player.isLooping = enabled }
         }
         override fun close() { if (!closed) { closed = true; player.release() } }
     }
@@ -42,9 +48,9 @@ internal actual fun startWorkspaceMusic(
             ctx.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission })
         player.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
-        if (bundled) androidWiiUAudioSource(player, "coffee_time.wav") else player.setDataSource(ctx, uri)
+        if (bundled) androidWiiUAudioSource(player, checkNotNull(bundledMusicAsset(track))) else player.setDataSource(ctx, uri)
         player.setOnPreparedListener {
-            if (!closed) runCatching { it.isLooping = true; it.setVolume(gain, gain); it.start() }
+            if (!closed) runCatching { prepared = true; it.isLooping = loop; it.setVolume(gain, gain); it.start() }
                 .onFailure { handle.close(); onFailure() }
         }
         player.setOnErrorListener { _, _, _ -> handle.close(); onFailure(); true }
@@ -65,7 +71,7 @@ private fun androidWiiUAudioSource(player: MediaPlayer, file: String) {
 
 private var workspaceEffect: MediaPlayer? = null
 
-internal actual fun playWorkspaceCue(cue: WorkspaceCue, level: Float) {
+internal actual fun playWorkspaceCue(cue: WorkspaceCue, level: Float, bank: String) {
     if (level <= 0f) return
     val gain = level.coerceIn(0f, 1f)
     val previous = workspaceEffect
@@ -81,7 +87,7 @@ internal actual fun playWorkspaceCue(cue: WorkspaceCue, level: Float) {
     runCatching {
         player.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
-        androidWiiUAudioSource(player, cue.file)
+        androidWiiUAudioSource(player, cue.soundFile(bank))
         player.setOnPreparedListener {
             if (workspaceEffect === player) runCatching {
                 it.setVolume(gain, gain)

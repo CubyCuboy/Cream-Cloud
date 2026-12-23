@@ -6,6 +6,7 @@
 #include <pthread.h>
 #ifdef __WIIU__
 #include <coreinit/thread.h>
+#include <coreinit/cache.h>
 #endif
 #include <stdatomic.h>
 #include <stdio.h>
@@ -16,6 +17,7 @@
 #include <libavcodec/avcodec.h>
 #include <libswscale/swscale.h>
 #include "video_fast.h"
+#include "video_rows.h"
 #include "video_native.h"
 #include <libavutil/avconfig.h>
 
@@ -24,28 +26,31 @@ enum { FRAME_W=VIDEO_FRAME_MAX_W, FRAME_H=VIDEO_FRAME_MAX_H, MAX_MEDIA_MS=216000
 static bool running, background;
 static pthread_t worker;
 static char requested[600], opened[600];
-static atomic_bool cancel, done, paused, pending_frame, suspended;
+static atomic_bool cancel, done, paused, pending_frame, suspended, os_suspended;
 static atomic_int status, duration, position, jump, resume_from;
 static atomic_uint quality_tier, decoder_backend, decoder_fallbacks;
 static atomic_uint present_fps=VIDEO_PRESENT_FPS, decoded_count, dropped_count;
 static atomic_uint decode_us,convert_us,upload_us,scene_count;
 static unsigned unique_presented, last_present_revision; /* rendering thread */
 static int requested_seek=-1; /* UI thread, consumed on opening */
-/* Bounded two-picture FIFO, plus displayed and worker-owned slots.
+/* Bounded four-picture FIFO, plus displayed and worker-owned slots.
  * The UI takes ownership only when actually drawing. */
 static pthread_mutex_t picture_lock=PTHREAD_MUTEX_INITIALIZER;
-static _Alignas(32) uint32_t buffers[4][FRAME_W*FRAME_H + 16];
+static _Alignas(32) uint32_t buffers[VIDEO_READY_DEPTH+2][FRAME_W*FRAME_H + 16];
 static uint32_t *decoded=buffers[0], *displayed=buffers[1];
 typedef struct { uint32_t *pixels; unsigned w,h,stride; int pts; uint32_t due; bool preview; } QueuedPicture;
-static QueuedPicture ready[2]={{.pixels=buffers[2]},{.pixels=buffers[3]}};
+static QueuedPicture ready[VIDEO_READY_DEPTH]={{.pixels=buffers[2]},{.pixels=buffers[3]},
+    {.pixels=buffers[4]},{.pixels=buffers[5]}};
 static unsigned head,queued,displayed_w,displayed_h,displayed_stride;
 static _Alignas(32) uint32_t compact[FRAME_W*FRAME_H];
 static unsigned compact_revision;
 static atomic_uint drop_seek,drop_rate,drop_late,last_consumed_tick,pts_backwards;
+static atomic_uint decode_late,queue_late,native_reorder_inputs;
+static atomic_uint queue_full_ms,parallel_pictures;
 /* Caller holds the picture lock and has checked capacity. */
 static void publish_picture(unsigned w,unsigned h,int pts,uint32_t due,bool preview)
 {
-    const unsigned tail=(head+queued)%2u;
+    const unsigned tail=(head+queued)%VIDEO_READY_DEPTH;
     uint32_t *old=ready[tail].pixels;
     ready[tail]=(QueuedPicture){decoded,w,h,clip_upload_width(w),pts,due,preview};
     decoded=old;
@@ -121,27 +126,32 @@ static int64_t clip_seek(void *opaque,int64_t offset,int whence)
 
 static bool clip_active(void)
 {
-    return !atomic_load(&paused) && !atomic_load(&suspended);
+    return !atomic_load(&paused) && !atomic_load(&suspended) && !atomic_load(&os_suspended);
 }
 
-/* Queue up to two real PTS pictures. No overwrite on a polling-only UI
+/* Queue up to four real PTS pictures. No overwrite on a polling-only UI
  * tick; the consumer chooses at render time. Preserve the true due time
  * even when late, so catch-up is measured against the media/audio clock. */
 static bool schedule_picture(unsigned w,unsigned h,int pts,bool preview,ClipClock *clock)
 {
+    uint32_t blocked_at=0;bool full=false;
     while(!interrupted()) {
         const uint32_t ticks=SDL_GetTicks();
         const bool playing=clip_active();
         const int ahead=pts-clip_clock_update(clock,ticks,playing);
-        if(preview || (playing && ahead<=100)) {
+        if(preview || (playing && ahead<=VIDEO_PREROLL_MS+100)) {
             pthread_mutex_lock(&picture_lock);
-            if(!interrupted() && queued<2u && (preview || clip_active())) {
+            if(!interrupted() && queued<VIDEO_READY_DEPTH && (preview || clip_active())) {
+                if(full)atomic_fetch_add(&queue_full_ms,ticks-blocked_at);
                 publish_picture(w,h,pts,preview?ticks:ticks+(uint32_t)ahead,preview);
                 pthread_mutex_unlock(&picture_lock);
                 return true;
             }
+            bool blocked=queued>=VIDEO_READY_DEPTH && playing;
+            if(blocked && !full){full=true;blocked_at=ticks;}
             pthread_mutex_unlock(&picture_lock);
-        }
+            if(!blocked && full){atomic_fetch_add(&queue_full_ms,ticks-blocked_at);full=false;}
+        }else if(full){atomic_fetch_add(&queue_full_ms,ticks-blocked_at);full=false;}
         SDL_Delay(playing?1:8);
     }
     return false;
@@ -220,7 +230,7 @@ static bool audio_send_packet(AVCodecContext *codec,SwrContext *convert,AVFrame 
             size_t sent=0;
             while(sent<(size_t)count && !interrupted()) {
                 size_t n=0;
-                if(!atomic_load(&paused) && !atomic_load(&suspended))
+                if(clip_active())
                     n=audio_clip_write(pcm+sent*2,(size_t)count-sent);
                 sent+=n; *written+=n;
                 int64_t heard=*written-audio_clip_pending();
@@ -258,6 +268,7 @@ static bool decode_attempt(bool allow_hw)
 #else
     (void)allow_hw;
 #endif
+    ClipRows convert_rows={0};
     AVFormatContext *file=avformat_alloc_context();
     AVCodecContext *decoder=NULL;
     const AVCodecParameters *video_params=NULL;
@@ -440,14 +451,25 @@ static bool decode_attempt(bool allow_hw)
 #endif
             previous_pts=-1;target=seek;last_picture_pts=-1;eof=false;any_picture=false;
             if(audio_only)atomic_store(&position,seek);
-            clip_clock_start(&clock,SDL_GetTicks(),seek,media_audio_lead,clip_active());
+            /* Let B-picture reorder, conversion and a first slow UI paint run
+             * ahead of playback instead of dropping the clip's first frames.
+             * Apply the exact same lead to audio (after old samples are
+             * flushed) and video; ordinary pause/resume does not add delay. */
+            unsigned preroll=!audio_only && clip_active()?VIDEO_PREROLL_MS:0;
+#ifdef CREAM_VIDEO_AUDIO
+            if(preroll && audio_track>=0) {
+                static const int16_t lead_silence[VIDEO_PREROLL_MS*VIDEO_PCM_PER_MS*2]={0};
+                preroll=(unsigned)audio_clip_write(lead_silence,preroll*VIDEO_PCM_PER_MS)/VIDEO_PCM_PER_MS;
+            }
+#endif
+            clip_clock_start(&clock,SDL_GetTicks(),seek,media_audio_lead+(int)preroll,clip_active());
             if(clip_active()) {
                 atomic_store(&status,VIDEO_PLAYING);
                 refresh_clip_audio();
             }
         }
-        if(atomic_load(&suspended) || (atomic_load(&paused) && (audio_only || target<0))) {
-            if(!atomic_load(&suspended))atomic_store(&status,VIDEO_PAUSED);
+        if(atomic_load(&os_suspended) || atomic_load(&suspended) || (atomic_load(&paused) && (audio_only || target<0))) {
+            if(!atomic_load(&os_suspended) && !atomic_load(&suspended))atomic_store(&status,VIDEO_PAUSED);
             clip_clock_update(&clock,SDL_GetTicks(),false);
             SDL_Delay(8);
             continue;
@@ -523,7 +545,7 @@ static bool decode_attempt(bool allow_hw)
                 /* Preserve the hardware-order diagnostic even though ordered
                  * presentation no longer steps backwards. */
                 if(used_native && hw.backward_inputs!=reverse_before)
-                    atomic_fetch_add(&pts_backwards,hw.backward_inputs-reverse_before);
+                    atomic_fetch_add(&native_reorder_inputs,hw.backward_inputs-reverse_before);
 #endif
                 atomic_fetch_add(&decode_us,clip_elapsed_us(decode_start));
                 av_packet_unref(packet);
@@ -557,7 +579,7 @@ static bool decode_attempt(bool allow_hw)
              * only if the viewer received another picture recently. */
             if(!preview_seek && target<0 && presentation-t>200 &&
                SDL_GetTicks()-atomic_load(&last_consumed_tick)<120u) {
-                atomic_fetch_add(&dropped_count,1);atomic_fetch_add(&drop_late,1);continue;
+                atomic_fetch_add(&dropped_count,1);atomic_fetch_add(&drop_late,1);atomic_fetch_add(&decode_late,1);continue;
             }
             unsigned w,h;
             const unsigned tier=target>=0?0:quality.tier;
@@ -570,7 +592,7 @@ static bool decode_attempt(bool allow_hw)
             if(used_native)clip_native_sync_pixels(&hw);
 #endif
             const unsigned upload_stride=clip_upload_width(w);
-            if(!clip_fast_rgba_stride(frame,decoded,w,h,upload_stride)) {
+            if(!clip_convert_rows(&convert_rows,frame,decoded,w,h,upload_stride,used_native)) {
                 scale=sws_getCachedContext(scale,frame->width,frame->height,frame->format,(int)w,(int)h,
                     AV_PIX_FMT_RGBA,SWS_FAST_BILINEAR,NULL,NULL,NULL);
                 uint8_t *planes[]={(uint8_t *)decoded,NULL,NULL,NULL};
@@ -595,7 +617,7 @@ static bool decode_attempt(bool allow_hw)
                     uint32_t *out=decoded+(size_t)y*upload_stride;
                     for(unsigned x=w;x<upload_stride;++x)out[x]=out[w-1];
                 }
-            }
+            }else if(convert_rows.started && w*h>=100000u)atomic_fetch_add(&parallel_pictures,1);
             atomic_fetch_add(&convert_us,clip_elapsed_us(convert_start));
             // Publish ahead with PTS; only consumer exposes the queued picture.
             if(!schedule_picture(w,h,t,preview_seek,&clock))break;
@@ -638,6 +660,7 @@ finish:
     audio_clip_reset();
     av_frame_free(&audio_frame);avcodec_free_context(&audio_decoder);swr_free(&resample);
 #endif
+    clip_rows_close(&convert_rows);
     sws_freeContext(scale);
 #ifdef __WIIU__
     clip_native_close(&hw);
@@ -703,7 +726,7 @@ static void picture_hold(bool was_active)
     else {
         const uint32_t delta=now-picture_hold_start;
         for(unsigned i=0;i<queued;++i)
-            if(!ready[(head+i)%2u].preview)ready[(head+i)%2u].due+=delta;
+            if(!ready[(head+i)%VIDEO_READY_DEPTH].preview)ready[(head+i)%VIDEO_READY_DEPTH].due+=delta;
     }
     pthread_mutex_unlock(&picture_lock);
 }
@@ -712,6 +735,18 @@ void video_background(bool hidden)
     if(background==hidden)return;
     const bool was=clip_active();
     background=hidden;atomic_store(&suspended,hidden);picture_hold(was);refresh_clip_audio();
+}
+/* HOME callbacks do no blocking work. On acquisition rebase playback at the
+ * last frame actually visible, not the old wall-clock deadlines. A paused
+ * clip stays paused and is not restarted. */
+void video_os_release(void){atomic_store(&os_suspended,true);}
+void video_os_resume(void)
+{
+    if(!atomic_load(&os_suspended))return;
+    if(running && !atomic_load(&cancel) && !atomic_load(&paused) &&
+       atomic_load(&status)==VIDEO_PLAYING && atomic_load(&position)>=0)
+        request_seek(atomic_load(&position),true);
+    atomic_store(&os_suspended,false);
 }
 void video_toggle(void)
 {
@@ -773,9 +808,9 @@ bool video_present_picture(void)
             const unsigned fps=atomic_load(&present_fps);
             const bool playing=!atomic_load(&paused);
             while(playing && queued>1u && !ready[head].preview &&
-                  clip_skip_queued(now,ready[head].due,ready[(head+1)%2u].due,fps)) {
-                head=(head+1)%2u;--queued;
-                atomic_fetch_add(&dropped_count,1);atomic_fetch_add(&drop_late,1);
+                  clip_skip_queued(now,ready[head].due,ready[(head+1)%VIDEO_READY_DEPTH].due,fps)) {
+                head=(head+1)%VIDEO_READY_DEPTH;--queued;
+                atomic_fetch_add(&dropped_count,1);atomic_fetch_add(&drop_late,1);atomic_fetch_add(&queue_late,1);
             }
             QueuedPicture *pic=&ready[head];
             if(pic->preview || (playing && clip_render_due(now,pic->due,fps))) {
@@ -785,7 +820,7 @@ bool video_present_picture(void)
                 atomic_store(&last_consumed_tick,now);
                 ++frame_revision;
                 got_frame=true;
-                head=(head+1)%2u;--queued;
+                head=(head+1)%VIDEO_READY_DEPTH;--queued;
                 atomic_store(&pending_frame,queued!=0);
             }
         }
@@ -833,7 +868,9 @@ unsigned video_unique_presented_frames(void){return unique_presented;}
 VideoWork video_work(void) {
     return (VideoWork){atomic_load(&decode_us),atomic_load(&convert_us),
                        atomic_load(&upload_us),atomic_load(&scene_count),atomic_load(&drop_seek),
-                       atomic_load(&drop_rate),atomic_load(&drop_late),atomic_load(&pts_backwards)};
+                       atomic_load(&drop_rate),atomic_load(&drop_late),atomic_load(&pts_backwards),
+                       atomic_load(&decode_late),atomic_load(&queue_late),atomic_load(&native_reorder_inputs),
+                       atomic_load(&queue_full_ms),atomic_load(&parallel_pictures)};
 }
 void video_note_upload(unsigned us){atomic_fetch_add(&upload_us,us);}
 void video_note_scene(void){atomic_fetch_add(&scene_count,1);}
@@ -882,6 +919,8 @@ void video_shutdown(void)
 bool video_supported(void){return false;}
 void video_set_path(const char *path){(void)path;}
 void video_background(bool b){(void)b;}
+void video_os_release(void){}
+void video_os_resume(void){}
 void video_toggle(void){}
 void video_jump(int ms){(void)ms;}
 void video_seek_absolute(int ms){(void)ms;}

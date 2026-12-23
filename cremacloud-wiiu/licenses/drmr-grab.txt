@@ -1,0 +1,6 @@
+Wii Homebrew Cursors 1.1a — drmr, 2008.
+Grab pose: images/generic_grab.png; SHA-256: 82c5235665800ab6b1e11d6af28228e530c98dd6f7b3a85e25a3dc581a3baff3
+Source: https://www.wiibrew.org/w/images/1/1d/Wii_homebrew_cursors_1.1a.rar
+On 2010-06-05 the author placed all pack graphics in the public domain; this supersedes the earlier readme.
+Author's declaration: https://wiibrew.org/w/index.php?title=Wii_Homebrew_Cursors&oldid=85291
+CreamCloud crops transparent margins, preserves alpha and tints chromatic shading at render time. No Nintendo system art.

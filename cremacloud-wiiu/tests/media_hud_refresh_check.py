@@ -31,6 +31,7 @@ fixture=r"""
 typedef long long OSTime;
 enum {SCREEN_DRC,SCREEN_TV};
 typedef struct {int x,y,w,h;} Rect;
+static bool hover_probe;static Rect hover_probe_box;static int hover_x,hover_y;
 typedef struct {bool gallery_full;OSTime gallery_controls_until;} UiView;
 static void *renderer=(void*)1,*frames[]={ (void*)1,(void*)1 };
 static OSTime now,last_present,last_tv_present;
@@ -58,6 +59,15 @@ int main(void) {
     assert(!contains(rest_lcd_button,x-1,y) && !contains(rest_lcd_button,x,y-1));
     assert(!contains(rest_lcd_button,x+rest_lcd_button.w,y) &&
            !contains(rest_lcd_button,x,y+rest_lcd_button.h));
+    assert(hover_probe_box.w==0); /* real input does not collect hover bounds */
+    hover_probe=true;hover_x=x+4;hover_y=y+2;
+    assert(contains(rest_lcd_button,x,y));
+    assert(hover_probe_box.x==x+4 && hover_probe_box.y==y+2 && hover_probe_box.w==rest_lcd_button.w);
+    const Rect nested={x,y,8,6};
+    assert(contains(nested,x,y));
+    assert(contains(rest_lcd_button,x,y)); /* keep the inner control, not its panel */
+    assert(hover_probe_box.w==8 && hover_probe_box.h==6);
+    hover_probe=false;
     UiView v={0};
     now=984;ui_idle(&v);assert(draws==0);
     now=985;ui_idle(&v);assert(draws==1 && redraws==0);

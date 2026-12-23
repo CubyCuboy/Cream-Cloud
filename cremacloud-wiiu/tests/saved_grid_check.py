@@ -19,7 +19,9 @@ def function(text,start):
     end=text.index("\n}",i)+2
     return text[i:end]+"\n"
 
-assert "grid?112:169,grid?SAVE_GRID_ROWS:1,grid?SAVE_GRID_COLUMNS:PROTO_SAVE_SLOTS,1,count" in ui
+# Run the same viewport registration used by the real draw pass in all four modes.
+register=cut(ui[ui.index("static void draw_proto_saves(const UiView *view)\n{"):],
+             "first=sc_open(SC_SAVES,", ";").split("first=",1)[1]
 assert "previous%SAVE_GRID_ROWS==0" in main and "sw.dy,6u*sw.steps" not in main
 assert "save_grid_mode=appearance.save_grid" in ui
 assert ".save_grid=save_grid_mode" in ui
@@ -45,10 +47,12 @@ static int sc_scope(const UiView *v){(void)v;return SC_SAVES;}
 static int sc_context(const UiView *v){return v->grid?1:0;}
 enum { UI_NONE=-1,UI_FIND_GAME=-2,UI_SAVE_FAVORITES=-3,UI_PREVIOUS=-4,UI_NEXT=-5,UI_SAVE_ACCOUNTS_TAB=-6 };
 static bool contains(Rect r,int x,int y){return x>=r.x&&y>=r.y&&x<r.x+r.w&&y<r.y+r.h;}
+static bool compact_drawer;
 static bool ui_saved_grid_active(const UiView *view){return view->grid;}
 """
 grid_enum = next(s for s in header.splitlines() if s.startswith("enum { SAVE_GRID_COLUMNS="))
 helpers = cut(ui,"enum { PROTO_SAVE_SLOTS=", "size_t ui_saved_preview_move(") + cut(ui,"static bool saved_grid_has_page(", "static void draw_proto_shell(")
+helpers+="\nstatic size_t register_shelf(const UiView *view,size_t count){bool grid=view->grid;return "+register+";}\n"
 test=r"""
 static AppearancePrefs read(const char *text) {
     FILE *io=tmpfile();
@@ -135,6 +139,26 @@ int main(void) {
     }
     sc_reset();sc_open(SC_SAVES,shelf,112,2,6,1,13,save_grid_view_first(12,13));sc_close();
     assert(ui_scroll_begin(&v,1,370,170,1000) && sc_pos()==112); /* no jumping on partial last page */
+    for(int drawer=0;drawer<=1;++drawer)for(int grid=0;grid<=1;++grid){
+        sc_reset();compact_drawer=drawer;v=(UiView){.grid=grid};register_shelf(&v,29);sc_close();
+        const ScZone z=sc_z[SC_SAVES];const int slots=grid?12:4, pitch=grid?(drawer?135:112):(drawer?203:169);
+        const int x=drawer?34:169,w=drawer?810:669;
+        assert(z.r.x==x && z.r.y==140 && z.r.w==w && z.r.h==251 && z.pitch==pitch && z.horiz);
+        assert(z.per==(grid?2:1) && z.visible==(grid?6:4));
+        for(int i=0;i<slots;++i){
+            Rect r=saved_library_card(i,grid);
+            assert(r.x==x+(i/z.per)*pitch && r.y==140+(grid?126*(i%2):0));
+            assert(r.w==(drawer?pitch-7:(grid?104:162)) && r.h==(grid?118:251));
+            assert(r.x+r.w<=x+w && tap(&v,29,r)==i);
+            for(int j=0;j<i;++j)assert(clear(r,saved_library_card(j,grid)));
+        }
+        if(grid){
+            assert(ui_scroll_begin(&v,1,x+54,180,100));ui_scroll_release(1,130,true);
+            size_t selected=0;assert(ui_scroll_saved_page(&selected,29,1) && sc_pos()==pitch*6);
+            register_shelf(&v,29);assert(sc_clip.x==x && sc_clip.w==w);sc_close();
+            assert(ui_scroll_saved_page(&selected,29,-1) && sc_pos()==0);
+        }
+    }
     return 0;
 }
 """

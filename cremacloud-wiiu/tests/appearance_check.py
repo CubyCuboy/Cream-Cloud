@@ -67,6 +67,11 @@ int main(void)
             }
         }
     }
+    AppearancePrefs wide=parse("2 1 5 0 1 1 1\n");
+    assert(wide.drawer && wide.clock==CLOCK_12H && wide.save_grid && wide.solid);
+    FILE *out=tmpfile(); assert(out && appearance_write(out,wide)); rewind(out);
+    assert(appearance_read(out).drawer); fclose(out);
+    assert(!parse("2 1 5 0 1 1\n").drawer && !parse("2 1 5 0 1 1 9\n").drawer);
     AppearancePrefs legacy=parse("5 1 77\n");
     assert(legacy.theme==5 && legacy.solid && legacy.notch==77 && !legacy.dark);
     legacy=parse("3\n");

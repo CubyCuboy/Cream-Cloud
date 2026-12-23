@@ -47,7 +47,10 @@ static inline bool ks_release(KineticScroll *s,uint64_t ms,bool reduce) {
 static inline bool ks_tick(KineticScroll *s,uint64_t ms) {
  if(s->down || s->v==0 || ms<=s->tick)return false;
  const uint64_t elapsed=ms-s->tick;
- if(elapsed<12)return false;
+ /* Integrate ahead of the compositor, rather than quantizing 16.7-ms
+  * display intervals into alternating 12/24-ms jumps. Float position stays
+  * exact; a new raster is requested only if a visible pixel has changed. */
+ if(elapsed<4)return false;
  s->tick=ms;
  if(elapsed>220){s->v=0;return false;} /* suspend/resume must not fling */
  const float dt=(float)elapsed,v=s->v;

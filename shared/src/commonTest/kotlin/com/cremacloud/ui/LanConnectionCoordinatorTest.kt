@@ -18,6 +18,19 @@ class LanConnectionCoordinatorTest {
     private val measured = DockDeviceTestResult.Measured(LinkQuality.STABLE, 19)
 
     @Test
+    fun humanDecisionSurvivesTransientLossButExplicitDisconnectIsImmediate() {
+        val grace=HeartbeatGrace()
+        repeat(3){assertTrue(!grace.terminal(2L,null,false))}
+        assertTrue(!grace.terminal(2L,true,false))
+        repeat(3){assertTrue(!grace.terminal(2L,null,false))}
+        assertTrue(grace.terminal(2L,null,false))
+        assertTrue(!grace.terminal(3L,null,false))
+        assertTrue(grace.terminal(3L,false,true))
+        assertEquals(LinkQuality.WEAK,presentLanCheck(null,null,230L).quality)
+        assertEquals(LinkQuality.STABLE,presentLanCheck(null,null,12L).quality)
+    }
+
+    @Test
     fun inboundWireUpdatesDoNotChangeIdentityAndBothViewsUseTheSameResult() {
         val before = lanBranches(ClientUiState(), listOf(peer), true).single()
         val progress = peer.copy(dockProbe = DockProbeStatus(DockProbePhase.RUNNING, requestId = "p"))

@@ -15,7 +15,7 @@ source=r'''
 #include "cache_sweep.h"
 typedef struct {unsigned settings_top;size_t settings_selected;} UiView;
 '''
-source+='\n'.join((line(header,'enum { UI_INPUT_SETTINGS_PAGE'),line(header,'enum { UI_UPDATE_PAGE'),
+source+='\n'.join((line(header,'enum { UI_INPUT_SETTINGS_PAGE'),line(header,'enum { UI_LANGUAGE_PAGE'), 'enum {UI_DEBUG_SETTINGS_TILE=11,UI_SETUP_SETTINGS_TILE=12};',line(header,'enum { UI_UPDATE_PAGE'),
                     segment(ui,'static const unsigned proto_settings_order','static Rect controller_tile')))
 source+=r'''
 static void run(CcCacheSweep *s,int group){

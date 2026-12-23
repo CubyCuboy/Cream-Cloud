@@ -6,6 +6,8 @@ enum { VIDEO_SEEK_MS=10000, VIDEO_PRESENT_FPS=30, VIDEO_PRESENT_HIGH_FPS=60, VID
 bool video_supported(void);
 void video_set_path(const char *path);
 void video_background(bool background);
+void video_os_release(void); /* atomic only, safe on ProcUI callback thread */
+void video_os_resume(void); /* owner thread, after foreground acquisition */
 void video_toggle(void);
 void video_jump(int milliseconds);
 void video_seek_absolute(int milliseconds);
@@ -19,7 +21,7 @@ unsigned video_dropped_frames(void);
 unsigned video_unique_presented_frames(void);
 void video_note_present(unsigned revision);
 /* Cumulative work counters, in microseconds; local log stores interval deltas. */
-typedef struct { unsigned decode,convert,upload,scene,seek_drop,rate_drop,late_drop,pts_backwards; } VideoWork;
+typedef struct { unsigned decode,convert,upload,scene,seek_drop,rate_drop,late_drop,pts_backwards,decode_late,queue_late,native_reorder,queue_full_ms,parallel_pictures; } VideoWork;
 VideoWork video_work(void);
 void video_note_upload(unsigned us);
 void video_note_scene(void);

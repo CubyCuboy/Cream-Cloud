@@ -1,4 +1,13 @@
 /* The inbox holds only record IDs; a sorted index never authorizes an action. */
+static uint64_t inbox_hit_id(int hit){
+    if(hit<=NB_ROW&&hit>NB_ROW-4*(ISSUE_LIMIT+1))return ui_inbox_painted((unsigned)(NB_ROW-hit)/4);
+    if(hit<=UI_MODAL_ROW0&&hit>UI_MODAL_ROW0-(ISSUE_LIMIT+1))return ui_inbox_painted((unsigned)(UI_MODAL_ROW0-hit));
+    return 0;
+}
+static int inbox_safe_release(int start,uint64_t start_id,int end){
+    /* A repaint or a newly opened popup must never change what the press meant. */
+    return start==end && start_id==inbox_hit_id(end)?end:UI_NONE;
+}
 static int inbox_find(const UiView *m,uint64_t id){
     if(!id)return -1;
     unsigned n=m->issue_count+m->offer_pending;
@@ -30,11 +39,14 @@ static void inbox_delete(bool sim){
     const UiView *m=ui_inbox_model(&view);
     unsigned n=m->issue_count+m->offer_pending;
     for(unsigned j=n;j--;){NoticeRow row=ui_inbox_row(m,j);
-        if(row.pending||!nc_marked(row.id,nav->delete_ids,nav->delete_count))continue;
+        if(row.kind==NC_IN||!nc_marked(row.id,nav->delete_ids,nav->delete_count))continue;
         if(sim){unsigned bit=1u<<(row.id-1);view.inbox_demo.deleted|=bit;view.inbox_demo.selected&=~bit;}
         else if(!nc_offer_id(row.id))remove_transfer_issue(j-m->offer_pending);
     }
-    nav->delete_count=0;nav->exit_ms=nav->exit_frame=0;nav->popup=NP_NONE;audio_play(SOUND_ACCEPT);
+    const UiView *after=ui_inbox_model(&view);unsigned left=after->issue_count+after->offer_pending;
+    if(!left){view.alerts_cursor=0;nav->footer=true;nav->foot_col=NC_BACK;}
+    else if(view.alerts_cursor>=left)view.alerts_cursor=left-1;
+    nav->target=0;nav->feedback=0;nav->delete_count=0;nav->exit_ms=nav->exit_frame=0;nav->popup=NP_NONE;audio_play(SOUND_ACCEPT);
 }
 static void inbox_start_delete(bool sim,uint64_t ms){
     NoticeNav *v=&view.inbox;v->popup=NP_NONE;
@@ -120,8 +132,9 @@ static void inbox_input(int hit,uint32_t btn,bool sim,OutboundLink *pool,const L
     else if(view.alerts_cursor>=n)view.alerts_cursor=n-1;
     if(v->exit_ms)return; /* Outgoing rows cannot intercept the incoming gesture. */
     if(v->popup==NP_DELETE||v->popup==NP_DISCONNECT){
-        if(btn&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT|VPAD_BUTTON_UP|VPAD_BUTTON_DOWN))v->yes=!v->yes;
-        if(back||hit==NB_NO||((btn&VPAD_BUTTON_A)&&!v->yes)){v->popup=NP_NONE;v->delete_count=0;return;}
+        if(btn&(VPAD_BUTTON_UP|VPAD_BUTTON_LEFT))v->yes=false;
+        if(btn&(VPAD_BUTTON_DOWN|VPAD_BUTTON_RIGHT))v->yes=true;
+        if(back||hit==NB_NO||(hit!=NB_YES&&(btn&VPAD_BUTTON_A)&&!v->yes)){v->popup=NP_NONE;v->delete_count=0;return;}
         if(hit==NB_YES||((btn&VPAD_BUTTON_A)&&v->yes)){
             if(v->popup==NP_DELETE)inbox_start_delete(sim,OSTicksToMilliseconds(OSGetSystemTime()));
             else {bool ok=inbox_run(sim,v->target,NA_DROP,pool,nearby,npeer,closing,closing_count);
@@ -176,7 +189,7 @@ static void inbox_input(int hit,uint32_t btn,bool sim,OutboundLink *pool,const L
         for(unsigned j=0;j<n;++j){NoticeRow row=ui_inbox_row(m,j);
             if(v->foot_col==NC_ALL)inbox_flag(sim,row.id,true,chosen!=n);
             else if(row.selected && v->foot_col==NC_BULK_READ)inbox_flag(sim,row.id,false,true);
-            else if(row.selected&&!row.pending&&v->foot_col==NC_BULK_DELETE)v->delete_ids[v->delete_count++]=row.id;
+            else if(row.selected&&row.kind!=NC_IN&&v->foot_col==NC_BULK_DELETE)v->delete_ids[v->delete_count++]=row.id;
         }
         if(v->delete_count){v->popup=NP_DELETE;v->yes=false;}
         else if(v->foot_col==NC_BULK_DELETE)v->feedback=CC_TX_NC_DELETE_HELP;
@@ -197,7 +210,7 @@ static void inbox_input(int hit,uint32_t btn,bool sim,OutboundLink *pool,const L
     if(v->col==NC_READ)inbox_flag(sim,id,false,!row.read);
     else if(v->col==NC_CHOOSE)inbox_flag(sim,id,true,!row.selected);
     else if(v->col==NC_DELETE){
-        if(row.pending){v->feedback=CC_TX_NC_DELETE_HELP;return;}
+        if(row.kind==NC_IN){v->feedback=CC_TX_NC_DELETE_HELP;return;}
         v->delete_ids[0]=id;v->delete_count=1;v->popup=NP_DELETE;v->yes=false;
     }else{
         if(row.kind==NC_OUT){v->col=NC_READ;return;}

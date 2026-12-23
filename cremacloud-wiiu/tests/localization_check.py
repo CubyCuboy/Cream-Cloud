@@ -12,7 +12,8 @@ for line in lines[1:]:
 pairs=[(k,v) for _,_,k,v in entries]
 assert len({name for name,_,_,_ in entries})==len(entries)
 ids=[number for _,number,_,_ in entries]
-assert len(set(ids))==len(ids) and all(0 < number < 1700 for number in ids)
+limit=int(re.search(r"CC_TX_COUNT\s*=\s*(\d+)", (root / "localization.h").read_text(encoding="utf-8")).group(1))
+assert len(set(ids))==len(ids) and all(0 < number < limit for number in ids)
 keys=[k for k,v in pairs]
 assert keys==sorted(set(keys),key=lambda k:k.encode("utf8"))
 fmt=re.compile(r'%(?:[%]|(?:\d+\$)?[-+#0 ]*\d*(?:\.\*|\.\d+)?(?:hh|ll|h|l|z|t|j|L)?[diuoxXfFeEgGaAcspn]|[dmYHM])')

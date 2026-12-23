@@ -37,7 +37,7 @@ static struct {
     char settings_notice[160];
 } view={.settings_page=UI_UPDATE_PAGE};
 static UpdateView fake;
-static bool system_exit,link_success=true;
+static bool system_exit,update_exit_requested,link_success=true;
 static int checks,installs,cancels,protected_home,cue;
 static const UpdateView *mock_update_view(void){return &fake;}
 static bool mock_update_check(void){++checks;fake.phase=UPDATE_CHECKING;return true;}
@@ -90,10 +90,11 @@ int main(void) {
     update_input(UI_UPDATE_EXIT,0,&net,&ac,true);
     assert(!system_exit && view.settings_notice[0]);
     update_input(UI_UPDATE_EXIT,0,&net,&ac,false);
-    assert(system_exit);
+    assert(system_exit && update_exit_requested);
     system_exit=false;
-    update_input(UI_BACK,0,&net,&ac,false);
-    assert(!system_exit && view.settings_page==0 && view.settings_selected==UI_UPDATE_SETTINGS_TILE);
+    assert(!update_input(UI_NONE,VPAD_BUTTON_A,&net,&ac,false));
+    assert(!update_input(UI_BACK,0,&net,&ac,false) && view.settings_page==UI_UPDATE_PAGE);
+    assert(!system_exit && update_exit_requested);
     return 0;
 }
 """
@@ -101,6 +102,7 @@ with tempfile.TemporaryDirectory() as tmp:
     tmp=Path(tmp)
     (tmp/"check.c").write_text(spanish_c(fixture),encoding="utf8")
     shutil.copyfile(base/"update.h",tmp/"update.h")
+    shutil.copyfile(base/"update_policy.h",tmp/"update_policy.h")
     exe="check.exe" if os.name=="nt" else "check"
     cmd=["cl","/nologo","/std:c11","/utf-8","check.c"] if shutil.which("cl") else ["cc","-std=c11","check.c","-o",exe]
     subprocess.run(cmd,cwd=tmp,check=True)

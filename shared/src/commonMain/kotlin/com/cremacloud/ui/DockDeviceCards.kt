@@ -1,5 +1,7 @@
 package com.cremacloud.ui
 
+import com.cremacloud.core.tr
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -181,12 +183,12 @@ internal fun DockDeviceCards(
         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 Column(Modifier.weight(1f)) {
-                    Text("Equipos", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    if (detailed) Text(if (simulated) "Pruebas simuladas · no envían archivos" else "Prueba el enlace con cada equipo.",
+                    Text(tr("ui_equipos_6cdcea47"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    if (detailed) Text(if (simulated) tr("ui_pruebas_simuladas_no_envian_1b8edf52") else tr("ui_prueba_el_enlace_con_ad349edb"),
                         style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
                 }
                 if (detailed && devices.count { it.testable } > 1)
-                    TextButton(enabled = active == null, onClick = { controller.launch(devices.filter { it.testable }) }) { Text("Probar todos") }
+                    TextButton(enabled = active == null, onClick = { controller.launch(devices.filter { it.testable }) }) { Text(tr("ui_probar_todos_17db729b")) }
             }
             devices.forEach { device ->
                 key(device.address) {
@@ -199,7 +201,7 @@ internal fun DockDeviceCards(
                             device.type?.let { DeviceGlyph(it, Modifier.size(25.dp), scheme.onSurfaceVariant) }
                             Column(Modifier.weight(1f)) {
                                 Text(device.name, style = MaterialTheme.typography.labelLarge)
-                                Text("Desconectado · " + device.transport, style = MaterialTheme.typography.labelSmall)
+                                Text(tr("ui_desconectado_079e113a") + device.transport, style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     } else if (!detailed) DockDeviceSummary(device, result)
@@ -227,12 +229,12 @@ internal fun notchLinkTint(level: Int?, lightInk: Boolean): Color = when (level)
 }
 
 internal fun dockQuality(level: Int?): String = when (level) {
-    4 -> "Estable"
-    3 -> "Buena"
-    2 -> "Variable"
-    1 -> "Débil"
-    0 -> "Sin respuesta"
-    else -> "Sin medición"
+    4 -> tr("ui_estable_e9c0f487")
+    3 -> tr("ui_buena_eee700bf")
+    2 -> tr("ui_variable_19de69cb")
+    1 -> tr("ui_debil_a2bc7084")
+    0 -> tr("ui_sin_respuesta_a54b21ac")
+    else -> tr("ui_sin_medicion_deaa43b4")
 }
 
 @Composable
@@ -252,7 +254,7 @@ private fun DockDeviceSummary(device: DockDevice, result: DockDeviceTestResult?)
         }
         Text(device.name, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(device.type?.labelEs ?: "Equipo", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+        Text(device.type?.labelEs ?: tr("ui_equipo_f1a8668d"), style = MaterialTheme.typography.labelSmall, maxLines = 1)
         InteriorGlyph(icon, Modifier.size(13.dp).semantics { contentDescription = device.transport }, tone)
         if (!device.usb || result != null) DockSignalBars(level, dockQuality(level))
     }
@@ -270,12 +272,12 @@ private fun DockDeviceCard(
     val quality = dockQuality(count)
     val linkTone = notchLinkTint(count, palette.onSurfaceVariant.luminance() > .5f)
     val status = when {
-        running -> "Probando…"
-        measured != null -> measured.latencyMs?.let { "$it ms" } ?: "Prueba simulada completada"
-        result == DockDeviceTestResult.NoResponse -> "El equipo no respondió"
-        result == DockDeviceTestResult.TimedOut -> "Tiempo agotado: el equipo no devolvió la prueba"
-        result == DockDeviceTestResult.Unavailable || !device.testable -> "No se pudo medir; vuelve a conectar el equipo"
-        else -> "Sin probar"
+        running -> tr("ui_probando_f0842ce3")
+        measured != null -> measured.latencyMs?.let { "$it ms" } ?: tr("ui_prueba_simulada_completada_d412f4d9")
+        result == DockDeviceTestResult.NoResponse -> tr("ui_el_equipo_no_respondio_cbc80ac1")
+        result == DockDeviceTestResult.TimedOut -> tr("ui_tiempo_agotado_el_equipo_6bb4a602")
+        result == DockDeviceTestResult.Unavailable || !device.testable -> tr("ui_no_se_pudo_medir_b0022a3e")
+        else -> tr("ui_sin_probar_b47db8fe")
     }
     Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), color = palette.surfaceVariant,
         contentColor = palette.onSurfaceVariant) {
@@ -292,7 +294,7 @@ private fun DockDeviceCard(
                     Column(Modifier.weight(1f)) {
                         Text(device.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge,
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text(device.type?.labelEs ?: "Equipo", style = MaterialTheme.typography.labelSmall)
+                        Text(device.type?.labelEs ?: tr("ui_equipo_f1a8668d"), style = MaterialTheme.typography.labelSmall)
                     }
                 }
                 Column(Modifier.weight(.78f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -315,11 +317,11 @@ private fun DockDeviceCard(
                 onClick = if (ownTest) onCancel else onTest,
                 enabled = ownTest || (!running && enabled && device.testable),
                 modifier = Modifier.fillMaxWidth().semantics {
-                    contentDescription = if (running) "Cancelar prueba de ${device.name}" else "Probar ${device.name}"
+                    contentDescription = if (running) tr("ui_cancelar_prueba_de_ba1b8782", device.name) else tr("ui_probar_d59d3445", device.name)
                 }
-            ) { Text(if (ownTest) "Cancelar" else if (running) "Probando…" else if (result != null) "Volver a probar" else "Probar conexión") }
+            ) { Text(if (ownTest) tr("ui_cancelar_c111e0ab") else if (running) tr("ui_probando_f0842ce3") else if (result != null) tr("ui_volver_a_probar_011463ea") else tr("ui_probar_conexion_9567522c")) }
             if (onClose != null) TextButton(onClick = onClose, enabled = !running, modifier = Modifier.fillMaxWidth()) {
-                Text(if (device.usb) "Cerrar túnel USB" else "Desconectar de LAN")
+                Text(if (device.usb) tr("ui_cerrar_tunel_usb_2e0288fb") else tr("ui_desconectar_de_lan_cb608363"))
             }
         }
     }
@@ -331,7 +333,7 @@ internal fun DockSignalBars(count: Int?, label: String, tintOverride: Color? = n
     val filled = (count ?: 0).coerceIn(0, 4)
     val tint = tintOverride ?: notchLinkTint(count, palette.onSurfaceVariant.luminance() > .5f)
     Canvas(Modifier.size(width = 39.dp, height = 15.dp).semantics {
-        contentDescription = if (count == null) "Calidad sin medición" else "$label: $filled de 4 barras"
+        contentDescription = if (count == null) tr("ui_calidad_sin_medicion_26ec754c") else tr("ui_de_barras_2323dbe7", label, filled)
     }) {
         val gap = 3.dp.toPx()
         val width = (size.width - 3 * gap) / 4
@@ -353,14 +355,14 @@ private fun DockLinkAnimation(
         notchLinkTint(dockSignalLevel(device, result), palette.onSurfaceVariant.luminance() > .5f)
     Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-        Box(Modifier.size(24.dp).semantics { contentDescription = "Este dispositivo" }) {
+        Box(Modifier.size(24.dp).semantics { contentDescription = tr("ui_este_dispositivo_2ec91ac1") }) {
             localType?.let { DeviceGlyph(it, Modifier.fillMaxSize(), tone) }
                 ?: InteriorGlyph(InteriorIcon.PC, Modifier.fillMaxSize(), tone)
         }
         val fraction = if (running) {
-            val pulse = rememberInfiniteTransition(label = "Prueba de enlace")
+            val pulse = rememberInfiniteTransition(label = tr("ui_prueba_de_enlace_420b7095"))
             val value by pulse.animateFloat(0f, 1f, infiniteRepeatable(tween(700), RepeatMode.Reverse),
-                label = "Ida y vuelta")
+                label = tr("ui_ida_y_vuelta_a9645a16"))
             value
         } else 0f
         Canvas(Modifier.weight(1f).height(20.dp)) {

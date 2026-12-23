@@ -1,6 +1,7 @@
 #include "home_menu.h"
 #include "cream_paths.h"
 #include "media.h"
+#include "movement_archive.h"
 #include "cache_sweep.h"
 #include "drive.h"
 #include "send_queue.h"
@@ -115,6 +116,7 @@ void media_init(const char *mount)
 {
     if (!mount || !*mount) return;
     snprintf(inbox, sizeof(inbox), "%s" CREAM_MEDIA_DIR, mount);
+    char journal[440];snprintf(journal,sizeof(journal),"%s/.transferencias.tsv",inbox);movement_begin(journal);
     snprintf(screenshots, sizeof(screenshots), "%s/wiiu/screenshots", mount);
     int count=snprintf(thumb_disk,sizeof(thumb_disk),"%s" CREAM_CONFIG_DIR "/cache/media",mount);
     if(count<=0 || (size_t)count>=sizeof(thumb_disk))thumb_disk[0]=0;
@@ -160,11 +162,12 @@ static unsigned sent_revision;
 static unsigned fresh_sent_notices;
 static bool sent_loaded;
 
-static void remember_send(int64_t date, const char *name, const char *channel, const char *destination,uint64_t bytes,uint64_t elapsed_ms,const char *device_type)
+static void remember_send(int64_t date, const char *name, const char *channel, const char *destination,uint64_t bytes,uint64_t elapsed_ms,const char *device_type,const char *host)
 {
     if (sent_count == MEDIA_SEND_HISTORY) --sent_count;
     memmove(sent_events + 1, sent_events, sent_count * sizeof(*sent_events));
     MediaSendEvent *event = &sent_events[0];
+    event->from_previous_session=false;event->record_id=sent_revision+1;snprintf(event->host,sizeof(event->host),"%s",host?host:"");
     event->date = date;event->bytes=bytes;event->elapsed_ms=elapsed_ms;
     snprintf(event->device_type,sizeof(event->device_type),"%s",device_type?device_type:"");
     snprintf(event->name, sizeof(event->name), "%s", name);
@@ -188,16 +191,18 @@ static void load_sent(const char *path)
             continue;
         }
         line[strcspn(line, "\r\n")] = 0;
-        char *fields[9] = {line};
-        for (size_t i = 1; i < 9; ++i) {
+        char *fields[10] = {line};
+        for (size_t i = 1; i < 10; ++i) {
             char *tab = strchr(fields[i - 1], '\t');
             if (!tab) break;
             *tab = 0;
             fields[i] = tab + 1;
         }
-        if (fields[5] && !strcmp(fields[1], "Enviado"))
+        if (fields[5] && !strcmp(fields[1], "Enviado")) {
             remember_send(strtoll(fields[0], NULL, 10), fields[2], fields[4], fields[5],
-                fields[6]?strtoull(fields[6],NULL,10):0,fields[7]?strtoull(fields[7],NULL,10):0,fields[8]);
+                fields[6]?strtoull(fields[6],NULL,10):0,fields[7]?strtoull(fields[7],NULL,10):0,fields[8],fields[9]);
+            sent_events[0].from_previous_session=true;
+        }
     }
     fclose(file);
 }
@@ -226,7 +231,7 @@ bool media_take_sent_notice(MediaSendEvent *out)
     pthread_mutex_unlock(&history_lock);
     return got;
 }
-static void record_event(const char *event,const char *name,const char *origin,const char *channel,const char *destination,uint64_t bytes,uint64_t elapsed_ms,const char *device_type)
+static void record_event(const char *event,const char *name,const char *origin,const char *channel,const char *destination,uint64_t bytes,uint64_t elapsed_ms,const char *device_type,const char *host)
 {
     if (!inbox[0]) return;
     mkdir(inbox,0777);
@@ -236,7 +241,7 @@ static void record_event(const char *event,const char *name,const char *origin,c
     int64_t date = time(NULL);
     if (!strcmp(event, "Enviado")) {
         load_sent(path);
-        remember_send(date, name, channel, destination,bytes,elapsed_ms,device_type);
+        remember_send(date, name, channel, destination,bytes,elapsed_ms,device_type,host);
         if(fresh_sent_notices<sent_count)++fresh_sent_notices;
     }
     FILE *file=fopen(path,"a");
@@ -247,9 +252,10 @@ static void record_event(const char *event,const char *name,const char *origin,c
             fputc('\t',file);
             for (const char *p=fields[i];*p;++p) fputc((unsigned char)*p<32 ? ' ' : *p,file);
         }
-        if(bytes||elapsed_ms||(device_type&&*device_type)){
+        if(bytes||elapsed_ms||(device_type&&*device_type)||(host&&*host)){
             fprintf(file,"\t%llu\t%llu\t",(unsigned long long)bytes,(unsigned long long)elapsed_ms);
             if(device_type)for(const char *p=device_type;*p;++p)fputc((unsigned char)*p<32?' ':*p,file);
+            if(host&&*host&&strspn(host,"0123456789.")==strlen(host))fprintf(file,"\t%.15s",host);
         }
         fputc('\n',file);
         fclose(file);
@@ -257,7 +263,14 @@ static void record_event(const char *event,const char *name,const char *origin,c
     pthread_mutex_unlock(&history_lock);
 }
 
-void media_record_send_measured(const char *path,const char *name,const char *channel,const char *destination,bool offered,uint64_t bytes,uint64_t elapsed_ms,const char *device_type)
+bool media_clear_movement_archive(void){
+    pthread_mutex_lock(&history_lock);bool ok=movement_clear_previous();pthread_mutex_unlock(&history_lock);return ok;
+}
+void media_record_received_backup(const char *name,const char *origin,const char *channel,uint64_t bytes,uint64_t elapsed){
+    record_event("Recibido",name,origin,channel,"Wii U",bytes,elapsed,NULL,NULL);
+}
+
+void media_record_send_measured(const char *path,const char *name,const char *channel,const char *destination,bool offered,uint64_t bytes,uint64_t elapsed_ms,const char *device_type,const char *host)
 {
     char origin[180]="Wii U";
     if (path && !strncmp(path,inbox,strlen(inbox)) && path[strlen(inbox)]=='/') {
@@ -270,11 +283,11 @@ void media_record_send_measured(const char *path,const char *name,const char *ch
         }
         if (meta) fclose(meta);
     }
-    record_event(offered ? "Ofrecido" : "Enviado",name,origin,channel,destination,bytes,elapsed_ms,device_type);
+    record_event(offered ? "Ofrecido" : "Enviado",name,origin,channel,destination,bytes,elapsed_ms,device_type,host);
 }
 
 void media_record_send(const char *path,const char *name,const char *channel,const char *destination,bool offered)
-{media_record_send_measured(path,name,channel,destination,offered,0,0,NULL);}
+{media_record_send_measured(path,name,channel,destination,offered,0,0,NULL,NULL);}
 
 static void media_receive_event(const char *path,const char *name,const char *origin,const char *channel)
 {
@@ -312,7 +325,7 @@ bool media_take_received(const char *channel,MediaItem *item)
     pthread_mutex_unlock(&received_event_lock);
     return found;
 }
-bool media_store(const char *part, const char *name, const char *digest,const char *origin,const char *channel)
+bool media_store(const char *part, const char *name, const char *digest,const char *origin,const char *channel,uint64_t elapsed_ms)
 {
     if (!inbox[0] || !name[0] || name[0] == '.' || strpbrk(name, "/\\:*?\"<>|")) return false;
     mkdir(inbox, 0777);
@@ -327,16 +340,18 @@ bool media_store(const char *part, const char *name, const char *digest,const ch
     mkdir(directory,0777);
     receipt_path(receipt,path);
     if (exists && stat(receipt,&st)==0) {
-        record_event("Recibido",name,origin,channel,"Wii U",0,0,NULL);
+        drive_note_session_receipt(strrchr(path,'/')+1,(int64_t)time(NULL));
+    record_event("Recibido",name,origin,channel,"Wii U",stat(path,&st)==0&&st.st_size>=0?(uint64_t)st.st_size:0,elapsed_ms,NULL,NULL);
         media_receive_event(path,name,origin,channel);
         return true;
     }
     FILE *meta = fopen(receipt,"wb");
     if (!meta) return false;
-    bool written = fprintf(meta,"%s\n%.*s\n",channel,(int)strcspn(origin,"\r\n"),origin) >= 0;
+    bool written = fprintf(meta,"%s\n%.*s\nelapsed_ms=%llu\n",channel,(int)strcspn(origin,"\r\n"),origin,(unsigned long long)elapsed_ms) >= 0;
     drive_invalidate_received();
     if (fclose(meta) || !written || (!exists && rename(part,path))) { remove(receipt); return false; }
-    record_event("Recibido",name,origin,channel,"Wii U",0,0,NULL);
+    drive_note_session_receipt(strrchr(path,'/')+1,(int64_t)time(NULL));
+    record_event("Recibido",name,origin,channel,"Wii U",stat(path,&st)==0&&st.st_size>=0?(uint64_t)st.st_size:0,elapsed_ms,NULL,NULL);
     media_receive_event(path,name,origin,channel);
     drive_invalidate_received();
     atomic_store(&refresh_inbox, true);

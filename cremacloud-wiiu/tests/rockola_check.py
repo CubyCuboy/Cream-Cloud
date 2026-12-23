@@ -37,6 +37,7 @@ stub=r'''
 int lstat(const char *,struct stat *);
 FILE *fdopen(int,const char *);
 #endif
+#define CREAM_SYSTEM_MUSIC_CONTENT "system-test-content/"
 #define CREAM_VIDEO_AUDIO 1
 typedef bool atomic_bool;
 typedef int pthread_t;
@@ -78,6 +79,9 @@ static void SDL_LockAudioDevice(int d){(void)d;}
 static void SDL_UnlockAudioDevice(int d){(void)d;}
 enum {SDL_INIT_AUDIO=0,AUDIO_S16SYS=0};
 typedef struct {int freq,format,channels,samples;void *callback;} SDL_AudioSpec;
+/* Sound preferences belong to the SFX subsystem; exercise its init boundary. */
+static unsigned sound_pref_loads;
+static void sound_prefs_load(void){++sound_pref_loads;}
 static void *mix;
 static int SDL_InitSubSystem(int s){(void)s;return 0;}
 static int SDL_OpenAudioDevice(void *n,int m,SDL_AudioSpec *s,void *p,int f){
@@ -121,7 +125,7 @@ int main(void){
     const char *first="fixture" CREAM_MEDIA_DIR "/A.wav";
     const char *second="fixture" CREAM_MEDIA_DIR "/B.opus";
     wave(first);wave(second);create("fixture" CREAM_MEDIA_DIR "/Wrong.mp3",'!');
-    audio_init("fixture");
+    audio_init("fixture");assert(sound_pref_loads==1);
     assert(audio_list_tracks()==1 && !strcmp(audio_current(),"Library.mp3"));
     assert(audio_toggle_music());assert(audio_paused_music());
     assert(pref_is("music.cfg","-:Library.mp3\n"));
@@ -166,7 +170,7 @@ int main(void){
     assert(audio_library_remove("") && !audio_has_tracks() && exists(bundled));
     const char *third="fixture" CREAM_MEDIA_DIR "/C.wav";wave(third);
     assert(audio_picker_open()==4 && audio_rockola_count()==5 && audio_rockola_is_builtin(0));
-    assert(!strcmp(audio_rockola_name(0),"Coffee Time"));
+    assert(!strcmp(audio_rockola_name(0),CREAM_SYSTEM_DEFAULT_NAME));
     assert(audio_rockola_toggle_rule(0,AUDIO_ROCKOLA_FAVORITE));
     assert(audio_rockola_toggle_rule(0,AUDIO_ROCKOLA_EXCLUDED));
     assert(audio_rockola_flags(0)==3 && !audio_rockola_select(0));
@@ -179,7 +183,7 @@ int main(void){
     assert(!audio_rockola_active() && !audio_has_tracks()); /* exclusion stops the playing track */
     assert(audio_rockola_toggle_rule(0,AUDIO_ROCKOLA_EXCLUDED));
     assert(audio_rockola_flags(0)==AUDIO_ROCKOLA_FAVORITE && audio_rockola_select(0) && audio_picker_tick()==1);
-    assert(audio_rockola_builtin_active() && !strcmp(audio_current(),"Coffee Time") && audio_has_tracks());
+    assert(audio_rockola_builtin_active() && !strcmp(audio_current(),CREAM_SYSTEM_DEFAULT_NAME) && audio_has_tracks());
     audio_rockola_stop();assert(!audio_has_tracks() && !audio_rockola_active());
     char rule_path[440];audio_path(rule_path,"rockola-rules.cfg");
     rockola_rules.count=0;rockola_rules_load(&rockola_rules,rule_path);
@@ -195,6 +199,13 @@ int main(void){
     assert(!rockola_rule_flags(&rockola_rules,"/music/Test.wav"));
     assert(!rockola_id_valid("/../secret") && !rockola_id_valid("/sd//track.wav") && !rockola_id_valid("bad"));
     assert(exists(first) && exists(second) && exists(third) && exists(bundled));
+    mkdir("system-test-content",0777);create("system-test-content/puzzle-loops-01.mp3",'M');
+    discover_system_music();size_t bundled_id=find("Tide Clock");
+    assert(audio_rockola_is_builtin(bundled_id) && audio_rockola_select(bundled_id));
+    assert(audio_picker_tick()==1 && !strcmp(audio_current(),"Tide Clock"));
+    assert(audio_rockola_toggle_rule(bundled_id,AUDIO_ROCKOLA_FAVORITE));
+    assert(rockola_rule_flags(&rockola_rules,"@system:puzzle-loops-01")==AUDIO_ROCKOLA_FAVORITE);
+    audio_rockola_stop();
     free(picker_entries);
     return 0;
 }

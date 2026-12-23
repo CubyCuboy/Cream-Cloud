@@ -30,3 +30,38 @@ internal actual suspend fun downloadAppUpdate(
     if (target != UpdateTarget.ANDROID) return null
     return ReleaseFeed.download(java.io.File(root, "CreamCloudUpdates"), target, release, progress)
 }
+
+@Suppress("DEPRECATION")
+internal actual suspend fun openVerifiedInstaller(target: UpdateTarget, release: UpdateRelease, path: String,
+    stillIdle: () -> Boolean): UpdateHandoff {
+    val context = CremaAndroidContext.appContext() ?: return UpdateHandoff.UNAVAILABLE
+    val parent = context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS) ?: return UpdateHandoff.UNAVAILABLE
+    if (target != UpdateTarget.ANDROID) return UpdateHandoff.UNAVAILABLE
+    val file = java.io.File(path)
+    try {
+        val verified = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            if (!ReleaseFeed.verifiedLocal(java.io.File(parent,"CreamCloudUpdates"),target,release,file))
+                return@withContext false
+            val pm = context.packageManager
+            val flags = android.content.pm.PackageManager.GET_SIGNATURES
+            val candidate = pm.getPackageArchiveInfo(file.absolutePath, flags) ?: return@withContext false
+            val local = pm.getPackageInfo(context.packageName, flags)
+            val next = if (Build.VERSION.SDK_INT >= 28) candidate.longVersionCode else candidate.versionCode.toLong()
+            val current = if (Build.VERSION.SDK_INT >= 28) local.longVersionCode else local.versionCode.toLong()
+            val signers = local.signatures?.toSet().orEmpty()
+            candidate.packageName == context.packageName && next == release.build.toLong() && next > current &&
+                signers.isNotEmpty() && signers == candidate.signatures?.toSet()
+        }
+        if (!verified) return UpdateHandoff.UNTRUSTED
+        if (!stillIdle()) return UpdateHandoff.BUSY
+        if (Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls())
+            return UpdateHandoff.PERMISSION
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+        val intent = android.content.Intent(android.content.Intent.ACTION_VIEW)
+            .setDataAndType(uri, "application/vnd.android.package-archive")
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        context.startActivity(intent)
+        return UpdateHandoff.OPENED
+    } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+      catch (_: Exception) { return UpdateHandoff.UNAVAILABLE }
+}

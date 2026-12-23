@@ -8,7 +8,9 @@ internal expect fun emulatorOptions(): List<WiiUEmulator>
 internal expect fun isEmulatorInstalled(emulator: WiiUEmulator): Boolean
 internal expect fun emulatorAppIcon(emulator: WiiUEmulator, install: CemuInstall?): ImageBitmap?
 
-internal data class CemuProfile(val id: String, val name: String)
+internal data class CemuProfile(val id: String, val name: String, val portrait: ByteArray? = null) {
+    val displayName: String get() = displayProfileName(id, name)
+}
 internal data class CemuTitle(val id: String, val name: String, val saves: List<String> = emptyList(), val productCode: String? = null)
 internal data class CemuInstall(
     val location: String,
@@ -21,9 +23,12 @@ internal data class CemuInstall(
 
 internal expect fun chooseCemuFolder(onResult: (String?) -> Unit)
 
+internal data class SaveVersionComparison(val added: Int, val changed: Int, val removed: Int, val unchanged: Int)
+
 internal expect object CemuSaves {
     fun selectedEmulator(): WiiUEmulator
     suspend fun selectEmulator(emulator: WiiUEmulator): CemuInstall?
+    suspend fun importAccountAppearance(install: CemuInstall, backupId: String, sourceId: String, targetId: String)
     suspend fun scan(): CemuInstall?
     suspend fun configure(path: String): CemuInstall
     suspend fun configureFor(emulator: WiiUEmulator, path: String): CemuInstall
@@ -37,6 +42,8 @@ internal expect object CemuSaves {
     ): List<String>
     suspend fun extract(game: CemuTitle, profile: String, consoleProfile: String, includeCommon: Boolean): ReceivedBackup
     suspend fun restore(backup: ReceivedBackup, game: BackupGame, source: String, target: String): String?
+    suspend fun compareVersion(install: CemuInstall, backup: ReceivedBackup, game: BackupGame,
+                               source: String, target: String): SaveVersionComparison
 }
 
 internal data class EmulatorInventory(

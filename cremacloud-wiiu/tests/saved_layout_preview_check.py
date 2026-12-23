@@ -53,7 +53,7 @@ enum { VPAD_BUTTON_A=1,VPAD_BUTTON_B=2,VPAD_BUTTON_L=4,VPAD_BUTTON_R=8,
 enum { SOUND_OPEN,SOUND_BACK,SOUND_ACCEPT,SOUND_KEY,SOUND_MOVE };
 static void audio_play(int sound) {(void)sound;}
 static unsigned writes, appearance_rev;
-static bool save_grid_mode;
+static bool save_grid_mode,compact_drawer;
 static bool write_appearance(const char *mount) {
     if(!mount)return false;
     ++writes;
@@ -97,7 +97,7 @@ static void geometry(bool grid,unsigned count){
     }
 }
 int main(void) {
-    geometry(false,4);geometry(true,12);
+    geometry(false,4);geometry(true,12);compact_drawer=true;geometry(false,4);geometry(true,12);compact_drawer=false;
     open_from_appearance();assert(model.settings_page==UI_SAVE_LAYOUT_PAGE && model.saved_preview_cursor==0);
     assert(!model.saved_preview_grid && !writes && tap(saved_layout_prev)==UI_NONE);
     assert(event(UI_NONE,VPAD_BUTTON_RIGHT,true) && model.saved_preview_cursor==1);

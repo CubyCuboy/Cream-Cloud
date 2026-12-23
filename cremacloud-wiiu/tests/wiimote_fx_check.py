@@ -35,6 +35,20 @@ int main(void) {
   c.x=700; wii_fx_update(&fx,c,2080);assert(fx.count==1);
   c.visible=false;wii_fx_update(&fx,c,2090);
   assert(!fx.visible && !fx.have_press && !fx.count);
+  // B-first grab can have NO accepted action press (or a stale last press).
+  c=(WiiPointerCursor){.visible=true,.x=40,.y=50};
+  wii_fx_update(&fx,c,3000);
+  c.grabbing=true;wii_fx_update(&fx,c,3100);
+  assert(fx.held && fx.have_press && fx.pressed_at==3100 && !c.clicked && !c.held);
+  wii_fx_update(&fx,c,3120);assert(fx.pressed_at==3100);
+  assert(fx.points[(fx.next+WII_FX_TRAIL-1)%WII_FX_TRAIL].grip);
+  c.grabbing=false;wii_fx_update(&fx,c,3700);assert(fx.have_release && fx.released_at==3700);
+  c.held=true;c.pressed_ms=4000;wii_fx_update(&fx,c,4000);
+  c.held=false;c.grabbing=true;wii_fx_update(&fx,c,4090);
+  assert(fx.held && fx.pressed_at==4000 && !fx.have_release);
+  c.grabbing=false;wii_fx_update(&fx,c,4600);
+  c.grabbing=true;wii_fx_update(&fx,c,4800);assert(fx.held && fx.pressed_at==4800);
+  wii_fx_update(&fx,c,4820);assert(fx.pressed_at==4800 && !fx.have_release);
   puts("Wii Remote pointer: bounded trail, click, sustained press and release.");
   return 0;
 }

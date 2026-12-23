@@ -6,17 +6,19 @@ CreamCloud ayuda a transferir y respaldar partidas guardadas, capturas y otros a
 
 | Plataforma | Estado actual | Descarga |
 | --- | --- | --- |
-| Android | **1.0.1 Beta 1**, publicada. Requiere Android 8.0 o posterior. | [Descargar APK firmado](https://github.com/CubyCuboy/Cream-Cloud/releases/download/android-v1.0.1-beta.1/CreamCloud-Android-1.0.1-beta.1.apk) · [Notas de la beta](https://github.com/CubyCuboy/Cream-Cloud/releases/tag/android-v1.0.1-beta.1) |
-| Windows | Cliente de escritorio en desarrollo. Hay compilaciones de prueba, pero todavía no hay un instalador público. | Sin descarga oficial por ahora. |
-| Wii U | **0.9 Beta**, versión de prueba del rediseño nativo. La reproducción y los gestos requieren validación en consola. | [Descargar WUHB para Aroma](https://github.com/CubyCuboy/Cream-Cloud/releases/download/wiiu-v0.9.0/Cream-Cloud-WiiU-0.9.0.wuhb) · [Notas de la versión](https://github.com/CubyCuboy/Cream-Cloud/releases/tag/wiiu-v0.9.0) |
+| Android | **1.0.2 Beta**, cliente de pruebas. Android 8.0 o posterior. | [APK firmado](https://github.com/CubyCuboy/Cream-Cloud/releases/download/creamcloud-preview/CreamCloud-Android.apk) · [Canal de pruebas](https://github.com/CubyCuboy/Cream-Cloud/releases/tag/creamcloud-preview) |
+| Windows | **1.0.2 Beta**, instalador de pruebas. | [Descargar MSI](https://github.com/CubyCuboy/Cream-Cloud/releases/download/creamcloud-preview/CreamCloud-Windows.msi) · [Canal de pruebas](https://github.com/CubyCuboy/Cream-Cloud/releases/tag/creamcloud-preview) |
+| Wii U | **0.9.1 Beta**, rediseño, asistente y actualizador. Pendiente validar reproducción y actualización OTA en hardware real. | [WUHB Aroma](https://github.com/CubyCuboy/Cream-Cloud/releases/download/wiiu-v0.9.1/Cream-Cloud-WiiU-0.9.1.wuhb) · [Notas de versión](https://github.com/CubyCuboy/Cream-Cloud/releases/tag/wiiu-v0.9.1) |
 
-Consulta [GitHub Releases](https://github.com/CubyCuboy/Cream-Cloud/releases) para distinguir los archivos publicados de las compilaciones locales de desarrollo. La beta de Android no incluye una nueva versión de Windows ni de Wii U.
+Consulta [GitHub Releases](https://github.com/CubyCuboy/Cream-Cloud/releases) para distinguir los archivos publicados de las compilaciones locales de desarrollo. El MSI de pruebas no tiene firma Authenticode de publicador; el actualizador de Windows no lo ejecuta automáticamente.
 
 ## Primeros pasos
 
-- **Android:** instala el APK y sigue el asistente para elegir la carpeta de trabajo. Si ya tienes la 0.7 Beta oficial, el APK de la 1.0.1 Beta 1 usa el mismo identificador y certificado. No necesitas desinstalar primero. En **Ajustes → Actualizaciones** puedes consultar el canal de betas; la app verifica el tamaño y la huella del archivo descargado, pero no lo instala automáticamente.
-- **Wii U:** con Aroma, copia `Cream-Cloud-WiiU-0.9.0.wuhb` a `SD:/wiiu/apps/cremacloud/`. Sigue la [guía de Wii U](cremacloud-wiiu/README.md) para configurar Google Drive o compilar tu propia versión.
-- **LAN:** conecta ambos equipos a la misma red local y verifica el enlace antes de transferir. **Google Drive:** vincula tu cuenta desde **Nube**. En Wii U necesitas aportar tu propia configuración OAuth para usar Drive; no hace falta para transferir por LAN.
+- **Android:** instala el APK y sigue el asistente de primer inicio. Si ya tienes una beta oficial con el mismo certificado, puedes actualizar conservando tus datos. Desde Ajustes → Actualizaciones consulta el canal de pruebas y verifica la descarga.
+- **Windows:** el instalador ofrece accesos directos opcionales en el Escritorio y menú Inicio. Configura tus preferencias con el asistente. No se omite ninguna advertencia de seguridad del sistema.
+- **Wii U:** con Aroma, para instalación nueva copia el WUHB a `SD:/wiiu/apps/Cream_Cloud/Cream_Cloud.wuhb`, conservando ese nombre. Si ya tienes CreamCloud, utiliza la actualización interna o sustituye exactamente tu ejecutable previo con respaldo; no crees un segundo icono. Sigue la [guía Wii U](cremacloud-wiiu/README.md).
+- **LAN:** conecta ambos equipos a la misma red local y verifica el enlace antes de transferir. **Google Drive:** vincula tu cuenta desde Nube. En Wii U aporta tu propia configuración OAuth para Drive, que es opcional para LAN.
+- **Créditos:** [recursos, autores y licencias](docs/THIRD-PARTY-CREDITS.md), [música del sistema](docs/SYSTEM-MUSIC.md). La pista inicial de la edición pública es Morning Pour (CC0).
 
 Antes de restaurar en Wii U, conserva una copia de la partida original y comprueba el juego, el perfil y la unidad de destino.
 

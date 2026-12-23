@@ -13,6 +13,8 @@ typedef struct {
 typedef struct {
     bool base, installed, common, target_data;
     unsigned profiles;
+    uint64_t free_bytes;
+    bool space_known;
     int target_dir;
 } RestoreStorage;
 bool restore_target_ready(uint64_t title, bool usb, uint32_t target);

@@ -12,7 +12,7 @@ import javax.swing.JFileChooser
 
 internal actual fun chooseCemuFolder(onResult: (String?) -> Unit) {
     val chooser = JFileChooser().apply {
-        dialogTitle = "Selecciona Cemu o mlc01"
+        dialogTitle = tr("desktop_cemu_select")
         fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
     }
     onResult(if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) chooser.selectedFile.absolutePath else null)

@@ -15,14 +15,14 @@ internal fun fetchCoverBatch(
 ): CoverBatchResult {
     val titleId = title.titleId.trim()
     if (!isValidBatchTitleId(titleId)) {
-        return CoverBatchResult(0, "Introduce un código de juego válido.")
+        return CoverBatchResult(0, tr("core_valid_game_code"))
     }
 
     val groups = GameTdbArt.batchCandidateUrls(title.system, titleId).groupBy { url ->
         val parts = url.split('/')
         parts[4] to parts[5]
     }
-    if (groups.isEmpty()) return CoverBatchResult(0, "Introduce un código de juego válido.")
+    if (groups.isEmpty()) return CoverBatchResult(0, tr("core_valid_game_code"))
 
     val dir = variantDir(consoleDir, titleId)
     val existing = readVariants(dir).associateBy { it.type to it.region }
@@ -37,15 +37,15 @@ internal fun fetchCoverBatch(
                 val bytes = response.bytes
                 when {
                     response.status == -1 ->
-                        return CoverBatchResult(saved, "Se interrumpió la conexión con GameTDB.")
+                        return CoverBatchResult(saved, tr("core_gametdb_connection_interrupted"))
                     response.status == 403 || response.status == 429 || response.status >= 500 ->
-                        return CoverBatchResult(saved, "GameTDB respondió HTTP ${response.status}. Puedes reintentar el lote.")
+                        return CoverBatchResult(saved, tr("core_gametdb_http", response.status))
                     response.status in 200..299 && bytes != null -> {
                         val extension = imageExtension(bytes) ?: continue
                         val written = runCatching {
                             writeCoverVariant(dir, title.name, CoverOption(type, region), extension, bytes)
                         }.isSuccess
-                        if (!written) return CoverBatchResult(saved, "No se pudo guardar la variante $type · $region.")
+                        if (!written) return CoverBatchResult(saved, tr("core_variant_save_failed", type, region))
                         saved++
                         break
                     }
@@ -58,7 +58,7 @@ internal fun fetchCoverBatch(
 
     return when {
         saved > 0 || existing.isNotEmpty() -> CoverBatchResult(saved)
-        else -> CoverBatchResult(0, "GameTDB no tiene carátulas para este código.")
+        else -> CoverBatchResult(0, tr("core_gametdb_no_covers"))
     }
 }
 
@@ -114,6 +114,7 @@ internal fun pinCoverVariant(consoleDir: File, titleId: String, variantPath: Str
     if (variantPath == null) return !marker.exists() || marker.delete()
     val variant = readVariants(dir).firstOrNull { it.path == variantPath } ?: return false
     return runCatching {
+        OwnedCacheMaintenance.once(dir)
         val temp = File.createTempFile("active-", ".tmp", dir)
         try {
             temp.writeText(File(variant.path).name)
@@ -140,7 +141,7 @@ internal fun discoverCoverAlternatives(title: GameTitle, saved: Set<CoverOption>
                 val response = GameTdbArt.fetch(url, timeoutMs = 2500)
                 val bytes = response.bytes
                 if (response.status == -1 || response.status == 403 || response.status == 429 || response.status >= 500) {
-                    throw java.io.IOException("No se pudieron buscar todas las alternativas en GameTDB.")
+                    throw java.io.IOException(tr("core_gametdb_alternatives_search"))
                 }
                 if (response.status in 200..299 && bytes != null && imageExtension(bytes) != null) {
                     yield(RemoteCoverOption(option, url))
@@ -151,7 +152,7 @@ internal fun discoverCoverAlternatives(title: GameTitle, saved: Set<CoverOption>
     }
 
 internal fun saveCoverAlternative(consoleDir: File, title: GameTitle, remote: RemoteCoverOption): String? {
-    if (!isValidBatchTitleId(title.titleId)) return "El código del juego no es válido."
+    if (!isValidBatchTitleId(title.titleId)) return tr("core_game_code_invalid")
     val option = remote.option
     val dir = variantDir(consoleDir, title.titleId)
     if (readVariants(dir).any { it.type == option.type && it.region == option.region }) return null
@@ -159,16 +160,17 @@ internal fun saveCoverAlternative(consoleDir: File, title: GameTitle, remote: Re
     val bytes = response.bytes
     val extension = bytes?.let(::imageExtension)
     if (response.status !in 200..299 || bytes == null || extension == null) {
-        return "No se pudo descargar esta alternativa. Inténtalo de nuevo."
+        return tr("core_cover_download_alternative")
     }
     return runCatching {
         writeCoverVariant(dir, title.name, option, extension, bytes)
-    }.fold({ null }, { "No se pudo guardar esta alternativa." })
+    }.fold({ null }, { tr("core_cover_save_alternative") })
 }
 
 private fun writeCoverVariant(dir: File, name: String, option: CoverOption, extension: String, bytes: ByteArray) {
     check(dir.isDirectory || dir.mkdirs())
     dir.resolve("title.txt").writeText(name)
+    OwnedCacheMaintenance.once(dir)
     val temp = File.createTempFile("cover-", ".tmp", dir)
     try {
         temp.writeBytes(bytes)

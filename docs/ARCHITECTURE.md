@@ -75,9 +75,24 @@ El ecosistema **Crema Cloud** se divide en 3 aplicaciones finales + 1 especifica
 
 La app actual navega así:
 
-1. **Vincular dispositivos** (pantalla inicial): dos tarjetas de tamaño completo — **Local** (cable/servidor) y **Nube** (placeholder). Aquí se muestra el botón flotante de **Configuración** (⚙).
+1. **Vincular dispositivos** (pantalla inicial): dos tarjetas de tamaño completo — **Local** (cable/servidor) y **Nube** (Google Drive, WebDAV y FTP/FTPS). Aquí se muestra el botón flotante de **Configuración** (⚙).
 2. **Local** → submenú con **Por cable (USB)** y **Servidor local (LAN)**.
 3. **Por cable (USB)**: tarjeta de guía expandible + tarjeta del túnel ADB (Reconectar USB, túneles Android→PC / PC→Android) + módulo de pruebas reutilizable. La píldora de estado superior indica `CABLE CONECTADO` / `CABLE NO CONECTADO`.
 4. **Servidor local (LAN)**: paneles Servidor/Cliente, ambos con el mismo módulo de pruebas reutilizable y guía expandible. Píldora `SERVIDOR OFF/ON`.
 5. **Pruebas**: módulo reutilizable `ConnectionTestModule` con pestañas **Automática** (overlay animado con pasos y reintento) y **Avanzada** (ping/paquete manuales). El intercambio de imágenes/archivos se habilita solo tras verificar conexión.
 6. **Configuración**: pantalla completa para cambiar el nombre del dispositivo y elegir (opcional) la pantalla de arranque: Menú principal, Nube, o el grupo Local expandible (Por cable USB / Servidor local LAN), persistente entre reinicios.
+
+
+### Google Drive en Windows y Android
+
+Desde **Configuración → Google Drive** o **Nube → Google Drive**, el usuario puede vincular su cuenta. Android usa el selector de cuentas del sistema y el consentimiento de Google Play Services. Windows abre el navegador predeterminado y recibe la autorización en una dirección local mediante OAuth con PKCE. La vinculación se conserva al reiniciar y se puede retirar en el dispositivo desde cualquiera de las dos pantallas.
+
+Al autorizar el permiso `drive.file`, Cream Cloud busca una carpeta accesible llamada **CreamCloud** en Mi unidad y la crea si hace falta. Desde la app puedes explorar esa carpeta y sus subcarpetas, crear carpetas, abrir o descargar archivos binarios, subirlos, cambiar sus nombres, reemplazar su contenido y enviarlos a la papelera. La transferencia de archivos admite hasta 32 MiB y las acciones disponibles dependen de los permisos de Drive. El permiso `drive.file` limita el listado a elementos accesibles para Cream Cloud. WebDAV y FTP/FTPS aparecen como **Próximamente**.
+
+#### Configuración del proyecto OAuth
+
+- En Google Cloud, habilita **Google Drive API**, configura la pantalla de consentimiento y crea ambos clientes dentro del mismo proyecto. Añade las cuentas de prueba si el proyecto está en modo de prueba.
+- **Android** requiere un cliente de tipo Android con el paquete `com.cremacloud`. Para los APK de depuración de Cream Cloud, usa la huella SHA-1 `7F:B4:22:31:17:C3:6C:7F:BC:37:66:89:0A:8F:8D:36:7D:E0:72:2C`. Gradle verifica el certificado antes de firmar. En el equipo original usa `~/.android/debug.keystore`. En otro equipo de compilación, configura `CREMACLOUD_DEBUG_KEYSTORE` con la ruta a una copia privada de ese mismo almacén. Quienes instalan un APK ya firmado usan su certificado incorporado.
+- **Windows** requiere un cliente de tipo Aplicación de escritorio. Guarda el JSON en `%LOCALAPPDATA%/CreamCloud/Credenciales/Windows/cliente-oauth.json` en el perfil desde el que se ejecuta la app. Como alternativa, configura juntas las variables `CREMACLOUD_DRIVE_CLIENT_ID` y `CREMACLOUD_DRIVE_CLIENT_SECRET`. La distribución se empaqueta sin el JSON. La aplicación cifra el token de renovación con DPAPI.
+
+[Autorización en Android](https://developers.google.com/identity/authorization/android) · [OAuth para escritorio](https://developers.google.com/identity/protocols/oauth2/native-app) · [Permisos de Google Drive](https://developers.google.com/workspace/drive/api/guides/api-specific-auth)

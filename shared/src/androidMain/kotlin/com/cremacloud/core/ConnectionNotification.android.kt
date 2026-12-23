@@ -33,10 +33,12 @@ object ConnectionNotificationController {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Estado de conexión",
+                if (AppLocalization.startup == LocalizationStartup.READY) tr("android_connection_channel_name")
+                else context.applicationInfo.loadLabel(context.packageManager),
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Muestra por dónde está conectado Crema Cloud y permite cerrar la conexión."
+                if (AppLocalization.startup == LocalizationStartup.READY)
+                    description = tr("android_connection_channel_description")
                 setShowBadge(false)
             }
             nm.createNotificationChannel(channel)
@@ -73,20 +75,23 @@ object ConnectionNotificationController {
     fun update(context: Context, info: ConnectionNotificationInfo?) {
         lastInfo = info
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        ensureChannel(context)
         if (info == null || !info.visible) {
             nm.cancel(NOTIFICATION_ID)
             return
         }
+        // The service or Activity will replay the stored state after loading the
+        // catalog; do not publish user-facing resource keys during startup.
+        if (AppLocalization.startup != LocalizationStartup.READY) return
+        ensureChannel(context)
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             return
         }
 
-        val status = if (info.verified) "Conectado ✓" else "Sin conexión verificada"
+        val status = if (info.verified) tr("android_connected_verified") else tr("android_unverified_connection")
         val server = info.serverLabel ?: info.targetAddress.ifBlank { "—" }
-        val contentText = "$status · ${info.transportLabel} · destino: $server"
+        val contentText = tr("android_connection_content", status, info.transportLabel, server)
 
         val openPi = context.packageManager.getLaunchIntentForPackage(context.packageName)?.let { launch ->
             PendingIntent.getActivity(
@@ -107,13 +112,13 @@ object ConnectionNotificationController {
 
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("Crema Cloud — ${info.transportLabel}")
+            .setContentTitle(tr("android_connection_title", info.transportLabel))
             .setContentText(contentText)
             .setStyle(NotificationCompat.BigTextStyle().bigText(contentText))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
-            .addAction(0, "Cerrar conexión", closePi)
+            .addAction(0, tr("android_close_connection"), closePi)
 
         if (openPi != null) {
             builder.setContentIntent(openPi)
@@ -301,8 +306,8 @@ private fun openDirectoryWithExplorer(ctx: Context, docUri: android.net.Uri): Bo
     }
 
     notifyAndroid(
-        "No se pudo abrir la carpeta",
-        "No hay ninguna aplicación instalada que pueda abrir carpetas. Instala un explorador de archivos o usa el menú «Archivos» del sistema."
+        tr("android_open_folder_failed"),
+        tr("android_open_folder_no_explorer")
     )
     return false
 }
@@ -357,10 +362,10 @@ actual fun pickStorageFolderForApp(onResult: (ok: Boolean, label: String?) -> Un
             val savedUri = File(dir, STORAGE_FOLDER_URI_FILE)
             val marker = File(dir, "workspace_root_document.txt")
             if (!savedUri.isFile || savedUri.readText() != uri) {
-                if (marker.isFile && !marker.delete()) error("No se pudo actualizar la carpeta.")
+                if (marker.isFile && !marker.delete()) error(tr("android_folder_update_failed"))
             }
             savedUri.writeText(uri)
-            File(dir, STORAGE_FOLDER_LABEL_FILE).writeText(label ?: "Carpeta autorizada")
+            File(dir, STORAGE_FOLDER_LABEL_FILE).writeText(label ?: tr("android_authorized_folder"))
         }.isSuccess
         onResult(accepted, label.takeIf { accepted })
     }
@@ -412,7 +417,7 @@ internal actual fun needsLocalFirstRunConfirmation(): Boolean {
 internal actual fun markLocalFirstRunConfirmed() {
     val context = checkNotNull(CremaAndroidContext.appContext())
     val marker = File(context.noBackupFilesDir, LOCAL_FIRST_RUN_CONFIRMATION)
-    check(marker.isFile || marker.createNewFile()) { "No se pudo conservar la confirmación de este dispositivo." }
+    check(marker.isFile || marker.createNewFile()) { tr("android_setup_confirmation_failed") }
 }
 
 internal actual fun firstRunStoragePath(): String? = getConfiguredStorageFolderLabel()?.let {
@@ -422,9 +427,9 @@ internal actual fun firstRunStoragePath(): String? = getConfiguredStorageFolderL
 internal actual suspend fun prepareFirstRunStorage(): String =
     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val ctx = checkNotNull(CremaAndroidContext.appContext())
-        val tree = android.net.Uri.parse(checkNotNull(getConfiguredStorageFolderUri()) { "Elige una carpeta." })
+        val tree = android.net.Uri.parse(checkNotNull(getConfiguredStorageFolderUri()) { tr("android_choose_folder") })
         check(ctx.contentResolver.persistedUriPermissions.any { it.uri == tree && it.isReadPermission && it.isWritePermission }) {
-            "Vuelve a autorizar la carpeta con permiso de lectura y escritura."
+            tr("android_reauthorize_folder")
         }
         val label = checkNotNull(firstRunStoragePath())
         val id = com.cremacloud.testtransfer.prepareAndroidWorkspace(ctx, tree, label.equals("CreamCloud", true))

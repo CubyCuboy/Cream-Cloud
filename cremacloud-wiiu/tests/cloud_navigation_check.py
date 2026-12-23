@@ -35,13 +35,15 @@ sc_idle='static int sc_hit; static size_t sc_hit_first;\n'+sc_fn+'\n'
 decl=r"""
 #include <assert.h>
 #include <stdbool.h>
+static bool compact_drawer;
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 enum { DRIVE_LOCAL,DRIVE_CLOUD,DRIVE_RECEIVED,DRIVE_INCIDENTS };
 enum { DRIVE_FILE,DRIVE_FOLDER,DRIVE_ZIP,DRIVE_SAVE_FOLDER,DRIVE_MEDIA };
-enum { DRIVE_LIB_SAVES,DRIVE_LIB_MEDIA,DRIVE_LIB_ACCOUNTS,DRIVE_LIB_COUNT };
+enum { DRIVE_LIB_SAVES,DRIVE_LIB_MEDIA,DRIVE_LIB_ACCOUNTS,DRIVE_LIB_DEBUG,DRIVE_LIB_COUNT };
+enum { UI_CLOUD_DEBUG=-1830 };
 enum { TRANSFER_NONE,TRANSFER_TARGETS };
 enum { ROWS_SHOWN=4 };
 enum { VPAD_BUTTON_A=1,VPAD_BUTTON_B=2,VPAD_BUTTON_DOWN=4,VPAD_BUTTON_UP=8,
@@ -88,7 +90,7 @@ declarations = line(header,"enum { CLOUD_FOCUS_LOCATIONS")+"\n" + cut(header,"en
 rects = "\n".join(line(ui,prefix) for prefix in (
     "static const Rect cloud_library_buttons[]=", "static const Rect cloud_inspect=",
     "static const Rect cloud_inspect_download=", "static const Rect cloud_rename=",
-    "static const Rect cloud_back=", "static const Rect cloud_refresh=", "static Rect cloud_library_row(",
+    "static const Rect cloud_back=", "static const Rect cloud_refresh=", "static Rect cloud_library_row(", "static Rect cloud_location_tab(",
 ))
 handlers = cut(main,"static bool cloud_selection_is_folder(","static void toggle_mark(") + cut(ui,"static int cloud_library_touch(","/* Shared by touch, stylus and pointer")
 tests = r"""
@@ -116,6 +118,10 @@ int main(void)
     assert(view.cloud_location==DRIVE_LIB_ACCOUNTS && !loads);
     input(UI_NONE,VPAD_BUTTON_DOWN);
     assert(view.cloud_location==DRIVE_LIB_MEDIA && !loads);
+    input(UI_NONE,VPAD_BUTTON_DOWN);assert(view.cloud_location==DRIVE_LIB_DEBUG);
+    assert(touch(cloud_library_buttons[DRIVE_LIB_DEBUG])==UI_CLOUD_DEBUG);
+    compact_drawer=true;assert(touch(cloud_location_tab(DRIVE_LIB_DEBUG))==UI_CLOUD_DEBUG);compact_drawer=false;
+    input(UI_NONE,VPAD_BUTTON_UP);assert(view.cloud_location==DRIVE_LIB_MEDIA);
     input(UI_NONE,VPAD_BUTTON_A);
     assert(loads==1 && current_library==DRIVE_LIB_MEDIA && view.cloud_column==CLOUD_FOCUS_FILES);
     strcpy(state.folder,"Multimedia / Capturas");state.busy=listing=true;

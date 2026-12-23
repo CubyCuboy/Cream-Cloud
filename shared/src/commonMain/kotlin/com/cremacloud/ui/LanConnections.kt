@@ -1,5 +1,7 @@
 package com.cremacloud.ui
 
+import com.cremacloud.core.tr
+
 import com.cremacloud.core.DiscoveredServer
 import com.cremacloud.core.VerifiedPeer
 import com.cremacloud.core.DockProbePhase
@@ -40,17 +42,33 @@ internal data class LanCheck(
         else -> LinkQuality.UNKNOWN
     }
     val label: String get() = when {
-        running -> "Consultando"
+        running -> tr("ui_consultando_91b0cbe1")
         result is DockDeviceTestResult.Measured -> listOfNotNull(quality.label, result.latencyMs?.let { it.toString() + " ms" }).joinToString(" · ")
-        result == DockDeviceTestResult.TimedOut -> "Tiempo agotado"
-        result == DockDeviceTestResult.NoResponse -> "Sin respuesta"
-        result == DockDeviceTestResult.Unavailable -> "No se pudo medir; vuelve a conectar"
-        else -> "Sin medir"
+        result == DockDeviceTestResult.TimedOut -> tr("ui_tiempo_agotado_579cb61b")
+        result == DockDeviceTestResult.NoResponse -> tr("ui_sin_respuesta_a54b21ac")
+        result == DockDeviceTestResult.Unavailable -> tr("ui_no_se_pudo_medir_e0bde1de")
+        else -> tr("ui_sin_medir_4c58d8f9")
     }
 }
 
-internal fun presentLanCheck(local: LanCheck?, wire: DockProbeStatus?): LanCheck =
+/** Transient lost responses must not dismiss consent; an explicit close or a definite
+ * unverified reply is authoritative. State is reset per connection revision. */
+internal class HeartbeatGrace {
+    private var revision=Long.MIN_VALUE
+    private var misses=0
+    fun terminal(session:Long, verified:Boolean?, closed:Boolean):Boolean {
+        if(session!=revision){revision=session;misses=0}
+        if(closed||verified==false){misses=0;return true}
+        if(verified==true){misses=0;return false}
+        misses=(misses+1).coerceAtMost(4)
+        return misses>=4
+    }
+}
+
+internal fun presentLanCheck(local: LanCheck?, wire: DockProbeStatus?,live:Long?=null): LanCheck =
     if (local?.running == true) local
+    else if(wire?.phase!=DockProbePhase.RUNNING && live!=null && live in 0L..60_000L)
+        LanCheck(result=dockDeviceTestResult(listOf(LanProbeResult.Measured(live))))
     else if (wire != null && (local?.result == null || wire != local.remoteAtStart))
         LanCheck(wire.phase == DockProbePhase.RUNNING, wire.toTestResult())
     else local ?: LanCheck()

@@ -12,7 +12,7 @@ code=r"""
 #include <stddef.h>
 typedef enum { TRANSFER_PAUSE,TRANSFER_RESUME,TRANSFER_CANCEL,TRANSFER_PRIORITIZE } TransferControl;
 typedef enum { QUEUED,PACKING,UPLOADING,SENT,OFFERED,SEND_REJECTED,SEND_FAILED,SEND_CANCELLED,RECONNECTING } SendState;
-typedef struct { unsigned batch;SendState state;bool paused,pause_requested,can_pause,priority; } SendRow;
+typedef struct { unsigned batch;SendState state;bool paused,pause_requested,can_pause,priority,from_previous_session; } SendRow;
 typedef struct {size_t count;SendRow rows[16];} QueueView;
 typedef struct {bool offer_pending,lan_incoming;int lan_receive_progress;QueueView *queue;unsigned activity_tab;} UiView;
 typedef struct {bool detail,transfer,transfer_paused,transfer_pause_requested,transfer_can_pause;unsigned page;size_t count;} DriveView;
@@ -20,6 +20,7 @@ enum { DRIVE_RECEIVED=2 };
 enum { HISTORY_RECEIVED,HISTORY_SENT,HISTORY_PENDING,HISTORY_TAB_COUNT };
 enum { HISTORY_NONE,HISTORY_OFFER,HISTORY_INCOMING,HISTORY_CLOUD,HISTORY_SEND };
 static DriveView drive;
+static size_t drive_activity_session_count(void){return drive.count;}
 static const DriveView *drive_view(void){return &drive;}
 typedef struct {bool paused,can_priority,can_pause;} LanReceiveInfo;
 static size_t lan_receive_count(void){return 1;}

@@ -26,6 +26,37 @@ static inline bool pointer_art_bounds(const uint8_t *rgba,unsigned width,unsigne
     return true;
 }
 
+/* Reference material for a private open-hand PNG: sample its actual ink, light
+ * and shaded colors once when loaded. Indexed by luminance, not by blue hue
+ * or position: the drmr pose retains its sculpted detail but not another
+ * glove color. Interpolate missing tones. Alpha is taken from the target. */
+static inline bool pointer_art_material(uint8_t ramp[256][4],const uint8_t *rgba,unsigned stride,PointerArtBounds b)
+{
+    uint32_t bins[256][4]={{0}};
+    for(unsigned y=0;y<b.height;y++)for(unsigned x=0;x<b.width;x++){
+        const uint8_t *p=rgba+4*((size_t)(y+b.top)*stride+x+b.left);
+        const unsigned a=p[3];if(a<16)continue;
+        const unsigned l=(77u*p[0]+150u*p[1]+29u*p[2]+128)>>8;
+        for(unsigned j=0;j<3;j++)bins[l][j]+=(unsigned)p[j]*a;
+        bins[l][3]+=a;
+    }
+    unsigned prev=256;
+    for(unsigned i=0;i<256;i++){
+        const unsigned wt=bins[i][3];if(!wt)continue;
+        for(unsigned j=0;j<3;j++)ramp[i][j]=(uint8_t)((bins[i][j]+wt/2)/wt);
+        ramp[i][3]=255;
+        for(unsigned k=prev==256?0:prev+1;k<i;k++){
+            for(unsigned j=0;j<3;j++)ramp[k][j]=prev==256?ramp[i][j]:
+                (uint8_t)((ramp[prev][j]*(i-k)+ramp[i][j]*(k-prev)+(i-prev)/2)/(i-prev));
+            ramp[k][3]=255;
+        }
+        prev=i;
+    }
+    if(prev==256)return false;
+    for(unsigned i=prev+1;i<256;i++)for(unsigned j=0;j<4;j++)ramp[i][j]=ramp[prev][j];
+    return true;
+}
+
 /* Neutral glove shading stays as authored; only saturated pixels get the
  * chosen theme. Mix by chroma, preserving highlights/shadows by luminance. */
 static inline unsigned pointer_art_luma(unsigned r,unsigned g,unsigned b)
