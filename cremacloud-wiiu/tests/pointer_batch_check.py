@@ -27,10 +27,19 @@ static unsigned hud_round_stroke(SDL_Renderer *out,int ax,int ay,int bx,int by,u
 }
 static int SDL_RenderGeometry(SDL_Renderer *out,SDL_Texture *t,const SDL_Vertex *v,int n,const int *indices,int ni){
     assert(out&&t&&n>0&&ni==n*6/4);++batches;
-    assert(n<=(t->id==2?32:64));
+    assert(n<=(t->id==2?32:8)); /* exactly two caps for a contiguous trail */
     for(int i=0;i<ni;++i)assert(indices[i]>=0&&indices[i]<n);
     for(int i=0;i<n;++i)assert(v[i].color.r==0x12&&v[i].color.g==0x34&&v[i].color.b==0x56&&v[i].color.a>0);
-    if(t->id==2){assert(v[0].position.x==10 && v[0].position.y==15);}
+    if(t->id==2){
+        assert(v[0].position.x==10 && v[0].position.y>10 && v[0].position.y<15);
+        assert(v[0].color.a<v[1].color.a);
+        for(int i=4;i<n;i+=4){
+            assert(fabsf(v[i-3].position.x-v[i].position.x)<0.001f);
+            assert(fabsf(v[i-3].position.y-v[i].position.y)<0.001f);
+            assert(v[i-3].color.a==v[i].color.a);
+            assert(fabsf(v[i-2].position.y-v[i+3].position.y)<0.001f);
+        }
+    }
     return fail?-1:0;
 }
 """+ui[a:b]+r"""
@@ -55,4 +64,4 @@ with tempfile.TemporaryDirectory() as d:
     exe='check.exe' if os.name=='nt' else 'check'
     cmd=['cl','/nologo','/std:c11','check.c'] if shutil.which('cl') else ['cc','-std=c11','check.c','-lm','-o',exe]
     subprocess.run(cmd,cwd=p,check=True);subprocess.run([str(p/exe)],cwd=p,check=True)
-print('Wiimote rounded trail: two geometry calls, bounded vertices, color and per-output fallback.')
+print('Wiimote tapered, continuous trail: one connected ribbon, only terminal caps, two batches and per-output fallback.')

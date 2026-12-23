@@ -94,6 +94,17 @@ int main(void){
     assert(p.cursor.pressed_ms==4060);
     wiimote_pointer_idle(&p,4205);assert(!p.cursor.visible && !p.armed);
     assert(wiimote_pointer_read(&p,4210,true,0,0,true,true) && !p.cursor.clicked);
+    WiiPointerTrack q={0};
+    wiimote_pointer_sample(&q,10,true,0,0,false,false,false);
+    wiimote_pointer_sample(&q,20,true,0,0,false,true,false); /* missed edge report */
+    assert(q.cursor.clicked&&q.cursor.held&&q.cursor.pressed_ms==20);
+    wiimote_pointer_sample(&q,21,true,0,0,false,true,false);assert(!q.cursor.clicked&&q.cursor.held);
+    wiimote_pointer_sample(&q,22,true,0,0,false,true,true); /* release wins over stale hold */
+    assert(!q.cursor.held&&!q.cursor.clicked&&q.cursor.pressed_ms==20);
+    wiimote_pointer_sample(&q,23,true,0,0,false,true,false);assert(!q.cursor.held&&!q.cursor.clicked);
+    wiimote_pointer_sample(&q,24,true,0,0,false,false,false);
+    wiimote_pointer_sample(&q,25,true,0,0,true,true,false);assert(q.cursor.held&&q.cursor.clicked);
+    wiimote_pointer_sample(&q,26,true,0,0,false,false,true);assert(!q.cursor.held&&!q.cursor.clicked);
     puts("Wii Remote: 854×480 projection, press/release clicks, safe IR loss and coordinate validation passed.");
     return 0;
 }

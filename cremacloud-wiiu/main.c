@@ -546,8 +546,10 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
             KPADEnableDPD((KPADChan)channel);
             ir_enabled[channel]=true;
         } else if(!remote)ir_enabled[channel]=false;
-        bool pointer_a=remote && wiimote_pointer_read(track,now,pad.posValid>0,
-            pad.pos.x,pad.pos.y,(pad.trigger&WPAD_BUTTON_A)!=0,(pad.hold&WPAD_BUTTON_A)!=0);
+        const bool remote_a_released=(pad.release&WPAD_BUTTON_A)!=0;
+        const bool remote_b_released=(pad.release&WPAD_BUTTON_B)!=0;
+        bool pointer_a=remote && wiimote_pointer_sample(track,now,pad.posValid>0,
+            pad.pos.x,pad.pos.y,(pad.trigger&WPAD_BUTTON_A)!=0,(pad.hold&WPAD_BUTTON_A)!=0,remote_a_released);
         const uint32_t arrows=WPAD_BUTTON_LEFT|WPAD_BUTTON_RIGHT|WPAD_BUTTON_UP|WPAD_BUTTON_DOWN;
         if(!remote)*track=(WiiPointerTrack){0};
         else if(!track->cursor.visible && (pad.trigger&arrows) && !(pad.trigger&WPAD_BUTTON_A)) {
@@ -560,8 +562,8 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
             bool zone=point && (pad.trigger&(WPAD_BUTTON_A|WPAD_BUTTON_B)) &&
                 ui_scroll_at(layout,track->cursor.x,track->cursor.y);
             back=wiimote_scroll_chord(&track->grab,point,zone,
-                (pad.hold&WPAD_BUTTON_A)!=0,(pad.hold&WPAD_BUTTON_B)!=0,
-                (pad.trigger&WPAD_BUTTON_A)!=0,(pad.trigger&WPAD_BUTTON_B)!=0);
+                !remote_a_released&&(pad.hold&WPAD_BUTTON_A)!=0,!remote_b_released&&(pad.hold&WPAD_BUTTON_B)!=0,
+                !remote_a_released&&(pad.trigger&WPAD_BUTTON_A)!=0,!remote_b_released&&(pad.trigger&WPAD_BUTTON_B)!=0);
             track->cursor.grabbing=track->grab.grabbing;track->cursor.grab_block=track->grab.blocked;
             if(track->grab.blocked){track->cursor.clicked=false;track->cursor.held=false;pointer_a=true;}
         }
@@ -2773,7 +2775,7 @@ int main(int argc, char **argv)
         if(ir_scroll&&ir.visible&&!ir.held&&!ir.grab_block){
             if(ui_scroll_release(2,controller_now,ui_notice_reduced_motion())||ir_drag){
                 ir_hold_target=UI_NONE;ir_issue_serial=0;ir_gallery.path[0]=0;hit=UI_NONE;
-            }else if(ir_defer&&abs(ir.x-ir_start_x)<12&&abs(ir.y-ir_start_y)<12){
+            }else if(ir_defer&&abs(ir.x-ir_start_x)<24&&abs(ir.y-ir_start_y)<24){
                 int end=ui_touch(ir.x,ir.y,&view);
                 if(end==ir_start_target)hit=ir_notice?(view.alerts_modal?inbox_safe_release(ir_start_target,ir_notice_id,end):UI_NONE):end;
             }

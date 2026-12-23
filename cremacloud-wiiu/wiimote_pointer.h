@@ -28,7 +28,7 @@ static inline bool wiimote_scroll_chord(WiiScrollChord *g,bool point,bool zone,
 typedef struct {
     WiiPointerCursor cursor;
     WiiScrollChord grab;
-    bool armed,seen;
+    bool armed,seen,clean_up;
     uint64_t last_track_ms;
 } WiiPointerTrack;
 
@@ -69,15 +69,15 @@ static inline void wiimote_pointer_idle(WiiPointerTrack *track,uint64_t now)
         track->cursor.grabbing=false;track->grab.waiting_b=false;track->grab.grabbing=false;
         track->cursor.held=false;
         track->cursor.pressed_ms=0;
-        track->armed=false;
+        track->armed=false;track->clean_up=false;
     }
 }
 
 /* Returns true when A is owned by pointer input. A lost IR point cannot
  * activate the old D-pad focus; explicit D-pad navigation can release ownership.
  * A press held during acquisition/re-acquisition cannot dispatch a click. */
-static inline bool wiimote_pointer_read(WiiPointerTrack *track,uint64_t now,bool valid,
-    float x,float y,bool trigger,bool held)
+static inline bool wiimote_pointer_sample(WiiPointerTrack *track,uint64_t now,bool valid,
+    float x,float y,bool trigger,bool held,bool released)
 {
     wiimote_pointer_idle(track,now);
     int px,py;
@@ -86,17 +86,28 @@ static inline bool wiimote_pointer_read(WiiPointerTrack *track,uint64_t now,bool
         track->cursor.grabbing=false;track->grab.waiting_b=false;track->grab.grabbing=false;
         track->cursor.held=false;
         track->cursor.pressed_ms=0;
-        track->armed=false;
+        track->armed=false;track->clean_up=false;
         return track->seen;
     }
-    const bool accepted=trigger && track->armed;
-    const bool held_accepted=held && (accepted || track->cursor.held);
-    const uint64_t press=accepted?now:track->cursor.pressed_ms;
+    /* Release wins over a stale hold bit. Recover missed trigger only after
+       an observed clean up packet, never on acquisition/lost IR or after a
+       contradictory release+hold packet. Keep timestamp for release dispatch. */
+    const bool clean_up=!held&&!trigger;
+    const bool accepted=!released && track->armed && (trigger || (held && track->clean_up));
+    const bool held_accepted=!released && held && (accepted || track->cursor.held);
+    const uint64_t press=accepted?(now?now:1):track->cursor.pressed_ms;
     track->cursor=(WiiPointerCursor){.visible=true,.x=px,.y=py,.clicked=accepted,
                                      .held=held_accepted,.pressed_ms=press};
     track->seen=true;
     track->last_track_ms=now;
-    if(track->cursor.clicked || held)track->armed=false;
-    else if(!trigger)track->armed=true;
+    if(released){track->armed=true;track->clean_up=clean_up;}
+    else if(track->cursor.clicked || held){track->armed=false;track->clean_up=false;}
+    else if(!trigger){track->armed=true;track->clean_up=true;}
     return true;
+}
+
+
+static inline bool wiimote_pointer_read(WiiPointerTrack *track,uint64_t now,bool valid,
+    float x,float y,bool trigger,bool held){
+    return wiimote_pointer_sample(track,now,valid,x,y,trigger,held,false);
 }

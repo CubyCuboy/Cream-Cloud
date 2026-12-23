@@ -1019,9 +1019,10 @@ static void hover_gpu(SDL_Renderer *out){
     SDL_Rect c={hover_clip.x,hover_clip.y,hover_clip.w,hover_clip.h};
     if(clipped&&!SDL_IntersectRect(&previous,&c,&c)){SDL_SetRenderDrawBlendMode(out,old);return;}
     SDL_RenderSetClipRect(out,&c);
-    hover_gpu_line(out,0,control_prefs.hover==1?144:218);
-    hover_gpu_line(out,1,control_prefs.hover==1?48:92);
-    if(ph)hover_gpu_line(out,2+(int)(ph/2),((15-ph)*(control_prefs.hover==1?6:12)));
+    hover_gpu_line(out,0,control_prefs.hover==1?210:255);
+    hover_gpu_line(out,1,control_prefs.hover==1?148:224);
+    hover_gpu_line(out,2,control_prefs.hover==1?54:126);
+    if(ph)hover_gpu_line(out,3+(int)(ph/2),((15-ph)*(control_prefs.hover==1?8:14)));
     SDL_RenderSetClipRect(out,clipped?&previous:NULL);SDL_SetRenderDrawBlendMode(out,old);
 }
 static SDL_Texture *pointer_texture[2],*grip_texture[2];
@@ -1167,20 +1168,51 @@ static unsigned pointer_trail_batch(SDL_Renderer *out,const PointerTrailSegment 
         SDL_Vertex strips[WII_FX_TRAIL*4],caps[WII_FX_TRAIL*8];
         int si[WII_FX_TRAIL*6],ci[WII_FX_TRAIL*12];
         unsigned sn=0,cn=0,sni=0,cni=0;
+        /* One ribbon, joined at shared cross sections. Do NOT draw circular
+         * caps over every sample; overlapping alpha made a string of beads. */
+        float nx[WII_FX_TRAIL],ny[WII_FX_TRAIL];
+        bool valid[WII_FX_TRAIL];
+        for(unsigned i=0;i<count;++i){
+            const PointerTrailSegment *s=&segments[i];
+            const float dx=s->bx-s->ax,dy=s->by-s->ay,len=sqrtf(dx*dx+dy*dy);
+            valid[i]=s->alpha && len>=1.f;
+            nx[i]=valid[i]?-dy/len:0;ny[i]=valid[i]?dx/len:0;
+        }
         for(unsigned i=0;i<count;++i) {
             const PointerTrailSegment *s=&segments[i];
-            if(!s->alpha)continue;
-            const float dx=(float)(s->bx-s->ax),dy=(float)(s->by-s->ay);
-            const float len=sqrtf(dx*dx+dy*dy);
-            const SDL_Color c={(Uint8)(color>>24),(Uint8)(color>>16),(Uint8)(color>>8),(Uint8)s->alpha};
-            if(len>=1.0f) {
-                const float nx=-dy*radius/len,ny=dx*radius/len;
-                pointer_quad(strips,si,&sn,&sni,s->ax+nx,s->ay+ny,s->bx+nx,s->by+ny,
-                             s->bx-nx,s->by-ny,s->ax-nx,s->ay-ny,c);
+            if(!valid[i])continue;
+            const bool prev=i>0&&valid[i-1]&&segments[i-1].bx==s->ax&&segments[i-1].by==s->ay;
+            const bool next=i+1<count&&valid[i+1]&&segments[i+1].ax==s->bx&&segments[i+1].ay==s->by;
+            const unsigned a=prev?segments[i-1].alpha:(s->alpha>4?s->alpha/4:1);
+            const unsigned b=s->alpha;
+            /* Taper at the fading end; interpolate capacity/opacity along the
+               stroke, not per stamp. Bound the miter on sharp turns. */
+            const float ra=radius*(0.20f+0.80f*sqrtf((float)a/255.f));
+            const float rb=radius*(0.20f+0.80f*sqrtf((float)b/255.f));
+            float ax=nx[i],ay=ny[i],bx=nx[i],by=ny[i];
+            if(prev){
+                const float d=1.f+nx[i-1]*nx[i]+ny[i-1]*ny[i];
+                if(d>0.55f){ax=(nx[i-1]+nx[i])/d;ay=(ny[i-1]+ny[i])/d;}
+                else {ax=0.45f*(nx[i-1]+nx[i]);ay=0.45f*(ny[i-1]+ny[i]);}
             }
-            const float ax=(float)s->ax,ay=(float)s->ay,bx=(float)s->bx,by=(float)s->by,r=(float)radius;
-            pointer_quad(caps,ci,&cn,&cni,ax-r,ay-r,ax+r,ay-r,ax+r,ay+r,ax-r,ay+r,c);
-            if(len>=1.0f)pointer_quad(caps,ci,&cn,&cni,bx-r,by-r,bx+r,by-r,bx+r,by+r,bx-r,by+r,c);
+            if(next){
+                const float d=1.f+nx[i+1]*nx[i]+ny[i+1]*ny[i];
+                if(d>0.55f){bx=(nx[i+1]+nx[i])/d;by=(ny[i+1]+ny[i])/d;}
+                else {bx=0.45f*(nx[i+1]+nx[i]);by=0.45f*(ny[i+1]+ny[i]);}
+            }
+            const SDL_Color c={(Uint8)(color>>24),(Uint8)(color>>16),(Uint8)(color>>8),(Uint8)b};
+            const unsigned v=sn;
+            pointer_quad(strips,si,&sn,&sni,s->ax+ax*ra,s->ay+ay*ra,s->bx+bx*rb,s->by+by*rb,
+                         s->bx-bx*rb,s->by-by*rb,s->ax-ax*ra,s->ay-ay*ra,c);
+            strips[v].color.a=strips[v+3].color.a=(Uint8)a;
+            /* Only two terminal caps per continuous run. */
+            if(!prev){
+                SDL_Color start=c;start.a=(Uint8)a;
+                pointer_quad(caps,ci,&cn,&cni,s->ax-ra,s->ay-ra,s->ax+ra,s->ay-ra,
+                             s->ax+ra,s->ay+ra,s->ax-ra,s->ay+ra,start);
+            }
+            if(!next)pointer_quad(caps,ci,&cn,&cni,s->bx-rb,s->by-rb,s->bx+rb,s->by-rb,
+                                s->bx+rb,s->by+rb,s->bx-rb,s->by+rb,c);
         }
         hud_fx_color(strip,0xffffffffu,255);hud_fx_color(cap,0xffffffffu,255);
         if((!sn || SDL_RenderGeometry(out,strip,strips,(int)sn,si,(int)sni)==0) &&
@@ -4533,7 +4565,10 @@ static void draw_search(const UiView *view)
             char text[2] = {key_char(view,key),0};
             card(rect,selected ? accent : border,selected ? beige : cream);
             if (selected) focus_line(rect);
-            label(rect.x+28,rect.y+14,40,2,ink,text);
+            int w=10;
+            if(body_font && TTF_SizeUTF8(body_font,text,&w,NULL)==0 &&
+               draw_font(body_font,rect.x+(rect.w-w)/2,rect.y,rect.w,rect.h,ink,text,false)){}
+            else label(rect.x+(rect.w-10)/2,rect.y+(rect.h-14)/2,rect.w,2,ink,text);
         }
     }
     draw_pad_hint_id(241,420,216,CC_TX_A_PRESS_KEY_0079,false);
@@ -6249,13 +6284,7 @@ static void draw_game_context(const UiView *view)
 enum { SAVE_BACK_X=166,SAVE_BACK_Y=79,SAVE_BACK_W=674,SAVE_BACK_H=361 };
 static uint32_t *save_blur, *save_blur_work;
 static bool save_blur_ready;
-static uint32_t blur_five(uint32_t a,uint32_t b,uint32_t c,uint32_t d,uint32_t e,unsigned shade)
-{
-    unsigned r=((a>>24)+2*(b>>24)+2*(c>>24)+2*(d>>24)+(e>>24))*shade/2048;
-    unsigned g=(((a>>16)&255)+2*((b>>16)&255)+2*((c>>16)&255)+2*((d>>16)&255)+((e>>16)&255))*shade/2048;
-    unsigned v=(((a>>8)&255)+2*((b>>8)&255)+2*((c>>8)&255)+2*((d>>8)&255)+((e>>8)&255))*shade/2048;
-    return (r<<24)|(g<<16)|(v<<8)|255;
-}
+#include "smooth_blur.h"
 static void save_context_backdrop(void)
 {
     const int left=compact_drawer?48:SAVE_BACK_X,width=840-left;
@@ -6271,18 +6300,12 @@ static void save_context_backdrop(void)
         return;
     }
     if(!save_blur_ready) {
-        // Two full-resolution passes, once per modal. No repeated 2x2 tiles.
-        for(int y=0;y<SAVE_BACK_H;++y)for(int x=0;x<width;++x){
-            uint32_t *q=canvas+(y+SAVE_BACK_Y)*WIDTH+x+left;
-            save_blur_work[y*width+x]=blur_five(q[-6],q[-3],q[0],q[3],q[6],256);
-        }
-        for(int y=0;y<SAVE_BACK_H;++y){
-            int a=y<6?0:y-6,b=y<3?0:y-3;
-            int d=y+3<SAVE_BACK_H?y+3:SAVE_BACK_H-1,e=y+6<SAVE_BACK_H?y+6:SAVE_BACK_H-1;
-            for(int x=0;x<width;++x)save_blur[y*width+x]=blur_five(
-                save_blur_work[a*width+x],save_blur_work[b*width+x],save_blur_work[y*width+x],
-                save_blur_work[d*width+x],save_blur_work[e*width+x],148);
-        }
+        /* Two contiguous box passes along each axis: cached per opening,
+           never sample beyond the document region (including at its edges). */
+        cc_blur_pass(canvas+SAVE_BACK_Y*WIDTH+left,WIDTH,save_blur_work,width,width,SAVE_BACK_H,0,256);
+        cc_blur_pass(save_blur_work,width,save_blur,width,width,SAVE_BACK_H,0,256);
+        cc_blur_pass(save_blur,width,save_blur_work,width,width,SAVE_BACK_H,1,256);
+        cc_blur_pass(save_blur_work,width,save_blur,width,width,SAVE_BACK_H,1,148);
         save_blur_ready=true;
     }
     for(int y=0;y<SAVE_BACK_H;++y)memcpy(canvas+(y+SAVE_BACK_Y)*WIDTH+left,
@@ -7583,7 +7606,16 @@ static void proto_image(Rect area,const uint32_t *art,unsigned side,uint32_t bg)
 static void proto_glyph(Rect area,const uint32_t *art,unsigned side,uint32_t tone)
 {
     for(int y=0;y<area.h;++y)for(int x=0;x<area.w;++x) {
-        unsigned alpha=art[(unsigned)y*side/(unsigned)area.h*side+(unsigned)x*side/(unsigned)area.w]&255;
+        if(!side || area.w<=0 || area.h<=0)return;
+        int u=((2*x+1)*(int)side*128/area.w)-128,v=((2*y+1)*(int)side*128/area.h)-128;
+        if(u<0)u=0;if(v<0)v=0;
+        if(u>((int)side-1)*256)u=((int)side-1)*256;
+        if(v>((int)side-1)*256)v=((int)side-1)*256;
+        const unsigned x0=(unsigned)u>>8,y0=(unsigned)v>>8,x1=x0+1<side?x0+1:x0,y1=y0+1<side?y0+1:y0;
+        const unsigned fx=(unsigned)u&255,fy=(unsigned)v&255;
+        const unsigned a0=(art[y0*side+x0]&255)*(256-fx)+(art[y0*side+x1]&255)*fx;
+        const unsigned a1=(art[y1*side+x0]&255)*(256-fx)+(art[y1*side+x1]&255)*fx;
+        unsigned alpha=(a0*(256-fy)+a1*fy+32768)>>16;
         const int sx=area.x+x,sy=area.y+y;
         if(alpha && sx>=0 && sy>=0 && sx<WIDTH && sy<HEIGHT) {
             uint32_t *pixel=&canvas[sy*WIDTH+sx];
@@ -7600,16 +7632,25 @@ static void draw_notch(const UiView *view)
 
 /* One die-cut ticket and one hit rectangle, carried by the drawer while it moves. */
 static void draw_rail_ticket(const UiView *v,Rect r,bool open){
-    uint32_t edge=icon_mix(ink,accent,115),paper=icon_mix(cream,accent,32);
-    pill((Rect){r.x-4,r.y+2,r.w+4,r.h-2},9,border);
-    pill((Rect){r.x-4,r.y,r.w+4,r.h-2},9,edge);
-    pill((Rect){r.x-4,r.y+1,r.w+3,r.h-4},8,paper);
-    /* The shoulder reads as a paper tab; direction, not stacked grip bars, is the affordance. */
-    pill((Rect){r.x+r.w-4,r.y+r.h/2-4,8,8},4,cream);
-    int mid=r.x+r.w/2-1;
-    for(int i=-7;i<=7;++i)horizontal(mid+(open?-1:1)*(7-abs(i)),r.y+r.h/2-19+i,3,edge);
-    draw_pad_button(r.x+(r.w-pad_width(v->wiimote_control?PAD_PLUS:PAD_ZL))/2,r.y+r.h/2+4,
-        v->wiimote_control?PAD_PLUS:PAD_ZL,pad_colors(open));
+    const uint32_t edge=icon_mix(ink,accent,115);
+    /* Same paper as the rail: blend the left shoulder into the card instead
+       of layering a second tinted handle over it. A perforated seam remains. */
+    pill((Rect){r.x-6,r.y,r.w+6,r.h},10,open?accent:border);
+    pill((Rect){r.x-6,r.y+1,r.w+5,r.h-2},9,cream);
+    if(open)horizontal(r.x-6,r.y+1,7,cream);
+    for(int y=r.y+8;y<r.y+r.h-8;y+=7)
+        pill((Rect){r.x+3,y,2,4},1,icon_mix(cream,muted,150));
+    const int mid=r.x+r.w/2+1;
+    for(int n=0;n<2;++n){
+        const int cy=r.y+r.h/2+(n?34:-34);
+        for(int i=-7;i<=7;++i){
+            const int x=mid+(open?-1:1)*(7-abs(i));
+            horizontal(x,cy+i,3,edge);
+            hud_pixel(x-1,cy+i,edge,88);hud_pixel(x+3,cy+i,edge,88);
+        }
+    }
+    const PadButton key=v->wiimote_control?PAD_PLUS:PAD_ZL;
+    draw_pad_button(r.x+(r.w-pad_width(key))/2,r.y+r.h/2-11,key,pad_colors(open));
 
 }
 static void draw_workspace_rail(const UiView *view,unsigned active)
@@ -7635,17 +7676,19 @@ static void draw_workspace_rail(const UiView *view,unsigned active)
                 add_motion((Rect){rect.x+37,rect.y+rect.h-6,68,2},ink,MOTION_FOCUS);
         }
         /* One optical centerline for all eight entries; SD is not a smaller text row. */
-        proto_glyph((Rect){rect.x+5,rect.y+8,19,21},proto_icons[i],24,ink);
-        const int tx=rect.x+26,tw=rect.w-27;
+        proto_glyph((Rect){rect.x+3,rect.y+(rect.h-23)/2,23,23},proto_icons[i],24,ink);
+        const int tx=rect.x+28,tw=rect.w-29;
         if(!draw_font_mode(body_font,tx,rect.y,tw,rect.h,ink,names[i],false,true)){
             const int fs=strlen(names[i])*12u>(unsigned)tw?1:2;
             label(tx,rect.y+(rect.h-7*fs)/2,tw,fs,ink,names[i]);
         }
     }
-    Rect toggle=proto_nav_toggle;toggle.x+=slide;
-    card(toggle,view->workspace_nav?accent:border,view->workspace_nav?beige:cream);
-    draw_pad_button(slide+11,448,view->wiimote_control?PAD_PLUS:PAD_ZL,pad_colors(view->workspace_nav));
-    fit_label(slide+48,452,101,1,ink,cc_text(CC_TX_NAVIGATION_0625));
+    if(!compact_drawer){
+        Rect toggle=proto_nav_toggle;toggle.x+=slide;
+        card(toggle,view->workspace_nav?accent:border,view->workspace_nav?beige:cream);
+        draw_pad_button(slide+11,448,view->wiimote_control?PAD_PLUS:PAD_ZL,pad_colors(view->workspace_nav));
+        fit_label(slide+48,452,101,1,ink,cc_text(CC_TX_NAVIGATION_0625));
+    }
     if(compact_drawer)draw_rail_ticket(view,rail_tab(),true);
     if(view->notch_demo)draw_sim_lock(view);
     if(reuse && !sc_no_rail){
@@ -8776,19 +8819,59 @@ static void hud_line(SDL_Renderer *out,int x,int y,int ex,int ey,uint32_t color,
     }
 }
 
+#include "smooth_ring.h"
 static void hud_ring(SDL_Renderer *out,int x,int y,int radius,unsigned segments,uint32_t color,unsigned alpha)
 {
-    static const int8_t xx[]={0,17,32,45,55,62,64,62,55,45,32,17,0,-17,-32,-45,-55,-62,-64,-62,-55,-45,-32,-17,0};
-    static const int8_t yy[]={-64,-62,-55,-45,-32,-17,0,17,32,45,55,62,64,62,55,45,32,17,0,-17,-32,-45,-55,-62,-64};
-    SDL_Point points[25];
     if(segments>24)segments=24;
-    if(!segments || !alpha)return;
-    for(unsigned i=0;i<=segments;++i)
-        points[i]=(SDL_Point){x+xx[i]*radius/64,y+yy[i]*radius/64};
-    if(out) {
-        SDL_SetRenderDrawColor(out,color>>24,color>>16,color>>8,(Uint8)alpha);
-        SDL_RenderDrawLines(out,points,segments+1);
-    } else for(unsigned i=0;i<segments;++i)hud_line(NULL,points[i].x,points[i].y,points[i+1].x,points[i+1].y,color,alpha);
+    if(!segments || !alpha || radius<=0)return;
+    if(out){
+        static bool failed[2],ready;
+        static float cos72[73],sin72[73];
+        unsigned slot=out==pad_renderer?1:0;
+        if(!failed[slot]){
+            if(!ready){for(unsigned i=0;i<=72;++i){
+                const float angle=(float)i*6.283185307f/72.f;
+                sin72[i]=sinf(angle);cos72[i]=-cosf(angle);
+            }ready=true;}
+            const unsigned count=segments*3;
+            SDL_Vertex vertices[73*4];int indices[72*18];int k=0;
+            const float edge[]={-1.40f,-0.40f,0.40f,1.40f};
+            const SDL_Color c={(Uint8)(color>>24),(Uint8)(color>>16),(Uint8)(color>>8),(Uint8)alpha};
+            for(unsigned i=0;i<=count;++i)for(int j=0;j<4;++j){
+                const float r=radius+edge[j];SDL_Color col=c;
+                if(j==0 || j==3)col.a=0;
+                vertices[i*4+(unsigned)j]=(SDL_Vertex){{x+sin72[i]*r,y+cos72[i]*r},col,{0,0}};
+                if(i && j){
+                    const int a=(int)((i-1)*4)+(j-1),b=a+4;
+                    indices[k++]=a;indices[k++]=b;indices[k++]=b+1;
+                    indices[k++]=a;indices[k++]=b+1;indices[k++]=a+1;
+                }
+            }
+            if(SDL_RenderGeometry(out,NULL,vertices,(int)(count+1)*4,indices,k)==0)return;
+            failed[slot]=true;
+        }
+    }
+    if(out){
+        /* Some old renderers do not implement untextured geometry. Quantize
+           fringe alpha into four point batches instead of one draw per pixel. */
+        SDL_Point points[1024];const unsigned levels=4;
+        for(unsigned level=1;level<=levels;++level){
+            int n=0;
+            for(int dy=-radius-2;dy<=radius+2;++dy)for(int dx=-radius-2;dx<=radius+2;++dx){
+                unsigned cover=cc_ring_coverage(dx,dy,radius,segments);
+                if(cover && (cover+63)/64==level && n<1024)
+                    points[n++]=(SDL_Point){x+dx,y+dy};
+            }
+            if(n){SDL_SetRenderDrawColor(out,color>>24,color>>16,color>>8,(Uint8)(alpha*level/levels));
+                SDL_RenderDrawPoints(out,points,n);}
+        }
+        return;
+    }
+    /* CPU/fallback keeps both antialiased edges and avoids polygon staircases. */
+    for(int dy=-radius-2;dy<=radius+2;++dy)for(int dx=-radius-2;dx<=radius+2;++dx){
+        unsigned cover=cc_ring_coverage(dx,dy,radius,segments);
+        if(cover)hud_line(out,x+dx,y+dy,x+dx,y+dy,color,alpha*cover/255);
+    }
 }
 static void hud_soft_point(SDL_Renderer *out,int x,int y,uint32_t color,unsigned alpha,int radius)
 {
@@ -10075,11 +10158,11 @@ static void draw_rest_battery(const UiView *view)
         const int x=r.x+254,y=r.y+6;
         pill((Rect){x,y,15,23},6,icon_mix(cream,green,48));
         /* Separate lightning badge leaves the four measured cells visible. */
-        for(int i=0;i<17;++i) {
-            const int left=i<8?7-i/2:i<11?2:7-(i-11)/2;
-            const int right=i<8?10-i/4:i<11?12:12-(i-11)*2;
-            if(right>=left)horizontal(x+left,y+3+i,right-left+1,green);
-        }
+        static const uint16_t bolt[17]={
+          0x018,0x038,0x078,0x0f8,0x1f0,0x3e0,0x7c0,0xffc,0xff8,
+          0x1f0,0x3e0,0x7c0,0x780,0xf00,0xe00,0xc00,0x800};
+        for(int i=0;i<17;++i)for(int j=0;j<12;++j)
+            if(bolt[i]&(0x800u>>j))horizontal(x+2+j,y+3+i,1,ink);
     }
 }
 
@@ -10576,22 +10659,17 @@ static void pointer_os_pixel(OSScreenID screen,uint32_t *work,unsigned stride,in
 
 static void pointer_os_ring(OSScreenID screen,uint32_t *work,unsigned stride,int x,int y,int r,uint32_t color,unsigned a)
 {
-    for(int dy=-r-1;dy<=r+1;++dy)for(int dx=-r-1;dx<=r+1;++dx) {
-        const int d=dx*dx+dy*dy;
-        if(d>=(r-1)*(r-1) && d<=(r+1)*(r+1))
-            pointer_os_pixel(screen,work,stride,x+dx,y+dy,color,a);
+    for(int dy=-r-2;dy<=r+2;++dy)for(int dx=-r-2;dx<=r+2;++dx) {
+        const unsigned cover=cc_ring_coverage(dx,dy,r,24);
+        if(cover)pointer_os_pixel(screen,work,stride,x+dx,y+dy,color,a*cover/255);
     }
 }
-
 static void pointer_os_arc(OSScreenID screen,uint32_t *work,unsigned stride,int x,int y,int r,
                            unsigned segments,uint32_t color,unsigned alpha)
 {
-    if(segments>24)segments=24;
-    for(unsigned i=0;i<segments*3;++i){
-        const double angle=(double)i*6.283185307179586/72.0;
-        const int dx=(int)round(sin(angle)*r),dy=(int)round(-cos(angle)*r);
-        pointer_os_pixel(screen,work,stride,x+dx,y+dy,color,alpha);
-        pointer_os_pixel(screen,work,stride,x+dx+1,y+dy,color,alpha/2);
+    for(int dy=-r-2;dy<=r+2;++dy)for(int dx=-r-2;dx<=r+2;++dx){
+        const unsigned cover=cc_ring_coverage(dx,dy,r,segments);
+        if(cover)pointer_os_pixel(screen,work,stride,x+dx,y+dy,color,alpha*cover/255);
     }
 }
 static void pointer_os_trail(OSScreenID screen,uint32_t *work,unsigned stride,int ax,int ay,int bx,int by,
@@ -10623,10 +10701,10 @@ static void draw_pointer_os(OSScreenID screen,const UiView *view,uint32_t *work,
     if(!cursor.visible || (!tv && view->rest_display.phase!=REST_DISPLAY_LIVE))return;
     hover_phase_painted=hc_phase(hover_started,now,reduce);
     if(hover_id!=UI_NONE && hover_box.w>=5 && hover_box.h>=5){
-        for(int k=0;k<(hover_phase_painted?3:2);k++){
-            int inset=k==2?2+(int)(hover_phase_painted/2):k;
-            unsigned opacity=k==2?(15-hover_phase_painted)*(control_prefs.hover==1?6:12):
-                             k==1?(control_prefs.hover==1?48:92):(control_prefs.hover==1?144:218);
+        for(int k=0;k<(hover_phase_painted?4:3);k++){
+            int inset=k==3?3+(int)(hover_phase_painted/2):k;
+            unsigned opacity=k==3?(15-hover_phase_painted)*(control_prefs.hover==1?8:14):
+                k==2?(control_prefs.hover==1?54:126):k==1?(control_prefs.hover==1?148:224):(control_prefs.hover==1?210:255);
             HcPoint pts[HC_POINTS];int n=hc_contour(hover_box,hover_radius,inset,pts);
             for(int i=1;i<n;i++){
                 int x=pts[i-1].x,y=pts[i-1].y,endx=pts[i].x,endy=pts[i].y;
@@ -11573,18 +11651,12 @@ static void alerts_blur_level(unsigned shade){
             const uint8_t *p=capture+(HEIGHT-1-y)*CAPTURE_STRIDE+x*3;
             canvas[y*WIDTH+x]=((unsigned)p[2]<<24)|(p[1]<<16)|(p[0]<<8)|255;
         }
-        /* Same full-resolution separable kernel and dim as the save dialog;
-           clamp the actual screen edges, snapshot once for every opening. */
-        for(int y=0;y<HEIGHT;++y){
-            const uint32_t *p=canvas+y*WIDTH;uint32_t *q=alerts_backdrop+y*WIDTH;
-            for(int x=0;x<WIDTH;++x)q[x]=blur_five(p[x<6?0:x-6],p[x<3?0:x-3],p[x],
-                p[x+3<WIDTH?x+3:WIDTH-1],p[x+6<WIDTH?x+6:WIDTH-1],256);
-        }
-        for(int y=0;y<HEIGHT;++y){int a=(y<6?0:y-6)*WIDTH,b=(y<3?0:y-3)*WIDTH,
-            c=y*WIDTH,d=(y+3<HEIGHT?y+3:HEIGHT-1)*WIDTH,e=(y+6<HEIGHT?y+6:HEIGHT-1)*WIDTH;
-            const uint32_t *p=alerts_backdrop;
-            for(int x=0;x<WIDTH;++x)canvas[c+x]=blur_five(p[a+x],p[b+x],p[c+x],p[d+x],p[e+x],shade);
-        }
+        /* As in the save dialog, take one smooth, full-resolution backdrop
+           per opening. The old sparse kernel produced visible grid ghosts. */
+        cc_blur_pass(canvas,WIDTH,alerts_backdrop,WIDTH,WIDTH,HEIGHT,0,256);
+        cc_blur_pass(alerts_backdrop,WIDTH,canvas,WIDTH,WIDTH,HEIGHT,0,256);
+        cc_blur_pass(canvas,WIDTH,alerts_backdrop,WIDTH,WIDTH,HEIGHT,1,256);
+        cc_blur_pass(alerts_backdrop,WIDTH,canvas,WIDTH,WIDTH,HEIGHT,1,shade);
         memcpy(alerts_backdrop,canvas,sizeof(canvas));alerts_backdrop_ready=true;
     }else memcpy(canvas,alerts_backdrop,sizeof(canvas));
     if(capture)for(int y=0;y<HEIGHT;++y){uint8_t *q=capture+(HEIGHT-1-y)*CAPTURE_STRIDE;
@@ -13358,7 +13430,7 @@ static void gpu_frame(const UiView *view, bool redraw)
     /* Do not rerasterize the entire scene for off-screen activity. Actual
      * viewer changes still paint immediately, including entering/leaving a
      * modal and hiding/revealing the transport controls. */
-    static bool was_full,was_controls,was_clip_playing;
+    static bool was_full,was_controls,was_clip_playing,was_drawer;
     static bool was_resume;
     static uint64_t was_toast;
     static size_t was_media;
@@ -13368,7 +13440,8 @@ static void gpu_frame(const UiView *view, bool redraw)
     const size_t media_now=media_selected();
     const bool toast_visible=view->toast_started && (uint64_t)start-view->toast_started<(uint64_t)OSMillisecondsToTicks(UI_TOAST_MS);
     static bool was_toast_visible;
-    const bool clip_geometry_new=was_toast_visible!=toast_visible || was_full!=view->gallery_full || was_controls!=controls_now ||
+    const bool drawer_now=compact_drawer&&(view->workspace_nav||rail_motion.px);
+    const bool clip_geometry_new=was_drawer!=drawer_now || was_toast_visible!=toast_visible || was_full!=view->gallery_full || was_controls!=controls_now ||
         was_clip_playing!=clip_now || was_resume!=resume_now || was_toast!=view->toast_started || was_media!=media_now;
     was_toast_visible=toast_visible;
     if(clip_now && !clip_geometry_new && !reset_output && !notch_changed && !transfer_exit &&
@@ -13424,6 +13497,7 @@ static void gpu_frame(const UiView *view, bool redraw)
         gpu_clip_build=!gpu_clip_failed && view->gallery && view->media_detail &&
             !view->gallery_filter_nav && !view->media_info && !view->resting && !view->queue_open &&
             !gpu_notch_started && !view->alerts_modal && !view->offer_open && !view->settings_open && !view->delete_dialog &&
+            !(compact_drawer&&(view->workspace_nav||rail_motion.px)) &&
             view->transfer.page==TRANSFER_NONE; /* toast ends above the normal video rectangle */
         gpu_paint_notch=true;dock_pixels_scope=warning_open?0:scope;dock_pixels.count=0;
         const OSTime paint_begin=OSGetSystemTime();
@@ -13446,7 +13520,7 @@ static void gpu_frame(const UiView *view, bool redraw)
         scroll_upload_us=(unsigned)OSTicksToMicroseconds(OSGetSystemTime()-upload_begin);
         if(ui_live_target(view))video_note_scene();
         gpu_clip_last_scene=start;gpu_clip_scene_pending=false;
-        was_full=view->gallery_full;was_controls=controls_now;
+        was_drawer=drawer_now;was_full=view->gallery_full;was_controls=controls_now;
         was_clip_playing=clip_view_playing(view);was_resume=resume_now;
         was_media=media_now;was_toast=view->toast_started;
     }
