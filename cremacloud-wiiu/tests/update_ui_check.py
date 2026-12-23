@@ -22,6 +22,8 @@ decl=r"""
 #include <string.h>
 #include "update.h"
 typedef struct { int x,y,w,h; } Rect;
+#include "workspace_width.h"
+static bool compact_drawer;
 typedef struct {
     bool update_confirm,update_notes_full,settings_open;unsigned cache_page;
     size_t settings_selected,update_scroll;
@@ -116,6 +118,23 @@ int main(void){
     assert(tap(update_primary_button)==UI_NONE && ui_update_full_limit()>50);
     for(unsigned i=0;i<100;++i)assert(update_input(tap(update_reader_down),0,&network,&ac,false));
     assert(view.update_scroll==ui_update_full_limit());
+    /* Long Spanish/English release text reflows using the physical width.
+       The fixed reader must not accidentally reuse the wider preview index. */
+    char original_notes[sizeof(doc.notes)];memcpy(original_notes,doc.notes,sizeof doc.notes);
+    memset(doc.notes,0,sizeof doc.notes); for(unsigned i=0;i<89;++i)strcat(doc.notes,i%2?"archivo ":"profile ");
+    compact_drawer=false;ui_update_notes_limit();size_t narrow=update_notes_cache.count;
+    compact_drawer=true;ui_update_notes_limit();size_t wide=update_notes_cache.count;
+    assert(wide<narrow && update_notes_cache.width==pane_rect(true,update_preview_body).w);
+    ui_update_full_limit();assert(update_notes_cache.width==update_reader_body.w && update_notes_cache.count>=narrow);
+    for(int wid=0;wid<2;wid++){
+        assert(disjoint(pane_rect(wid,update_notes_up),pane_rect(wid,update_preview_body)));
+        assert(disjoint(pane_rect(wid,update_notes_down),pane_rect(wid,update_preview_body)));
+        Rect v=pane_rect(wid,update_preview_body);assert(v.x>=34&&v.x+v.w<=840);
+        assert(v.y+v.h<=update_notes_panel.y+update_notes_panel.h);
+        Rect header=pane_rect(wid,(Rect){226,79,369,48});assert(disjoint(header,pane_rect(wid,update_diag_entry)));
+    }
+    compact_drawer=false;memcpy(doc.notes,original_notes,sizeof doc.notes);
+
     view.settings_open=true;
     assert(dispatch_modal(UI_NONE,2048,(FakeIR){0})&&view.update_notes_full); /* other shortcuts swallowed */
     assert(release_tap(0,UI_BACK,UI_BACK,false,false)==UI_NONE); /* pressed before reader opened */

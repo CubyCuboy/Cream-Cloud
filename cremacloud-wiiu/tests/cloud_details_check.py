@@ -89,7 +89,8 @@ typedef struct {
          uploaded_utc[1][21],modified_utc[1][21],updated_utc[1][21];
 } DriveView;
 """
-ui_funcs = cut(ui,"static int cloud_measure(","static void cloud_action(") + cut(ui,"static void draw_cloud_overview(","static void cloud_panel(")
+# The update reader also forward-declares these text helpers: take the cloud definitions only.
+ui_funcs = cut(ui,"static int cloud_measure(const char *text,int size)\n{","static void cloud_action(") + cut(ui,"static void draw_cloud_overview(","static void cloud_panel(")
 meta_funcs = cut(drive,"static bool cloud_parse_bytes(","static bool cloud_entry_bytes(")
 decl = "\n".join(line(ui,prefix) for prefix in [
     "static const Rect cloud_inspect=", "static const Rect cloud_rename=",

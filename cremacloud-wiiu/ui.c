@@ -1779,15 +1779,16 @@ static Rect cache_list_card(unsigned row){return (Rect){168,156+(int)row*48,670,
 static const Rect cache_detail_action={182,357,640,46};
 static const Rect cache_cancel={182,357,302,46},cache_confirm={497,357,325,46};
 static const Rect settings_scroll_axis={776,437,62,39};
-static const Rect update_back={168,442,70,32},update_primary_button={518,442,321,32};
+static const Rect update_back={168,438,70,37},update_primary_button={505,438,334,37};
 static const Rect update_ready_return={204,276,446,48};
-static const Rect update_notes_panel={168,318,671,116};
-static const Rect update_notes_up={789,322,39,31},update_notes_down={789,397,39,31};
-static const Rect update_notes_open={252,442,252,32};
+static const Rect update_notes_panel={168,320,671,112};
+static const Rect update_notes_up={751,322,37,28},update_notes_down={793,322,37,28};
+static const Rect update_notes_open={246,438,251,37};
 static const Rect update_reader={63,32,728,416},update_reader_up={721,111,43,41},update_reader_down={721,331,43,41};
 static const Rect update_reader_body={92,116,597,256};
 static const Rect update_reader_back={89,393,183,41};
-static const Rect update_card={167,194,672,119};
+static const Rect update_card={168,188,671,130};
+static const Rect update_preview_body={181,352,643,76};
 static const Rect update_confirm_panel={74,61,706,360};
 static const Rect update_confirm_cancel={101,350,259,50},update_confirm_ok={374,350,379,50};
 static const Rect internet_run={583,442,256,32};
@@ -2791,7 +2792,7 @@ static int dock_peer_card_touch(const UiView *view,Rect r,unsigned row,int x,int
     return UI_NONE;
 }
 static int ui_touch_at(int x,int y,const UiView *view);
-static const Rect update_diag_entry={597,91,240,38};
+static const Rect update_diag_entry={606,81,233,43};
 static Rect up_action_rect(unsigned layer,unsigned i){
     if(layer==UPDATE_LAYER_OFFER)return (Rect){122+(int)(i%2)*312,319+(int)(i/2)*47,297,39};
     return (Rect){111+(int)(i%2)*321,328+(int)(i/2)*46,311,38};
@@ -5276,7 +5277,9 @@ static void draw_saved_layout(const UiView *view)
 #include "workspace_end.inc"
 }
 
-enum { UPDATE_NOTES_WIDTH=597, UPDATE_NOTES_HEIGHT=76 };
+enum { UPDATE_NOTES_WIDTH=597, UPDATE_NOTES_HEIGHT=76 }; /* reader width stays independent of rail */
+static int update_preview_wrap_width(bool wide){return pane_rect(wide,update_preview_body).w;}
+static int cloud_measure(const char*,int);
 static int cloud_font_height(int size);
 static size_t cloud_line(char line[192],const char *text,int width,int size);
 static void cloud_top_label(int x,int top,int width,int size,uint32_t color,const char *text);
@@ -5285,14 +5288,15 @@ static int cloud_wrap(int x,int y,int width,int size,uint32_t color,const char *
 typedef struct {
     char raw[sizeof(((UpdateView *)0)->notes)],text[sizeof(((UpdateView *)0)->notes)];
     uint16_t offset[sizeof(((UpdateView *)0)->notes)];
-    size_t count;
+    size_t count;int width;
 } UpdateNotes;
 static UpdateNotes update_notes_cache;
 
-static void update_notes_index(const char *notes)
+static void update_notes_index(const char *notes,int width)
 {
     UpdateNotes *cache=&update_notes_cache;
-    if(!strcmp(notes,cache->raw))return;
+    if(cache->width==width&&!strcmp(notes,cache->raw))return;
+    cache->width=width;
     snprintf(cache->raw,sizeof(cache->raw),"%s",notes);
     memcpy(cache->text,cache->raw,sizeof(cache->text));
     /* Accept CRLF release notes without rendering carriage returns. */
@@ -5302,7 +5306,7 @@ static void update_notes_index(const char *notes)
     const char *cur=cache->text;
     while(*cur && cache->count<sizeof(cache->offset)/sizeof(cache->offset[0])) {
         char row[192];
-        const size_t n=cloud_line(row,cur,UPDATE_NOTES_WIDTH,1);
+        const size_t n=cloud_line(row,cur,width,1);
         if(!n)break;
         cache->offset[cache->count++]=(uint16_t)(cur-cache->text);
         cur+=n;
@@ -5316,7 +5320,7 @@ static unsigned update_visible_notes(void)
 
 size_t ui_update_notes_limit(void)
 {
-    update_notes_index(update_view()->notes);
+    update_notes_index(update_view()->notes,update_preview_wrap_width(compact_drawer));
     const unsigned visible=update_visible_notes();
     return update_notes_cache.count>visible?update_notes_cache.count-visible:0;
 }
@@ -5324,7 +5328,7 @@ size_t ui_update_notes_limit(void)
 static int update_notes_pitch(void){int h=cloud_font_height(1);return (h>0&&h<=128?h:7)+2;}
 static unsigned update_reader_visible(void){return (unsigned)update_reader_body.h/(unsigned)update_notes_pitch();}
 size_t ui_update_full_limit(void){
-    update_notes_index(update_view()->notes);
+    update_notes_index(update_view()->notes,UPDATE_NOTES_WIDTH);
     unsigned rows=update_reader_visible();
     return update_notes_cache.count>rows?update_notes_cache.count-rows:0;
 }
@@ -5381,60 +5385,72 @@ static void draw_update_settings(const UiView *view)
     const uint32_t tone=phase==UPDATE_ERROR?problem:phase==UPDATE_READY||phase==UPDATE_CURRENT?green:accent;
     draw_proto_shell(view,7);
     draw_notch(view);
-    label(169,82,637,1,muted,cc_text(CC_TX_CREAMCLOUD_WII_U_1238));
-    pill((Rect){169,100,34,31},9,icon_mix(cream,accent,40));
-    action_icon(174,103,3,ICON_UPDATE,accent);
-    label(212,99,610,3,ink,cc_text(CC_TX_UPDATES_0142));
-    shortcut_state_id(update_diag_entry,CC_TX_UP_DIAG_ENTRY,false);
-    const Rect versions[]={{168,139,330,48},{507,139,331,48}};
+    /* Reserve independent boxes for the page title and the action, rather than
+       letting the action overpaint the end of a wider translation. */
+    pill((Rect){168,79,47,47},12,icon_mix(cream,accent,44));
+    action_icon(177,88,4,ICON_UPDATE,accent);
+    fit_label(226,79,369,1,muted,cc_text(CC_TX_CREAMCLOUD_WII_U_1238));
+    fit_label(226,100,369,3,ink,cc_text(CC_TX_UPDATES_0142));
+    glossy_button_state(update_diag_entry,false);
+    Rect diag=pane_rect(pane_wide,update_diag_entry);
+    draw_pad_hint_id(diag.x+10,diag.y+(diag.h-22)/2,diag.w-20,CC_TX_UP_DIAG_ENTRY,false);
+    const Rect versions[]={{168,133,330,49},{507,133,332,49}};
+    const char *headings[]={cc_text(CC_TX_INSTALLED_VERSION_1067),cc_text(phase==UPDATE_READY?CC_TX_NEW_COPY_ON_SD_0714:CC_TX_NEW_VERSION_0715)};
+    const char *version_value[]={CREAM_UPDATE_VERSION,phase==UPDATE_CURRENT?cc_text(CC_TX_NO_NEW_VERSION_0979):phase==UPDATE_CHECKING?cc_text(CC_TX_CHECKING_0311):
+        *update->version?update->version:cc_text(CC_TX_NOT_CHECKED_0941)};
     for(unsigned i=0;i<2;++i){
-        const Rect r=versions[i];
-        const bool marked=i==1&&(phase==UPDATE_AVAILABLE||phase==UPDATE_READY);
-        card(r,marked?tone:border,marked?icon_mix(cream,accent,20):cream);
-        pill((Rect){r.x+9,r.y+7,35,34},8,icon_mix(cream,marked?tone:accent,34));
-        action_icon(r.x+16,r.y+13,3,i?ICON_UPDATE:ICON_GAMEPAD,marked?tone:accent);
+        const Rect r=versions[i];const bool marked=i==1&&(phase==UPDATE_AVAILABLE||phase==UPDATE_READY);
+        const uint32_t edge=marked?tone:border;
+        card(r,edge,marked?icon_mix(cream,accent,17):cream);
+        pill((Rect){r.x+8,r.y+8,32,32},9,icon_mix(cream,marked?tone:accent,34));
+        action_icon(r.x+16,r.y+16,2,i?ICON_UPDATE:ICON_GAMEPAD,marked?tone:accent);
+        fit_label(r.x+49,r.y+9,r.w-59,1,muted,headings[i]);
+        fit_label(r.x+49,r.y+28,r.w-59,2,ink,version_value[i]);
     }
-    fit_label(221,144,265,1,muted,cc_text(CC_TX_INSTALLED_VERSION_1067));
-    fit_label(560,144,265,1,muted,phase==UPDATE_READY?cc_text(CC_TX_NEW_COPY_ON_SD_0714):cc_text(CC_TX_NEW_VERSION_0715));
-    fit_label(221,163,265,2,ink,CREAM_UPDATE_VERSION);
-    fit_label(560,163,265,2,ink,phase==UPDATE_CURRENT?cc_text(CC_TX_NO_NEW_VERSION_0979):phase==UPDATE_CHECKING?cc_text(CC_TX_CHECKING_0311):
-        *update->version?update->version:cc_text(CC_TX_NOT_CHECKED_0941));
 
     card(update_card,tone,cream);
-    Rect heading={179,201,647,29};
+    Rect heading={177,194,653,30};
     pill(heading,8,icon_mix(cream,tone,26));
     const Icon phase_icon=phase==UPDATE_ERROR?ICON_INFO:phase==UPDATE_READY||phase==UPDATE_CURRENT?ICON_CHECK:
         phase==UPDATE_DOWNLOADING?ICON_TRAY:phase==UPDATE_VERIFYING?ICON_CHECK:phase==UPDATE_INSTALLING?ICON_SAVE:ICON_UPDATE;
-    action_icon(186,206,2,phase_icon,tone);
+    action_icon(185,201,2,phase_icon,tone);
     if(phase==UPDATE_CHECKING && !reduced && !view->update_notes_full && !view->update_confirm)
-        add_motion((Rect){186,206,16,16},tone,MOTION_UPDATE_ICON);
-    fit_label(210,205,517,2,ink,update_phase_title(phase));
+        add_motion((Rect){185,201,16,16},tone,MOTION_UPDATE_ICON);
+    const bool percentage=phase==UPDATE_DOWNLOADING||phase==UPDATE_READY;
+    fit_label(211,199,phase==UPDATE_ERROR?320:percentage?528:heading.x+heading.w-220,2,ink,update_phase_title(phase));
+    if(phase==UPDATE_ERROR)fit_label(541,204,281,1,muted,cc_text(CC_TX_THE_PREVIOUS_VERSION_IS_KEPT_0553));
     const unsigned percent=update->progress>100?100:update->progress;
     if(phase==UPDATE_DOWNLOADING||phase==UPDATE_READY){
         char pct[16];snprintf(pct,sizeof(pct),"%u%%",phase==UPDATE_READY?100:percent);
-        pill((Rect){755,204,63,22},8,icon_mix(cream,tone,64));
-        fit_label(765,205,50,2,ink,pct);
+        pill((Rect){752,197,69,23},8,icon_mix(cream,tone,64));
+        fit_label(761,200,57,2,ink,pct);
     }
     const int completed=update_completed_steps(phase),active=update_active_step(phase);
     const char *steps[]={cc_text(CC_TX_CHECK_0287),cc_text(CC_TX_DOWNLOAD_0356),cc_text(CC_TX_VERIFY_SHA_256_1062),cc_text(CC_TX_SAVE_TO_SD_0488)};
     const Icon marks[]={ICON_SEARCH,ICON_TRAY,ICON_CHECK,ICON_SAVE};
-    if(phase!=UPDATE_ERROR)for(int i=0;i<4;++i){
-        const int x=181+i*161;
+    /* Equal stage cards share the real width. Text uses the full label row,
+       never the narrow space left between a stage icon and a connecting line. */
+    for(int i=0;i<4;++i){
+        const Rect s={177+i*165,229,158,39};
         const bool done=i<completed,is_active=i==active;
         const uint32_t tint=done?green:is_active?tone:muted;
-        if(i<3)pill((Rect){x+31,244,126,3},1,done?icon_mix(green,cream,100):border);
-        pill((Rect){x,233,28,28},14,is_active?tone:border);
-        pill((Rect){x+2,235,24,24},12,is_active?icon_mix(cream,tone,58):cream);
-        action_icon(x+6,239,2,done?ICON_CHECK:marks[i],tint);
-        fit_label(x,263,154,1,is_active?ink:muted,steps[i]);
+        const uint32_t surface=is_active?icon_mix(cream,tone,35):done?icon_mix(cream,green,20):cream;
+        card(s,is_active?tone:border,surface);
+        action_icon(s.x+8,s.y+10,2,done?ICON_CHECK:marks[i],tint);
+        /* Remove the decorative glyph if it would cost part of a localized title. */
+        const bool two_rows=cloud_measure(steps[i],1)>pane_x(pane_wide,s.x+s.w-7)-pane_x(pane_wide,s.x+32);
+        if(two_rows){
+            pill((Rect){s.x+2,s.y+2,s.w-4,s.h-4},6,surface);
+            int h=cloud_font_height(1)+2;
+            cloud_wrap(s.x+6,s.y+(s.h-(cloud_measure(steps[i],1)<=pane_x(pane_wide,s.x+s.w-6)-pane_x(pane_wide,s.x+6)?h:2*h))/2+1,s.w-12,1,is_active?ink:tint,steps[i],2);
+        }else fit_label(s.x+32,s.y+15,s.w-39,1,is_active?ink:tint,steps[i]);
         if(is_active&&phase!=UPDATE_CHECKING&&update_ui_busy(phase)&&!reduced&&!view->update_confirm)
-            add_motion((Rect){x+32,248,120,3},tone,MOTION_BAR);
+            add_motion((Rect){s.x+5,s.y+s.h-5,s.w-10,2},tone,MOTION_BAR);
     }
-    if(phase==UPDATE_DOWNLOADING)progress_bar((Rect){181,277,640,4},(int)percent,tone);
-    else if(phase==UPDATE_READY)pill((Rect){181,277,640,4},2,green);
+    if(phase==UPDATE_DOWNLOADING)progress_bar((Rect){178,272,651,4},(int)percent,tone);
+    else if(phase==UPDATE_READY)pill((Rect){178,272,651,4},2,green);
     else if(phase!=UPDATE_CHECKING&&update_ui_busy(phase)&&!reduced&&!view->update_confirm)
-        progress_bar((Rect){181,277,640,4},-1,tone);
-    else if(phase!=UPDATE_ERROR)pill((Rect){181,277,640,2},1,border);
+        progress_bar((Rect){178,272,651,4},-1,tone);
     const char *status=view->settings_notice[0]?view->settings_notice:phase==UPDATE_READY?
         cc_text(CC_TX_UPDATE_FINALIZE_ON_EXIT):
         *update->status?update->status:
@@ -5446,36 +5462,35 @@ static void draw_update_settings(const UiView *view)
         else snprintf(measured,sizeof(measured),cc_text(CC_TX_UP_BYTES),got,total);
         status=measured;
     }
-    if(phase==UPDATE_ERROR){
-        cloud_wrap(181,237,642,1,problem,status,3);
-        pill((Rect){181,291,640,2},1,border);
-        fit_label(181,296,642,1,muted,cc_text(CC_TX_THE_PREVIOUS_VERSION_IS_KEPT_0553));
-    }else cloud_wrap(181,283,642,1,muted,status,2);
+    cloud_wrap(179,278,648,1,phase==UPDATE_ERROR?problem:muted,status,2);
 
     card(update_notes_panel,border,cream);
-    fit_label(181,327,352,2,ink,cc_text(CC_TX_RELEASE_NOTES_0709));
     const size_t max=ui_update_notes_limit();
     const unsigned visible=update_visible_notes();
     const int step=update_notes_pitch();
-    const size_t first=sc_open(SC_NOTES,(Rect){182,350,UPDATE_NOTES_WIDTH,(int)visible*step},step,1,visible,0,update_notes_cache.count,view->update_scroll<max?view->update_scroll:max);
+    fit_label(180,330,max?390:648,2,ink,cc_text(CC_TX_RELEASE_NOTES_0709));
+    Rect viewport=update_preview_body;viewport.h=(int)visible*step;
+    const size_t first=sc_open(SC_NOTES,viewport,step,1,visible,0,update_notes_cache.count,view->update_scroll<max?view->update_scroll:max);
     for(unsigned i=0;i<visible+sc_extra && i+first<update_notes_cache.count;++i) {
-        char row[192];
-        const char *line=update_notes_cache.text+update_notes_cache.offset[i+first];
-        if(!cloud_line(row,line,UPDATE_NOTES_WIDTH,1))break;
-        cloud_top_label(182,350+(int)i*step-sc_diff,UPDATE_NOTES_WIDTH,1,ink,row);
+        char row[192];const char *line=update_notes_cache.text+update_notes_cache.offset[i+first];
+        if(!cloud_line(row,line,update_notes_cache.width,1))break;
+        cloud_top_label(viewport.x,viewport.y+(int)i*step-sc_diff,viewport.w,1,ink,row);
     }
-    sc_close();
+    int offset=(int)first*step+sc_diff;sc_close();
     if(!update_notes_cache.count)
-        fit_label(182,353,595,1,muted,cc_text(CC_TX_NOTES_WILL_APPEAR_HERE_WHEN_AVAILABLE_0561));
+        fit_label(viewport.x,viewport.y+4,viewport.w,1,muted,cc_text(CC_TX_NOTES_WILL_APPEAR_HERE_WHEN_AVAILABLE_0561));
     if(max) {
-        char loc[56];
-        snprintf(loc,sizeof(loc),cc_text(CC_TX_LINES_U_U_OF_U_0588),(unsigned)first+1,(unsigned)first+visible,
-            (unsigned)update_notes_cache.count);
-        draw_direction_caption(517,332,261,PAD_UP,PAD_DOWN,loc,muted);
-        pill((Rect){805,357,4,37},2,border);
-        pill((Rect){805,357+(int)(first*26/max),4,11},2,accent);
-        if(first){glossy_button_state(update_notes_up,false);draw_pad_button(update_notes_up.x+9,update_notes_up.y+4,PAD_UP,pad_colors(false));}
-        if(first<max){glossy_button_state(update_notes_down,false);draw_pad_button(update_notes_down.x+9,update_notes_down.y+4,PAD_DOWN,pad_colors(false));}
+        unsigned last=(unsigned)first+visible;
+        if(last>update_notes_cache.count)last=(unsigned)update_notes_cache.count;
+        char loc[56];snprintf(loc,sizeof(loc),cc_text(CC_TX_LINES_U_U_OF_U_0588),(unsigned)first+1,last,(unsigned)update_notes_cache.count);
+        fit_label(577,331,167,1,muted,loc);
+        const Rect track={829,viewport.y,4,viewport.h};
+        const int raw=(int)(track.h*visible/update_notes_cache.count),thumb=raw<10?10:raw;
+        pill(track,2,border);
+        pill((Rect){track.x,track.y+(int)((int64_t)(track.h-thumb)*offset/(max*step)),track.w,thumb},2,accent);
+        glossy_button_state(update_notes_up,first>0);glossy_button_state(update_notes_down,first<max);
+        draw_pad_button(update_notes_up.x+7,update_notes_up.y+4,PAD_UP,pad_colors(false));
+        draw_pad_button(update_notes_down.x+7,update_notes_down.y+4,PAD_DOWN,pad_colors(false));
     }
     if(phase!=UPDATE_VERIFYING && phase!=UPDATE_INSTALLING)shortcut_id(update_back,CC_TX_B_BACK_0208);
     if(update->notes[0])shortcut_id(update_notes_open,CC_TX_FULL_RELEASE_NOTES);

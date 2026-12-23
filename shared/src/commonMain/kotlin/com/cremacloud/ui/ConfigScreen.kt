@@ -129,7 +129,10 @@ internal fun ConfigScreen(
                 (initialState == PreferencePage.MUSIC && targetState == PreferencePage.SOUND)) -1 else 1
             workspacePanelMotion(direction * readingDirection, maxTravel, settings = true)
         }, label = tr("ui_seccion_de_ajustes_c9d763a1")) { page ->
-        Column(Modifier.fillMaxSize()) {
+        // The updater owns its scroll viewport; don't nest it in the general Settings scroll.
+        if (page == PreferencePage.UPDATES) {
+            pages.SaveableStateProvider(page.name) { AppUpdatesPanel(mobile, ::back) }
+        } else Column(Modifier.fillMaxSize()) {
         WorkspaceSectionHeader(page.title, page.detail, page.icon,
             Modifier.padding(top = 13.dp, bottom = 9.dp), onBack = ::back)
         if (page != PreferencePage.ROOT) CollectionLabel(
@@ -187,7 +190,7 @@ internal fun ConfigScreen(
                                     InteriorIcon.INICIO, onReplaySetup)
                             }
                         }
-                        PreferencePage.UPDATES -> AppUpdatesPanel(mobile)
+                        PreferencePage.UPDATES -> Unit // separate viewport above
                         PreferencePage.NOTCH -> WorkspaceNotchSettings(wide)
                         PreferencePage.LANGUAGE -> LanguagePreferences()
                         PreferencePage.NAVIGATION -> NavigationPreferences(mobile)
