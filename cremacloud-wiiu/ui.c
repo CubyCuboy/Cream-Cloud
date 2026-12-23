@@ -4726,9 +4726,7 @@ static int lan_percent_for_view(const UiView *view)
 
 static void format_cache_size(char *out, size_t capacity, uint64_t bytes)
 {
-    if (bytes < 1024) snprintf(out,capacity,"%u B",(unsigned)bytes);
-    else if (bytes < 1048576) snprintf(out,capacity,"%.1f KiB",(double)bytes/1024);
-    else snprintf(out,capacity,"%.2f MiB",(double)bytes/1048576);
+    file_browser_size(out,capacity,bytes);
 }
 
 static void skeleton_block(Rect area);
@@ -5578,9 +5576,13 @@ static void draw_update_settings(const UiView *view)
         *update->status?update->status:cc_text(CC_TX_CHECK_PUBLISHED_VERSIONS_NOTHING_DOWNL_0224);
     char measured[128];
     if(!view->settings_notice[0] && phase==UPDATE_DOWNLOADING && update->expected_bytes){
-        unsigned got=update->received_bytes/1024,total=update->expected_bytes/1024;
-        if(update->elapsed_seconds)snprintf(measured,sizeof(measured),cc_text(CC_TX_UP_BYTES_RATE),got,total,got/update->elapsed_seconds);
-        else snprintf(measured,sizeof(measured),cc_text(CC_TX_UP_BYTES),got,total);
+        char got[32],total[32],rate[32];
+        file_browser_size(got,sizeof(got),update->received_bytes);
+        file_browser_size(total,sizeof(total),update->expected_bytes);
+        if(update->elapsed_seconds){
+            file_browser_size(rate,sizeof(rate),update->received_bytes/update->elapsed_seconds);
+            snprintf(measured,sizeof(measured),cc_text(CC_TX_UP_BYTES_RATE),got,total,rate);
+        }else snprintf(measured,sizeof(measured),cc_text(CC_TX_UP_BYTES),got,total);
         status=measured;
     }
     fit_label(42,294,770,1,phase==UPDATE_ERROR?problem:muted,status);
@@ -11509,10 +11511,13 @@ static void draw_dock_transfers(const UiView *view){
         snprintf(meta,sizeof(meta),"%s%s",cc_text(CC_TX_DESTINATION_0363),item.destination&&*item.destination?item.destination:cc_text(CC_TX_UNKNOWN_DESTINATION_0362));
         fit_label(r.x+375,r.y+68,385,1,ink,meta);
         const char *state=item.paused?cc_text(CC_TX_PAUSED_0753):item.pause_requested?cc_text(CC_TX_PAUSING_0754):item.reconnecting?cc_text(CC_TX_RECONNECTING_0857):item.packing?cc_text(CC_TX_PREPARING_ZIP_0779):item.waiting?cc_text(CC_TX_QUEUED_0405):item.tab==DOCK_DOWNLOADS?cc_text(CC_TX_RECEIVING_0853):cc_text(CC_TX_SENDING_0413);
-        if(item.bytes)snprintf(size,sizeof(size),"%.1f MiB",(double)item.bytes/1048576.);else snprintf(size,sizeof(size),"%s",cc_text(CC_TX_SIZE_1016));
+        if(item.bytes)file_browser_size(size,sizeof(size),item.bytes);else snprintf(size,sizeof(size),"%s",cc_text(CC_TX_SIZE_1016));
         if(item.elapsed)snprintf(elapsed,sizeof(elapsed),"%llu:%02llu",(unsigned long long)(item.elapsed/60000),(unsigned long long)(item.elapsed/1000%60));else snprintf(elapsed,sizeof(elapsed),"%s",cc_text(CC_TX_TIME_1022));
-        if(item.bytes&&item.elapsed&&pct>=0)snprintf(speed,sizeof(speed),"~%.1f KiB/s",(double)item.bytes*pct*10.0/1024./item.elapsed);
-        else snprintf(speed,sizeof(speed),"%s KiB/s",cc_text(CC_TX_SYMBOL_1252));
+        if(item.bytes&&item.elapsed&&pct>=0){
+            double rate=(double)item.bytes*pct*10.0/item.elapsed;
+            char rate_text[32];file_browser_size(rate_text,sizeof(rate_text),(rate>=(double)UINT64_MAX?UINT64_MAX:(uint64_t)rate));
+            snprintf(speed,sizeof(speed),"~%s/s",rate_text);
+        }else snprintf(speed,sizeof(speed),"%s",cc_text(CC_TX_SYMBOL_1252));
         unsigned source=(unsigned)(item.key>>60);
         snprintf(meta,sizeof(meta),"%s  /  %s  /  %s",item.cloud||source==2||source==3?"Google Drive":"LAN",item.type&&*item.type?item.type:cc_text(CC_TX_FILE_0180),size);
         fit_label(r.x+12,r.y+90,355,1,muted,meta);

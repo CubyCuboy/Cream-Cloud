@@ -1,4 +1,5 @@
 #include "update.h"
+#include "display_bytes.h"
 #include "update_transaction.h"
 #include "cream_paths.h"
 #include <coreinit/dynload.h>
@@ -351,8 +352,8 @@ static void check_release(void)
     worker_view.expected_bytes=(unsigned)worker_offer.bytes;
     snprintf(worker_view.version,sizeof(worker_view.version),"%s",worker_offer.version);
     snprintf(worker_view.filename,sizeof(worker_view.filename),"%s",worker_offer.name);
-    snprintf(worker_view.status,sizeof(worker_view.status),cc_text(CC_TX_VERSION_S_AVAILABLE_U_MIB_1065),worker_offer.version,
-        (unsigned)((worker_offer.bytes+1048575)/1048576));
+    char size[32];cream_display_bytes(size,sizeof(size),worker_offer.bytes);
+    snprintf(worker_view.status,sizeof(worker_view.status),cc_text(CC_TX_VERSION_S_AVAILABLE_U_MIB_1065),worker_offer.version,size);
 }
 
 /* The SD devoptab exports stat and has no FAT symlinks; lstat is not
