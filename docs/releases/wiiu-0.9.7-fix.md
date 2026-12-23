@@ -28,3 +28,7 @@ Incluye la entrega local 0.9.6 y sus correcciones posteriores.
 - Rockola y Sonido conservan la misma reproducción y posición al entrar y salir de Descanso. Las canciones del sistema completan tres vueltas con repetición y fundido antes de pasar a la siguiente; preferencias de loop y silencio persistentes.
 - Sonidos en los cuatro bancos: direcciones de scroll, estados del notch, foco/selección, lectura/borrado de avisos, notificaciones, cambios de conexión y etapas de restauración. Taza de Descanso con el logo.
 - «Probar todas las conexiones» con acabado azul, mejoras de apariencia y créditos.
+
+## Verificación
+- 130 comprobaciones de host correctas (incluidas las dos últimas pruebas de geometría y raster ampliadas a los tres materiales).
+- La consola física sigue siendo necesaria para validar reinicio, fluidez y restauraciones reales. No se ejecutaron operaciones sobre partidas o cuentas reales.
