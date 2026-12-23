@@ -33,6 +33,7 @@
 #include "thumb_disk.h"
 #include "media_resume.h"
 #include "runtime_health.h"
+#include "media_inventory.h"
 
 enum { MEDIA_LIMIT = 512 };
 static char inbox[300], screenshots[300], thumb_disk[600], resume_dir[600];
@@ -88,6 +89,9 @@ static pthread_t worker;
 static atomic_bool done,stop_preview;
 static bool active, scanning, scan_again;
 static MediaSource source,scan_source;
+static MediaCounterScan scan_inventory;
+static MediaCounterTotals inventory;
+static bool inventory_ready;
 static atomic_bool refresh_inbox;
 static bool single_received, preview_deferred, media_visible, preview_wants_detail, job_detail;
 static unsigned worker_failures;
@@ -484,17 +488,21 @@ static void scan(const char *directory,unsigned depth,bool received)
                 name += digest_length + 1;
         }
         snprintf(item.name, sizeof(item.name), "%.159s", name);
-        if(scan_filter==MEDIA_PHOTOS && strncmp(media_mime(name),"image/",6))continue;
-        if(scan_filter==MEDIA_VIDEOS && strncmp(media_mime(name),"video/",6))continue;
-        if(scan_filter==MEDIA_AUDIO && strncmp(media_mime(name),"audio/",6))continue;
-        if(scan_filter==MEDIA_ANY && strncmp(media_mime(name),"image/",6) && !media_playable(name))continue;
-        item.date = st.st_mtime;
-        item.bytes = st.st_size > 0 ? (uint64_t)st.st_size : 0;
+        const char *mime=media_mime(name);
+        const unsigned type=!strncmp(mime,"image/",6)?MEDIA_PHOTOS:
+            !strncmp(mime,"video/",6)?MEDIA_VIDEOS:!strncmp(mime,"audio/",6)?MEDIA_AUDIO:MEDIA_ANY;
+        if(type==MEDIA_ANY)continue;
+        item.date=st.st_mtime;
         item.capture=!received;
-        if(item.capture && has_preview(name)) {
-            size_t prefix;
-            item.screen=capture_suffix(item.path,&prefix);
-        }
+        size_t prefix=0;
+        if(item.capture && has_preview(name))item.screen=capture_suffix(item.path,&prefix);
+        media_counter_add(&scan_inventory,received,type,&item,prefix);
+        /* Keep the original per-query recent-file capacity; totals are gathered
+           independently, so a large photo collection cannot evict older clips. */
+        if((scan_source==MEDIA_SOURCE_RECEIVED && !received) ||
+           (scan_source==MEDIA_SOURCE_CAPTURES && received) ||
+           (scan_filter!=MEDIA_ANY && scan_filter!=type))continue;
+        item.bytes = st.st_size > 0 ? (uint64_t)st.st_size : 0;
         if (received) {
             char receipt[700];
             receipt_path(receipt,item.path);
@@ -757,7 +765,9 @@ static void *run(void *unused)
     OSSetThreadAffinity(OSGetCurrentThread(),OS_THREAD_ATTRIB_AFFINITY_CPU0|OS_THREAD_ATTRIB_AFFINITY_CPU2);
     if (scanning) {
         scan_count = 0;
-        scan_sources(scan_source);
+        media_counter_reset(&scan_inventory);
+        scan_sources(MEDIA_SOURCE_ALL);
+        media_counter_finish(&scan_inventory);
         scan_count=group_captures(scanned,scan_count);
         qsort(scanned, scan_count, sizeof(scanned[0]), by_date);
     } else load_preview();
@@ -774,7 +784,7 @@ static bool next(void)
         scan_again = false;
         scan_filter=current_filter;
         scan_source=source;
-        if(scan_source!=MEDIA_SOURCE_CAPTURES)atomic_store(&refresh_inbox,false);
+        atomic_store(&refresh_inbox,false);
     } else if (selected < entry_count && (requested != selected || (!preview_wants_detail && loaded_first!=media_grid_request()))) {
         requested = selected;
         job_detail=preview_wants_detail;
@@ -907,7 +917,8 @@ bool media_tick(void)
                 if(ready&(1u<<i)){thumbnail[i]=pending_thumbnails[i];cache_thumbnail(&thumbnail[i]);}
         }
         if (!scan_again && !open_received) {
-            if (scanning) {
+            if (scanning && !atomic_load(&stop_preview)) {
+                inventory=scan_inventory.counts;inventory_ready=true;
                 size_t keep = 0;
                 for (size_t i = 0; selected < entry_count && i < scan_count; ++i)
                     if (!strcmp(entries[selected].path, scanned[i].path) ||
@@ -930,7 +941,7 @@ bool media_tick(void)
                 ++revision;
                 requested = MEDIA_LIMIT;
                 width = height = width_drc = height_drc = 0;
-            } else if (selected == requested && !atomic_load(&stop_preview)) {
+            } else if (!scanning && selected == requested && !atomic_load(&stop_preview)) {
                 width = decoded_width;
                 height = decoded_height;
                 width_drc=decoded_width_drc;height_drc=decoded_height_drc;
@@ -963,7 +974,7 @@ bool media_tick(void)
         ++revision;
         changed = true;
     }
-    if (media_visible && !preview_deferred && !single_received && source!=MEDIA_SOURCE_CAPTURES &&
+    if (media_visible && !preview_deferred && !single_received &&
         atomic_load(&refresh_inbox) && !active && !scan_again && !worker_failed) {
         scan_again = true;
         reset_media_worker_retry();
@@ -982,6 +993,16 @@ bool media_work_active(void){return active;}
 bool media_read_failed(void){return worker_failed;}
 bool media_captures(void) { return source==MEDIA_SOURCE_CAPTURES; }
 size_t media_count(void) { return entry_count; }
+bool media_menu_count(MediaSource wanted,unsigned filter,size_t *count)
+{
+    if(!count || !inventory_ready)return false;
+    if(wanted==source && filter==current_filter && !single_received && !scan_again && !(active&&scanning)){
+        *count=entry_count;return true;
+    }
+    if(!media_counter_get(&inventory,wanted,filter,count))return false;
+    if(*count>MEDIA_LIMIT)*count=MEDIA_LIMIT;
+    return true;
+}
 const MediaItem *media_item(size_t index) { return index < entry_count ? &entries[index] : NULL; }
 bool media_screen_file(size_t index,bool drc,MediaItem *file)
 {

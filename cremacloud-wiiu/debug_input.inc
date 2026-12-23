@@ -2,7 +2,7 @@ if(view.settings_open && view.settings_page==UI_DEBUG_PAGE && !view.queue_open &
             CcDebugView *d=&view.debug;
             unsigned controls=d->preview?5:7;
             bool back=hit==UI_BACK || (buttons&VPAD_BUTTON_B);
-            bool older=(buttons&VPAD_BUTTON_DOWN)!=0,newer=(buttons&VPAD_BUTTON_UP)!=0;
+            bool next=(buttons&VPAD_BUTTON_DOWN)!=0,prev=(buttons&VPAD_BUTTON_UP)!=0;
             if(d->detail){
                 if(back || (buttons&VPAD_BUTTON_A)){d->detail=false;dirty=true;}
             }else if(!d->state && back){
@@ -16,12 +16,12 @@ if(view.settings_open && view.settings_page==UI_DEBUG_PAGE && !view.queue_open &
                 if((hit>=0 && (unsigned)hit<controls)||(buttons&VPAD_BUTTON_A)){
                     unsigned i=d->focus;
                     if(d->preview){
-                        if(i<2){newer=!i;older=i!=0;}
+                        if(i<2){prev=!i;next=i!=0;}
                         else if(cc_debug_export(i==2?1:i==3?2:3)){d->state=1;snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(1824));}
-                    }else if(i<3){if(!i)d->previous=!d->previous;else if(i==1)d->filter=(d->filter+1)%4;else d->day=(d->day+1)%3;
+                    }else if(i<3){if(!i)d->previous=!d->previous;else if(i==1)d->filter=(d->filter+1)%4;else d->oldest=!d->oldest;
                         d->offset=0;view.settings_notice[0]=0;
                     }else if(i==3){cc_debug_set_verbose(!cc_debug_verbose());}
-                    else if(i<6){newer=i==4;older=i==5;}
+                    else if(i<6){prev=i==4;next=i==5;}
                     else if(cc_debug_freeze(d)){d->focus=0;view.settings_notice[0]=0;}
                     else snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(1821));
                     audio_play(SOUND_KEY);
@@ -29,8 +29,12 @@ if(view.settings_open && view.settings_page==UI_DEBUG_PAGE && !view.queue_open &
                 if((hit>=20 && (unsigned)(hit-20)<d->window.count)||((buttons&VPAD_BUTTON_Y)&&d->window.count)){
                     d->selected_event=d->window.rows[hit>=20?(unsigned)(hit-20):0];d->detail=true;dirty=true;
                 }
-                if(older&&d->offset+CC_DBG_ROWS<d->window.total)d->offset++;
-                if(newer&&d->offset)d->offset--;
+                if(hit>=DBG_SCROLL_BASE && d->window.total>CC_DBG_ROWS){
+                    unsigned max=d->window.total-CC_DBG_ROWS,z=(unsigned)(hit-DBG_SCROLL_BASE);
+                    d->offset=z>max?max:z;
+                }
+                if(next&&d->offset+CC_DBG_ROWS<d->window.total)d->offset++;
+                if(prev&&d->offset)d->offset--;
                 if(hit!=UI_NONE||buttons||d->generation!=cc_debug_generation())dirty=cc_debug_view(d)||dirty;
             }
             if(d->state){char path[600],name[100];int op=cc_debug_result(path,sizeof(path),name,sizeof(name));

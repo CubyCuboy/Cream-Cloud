@@ -36,7 +36,7 @@ film=body("static void draw_gallery_film(","static void player_pause_glyph(")
 grid=body("static void draw_proto_gallery(","static void draw_gallery_viewer(")
 assert all("Actualizar" not in f and all(tx(k) not in f for k in ("Actualizar","X  Actualizar","X Actualizar")) for f in (viewer,full,film,grid))
 assert "Fluidez:" not in viewer and "video_quality_tier()" not in viewer+full
-assert 'gallery_viewer_symbol(viewer_info,' in viewer
+assert 'gallery_viewer_symbol(info,' in viewer and 'info=gallery_viewer_info()' in viewer
 assert "view->media_info?ICON_PHOTO:ICON_INFO" in viewer
 assert "gallery_mark_badge(box,marked,view->media_multi)" in grid
 assert "gallery_trash_button(viewer_delete)" in viewer

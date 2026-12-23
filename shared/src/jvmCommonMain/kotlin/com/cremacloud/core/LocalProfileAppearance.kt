@@ -12,7 +12,7 @@ import java.util.zip.CRC32
 internal object LocalProfileAppearance {
     data class Public(val label: String, val png: ByteArray?)
     private const val dir = "CreamCloud-Profiles"
-    private const val limit = 65536
+    private const val limit = MII_SOURCE_MAX_BYTES + 2048
     private val profile = Regex("8[0-9a-f]{7}")
     private val magic = byteArrayOf(67, 67, 80, 49)
     private fun revisions(folder: CemuEntry, target: String) =
@@ -28,11 +28,12 @@ internal object LocalProfileAppearance {
         }
         out.toByteArray()
     }
-    /* Only our locally rendered 32px thumbnails may reach a UI decoder. */
-    private fun thumbnail(bytes:ByteArray):Boolean = bytes.isEmpty() || (bytes.size>=33 &&
-        bytes.copyOfRange(0,8).contentEquals(byteArrayOf(-119,80,78,71,13,10,26,10)) &&
-        bytes.copyOfRange(12,16).contentEquals("IHDR".encodeToByteArray()) &&
-        bytes.copyOfRange(16,24).contentEquals(byteArrayOf(0,0,0,MII_SIDE.toByte(),0,0,0,MII_SIDE.toByte())))
+    /* Both legacy 32 px and original-size, bounded PNG appearances are supported. */
+    private fun thumbnail(bytes:ByteArray):Boolean = bytes.isEmpty() ||
+        (bytes.size in 33..MII_SOURCE_MAX_BYTES &&
+            bytes.copyOfRange(0,8).contentEquals(byteArrayOf(-119,80,78,71,13,10,26,10)) &&
+            bytes.copyOfRange(12,16).contentEquals("IHDR".encodeToByteArray()) &&
+            decodeMiiRaster(bytes)!=null)
     private fun unpack(bytes: ByteArray): Public = DataInputStream(ByteArrayInputStream(bytes)).use { input ->
         require(bytes.size in 14..limit && magic.all { it == input.readByte() })
         val label = input.readUTF()

@@ -107,4 +107,7 @@ assert "restore_snapshot(&pending)" in browser and "restore_snapshot()" not in b
 assert "if(!active || !atomic_load_explicit(&done,memory_order_acquire))return false;" in browser
 assert "OSSetThreadPriority(self,25)" in browser and "OSSleepTicks(OSMillisecondsToTicks(1))" in browser
 assert "if(files->scanning)file_browser_cancel_analysis()" in main
-assert "if(files->scanning)draw_sd_scan_progress(files)" in ui
+assert "if(files->scanning){draw_sd_scan_progress(files);}" in ui
+assert "skeleton_block((Rect){row.x+row.w-105,row.y+10,94,12});" in ui
+status=ui[ui.index("static void draw_sd_scan_progress("):ui.index("static void draw_sd_overview(")]
+assert "BAR_W" not in status and "CC_TX_ACT_ANALYZING_SD" in status

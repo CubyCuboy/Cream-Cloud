@@ -43,11 +43,20 @@ static char running_app[352],staged_app[448],result_path[448];
 static CcUpdatePolicy policy;
 static CcUpdateSession boot_session;
 static bool auto_job,boot_marked,legacy_result,foreground_seen;
+static bool offer_dismissed_this_session;
 static char legacy_name[72];
 static int policy_slot=-1;
 static char policy_paths[2][448],boot_target[352],boot_backup[448],trial_path[448],boot_marker_path[448];
 static OSDynLoad_Module loader_module;
 static int (*unmount_bundle)(void);
+static int (*launch_homebrew)(const char *);
+static char restart_relative[352];
+#ifdef CREAM_BUNDLED_UPDATE_NOTES
+#include "installed_update_notes.h"
+#else
+static const char cc_bundled_notes[]={0};
+#endif
+static char installed_notes[16384],worker_installed_notes[16384];
 static bool loader_destination(void)
 {
     char raw[352]={0},relative[352];
@@ -69,7 +78,21 @@ static bool loader_destination(void)
         running_app[0]=0;OSDynLoad_Release(loader_module);loader_module=NULL;unmount_bundle=NULL;
         return false;
     }
+    /* Optional documented Aroma/librpxloader capability. Unlike the install
+       transaction it is not required, and no unsupported relaunch is attempted. */
+    if(OSDynLoad_FindExport(loader_module,OS_DYNLOAD_EXPORT_FUNC,"RL_LaunchHomebrew",(void **)&launch_homebrew)!=OS_DYNLOAD_OK)
+        launch_homebrew=NULL;
+    snprintf(restart_relative,sizeof(restart_relative),"%s",relative);
     return true;
+}
+bool update_restart_supported(void){return launch_homebrew && restart_relative[0];}
+bool update_restart_after_apply(int result){
+    /* The new file must already be verified and the original safely backed up.
+       Never launch a downloaded/staging path or rely on an undocumented restart. */
+    char validated[352];
+    return result==CC_UPDATE_APPLY_OK && update_restart_supported() &&
+        cc_update_app_path(restart_relative,validated,sizeof(validated)) &&
+        !strcmp(validated,restart_relative) && launch_homebrew(validated)==0;
 }
 static bool active,install_job;
 static pthread_t thread;
@@ -164,6 +187,21 @@ static void bounded_notes(char *out,size_t capacity,const char *source)
     out[used]=0;
 }
 
+/* Notes for the installed version have their own identity. They may be
+   refreshed from GitHub, but an offer can never replace the installed notes. */
+static bool read_installed_notes(const cJSON *list,char *out,size_t capacity)
+{
+    if(!cJSON_IsArray(list))return false;
+    const cJSON *release;
+    cJSON_ArrayForEach(release,list){
+        if(!cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(release,"draft")) ||
+           !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(release,"prerelease")) ||
+           strcmp(json_text(release,"tag_name"),"wiiu-v" CREAM_UPDATE_VERSION))continue;
+        bounded_notes(out,capacity,json_text(release,"body"));
+        return *out!=0;
+    }
+    return false;
+}
 static OfferResult read_offer(const cJSON *list,UpdateOffer *out,char *notes,size_t notes_capacity)
 {
     Version current,best;
@@ -295,6 +333,7 @@ static void check_release(void)
     }
     /* cJSON decodes U+0000 into C strings; reject it before ID/name matching. */
     cJSON *doc=strstr(input.data,"\\u0000")?NULL:cJSON_ParseWithOpts(input.data,NULL,true);
+    (void)read_installed_notes(doc,worker_installed_notes,sizeof(worker_installed_notes));
     OfferResult result=read_offer(doc,&worker_offer,worker_view.notes,sizeof(worker_view.notes));
     cJSON_Delete(doc);free(input.data);
     if(result==OFFER_BAD) {
@@ -528,6 +567,7 @@ static bool launch(bool installing)
     atomic_store(&worker_progress,0);atomic_store(&worker_received,0);
     download_start_ms=OSTicksToMilliseconds(OSGetSystemTime());
     atomic_store(&worker_phase,installing?UPDATE_DOWNLOADING:UPDATE_CHECKING);
+    snprintf(worker_installed_notes,sizeof(worker_installed_notes),"%s",installed_notes);
     if(installing){worker_view=view;worker_offer=offer;}
     else{worker_view=(UpdateView){0};worker_offer=(UpdateOffer){0};view=(UpdateView){0};}
     view.phase=installing?UPDATE_DOWNLOADING:UPDATE_CHECKING;view.progress=0;view.status[0]=0;
@@ -546,6 +586,7 @@ static bool launch(bool installing)
 }
 
 const UpdateView *update_view(void){return &view;}
+const char *update_installed_notes(void){return installed_notes[0]?installed_notes:cc_bundled_notes;}
 static int64_t update_now(void){
     time_t now=time(NULL);return now>0?(int64_t)now:0;
 }
@@ -569,7 +610,7 @@ bool update_set_automatic(bool enabled){
 bool update_check(void){
     /* An explicit search ignores snooze/skip and never triggers a second popup. */
     if(active)return false;
-    boot_session.session_checked=true;boot_session.offer_pending=false;auto_job=false;
+    boot_session.session_checked=true;boot_session.offer_pending=false;auto_job=false;offer_dismissed_this_session=false;
     return launch(false);
 }
 void update_startup_poll(bool network,bool quiet){
@@ -578,18 +619,21 @@ void update_startup_poll(bool network,bool quiet){
     if(!launch(false))auto_job=false;
 }
 bool update_take_prompt(bool quiet){
-    if(!quiet||!boot_session.offer_pending||view.phase!=UPDATE_AVAILABLE)return false;
+    if(!quiet||offer_dismissed_this_session||!boot_session.offer_pending||view.phase!=UPDATE_AVAILABLE)return false;
     boot_session.offer_pending=false;return cc_policy_offer(&policy,view.version,update_now());
 }
-void update_defer_prompt(void){if(view.phase==UPDATE_AVAILABLE)boot_session.offer_pending=true;}
+void update_defer_prompt(void){if(!offer_dismissed_this_session && view.phase==UPDATE_AVAILABLE)boot_session.offer_pending=true;}
 bool update_offer_action(UpdateOfferAction action){
     if(action==UPDATE_OFFER_OPEN)return true;
     if(action==UPDATE_OFFER_DISABLE)return update_set_automatic(false);
     CcUpdatePolicy next=policy;
     if(action==UPDATE_OFFER_SKIP)snprintf(next.skipped,sizeof(next.skipped),"%s",view.version);
     else if(action==UPDATE_OFFER_LATER){
-        snprintf(next.snoozed,sizeof(next.snoozed),"%s",view.version);
-        next.snooze_until=update_now()+86400;
+        next.snoozed[0]=0;
+        next.snooze_until=0;
+        boot_session.offer_pending=false;
+        boot_session.session_checked=true;
+        offer_dismissed_this_session=true;
     }else return false;
     return save_policy(&next);
 }
@@ -640,6 +684,7 @@ bool update_tick(void)
 void update_init(const char *mount)
 {
     if(active)return;
+    offer_dismissed_this_session=false;installed_notes[0]=worker_installed_notes[0]=0;
     view=(UpdateView){0};offer=(UpdateOffer){0};mount_path[0]=0;running_app[0]=staged_app[0]=0;
     result_path[0]=0;
     if(mount && strlen(mount)<sizeof(mount_path))snprintf(mount_path,sizeof(mount_path),"%s",mount);
@@ -842,5 +887,5 @@ int update_apply_on_exit(void)
 void update_release_loader(void)
 {
     if(loader_module){OSDynLoad_Release(loader_module);loader_module=NULL;}
-    unmount_bundle=NULL;
+    unmount_bundle=NULL;launch_homebrew=NULL;restart_relative[0]=0;
 }

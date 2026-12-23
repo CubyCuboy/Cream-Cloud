@@ -13,8 +13,8 @@ int main(void){
   SetupWizard w={0};w.first=first;w.step=p;
   unsigned n=setup_rows(p),k=setup_items(&w);
   for(unsigned i=0;i<k;++i){
-   Rect r=setup_box(&w,i);assert(r.x>=24&&r.y>=110&&r.x+r.w<=830&&r.y+r.h<=467&&r.h>=56);
-   if(i<n)assert(r.w==800 && r.y+r.h<=365);
+   Rect r=setup_box(&w,i);assert(r.x>=24&&r.y>=110&&r.x+r.w<=830&&r.y+r.h<=467&&r.h>=41);
+   if(i<n){assert(r.w>=262 && r.y+r.h<=390);if(p==1&&i<7)assert(r.w==262&&r.h==65);else if(p==2)assert(r.w==800&&r.h==41);}
    else assert(r.y>=407 && r.w>=181);
    for(unsigned j=i+1;j<k;++j)assert(!collides(r,setup_box(&w,j)));
    if(i>=n){
@@ -58,5 +58,6 @@ fits_both((2012,1226,1227,2029,2030,2031),695,3,2)
 fits_both((2037,2038,2039),794,1,2)
 screen=(root/'setup_ui.inc').read_text()
 assert 'fit_label(' not in screen and 'font_display_text' not in screen and 'cloud_line(' in screen
+assert 'shared_palette_tile' in screen and 'shared_language_tile' in screen
 assert 'contains(setup_box(w,i)' in screen
 print('Setup layout: all 10 first-run/settings flows, hit targets, footer focus/order and complete ES/EN control labels passed.')

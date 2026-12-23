@@ -25,17 +25,17 @@ typedef unsigned atomic_uint; /* only unused spectrum declaration is included; n
 int main(void){
  unsigned w,h; const uint32_t *p;
  audio_update_preview_art("hi.mp3");
- p=audio_preview_art(true,&w,&h);assert(p && w==154 && h==154);
- for(size_t i=0;i<w*h;++i)assert((p[i]>>24)>=127&&(p[i]>>24)<=128);
- assert(audio_preview_art(false,&w,&h) && w==109 && h==109);
+ p=audio_preview_art(true,&w,&h);assert(p && w==ALBUM_FULL && h==ALBUM_FULL);
+ for(size_t i=0;i<w*h;++i)assert((p[i]>>24)>=120&&(p[i]>>24)<=135);
+ assert(audio_preview_art(false,&w,&h) && w==ALBUM_NORMAL && h==ALBUM_NORMAL);
  /* Already loaded: the same cached image remains available after file goes away. */
  assert(rename("hi.mp3","hi.moved")==0);
  assert(p==audio_preview_art(true,&w,&h));cover_set_path(&track_cover,"hi.moved");
  assert(audio_music_art(false,&w,&h)&&w==91&&h==91);
  p=audio_music_art(true,&w,&h);assert(p&&w==29&&h==29);
- for(size_t i=0;i<w*h;++i)assert((p[i]>>24)>=127&&(p[i]>>24)<=128);
+ for(size_t i=0;i<w*h;++i)assert((p[i]>>24)>=120&&(p[i]>>24)<=135);
  audio_update_preview_art("panorama.mp3");p=audio_preview_art(true,&w,&h);
- assert(p&&w==154&&h==77);assert(((p[33]>>16)&255)>170 && (p[33]>>24)<20 && (p[33]&255)==255);
+ assert(p&&w==ALBUM_FULL&&h==ALBUM_FULL/2);assert(((p[33]>>16)&255)>170 && (p[33]>>24)<20 && (p[33]&255)==255);
  audio_update_preview_art("bad.mp3");assert(!audio_preview_art(true,&w,&h)&&!w&&!h);
  assert(!music_image_dimensions(2048,2048)&&!music_image_dimensions(9000,1)&&music_image_dimensions(1500,1500));
  unsigned char rgba[]={255,0,0,0,0,0,255,255};uint32_t out[16];

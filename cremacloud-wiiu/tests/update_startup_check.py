@@ -42,7 +42,8 @@ static void closedir(DIR *dir){FindClose(dir->h);free(dir);}
 typedef struct {unsigned part[3];} Version;
 typedef struct{unsigned tag;} UpdateOffer;
 static CcUpdatePolicy policy;static CcUpdateSession boot_session;
-static bool active,install_job,boot_marked,auto_job,legacy_result,foreground_seen;
+static bool active,install_job,boot_marked,auto_job,legacy_result,foreground_seen,offer_dismissed_this_session;
+static char installed_notes[16384],worker_installed_notes[16384];
 static char legacy_name[72],mount_path[256],result_path[448],running_app[352],staged_app[448],policy_paths[2][448],
 boot_target[352],boot_backup[448],trial_path[448],boot_marker_path[448],loader_path[352];
 static int policy_slot=-1,launch_calls,loader_reads;static UpdateView view;static UpdateOffer offer;
@@ -69,8 +70,8 @@ int main(void){
  view.phase=UPDATE_AVAILABLE;strcpy(view.version,"9.8.7");update_defer_prompt();
  assert(!update_take_prompt(false));assert(update_take_prompt(true));assert(!update_take_prompt(true));
  assert(update_offer_action(UPDATE_OFFER_LATER));update_defer_prompt();assert(!update_take_prompt(true));
- ++now;update_init("sd");assert(policy.snooze_until==864000+86400);
- assert(!cc_policy_offer(&policy,"9.8.7",now));assert(cc_policy_offer(&policy,"9.8.8",now));
+ ++now;update_init("sd");assert(policy.snooze_until==0);
+ assert(cc_policy_offer(&policy,"9.8.7",now));assert(cc_policy_offer(&policy,"9.8.8",now));
  assert(cc_policy_offer(&policy,"9.8.7",950401));
  strcpy(view.version,"9.8.7");assert(update_offer_action(UPDATE_OFFER_SKIP));update_init("sd");
  assert(!cc_policy_offer(&policy,"9.8.7",1000000));assert(cc_policy_offer(&policy,"9.8.8",now));

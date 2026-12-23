@@ -78,6 +78,7 @@ static uint64_t OSGetSystemTime(void) { return 1000; }
     function(ui,'bool ui_edit_query(').replace('UiView','SearchView'),
 
     line(ui,'static Rect proto_media_cell'),
+    '#include "gallery_ui_helpers.h"',
     line(ui,'static Rect proto_media_filter'),
     line(ui,'static Rect sd_proto_row'),
     function(ui,'static Rect proto_settings_tile('),
@@ -90,7 +91,9 @@ static uint64_t OSGetSystemTime(void) { return 1000; }
     line(ui,'static const unsigned proto_settings_order'),
     line(ui,'static Rect controller_tile'),
     line(ui,'static const Rect touch_pref_card'),
-    line(ui,'static Rect input_effect_card'),
+    function(ui,'static Rect input_effect_card'),
+    function(ui,'static Rect controller_option_rect'),
+    function(ui,'static size_t controls_move'),
     line(ui,'static const Rect appearance_resolution'),
     line(ui,'static const Rect appearance_light'),
     line(ui,'static const Rect appearance_save_grid'),
@@ -280,17 +283,17 @@ assert(input_remote_has_button(PAD_LEFT) && input_remote_has_button(PAD_Y) && !i
     assert(ui_settings_move(5,0,1,0)==2 && ui_settings_move(5,2,-1,0)==0);
     assert(ui_settings_move(5,1,0,1)==4 && ui_settings_move(5,4,1,0)==3);
     assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_WIIU,1,0)==CONTROL_XBOX);
-    assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_PS4,0,1)==CONTROL_TOUCH_OPTION);
-    assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_TOUCH_OPTION,0,-1)==CONTROL_XBOX);
+    assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_PS4,0,1)==CONTROL_POINTER_SIZE);
+    assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_TOUCH_OPTION,0,-1)==CONTROL_WIIU);
     assert(disjoint(controller_tile(0),controller_tile(1)) && disjoint(controller_tile(1),controller_tile(2)));
     assert(disjoint(controller_tile(2),touch_pref_card));
-assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_TOUCH_OPTION,0,1)==CONTROL_POINTER_SIZE);
-assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_POINTER_SIZE,1,0)==CONTROL_POINTER_TRAIL);
-assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_POINTER_SIZE,0,1)==CONTROL_POINTER_LIGHT);
-assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_POINTER_TRAIL,0,-1)==CONTROL_TOUCH_OPTION);
+assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_TOUCH_OPTION,0,1)==CONTROL_TOUCH_TRAIL);
+assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_POINTER_SIZE,-1,0)==CONTROL_TOUCH_OPTION);
+assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_POINTER_SIZE,0,1)==CONTROL_TOUCH_CLICK);
+assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_POINTER_TRAIL,0,-1)==CONTROL_TOUCH_HOLD);
 for(unsigned i=CONTROL_POINTER_SIZE;i<CONTROL_OPTION_COUNT;++i){
     Rect effect=input_effect_card(i);
-    assert(effect.x>=168 && effect.x+effect.w<=854 && effect.y+effect.h<=432);
+    assert(effect.x>=168 && effect.x+effect.w<=854 && effect.y+effect.h<=435);
     assert(disjoint(effect,touch_pref_card));
     for(unsigned j=i+1;j<CONTROL_OPTION_COUNT;++j)assert(disjoint(effect,input_effect_card(j)));
 }

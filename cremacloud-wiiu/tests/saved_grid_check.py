@@ -29,7 +29,8 @@ assert "if(contains(appearance_save_grid,x,y))return APPEARANCE_SAVE_GRID" in ui
 assert "if(proto_saves_layout(view))return saved_library_hit(view,saves_game_count(),x,y)" in ui
 assert "view.game_selected=ui_save_grid_move(previous,count,dx,dy);" in main
 assert "const size_t next=ui_save_grid_page(*cursor,entries,hit==UI_PREVIOUS?-1:1)" in main
-assert "if(saves_game_favorite(index))draw_favorite_star" in cut(ui,"static void draw_proto_saves(","static void draw_saves(")
+assert "draw_saved_shelf_card(box,grid,game,focused,game&&saves_game_favorite(index)" in cut(ui,"static void draw_proto_saves(","static void draw_saves(")
+assert "if(favorite)draw_favorite_star" in cut(ui,"static void draw_saved_shelf_card(Rect box","static void draw_proto_saves(")
 assert "else if (!view.save_detail && entries && (hit >= 0 || (buttons & VPAD_BUTTON_A)))" in main
 
 decl=r"""
@@ -43,6 +44,7 @@ typedef struct { int x,y,w,h; } Rect;
 typedef struct { size_t game_selected; bool grid; } UiView;
 enum {WIDTH=854,HEIGHT=480};
 #include "scroll_viewport.inc"
+#include "workspace_width.h"
 static int sc_scope(const UiView *v){(void)v;return SC_SAVES;}
 static int sc_context(const UiView *v){return v->grid?1:0;}
 enum { UI_NONE=-1,UI_FIND_GAME=-2,UI_SAVE_FAVORITES=-3,UI_PREVIOUS=-4,UI_NEXT=-5,UI_SAVE_ACCOUNTS_TAB=-6 };

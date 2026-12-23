@@ -39,14 +39,14 @@
             tap=ui_touch(pt.x,pt.y,&view);
         }
         if(pad_sample)update_layer_touch=down;
-        if(!view.update_layer && settings_update && !update_staging(update_view()->phase) &&
+        if(!view.update_layer && settings_update && !update_staging(update_view()->phase) && update_view()->phase!=UPDATE_CHECKING &&
              ((keys&VPAD_BUTTON_Y)||tap==UI_UP_DIAG)){
             update_find_legacy_backup();view.update_layer=UPDATE_LAYER_DIAGNOSTICS;view.update_choice=0;
             view.update_save_error=false;audio_play(SOUND_OPEN);dirty=true;goto update_input_finished;
         }
         if(view.update_layer){
             view.controller_pointer=ir;
-            unsigned count=view.update_layer==UPDATE_LAYER_OFFER||update_legacy_backup_name()[0]?4u:3u;
+            unsigned count=view.update_layer==UPDATE_LAYER_OFFER?(update_view()->notes[0]?5u:4u):update_legacy_backup_name()[0]?4u:3u;
             unsigned old=view.update_choice;
             if(keys&VPAD_BUTTON_RIGHT)view.update_choice=(view.update_choice+1)%count;
             else if(keys&VPAD_BUTTON_LEFT)view.update_choice=(view.update_choice+count-1)%count;
@@ -58,9 +58,11 @@
             if(act>=0){
                 bool ok=true;
                 if(view.update_layer==UPDATE_LAYER_OFFER){
-                    if(!act){view.home=false;view.settings_open=true;view.settings_page=UI_UPDATE_PAGE;
+                    if(!act||act==4){view.home=false;view.settings_open=true;view.settings_page=UI_UPDATE_PAGE;
+                        view.workspace_nav=false;view.update_confirm=false;
+                        view.update_notes_current=false;view.update_notes_full=view.update_notes_from_offer=act==4;
                         view.settings_notice[0]=0;view.update_scroll=0;view.settings_selected=0;}
-                    ok=update_offer_action((UpdateOfferAction)act);
+                    if(act!=4)ok=update_offer_action((UpdateOfferAction)act);
                     /* A removable SD failure must not trap the user in the offer. */
                     if(ok||(keys&VPAD_BUTTON_B))view.update_layer=0;
                 }else if(act==0)ok=update_set_automatic(!update_policy()->automatic);

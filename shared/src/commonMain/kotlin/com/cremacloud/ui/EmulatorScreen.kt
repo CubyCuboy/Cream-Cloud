@@ -737,6 +737,8 @@ private fun AccountsSection(
     var common by remember(selected) { mutableStateOf(false) }
     var closed by remember(selected) { mutableStateOf(false) }
     var reviewing by remember(install?.rootId) { mutableStateOf<AccountBackupSummary?>(null) }
+    var directImport by remember { mutableStateOf<AccountBackupSummary?>(null) }
+    directImport?.let { account -> DirectAccountImportDialog(account,onClose={directImport=null},onImported=onRefresh) }
     val review=reviewing
     if(review!=null && install!=null){
         var from by remember(review.backupId) { mutableStateOf(review.profiles.singleOrNull()?.id) }
@@ -785,7 +787,7 @@ private fun AccountsSection(
                     val games = install.titles.filter { id in it.saves }
                     val profile = install.profiles.firstOrNull { it.id == id }
                     val mii=remember(profile) { profile?.portrait?.let { decodeImagePreviewOrNull(it,"mii.png","image/png") } }
-                    if(mii!=null)Image(mii,profile?.displayName,Modifier.size(44.dp))
+                    if(mii!=null)MiiPortrait(mii,profile?.displayName,Modifier.size(56.dp))
                     Text(profile?.name ?: id, style = MaterialTheme.typography.titleMedium)
                     if (install.activeProfileId == id) Text(tr("ui_cuenta_activa_ea3bd751"), color = MaterialTheme.colorScheme.primary)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -852,6 +854,7 @@ private fun AccountsSection(
                         val backup = AccountBackups.importArchive(file.filename, file.bytes)
                         driveConnection.loadReceived()
                         onNotify(tr("account_zip_added", backup.name))
+                        directImport=AccountBackups.list().singleOrNull { it.backupId==backup.id }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (failure: Exception) {
@@ -862,14 +865,17 @@ private fun AccountsSection(
             accounts.forEach { account ->
                 Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val portrait=remember(account.backupId){account.avatar?.let { decodeImagePreviewOrNull(it,"mii.png","image/png") }}
-                        if(portrait!=null)Image(portrait,account.accountName,Modifier.size(40.dp))
+                        val portrait=remember(account.backupId,account.avatar){account.avatar?.let { decodeImagePreviewOrNull(it,"mii.png","image/png") }}
+                        if(portrait!=null)MiiPortrait(portrait,account.accountName,Modifier.size(48.dp))
                         else InteriorGlyph(InteriorIcon.CUENTA, Modifier.size(24.dp), MaterialTheme.colorScheme.primary)
                         Text(account.accountName, style = MaterialTheme.typography.titleSmall)
                     }
                     Text(tr("ui_perfiles_d88d1a78", account.profiles.joinToString(", ") {
                         it.displayName.let { label -> if (it.id in label) label else label + " · " + it.id }
                     }), style = MaterialTheme.typography.bodySmall)
+                    Button(enabled=!busy,onClick={directImport=account}){
+                        Text(tr("account_direct_title"))
+                    }
                     OutlinedButton(enabled=!busy && install?.profiles?.isNotEmpty()==true,onClick={reviewing=account}){
                         Text(tr("profile_import_title"))
                     }

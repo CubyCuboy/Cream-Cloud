@@ -7,14 +7,14 @@
 
 /* Isolated staged settings. Nothing in this model opens a socket or alters user data. */
 enum { UI_SETUP_SETTINGS_TILE=12, SETUP_PAGES=5, SETUP_WELCOME=5 };
-typedef struct { unsigned lang,theme,dark,drawer,solid,private_ips,live,hover,reduce; } SetupOptions;
+typedef struct { unsigned lang,theme,dark,drawer,solid,private_ips,live,hover,reduce,button_style,quiet_notifications; } SetupOptions;
 typedef struct {
     SetupOptions prefs; unsigned step,focus,error; bool active,first,contact,auth_attempt;
     uint64_t welcome_at; unsigned welcome_frame;
 } SetupWizard;
 enum { SETUP_FRESH,SETUP_RESUME,SETUP_EXISTING };
 static inline bool setup_valid(SetupOptions o){
-    return o.lang<3 && o.theme<7 && o.dark<2 && o.drawer<2 && o.solid<2 && o.private_ips<2 && o.live<2 && o.hover<3 && o.reduce<2;
+    return o.lang<3 && o.theme<7 && o.dark<2 && o.drawer<2 && o.solid<2 && o.private_ips<2 && o.live<2 && o.hover<3 && o.reduce<2 && o.button_style<3 && o.quiet_notifications<2;
 }
 static inline int setup_path(char *out,size_t cap,const char *m,const char *name){
     int n=m&&*m?snprintf(out,cap,"%s" CREAM_CONFIG_DIR "/%s",m,name):-1;return n>0 && (size_t)n<cap;
@@ -25,7 +25,14 @@ static inline bool setup_exists(const char *m,const char *name){
 static inline bool setup_load_file(const char *m,const char *name,SetupWizard *w){
     char p[512],line[170],extra; SetupOptions o={0};unsigned step=0;
     if(!setup_path(p,sizeof p,m,name))return false;FILE *f=fopen(p,"rb");if(!f)return false;
-    bool ok=fgets(line,sizeof line,f) && sscanf(line,"CCSETUP1 %u %u %u %u %u %u %u %u %u %u %c",&step,&o.lang,&o.theme,&o.dark,&o.drawer,&o.solid,&o.private_ips,&o.live,&o.hover,&o.reduce,&extra)==10 && step<SETUP_PAGES && setup_valid(o);
+    bool ok=false;
+    if(fgets(line,sizeof line,f)){
+        if(!strncmp(line,"CCSETUP2 ",9))
+            ok=sscanf(line,"CCSETUP2 %u %u %u %u %u %u %u %u %u %u %u %u %c",&step,&o.lang,&o.theme,&o.dark,&o.drawer,&o.solid,&o.private_ips,&o.live,&o.hover,&o.reduce,&o.button_style,&o.quiet_notifications,&extra)==12;
+        else
+            ok=sscanf(line,"CCSETUP1 %u %u %u %u %u %u %u %u %u %u %c",&step,&o.lang,&o.theme,&o.dark,&o.drawer,&o.solid,&o.private_ips,&o.live,&o.hover,&o.reduce,&extra)==10;
+        ok=ok && step<SETUP_PAGES && setup_valid(o);
+    }
     fclose(f); if(ok){w->step=step;w->prefs=o;}return ok;
 }
 static inline bool setup_done(const char *m){
@@ -47,13 +54,13 @@ static inline bool setup_store(const char *m,const SetupWizard *w,bool done){
        !setup_path(tmp,sizeof tmp,m,"setup.tmp")||!setup_path(prev,sizeof prev,m,"setup.previous"))return false;
     if(done && setup_done(m))return true;
     FILE *f=fopen(tmp,"wb");if(!f)return false; SetupOptions o=w->prefs;
-    bool ok=done?fputs("CCSETUP-DONE-1\n",f)>=0:fprintf(f,"CCSETUP1 %u %u %u %u %u %u %u %u %u %u\n",w->step,o.lang,o.theme,o.dark,o.drawer,o.solid,o.private_ips,o.live,o.hover,o.reduce)>0;
+    bool ok=done?fputs("CCSETUP-DONE-1\n",f)>=0:fprintf(f,"CCSETUP2 %u %u %u %u %u %u %u %u %u %u %u %u\n",w->step,o.lang,o.theme,o.dark,o.drawer,o.solid,o.private_ips,o.live,o.hover,o.reduce,o.button_style,o.quiet_notifications)>0;
     if(fclose(f))ok=false;if(!ok){remove(tmp);return false;}
     if(rename(tmp,p)){if(done){remove(p);if(rename(tmp,p)){remove(tmp);return false;}}
         else{remove(prev);bool old=rename(p,prev)==0;if(rename(tmp,p)){if(old)rename(prev,p);remove(tmp);return false;}}}
     if(done){if(setup_path(p,sizeof p,m,"setup.draft"))remove(p);remove(prev);}return true;
 }
-static inline unsigned setup_rows(unsigned page){static const unsigned rows[]={3,4,4,1,0};return page<5?rows[page]:0;}
+static inline unsigned setup_rows(unsigned page){static const unsigned rows[]={3,10,6,1,0};return page<5?rows[page]:0;}
 /* Focus after options: Next, Back (unless first page), then Exit (reopened only). */
 static inline unsigned setup_items(const SetupWizard *w){return setup_rows(w->step)+1+(w->step>0)+(!w->first);}
 static inline unsigned setup_footer_move(const SetupWizard *w,unsigned current,int dx){
@@ -68,8 +75,8 @@ static inline unsigned setup_footer_move(const SetupWizard *w,unsigned current,i
 static inline bool setup_edit(SetupWizard *w,unsigned row,int direction){
     SetupOptions *p=&w->prefs;if(row>=setup_rows(w->step))return false;
     if(w->step==0){static const unsigned languages[]={0,2,1};p->lang=languages[row];}
-    else if(w->step==1){if(!row)p->theme=(p->theme+(direction<0?6:1))%7;else if(row==1)p->dark^=1;else if(row==2)p->solid^=1;else p->drawer^=1;}
-    else if(w->step==2){if(!row)p->private_ips^=1;else if(row==1)p->live^=1;else if(row==2)p->hover=(p->hover+(direction<0?2:1))%3;else p->reduce^=1;}
+    else if(w->step==1){if(row<7)p->theme=row;else if(row==7)p->dark^=1;else if(row==8)p->solid^=1;else p->drawer^=1;}
+    else if(w->step==2){if(!row)p->private_ips^=1;else if(row==1)p->live^=1;else if(row==2)p->hover=(p->hover+(direction<0?2:1))%3;else if(row==3)p->reduce^=1;else if(row==4)p->button_style=(p->button_style+(direction<0?2:1))%3;else p->quiet_notifications^=1;}
     else return false;
     return true;
 }

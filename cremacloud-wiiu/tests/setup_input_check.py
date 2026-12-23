@@ -47,7 +47,11 @@ int main(int argc,char **argv){assert(argc==2);mount_arg=argv[1];
  view.setup.focus=1;step(VPAD_BUTTON_A);assert(view.setup.step==4);step(VPAD_BUTTON_A);
  assert(applied==1&&view.setup.step==SETUP_WELCOME);now=100;assert(step(0)&&view.setup.active);
  now=1000;assert(step(0)&&!view.setup.active&&setup_done(mount_arg));assert(step(0)==0);
- view.setup=(SetupWizard){.active=true,.first=false,.step=1};step(VPAD_BUTTON_RIGHT);assert(view.setup.prefs.theme==1);
+ view.setup=(SetupWizard){.active=true,.first=false,.step=1};step(VPAD_BUTTON_DOWN);step(VPAD_BUTTON_A);assert(view.setup.prefs.theme==1);
+ step(VPAD_BUTTON_RIGHT);assert(view.setup.step==2 && view.setup.prefs.theme==1);
+ view.setup.focus=4;step(VPAD_BUTTON_A);assert(view.setup.prefs.button_style==1);
+ step(VPAD_BUTTON_DOWN);step(VPAD_BUTTON_A);assert(view.setup.prefs.quiet_notifications==1);
+ step(VPAD_BUTTON_LEFT);assert(view.setup.step==1&&view.setup.prefs.theme==1&&view.setup.prefs.button_style==1);
  step(VPAD_BUTTON_B);assert(!view.setup.active&&applied==1&&cancels==1);return 0;
 }
 '''

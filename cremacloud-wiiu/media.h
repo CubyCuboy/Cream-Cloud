@@ -41,6 +41,7 @@ bool media_read_failed(void);
 void media_invalidate_inbox(void);
 bool media_captures(void);
 size_t media_count(void);
+bool media_menu_count(MediaSource source,unsigned filter,size_t *count);
 const MediaItem *media_item(size_t index);
 bool media_screen_file(size_t index,bool drc,MediaItem *file);
 void media_select(size_t index);

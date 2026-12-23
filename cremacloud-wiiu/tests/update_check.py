@@ -100,6 +100,9 @@ int main(void){
     assert(!strcmp(notes,"Cambios\nDos Tres"));
     update=parsed;
     assert(offer(CURRENT_RELEASES,&parsed,notes)==OFFER_CURRENT);
+    cJSON *list=cJSON_Parse("[{\"tag_name\":\"wiiu-v" CREAM_UPDATE_VERSION "\",\"draft\":false,\"prerelease\":false,\"body\":\"Installed notes\"},{\"tag_name\":\"wiiu-v9.9.9\",\"draft\":false,\"prerelease\":false,\"body\":\"Other notes\"}]");
+    assert(read_installed_notes(list,notes,sizeof(notes))&&!strcmp(notes,"Installed notes"));
+    cJSON_Delete(list);
     assert(offer(BAD_DIGEST,&parsed,notes)==OFFER_BAD);
     assert(offer(WRONG_URL,&parsed,notes)==OFFER_BAD);
     assert(offer(HUGE,&parsed,notes)==OFFER_BAD);

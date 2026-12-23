@@ -15,6 +15,9 @@ source=r'''
 #include "localization.h"
 #include "credits_catalog.h"
 typedef struct {int x,y,w,h;} Rect;
+#include "workspace_width.h"
+#include "appearance_theme.h"
+static bool pane_wide,dark_mode,solid_style;static unsigned current_theme;
 typedef struct {size_t settings_selected,music_count;unsigned settings_page;char settings_notice[120];} UiView;
 enum {UI_NONE=-4,UI_BACK=-8,UI_LANGUAGE_PAGE=18,UI_LANGUAGE_SETTINGS_TILE=9,
       SOUND_OPEN,SOUND_ACCEPT,SOUND_KEY,ICON_GAMEPAD,ICON_LANGUAGE,ICON_CHECK,PAD_UP,PAD_DOWN};
@@ -36,18 +39,21 @@ static bool has(const char *s){for(unsigned i=0;i<n;++i)if(!strcmp(s,labels[i]))
 #define focus_line(...) ((void)0)
 #define shortcut_id(...) ((void)0)
 #define draw_direction_caption(...) ((void)0)
+#define setup_outline(...) ((void)0)
+static void setup_copy(Rect r,int size,uint32_t col,const char *val,bool center){(void)center;fit_label(r.x,r.y,r.w,size,col,val);}
 '''
 # Exercise the production controller-count function, not its spelling or whether
 # the three-choice case happens to share a branch with another page.
 source+=r'''
 enum {UI_MOVEMENT_PAGE=20,UI_UPDATE_PAGE=15,UI_NOTCH_PREVIEW_PAGE=17,UI_INPUT_SETTINGS_PAGE=14,
-      APPEARANCE_DRAWER=6,CONNECTION_OPTIONS=6,CONTROL_OPTION_COUNT=8};
+      CONNECTION_OPTIONS=6,CONTROL_OPTION_COUNT=8};
 static const int proto_settings_order[]={0};
 static size_t privacy_count(const UiView *v){(void)v;return 0;}
 static size_t audio_picker_count(void){return 0;}
 '''
 source+=cut(ui,'size_t ui_settings_count(', '\n}\n')+'\n}\n'
 source+=line(ui,'static const Rect proto_settings_back')+'\n'+cut(ui,'static Rect language_choice(', 'static const Rect touch_pref_card')
+setup=(root/'setup_ui.inc').read_text('utf8');source+=cut(setup,'static void shared_language_tile(', 'static void setup_footer(')
 source+=cut(ui,'static void draw_language_settings(', 'static void draw_controller_settings(')
 source+='static void choose(size_t index){if(0){\n'+cut(main,'                } else if (!view.settings_page && index==UI_LANGUAGE_SETTINGS_TILE)','                } else if (!view.settings_page) {')+'}}\n'
 source+=r'''
@@ -62,6 +68,7 @@ int main(int argc,char **argv){
         Rect r=language_choice(i);
         assert(language_touch(r.x+1,r.y+1)==(int)i && language_touch(r.x+r.w-1,r.y+r.h-1)==(int)i);
         assert(language_touch(r.x,r.y+r.h)==UI_NONE);
+        Rect wide=pane_rect(true,r);assert(language_touch(pane_unx(true,wide.x+wide.w/2),wide.y+wide.h/2)==(int)i);
     }
     assert(language_touch(proto_settings_back.x+15,proto_settings_back.y+15)==UI_BACK);
     choose(2);assert(cc_language_mode()==CC_LANG_ENGLISH && dirty && cue==SOUND_ACCEPT);

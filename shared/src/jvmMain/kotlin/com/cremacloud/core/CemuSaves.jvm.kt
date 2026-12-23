@@ -20,14 +20,10 @@ internal actual fun chooseCemuFolder(onResult: (String?) -> Unit) {
 
 internal actual fun resolveCemuEntry(path: String, emulator: WiiUEmulator): CemuEntry? {
     val folder = File(path).takeIf { it.isDirectory } ?: return null
-    val configured = configuredMlc(folder)?.takeIf { it.resolve("usr/save").isDirectory || it.resolve("usr/title").isDirectory }
-    return LocalCemuEntry(configured ?: folder)
-}
-
-private fun configuredMlc(folder: File): File? {
-    val setting = cemuXmlValue(LocalCemuEntry(folder.resolve("settings.xml")), "mlc_path") ?: return null
-    val path = File(setting)
-    return if (path.isAbsolute) path else folder.resolve(setting)
+    // Retain the emulator data-directory context. mlcWithBase resolves a custom
+    // MLC itself so account selection can use the actual settings.xml alongside it.
+    if (Files.isSymbolicLink(folder.toPath())) return null
+    return LocalCemuEntry(folder)
 }
 
 private fun cemuExecutables(): List<File> = runCatching {

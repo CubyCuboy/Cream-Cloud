@@ -60,6 +60,13 @@ internal class LocalCemuEntry(private val file: File) : CemuEntry {
         check(!Files.exists(target.toPath(), NOFOLLOW_LINKS)) { tr("core_destination_changed_restore") }
         Files.move(file.toPath(), target.toPath(), ATOMIC_MOVE)
     }
+    internal fun replaceStaged(stage:String,target:String) {
+        val src=File(file,stage).toPath()
+        val dst=File(file,target).toPath()
+        require(src.parent==file.toPath() && dst.parent==file.toPath())
+        check(Files.isRegularFile(src,NOFOLLOW_LINKS) && Files.isRegularFile(dst,NOFOLLOW_LINKS))
+        Files.move(src,dst,ATOMIC_MOVE,REPLACE_EXISTING)
+    }
     override fun delete() {
         check(file.deleteRecursively()) { tr("core_remove_temp_failed") }
     }
@@ -214,10 +221,12 @@ internal actual object CemuSaves {
         val accountFolders = root.path("usr", "save", "system", "act")?.children().orEmpty()
         val profileNames = linkedMapOf<String, String>()
         for (entry in accountFolders.filter { it.directory && persistentProfileId.matches(it.name) }) {
-            // Only use the existence of the account record. Never open its contents.
-            if (entry.child("account.dat")?.directory != false) continue
+            // Native account display: parse only the bounded public MiiName field.
+            // No account identifiers, credentials or other private fields are exposed.
+            val native=entry.child("account.dat")?.takeIf { !it.directory } ?: continue
             val id = entry.name.lowercase()
-            check(profileNames.put(id, "Perfil $id") == null) { tr("core_profile_duplicate") }
+            val name=runCatching { publicMiiName(native.accountRead(65536)) }.getOrNull() ?: "Perfil $id"
+            check(profileNames.put(id, name) == null) { tr("core_profile_duplicate") }
         }
         val settings = cemuXml(base?.child("settings.xml"))
         val configuredId = (settings?.getElementsByTagName("Account")?.item(0) as? Element)?.value("PersistentId")
@@ -277,7 +286,15 @@ internal actual object CemuSaves {
         }
         return CemuInstall(root.location, profileNames.map {
             val appearance=runCatching { LocalProfileAppearance.read(root,it.key) }.getOrNull()
-            CemuProfile(it.key,appearance?.label ?: it.value,appearance?.png)
+            val nativePortrait=if(appearance?.png==null)runCatching {
+                val dir=root.path("usr","save","system","act",it.key)
+                listOf("miiimg00.dat","miiimg00.png").mapNotNull { filename ->
+                    dir?.child(filename)?.takeIf { !it.directory }?.let { portrait ->
+                        decodeMiiRaster(portrait.accountRead(MII_SOURCE_MAX_BYTES))
+                    }
+                }.maxByOrNull { raster -> raster.width*raster.height }?.let(::miiRasterPng)
+            }.getOrNull() else null
+            CemuProfile(it.key,appearance?.label ?: it.value,appearance?.png?:nativePortrait)
         }.sortedBy { it.id },
             library.sortedBy { it.name }, emulator, root.storageId, active)
     }
@@ -327,6 +344,44 @@ internal actual object CemuSaves {
 
     // Older callers still pass a mapping. Preserve only the true source in the backup.
     actual suspend fun consoleProfile(game: String, profile: String): String? = null
+
+    private fun openAccountInstall(expected:CemuInstall):Pair<CemuEntry,CemuEntry?> {
+        require(expected.emulator in emulatorOptions())
+        val (root,base)=resolveMlcAndBase(expected.emulator)
+            ?:error(tr("core_choose_accessible_folder",expected.emulator.label))
+        check(root.storageId==expected.rootId && root.location==expected.location) { tr("core_install_changed") }
+        return root to base
+    }
+
+    actual suspend fun previewAccountImport(install:CemuInstall,backupId:String,sourceId:String):CemuAccountImportPreview =
+        withContext(Dispatchers.IO) {
+            val source=AccountBackups.localProfile(backupId,sourceId)
+            operations.withLock {
+                val (root,base)=openAccountInstall(install)
+                val current=inventory(root,base,install.emulator)
+                prepareAccountImport(root,base,current,source,backupId,sourceId)
+            }
+        }
+
+    actual suspend fun importLocalAccount(preview:CemuAccountImportPreview,makePrimary:Boolean,emulatorClosed:Boolean):CemuAccountImportResult =
+        withContext(Dispatchers.IO) {
+            check(emulatorClosed && !isCemuRunning()) { tr("core_close_emulator",preview.install.emulator.label) }
+            val source=AccountBackups.localProfile(preview.backupId,preview.sourceId)
+            operations.withLock {
+                check(!isCemuRunning()) { tr("core_close_emulator",preview.install.emulator.label) }
+                val (root,base)=openAccountInstall(preview.install)
+                installOfflineAccount(root,base,preview,source,makePrimary)
+            }
+        }
+
+    actual suspend fun recoverAccountSelection(install:CemuInstall,emulatorClosed:Boolean):String =
+        withContext(Dispatchers.IO) {
+            check(emulatorClosed && !isCemuRunning()) { tr("core_close_emulator",install.emulator.label) }
+            operations.withLock {
+                val (_,base)=openAccountInstall(install)
+                recoverAccountSettings(base?:error(tr("account_direct_no_recovery")))
+            }
+        }
 
     actual suspend fun importAccountAppearance(install: CemuInstall, backupId: String, sourceId: String, targetId: String) {
         withContext(Dispatchers.IO) {

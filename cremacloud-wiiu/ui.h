@@ -36,7 +36,7 @@ typedef struct {
 enum { DOCK_LINKS, DOCK_TRANSFERS, DOCK_DOWNLOADS, DOCK_ALERTS, DOCK_TAB_COUNT };
 enum { DOCK_PEER_TEST, DOCK_PEER_IP, DOCK_PEER_DROP, DOCK_SESSION_IP,
        DOCK_SESSION_CLOSE, DOCK_SESSION_STOP, DOCK_LINK_ACTION_COUNT };
-enum { CLOUD_FOCUS_LOCATIONS, CLOUD_FOCUS_FILES, CLOUD_FOCUS_DETAILS };
+enum { CLOUD_FOCUS_LOCATIONS, CLOUD_FOCUS_FILES, CLOUD_FOCUS_DETAILS, CLOUD_FOCUS_PROFILE };
 enum { SAVE_CONTEXT_LAYERS=3 };
 unsigned ui_save_actions(unsigned layer,const int **actions);
 typedef enum { TRANSFER_NONE, TRANSFER_SCOPE, TRANSFER_ACTIONS, TRANSFER_TARGETS, TRANSFER_RESULT } TransferPage;
@@ -142,7 +142,8 @@ typedef struct {
     size_t connection_count, connection_selected;
     size_t settings_selected, music_count, marked, cache_count;
     unsigned cache_page, settings_page, delete_dialog;
-    bool movement_confirm;size_t movement_page;
+    bool movement_open,movement_detail,movement_confirm;size_t movement_page;unsigned movement_cursor;
+    bool cloud_account_open,cloud_account_confirm;
     /* Isolated settings demo; never shared with live queue or LAN. */
     unsigned notch_preview_scenario,notch_preview_level,notch_preview_tab;
     uint64_t notch_preview_started,notch_preview_changed;
@@ -156,7 +157,7 @@ typedef struct {
     uint64_t notch_preview_probe, notch_preview_pinned_key;
     size_t notch_preview_probe_peer;
     uint64_t notch_preview_pause_tick[6],notch_preview_pause_total[6];
-    bool update_confirm,music_remove,update_notes_full;
+    bool update_confirm,music_remove,update_notes_full,update_notes_current,update_notes_from_offer;
     unsigned update_layer,update_choice;
     bool update_save_error;
     char music_remove_id[160];
@@ -186,7 +187,7 @@ void ui_shutdown(void);
 void ui_suspend(void);
 void ui_draw(const UiView *view);
 /* Last safe screen, before blocking shutdown/installer work. */
-void ui_exit_screen(bool finalizing);
+void ui_exit_screen(bool finalizing,bool restarting);
 SetupOptions ui_setup_current(bool privacy,bool live);
 bool ui_setup_apply(const char *mount,SetupOptions options);
 bool ui_save_capture(const char *path, const UiView *view);
@@ -228,7 +229,8 @@ size_t ui_history_send_index(const UiView *view,size_t ordinal);
 enum { HISTORY_RECEIVED,HISTORY_SENT,HISTORY_PENDING,HISTORY_TAB_COUNT };
 enum { HISTORY_NONE,HISTORY_OFFER,HISTORY_INCOMING,HISTORY_CLOUD,HISTORY_SEND };
 enum { UI_HISTORY_PREV=-350,UI_HISTORY_NEXT=-351,UI_HISTORY_PAUSE=-352,
-       UI_HISTORY_PRIORITY=-353,UI_HISTORY_CANCEL=-354 };
+       UI_HISTORY_PRIORITY=-353,UI_HISTORY_CANCEL=-354,UI_HISTORY_ARCHIVE=-355 };
+enum { UI_CLOUD_ACCOUNT=-2370, UI_CLOUD_ACCOUNT_CHANGE=-2371 };
 int ui_history_pending_kind(const UiView *view,size_t ordinal);
 bool ui_history_control_available(const UiView *view,size_t ordinal,TransferControl action);
 bool ui_history_paused(const UiView *view,size_t ordinal);
@@ -284,7 +286,7 @@ enum { GALLERY_TV,GALLERY_DRC,GALLERY_TOGETHER,GALLERY_DUAL };
 bool ui_gallery_dual_outputs(void);
 enum { UI_LANGUAGE_PAGE=18, UI_MOVEMENT_PAGE=20, UI_MOVEMENT_TILE=10 };
 enum { UPDATE_LAYER_NONE,UPDATE_LAYER_OFFER,UPDATE_LAYER_DIAGNOSTICS };
-enum { UI_UP_DIAG=-3100, UI_UP_ACTION0=-3101 };
+enum { UI_UP_DIAG=-3100, UI_UP_ACTION0=-3101, UI_UPDATE_NOTES_INSTALLED=-3110, UI_UPDATE_RESTART=-3111 };
 enum { UI_UPDATE_PAGE=16, UI_UPDATE_SETTINGS_TILE=8, UI_LANGUAGE_SETTINGS_TILE=9 };
 enum { UI_UPDATE_CHECK=-203, UI_UPDATE_INSTALL=-204, UI_UPDATE_CANCEL=-205, UI_UPDATE_EXIT=-206,
        UI_UPDATE_NOTES_UP=-207, UI_UPDATE_NOTES_DOWN=-208, UI_UPDATE_NOTES_FULL=-495, UI_MODAL_ROW0=-740 };
@@ -298,8 +300,7 @@ enum { UI_MUSIC_REMOVE=-209, UI_MUSIC_REMOVE_ACCEPT=-210, UI_MUSIC_REMOVE_CANCEL
 enum { UI_LAN_PERMISSIONS_IP=-213 };
 unsigned ui_update_sheet(const UiView *view);
 int ui_update_primary(const UiView *view);
-size_t ui_update_notes_limit(void);
-size_t ui_update_full_limit(void);
+size_t ui_update_full_limit(const UiView *view);
 unsigned ui_alert_item_count(const UiView *view);
 const UiView *ui_inbox_model(const UiView *v);
 NoticeRow ui_inbox_row(const UiView *model,unsigned index);

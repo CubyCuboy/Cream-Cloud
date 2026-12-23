@@ -3260,6 +3260,7 @@ private fun TransferScreen(
     var kind by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(TransferFilter.ALL) }
     var technical by remember { mutableStateOf(false) }
     var opened by remember { mutableStateOf<ReceivedBackup?>(null) }
+    var accountImport by remember { mutableStateOf<com.cremacloud.core.AccountBackupSummary?>(null) }
     var delete by remember { mutableStateOf<ReceivedBackup?>(null) }
     val received = history.filter {
         it.direction == TransferDirection.RECEIVED_FROM_CLIENT || it.direction == TransferDirection.DOWNLOADED_FROM_SERVER
@@ -3413,7 +3414,7 @@ private fun TransferScreen(
                                 ReceivedAccountCard(
                                     backup = item.backup,
                                     account = account,
-                                    onOpenEmulator = onOpenEmulator,
+                                    onOpenEmulator = { accountImport=account },
                                     onHide = { onRemoveFromHistory(item.id) },
                                     onDelete = { delete = item.backup }
                                 )
@@ -3494,6 +3495,9 @@ private fun TransferScreen(
                 }
             }
         }
+    }
+    accountImport?.let { account ->
+        com.cremacloud.ui.DirectAccountImportDialog(account,onClose={accountImport=null},onOpenLibrary=onOpenEmulator)
     }
     opened?.let { BackupDetails(driveConnection, it, deviceName, onSendBackup) { opened = null } }
     delete?.let { backup ->

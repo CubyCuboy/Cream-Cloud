@@ -8,7 +8,7 @@
 /* The public diagnostic format is intentionally not a copy of runtime.log.
    Only known numeric metrics survive; credentials, IPs, paths, arbitrary
    exception text and third-party messages have no representable field. */
-enum { CC_DBG_CAP=192, CC_DBG_LINE=200, CC_DBG_PAGE=5, CC_DBG_ROWS=4 };
+enum { CC_DBG_CAP=192, CC_DBG_LINE=264, CC_DBG_PAGE=5, CC_DBG_ROWS=6 };
 enum { DBG_SESSION=0, DBG_ACTIVITY, DBG_VIDEO, DBG_ERROR };
 typedef struct { long long epoch; unsigned kind; char detail[CC_DBG_LINE]; } CcDbgEvent;
 typedef struct { long long started; unsigned total; bool clean; CcDbgEvent events[CC_DBG_CAP]; } CcDbgSession;
@@ -22,7 +22,10 @@ static inline bool cc_dbg_time(time_t t,struct tm *out){
 #endif
 }
 static inline bool cc_dbg_key(const char *s,size_t n){
-    static const char *const keys[]={"epoch","stale-scratch","event","result","tick","interval","present","max-render-us","slow","audio-buffer","jobs","backend","fallbacks","dropped-log","target-hz","decoded","unique-presented","skipped","decode-us","convert-us","upload-us","scene-redraws","seek","rate","late","pts-backwards","decoder-late","queue-late","hw-reordered","time","code","dual-core-pictures","presenter-queue-full-ms"};
+    static const char *const keys[]={"epoch","stale-scratch","event","result","tick","interval","present","max-render-us","slow","audio-buffer","jobs","backend","fallbacks","dropped-log","target-hz","decoded","unique-presented","skipped","decode-us","convert-us","upload-us","scene-redraws","seek","rate","late","pts-backwards","decoder-late","queue-late","hw-reordered","time","code","dual-core-pictures","presenter-queue-full-ms",
+        "scope","input","us","presented","moves","retained","max-gap-us","paint-us","swap-us",
+        "demux-us","audio-decode-us","ring-backpressure-polls","overflow-samples","trim-samples","stage-peak-samples",
+        "frames","tv-swap-us","pad-swap-us","composite-us"};
     for(unsigned i=0;i<sizeof(keys)/sizeof(*keys);i++)if(strlen(keys[i])==n&&!memcmp(s,keys[i],n))return true;return false;
 }
 static inline bool cc_dbg_parse(const char *line,CcDbgEvent *e){
@@ -32,7 +35,7 @@ static inline bool cc_dbg_parse(const char *line,CcDbgEvent *e){
         if(end==line+5 || *end!=' ' || e->epoch<0)return false;line=end+1;
     }
     size_t len=strcspn(line,"\r\n");if(!len||len>=sizeof(e->detail))return false;
-    struct P{const char *s;unsigned kind;};static const struct P p[]={{"session-start",DBG_SESSION},{"session-end",DBG_SESSION},{"event=",DBG_ACTIVITY},{"video-state",DBG_VIDEO},{"video-metrics",DBG_VIDEO},{"video-work",DBG_VIDEO},{"video-drops",DBG_VIDEO},{"video-timing",DBG_VIDEO},{"tick=",DBG_ACTIVITY},{"crash",DBG_ERROR},{"video-pipeline",DBG_VIDEO}};
+    struct P{const char *s;unsigned kind;};static const struct P p[]={{"session-start",DBG_SESSION},{"session-end",DBG_SESSION},{"event=",DBG_ACTIVITY},{"video-state",DBG_VIDEO},{"video-metrics",DBG_VIDEO},{"video-work",DBG_VIDEO},{"video-drops",DBG_VIDEO},{"video-timing",DBG_VIDEO},{"tick=",DBG_ACTIVITY},{"crash",DBG_ERROR},{"video-pipeline",DBG_VIDEO},{"video-audio",DBG_VIDEO},{"video-output",DBG_VIDEO},{"scroll",DBG_ACTIVITY}};
     unsigned i=0;for(;i<sizeof(p)/sizeof(*p);i++){size_t n=strlen(p[i].s);if(!strncmp(line,p[i].s,n)&&(p[i].s[n-1]=='='||n==len||line[n]==' '))break;}
     if(i==sizeof(p)/sizeof(*p))return false;
     e->kind=p[i].kind;
@@ -61,10 +64,17 @@ static inline unsigned cc_dbg_n(const CcDbgSession *s){return s->total<CC_DBG_CA
 static inline bool cc_dbg_match(const CcDbgEvent *e,unsigned filter,long long day){
     return (!filter || (filter==1?e->kind==DBG_ERROR:filter==2?e->kind==DBG_VIDEO:e->kind==DBG_ACTIVITY))&&(!day||(e->epoch>=day&&e->epoch<day+86400));
 }
-static inline void cc_dbg_window(const CcDbgSession *s,unsigned filter,long long day,unsigned skip,CcDbgWindow *w){
+static inline void cc_dbg_window_order(const CcDbgSession *s,unsigned filter,long long day,unsigned skip,bool oldest,CcDbgWindow *w){
     memset(w,0,sizeof(*w));w->started=s->started;w->unclean=s->total&&!s->clean;
-    for(unsigned i=0;i<cc_dbg_n(s);++i){const CcDbgEvent *e=&s->events[(s->total-1-i)%CC_DBG_CAP];
+    unsigned n=cc_dbg_n(s);
+    for(unsigned i=0;i<n;++i){
+        const unsigned ordinal=oldest?s->total-n+i:s->total-1-i;
+        const CcDbgEvent *e=&s->events[ordinal%CC_DBG_CAP];
         if(!cc_dbg_match(e,filter,day))continue;
-        if(w->total++>=skip && w->count<CC_DBG_ROWS)w->rows[w->count++]=*e;}
+        if(w->total++>=skip&&w->count<CC_DBG_ROWS)w->rows[w->count++]=*e;
+    }
 }
-
+/* Legacy inspection callers continue to see newest first. */
+static inline void cc_dbg_window(const CcDbgSession *s,unsigned filter,long long day,unsigned skip,CcDbgWindow *w){
+    cc_dbg_window_order(s,filter,day,skip,false,w);
+}

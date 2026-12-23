@@ -12,9 +12,9 @@ int main(int argc,char **argv){
  assert(setup_done(legacy));assert(setup_items(&(SetupWizard){.first=true})==4);
  w.first=true; w.prefs=(SetupOptions){.lang=0,.theme=6,.hover=1,.live=1};
  assert(setup_edit(&w,1,1) && w.prefs.lang==2);w.step=1;
- assert(setup_edit(&w,0,1)&&w.prefs.theme==0);assert(setup_edit(&w,0,-1)&&w.prefs.theme==6);
- assert(setup_edit(&w,1,1)&&w.prefs.dark);assert(setup_edit(&w,3,1)&&w.prefs.drawer);
- w.step=2;assert(setup_edit(&w,0,1)&&w.prefs.private_ips);assert(setup_edit(&w,3,1)&&w.prefs.reduce);
+ assert(setup_edit(&w,0,1)&&w.prefs.theme==0);assert(setup_edit(&w,6,-1)&&w.prefs.theme==6);
+ assert(setup_edit(&w,7,1)&&w.prefs.dark);assert(setup_edit(&w,9,1)&&w.prefs.drawer);
+ w.step=2;assert(setup_edit(&w,0,1)&&w.prefs.private_ips);assert(setup_edit(&w,3,1)&&w.prefs.reduce);assert(setup_edit(&w,4,1)&&w.prefs.button_style==1);assert(setup_edit(&w,5,1)&&w.prefs.quiet_notifications);
  assert(setup_store(sd,&w,false));char p[512];setup_path(p,sizeof p,sd,"runtime.log");FILE *f=fopen(p,"wb");assert(f);fputs("first run log",f);fclose(f);
  assert(setup_probe(sd,&restored)==SETUP_RESUME && restored.step==2 && !memcmp(&restored.prefs,&w.prefs,sizeof(w.prefs)));
  w.step=4;assert(setup_store(sd,&w,false));assert(setup_probe(sd,&restored)==SETUP_RESUME && restored.step==4);

@@ -13,9 +13,12 @@ account_hit=ui[ui.index('        if (view->save_accounts) {',ui.index('int ui_to
                ui.index('        if (view->account_games) {',ui.index('int ui_touch('))]
 assert 'proto_account_cloud' not in ui
 assert '"Nube"' not in accounts and 'return UI_CLOUD' not in account_hit
-for page in (accounts,saves):
-    assert 'direction_button(proto_save_prev,false)' in page
-    assert 'direction_button(proto_save_next,true)' in page
+assert 'direction_button(proto_save_prev,false)' in accounts
+assert 'direction_button(proto_save_next,true)' in accounts
+assert 'direction_button(saved_display(proto_save_prev),false)' in saves
+assert 'direction_button(saved_display(proto_save_next),true)' in saves
+assert 'contains(saved_display(proto_save_prev),x,y)' in ui
+assert 'contains(saved_display(proto_save_next),x,y)' in ui
 assert 'contains(proto_save_prev,x,y)' in account_hit and 'contains(proto_save_next,x,y)' in account_hit
 assert 'contains(proto_save_accounts,x,y))return UI_SAVE_GAMES_TAB' in account_hit
 assert 'UI_PREVIOUS || (buttons & VPAD_BUTTON_LEFT)' in main

@@ -4,7 +4,7 @@
 #include <stddef.h>
 /* The two native gallery frames and the two system-player frames.
  * Kept as generated rasters, not as immutable album/source dimensions. */
-enum { ALBUM_FULL=154, ALBUM_NORMAL=109, ALBUM_PLAYER_W=94, ALBUM_PLAYER_H=91,
+enum { ALBUM_FULL=226, ALBUM_NORMAL=154, ALBUM_PLAYER_W=94, ALBUM_PLAYER_H=91,
        ALBUM_REST_W=41, ALBUM_REST_H=29, ALBUM_MAX_COLUMNS=256 };
 typedef struct {unsigned first,last,firstw,lastw,step;} AlbumSpan;
 static inline AlbumSpan album_span(unsigned dst,unsigned n,unsigned out){

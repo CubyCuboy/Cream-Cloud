@@ -2,7 +2,7 @@
 #include <stdbool.h>
 #include "update_policy.h"
 
-#define CREAM_UPDATE_VERSION "0.9.5"
+#define CREAM_UPDATE_VERSION "0.9.6"
 typedef enum {
     UPDATE_IDLE, UPDATE_CHECKING, UPDATE_CURRENT, UPDATE_AVAILABLE, UPDATE_DOWNLOADING,
     UPDATE_VERIFYING, UPDATE_INSTALLING, UPDATE_READY, UPDATE_ERROR
@@ -14,6 +14,10 @@ typedef struct {
 } UpdateView;
 /* Calls are made by the UI thread, after curl_global_init for check/install. */
 const UpdateView *update_view(void);
+const char *update_installed_notes(void);
+bool update_restart_supported(void);
+/* Must follow verified successful update_apply_on_exit and closing all SD consumers. */
+bool update_restart_after_apply(int result);
 bool update_check(void);
 bool update_install(void);
 bool update_cancel(void);

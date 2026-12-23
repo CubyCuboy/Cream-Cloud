@@ -1,8 +1,5 @@
 package com.cremacloud.core
 
-import androidx.compose.ui.graphics.toPixelMap
-import androidx.compose.ui.graphics.toArgb
-import com.cremacloud.testtransfer.decodeImagePreviewOrNull
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.security.MessageDigest
@@ -10,8 +7,13 @@ import java.util.Base64
 import java.util.zip.CRC32
 import java.util.zip.DeflaterOutputStream
 
+internal expect fun decodeMiiPngPixels(bytes: ByteArray, width: Int, height: Int): IntArray?
+
 internal const val MII_SIDE = 32
 internal const val MII_BYTES = MII_SIDE * MII_SIDE * 4
+// Keep the compact 32 px cloud metadata protocol compatible with earlier Wii U.
+internal const val MII_SOURCE_MAX_SIDE = 256
+internal const val MII_SOURCE_MAX_BYTES = 320 * 1024
 private const val ENCODED_LENGTH = ((MII_BYTES + 2) / 3) * 4
 private val profileIdPattern = Regex("8[0-9a-fA-F]{7}")
 private val digestPattern = Regex("[0-9a-f]{64}")
@@ -36,24 +38,29 @@ private fun ByteArray.be(i:Int)=(u(i) shl 24) or (u(i+1) shl 16) or (u(i+2) shl 
 
 /* Only decode a bounded true image from miiimg00.*. The Wii U format is a
  * 24/32-bit TGA (including RLE); PNG is accepted only with bounded IHDR. */
-internal fun decodeMiiRaw(bytes:ByteArray):ByteArray? {
+internal data class MiiRaster(val width:Int,val height:Int,val rgba:ByteArray) {
+    init {
+        require(width in 1..MII_SOURCE_MAX_SIDE && height in 1..MII_SOURCE_MAX_SIDE)
+        require(rgba.size==width*height*4)
+    }
+}
+
+/** Decode the actual portrait without first reducing it to the cloud-marker size. */
+internal fun decodeMiiRaster(bytes:ByteArray):MiiRaster? {
     return runCatching {
-    if(bytes.size !in 18..262144)return null
+    if(bytes.size !in 18..MII_SOURCE_MAX_BYTES)return null
     var width:Int
     var height:Int
     val pixels:IntArray
     if(bytes.size>=33 && bytes.copyOfRange(0,8).contentEquals(signature)) {
         if(bytes.be(8)!=13 || bytes.copyOfRange(12,16).decodeToString()!="IHDR")return null
         width=bytes.be(16);height=bytes.be(20)
-        if(width !in 1..256 || height !in 1..256)return null
-        val bitmap=decodeImagePreviewOrNull(bytes,"miiimg00.png","image/png") ?: return null
-        if(bitmap.width!=width || bitmap.height!=height)return null
-        val map=bitmap.toPixelMap()
-        pixels=IntArray(width*height){ i -> map[i%width,i/width].toArgb() }
+        if(width !in 1..MII_SOURCE_MAX_SIDE || height !in 1..MII_SOURCE_MAX_SIDE)return null
+        pixels = decodeMiiPngPixels(bytes, width, height) ?: return null
     } else {
         if(bytes.u(1)!=0 || bytes.u(2) !in listOf(2,10))return null
         width=bytes.le(12);height=bytes.le(14)
-        if(width !in 1..256 || height !in 1..256)return null
+        if(width !in 1..MII_SOURCE_MAX_SIDE || height !in 1..MII_SOURCE_MAX_SIDE)return null
         val stride=bytes.u(16)/8
         if(bytes.u(16) !in listOf(24,32) || stride !in 3..4)return null
         var offset=18+bytes.u(0)
@@ -77,27 +84,45 @@ internal fun decodeMiiRaw(bytes:ByteArray):ByteArray? {
             offset+=(if(repeated)1 else count)*stride
         }
     }
-    val raw=ByteArray(MII_BYTES)
-    for(y in 0 until MII_SIDE) for(x in 0 until MII_SIDE){
-        // Preserve straight RGBA byte order independently of host endian.
-        val fx=x*(width-1)*256/(MII_SIDE-1);val fy=y*(height-1)*256/(MII_SIDE-1)
-        val sx=fx shr 8;val sy=fy shr 8;val nx=minOf(sx+1,width-1);val ny=minOf(sy+1,height-1)
-        val tx=fx and 255;val ty=fy and 255
-        val a=pixels[sy*width+sx];val b=pixels[sy*width+nx];val c=pixels[ny*width+sx];val d=pixels[ny*width+nx]
-        for((channel,shift) in intArrayOf(16,8,0,24).withIndex()){
-            val top=(((a ushr shift) and 255)*(256-tx)+((b ushr shift) and 255)*tx) shr 8
-            val bottom=(((c ushr shift) and 255)*(256-tx)+((d ushr shift) and 255)*tx) shr 8
-            raw[(y*MII_SIDE+x)*4+channel]=((top*(256-ty)+bottom*ty) shr 8).toByte()
-        }
+    val rgba=ByteArray(width*height*4)
+    for(i in pixels.indices) {
+        val p=pixels[i]
+        rgba[i*4]=(p ushr 16).toByte();rgba[i*4+1]=(p ushr 8).toByte()
+        rgba[i*4+2]=p.toByte();rgba[i*4+3]=(p ushr 24).toByte()
     }
-    raw
+    if((3 until rgba.size step 4).all { rgba[it]==0.toByte() }) return null
+    MiiRaster(width,height,rgba)
 }.getOrNull()
 }
 
-/* Reconstitute a small PNG from validated RGBA using only portable JVM APIs. */
+// Used only for the legacy cloud marker. All account UI uses the original raster.
+internal fun decodeMiiRaw(bytes:ByteArray):ByteArray? = decodeMiiRaster(bytes)?.let(::miiThumbnail)
+
+internal fun miiThumbnail(raster: MiiRaster): ByteArray {
+    val raw=ByteArray(MII_BYTES)
+    fun sample(x:Int,y:Int,channel:Int):Int=raster.rgba[(y*raster.width+x)*4+channel].toInt() and 255
+    for(y in 0 until MII_SIDE) for(x in 0 until MII_SIDE) {
+        val fx=x*(raster.width-1)*256/(MII_SIDE-1)
+        val fy=y*(raster.height-1)*256/(MII_SIDE-1)
+        val sx=fx shr 8;val sy=fy shr 8
+        val nx=minOf(sx+1,raster.width-1);val ny=minOf(sy+1,raster.height-1)
+        val tx=fx and 255;val ty=fy and 255
+        for(channel in 0..3) {
+            val top=sample(sx,sy,channel)*(256-tx)+sample(nx,sy,channel)*tx
+            val bottom=sample(sx,ny,channel)*(256-tx)+sample(nx,ny,channel)*tx
+            raw[(y*MII_SIDE+x)*4+channel]=((top*(256-ty)+bottom*ty) shr 16).toByte()
+        }
+    }
+    return raw
+}
+
 internal actual fun driveMiiPng(avatar:DriveMiiAvatar):ByteArray? {
     val verified=validatedDriveMii(avatar.profileId,avatar.rgbaBase64,avatar.sha256) ?: return null
-    val raw=Base64.getDecoder().decode(verified.rgbaBase64)
+    return miiRasterPng(MiiRaster(MII_SIDE,MII_SIDE,Base64.getDecoder().decode(verified.rgbaBase64)))
+}
+
+internal fun miiRasterPng(raster:MiiRaster):ByteArray {
+    val raw=raster.rgba
     fun DataOutputStream.chunk(name:String,bytes:ByteArray){
         val type=name.encodeToByteArray()
         writeInt(bytes.size);write(type);write(bytes)
@@ -105,16 +130,31 @@ internal actual fun driveMiiPng(avatar:DriveMiiAvatar):ByteArray? {
     }
     val compressed=ByteArrayOutputStream()
     DeflaterOutputStream(compressed).use { z ->
-        for(y in 0 until MII_SIDE) {
-            z.write(0);z.write(raw,y*MII_SIDE*4,MII_SIDE*4)
+        for(y in 0 until raster.height) {
+            z.write(0);z.write(raw,y*raster.width*4,raster.width*4)
         }
     }
     val header=ByteArrayOutputStream().apply {
-        DataOutputStream(this).use { out -> out.writeInt(MII_SIDE);out.writeInt(MII_SIDE);out.write(byteArrayOf(8,6,0,0,0)) }
+        DataOutputStream(this).use { out -> out.writeInt(raster.width);out.writeInt(raster.height);out.write(byteArrayOf(8,6,0,0,0)) }
     }.toByteArray()
     return ByteArrayOutputStream().apply {
         DataOutputStream(this).use { out ->
             out.write(signature);out.chunk("IHDR",header);out.chunk("IDAT",compressed.toByteArray());out.chunk("IEND",byteArrayOf())
         }
     }.toByteArray()
+}
+
+/** Re-encode verified image pixels for the ACT portrait file, never copy arbitrary ZIP data. */
+internal fun miiRasterTga(raster:MiiRaster):ByteArray {
+    val bytes=ByteArray(18+raster.rgba.size)
+    bytes[2]=2
+    bytes[12]=raster.width.toByte();bytes[13]=(raster.width ushr 8).toByte()
+    bytes[14]=raster.height.toByte();bytes[15]=(raster.height ushr 8).toByte()
+    bytes[16]=32;bytes[17]=0x28
+    for(i in 0 until raster.width*raster.height) {
+        val src=i*4;val dst=18+src
+        bytes[dst]=raster.rgba[src+2];bytes[dst+1]=raster.rgba[src+1]
+        bytes[dst+2]=raster.rgba[src];bytes[dst+3]=raster.rgba[src+3]
+    }
+    return bytes
 }

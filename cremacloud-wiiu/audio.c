@@ -136,7 +136,7 @@ static bool muted,music_silenced,repeat_track=true;
 #endif
 static atomic_bool music_finished;
 typedef struct { uint32_t big[ALBUM_FULL*ALBUM_FULL],small[ALBUM_NORMAL*ALBUM_NORMAL]; } AlbumPlanes;
-static AlbumPlanes album_surfaces[3]; /* two live covers + one worker; <420 KiB, no frame-thread memcpy */
+static AlbumPlanes album_surfaces[3]; /* two live covers + one worker; <900 KiB, no frame-thread memcpy */
 typedef struct {
     AlbumPlanes *planes;bool preview;
     char path[600];

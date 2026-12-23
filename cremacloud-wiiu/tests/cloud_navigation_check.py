@@ -49,11 +49,12 @@ enum { ROWS_SHOWN=4 };
 enum { VPAD_BUTTON_A=1,VPAD_BUTTON_B=2,VPAD_BUTTON_DOWN=4,VPAD_BUTTON_UP=8,
        VPAD_BUTTON_LEFT=16,VPAD_BUTTON_RIGHT=32,VPAD_BUTTON_ZR=64,VPAD_BUTTON_X=128,
        VPAD_BUTTON_Y=256,VPAD_BUTTON_PLUS=512 };
-enum { SOUND_TAB,SOUND_BACK };
+enum { SOUND_TAB,SOUND_BACK,SOUND_OPEN,SOUND_ACCEPT };
 typedef struct { int x,y,w,h; } Rect;
+#include "workspace_width.h"
 typedef struct {
     bool cloud,cloud_workspace,workspace_nav,queue_open,offer_open,settings_open,delete_dialog,target,
-      drive_rename_open,upload_prompt_step,cloud_inspect,numeric_keys;
+      drive_rename_open,upload_prompt_step,cloud_inspect,numeric_keys,cloud_account_open,cloud_account_confirm;
     unsigned cloud_column,cloud_location,shift_mode,last_shift,key_selected;
     char rename[241];
     struct { unsigned page; } transfer;
@@ -65,7 +66,7 @@ typedef struct {
 } DriveView;
 static UiView view;
 static DriveView state;
-static unsigned current_library, loads, opened, downloaded, backs, section, refreshed;
+static unsigned current_library, loads, opened, downloaded, backs, section, refreshed, unlinked;
 static bool listing;
 static const DriveView *drive_view(void){return &state;}
 static void drive_select(int dir){state.selected=dir<0?state.selected-1:state.selected+1;}
@@ -76,6 +77,7 @@ static bool drive_cloud_loading(void){return listing;}
 static bool drive_cloud_media(void){return current_library==DRIVE_LIB_MEDIA;}
 static bool drive_name_available(void){return true;}
 static bool drive_trash_available(void){return true;}
+static void drive_unlink(void){++unlinked;state.linked=false;}
 static void drive_back(void){++backs;}
 static void drive_refresh(void){++refreshed;}
 static void drive_action(void){++downloaded;}
@@ -86,11 +88,12 @@ static void audio_play(unsigned sound){(void)sound;}
 static bool contains(Rect r,int x,int y){return x>=r.x&&x<r.x+r.w&&y>=r.y&&y<r.y+r.h;}
 static size_t visible_start(size_t i){return i<ROWS_SHOWN?0:i-ROWS_SHOWN+1;}
 """
-declarations = line(header,"enum { CLOUD_FOCUS_LOCATIONS")+"\n" + cut(header,"enum { UI_LOCAL","};")+"};\n"
+declarations = line(header,"enum { CLOUD_FOCUS_LOCATIONS")+"\n" + cut(header,"enum { UI_LOCAL","};")+"};\n"+line(header,"enum { UI_CLOUD_ACCOUNT=")+"\n"
 rects = "\n".join(line(ui,prefix) for prefix in (
     "static const Rect cloud_library_buttons[]=", "static const Rect cloud_inspect=",
     "static const Rect cloud_inspect_download=", "static const Rect cloud_rename=",
     "static const Rect cloud_back=", "static const Rect cloud_refresh=", "static Rect cloud_library_row(", "static Rect cloud_location_tab(",
+    "static Rect cloud_profile_rect(", "static Rect cloud_profile_back(", "static const Rect cloud_profile_change=",
 ))
 handlers = cut(main,"static bool cloud_selection_is_folder(","static void toggle_mark(") + cut(ui,"static int cloud_library_touch(","/* Shared by touch, stylus and pointer")
 tests = r"""
@@ -180,6 +183,23 @@ int main(void)
     input(UI_NONE,VPAD_BUTTON_DOWN);
     input(UI_NONE,VPAD_BUTTON_A);
     assert(loads==4 && current_library==DRIVE_LIB_ACCOUNTS);
+    /* Account modal has no background actions. A busy transfer cannot be unlinked. */
+    assert(touch(cloud_profile_rect())==UI_CLOUD_ACCOUNT);
+    input(touch(cloud_profile_rect()),0);assert(view.cloud_account_open&&!unlinked);
+    assert(touch(cloud_library_buttons[DRIVE_LIB_ACCOUNTS])==UI_NONE);
+    assert(touch(cloud_profile_change)==UI_NONE);
+    input(UI_NONE,VPAD_BUTTON_A);assert(!view.cloud_account_confirm&&!unlinked);
+    state.busy=state.transfer=false;
+    input(touch(cloud_profile_change),0);assert(view.cloud_account_confirm&&!unlinked);
+    input(UI_NONE,VPAD_BUTTON_B);assert(view.cloud_account_open&&!view.cloud_account_confirm&&!unlinked);
+    input(UI_NONE,VPAD_BUTTON_B);assert(!view.cloud_account_open);
+    /* D-pad focus and explicit confirmation match touch. */
+    view.cloud_column=CLOUD_FOCUS_FILES;
+    input(UI_NONE,VPAD_BUTTON_RIGHT);input(UI_NONE,VPAD_BUTTON_RIGHT);
+    assert(view.cloud_column==CLOUD_FOCUS_PROFILE);
+    input(UI_NONE,VPAD_BUTTON_A);assert(view.cloud_account_open);
+    input(UI_NONE,VPAD_BUTTON_A);assert(view.cloud_account_confirm&&!unlinked);
+    input(UI_NONE,VPAD_BUTTON_A);assert(!view.cloud_account_open&&unlinked==1&&!state.linked&&loads==5&&downloaded==3);
     return 0;
 }
 """
@@ -187,7 +207,7 @@ with tempfile.TemporaryDirectory() as d:
     tmp=Path(d)
     (tmp/"check.c").write_text(decl+sc_idle+declarations+rects+"\n"+handlers+tests,encoding="utf-8")
     exe="check.exe" if os.name=="nt" else "check"
-    command=["cl","/nologo","/std:c11","/utf-8","check.c"] if shutil.which("cl") else ["cc","-std=c11","check.c","-o",exe]
+    command=["cl","/nologo","/std:c11","/utf-8","/I"+str(root),"check.c"] if shutil.which("cl") else ["cc","-std=c11","-I",str(root),"check.c","-o",exe]
     subprocess.run(command,cwd=tmp,check=True)
     subprocess.run([str(tmp/exe)],cwd=tmp,check=True)
 print("Nube: bounded D-pad focus, Ubicaciones, deep-folder tap/A/back, ZR details, downloads and offline isolation passed.")

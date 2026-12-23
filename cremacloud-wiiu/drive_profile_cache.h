@@ -1,5 +1,5 @@
 #pragma once
-/* Public profile artwork only. The single cache file contains no account name,
+/* Public profile artwork only. Avatar and display name are separate, bounded files; neither contains a
  * photo URL, OAuth token or account ID. Cache keys are compared only after
  * /about identifies the current Drive account over authenticated TLS. */
 #include <stdbool.h>
@@ -48,4 +48,24 @@ static inline void dp_screen_name(char out[161],const char *s){
            (unsigned char)s[i+2]>=166&&(unsigned char)s[i+2]<=169){i+=z;continue;}
         memcpy(out+n,s+i,z);i+=z;n+=z;
     }out[n]=0;
+}
+
+/* Display name is personal metadata. Do not load it until authenticated
+ * /about identifies the *current* account. Raw permissionId is never written. */
+static inline bool dp_read_name(const char *path,const unsigned char key[32],char out[161]){
+    FILE *f=fopen(path,"rb");if(!f)return false;
+    char raw[161],clean[161];unsigned char magic[4],stored[32];
+    bool ok=fread(magic,1,4,f)==4&&!memcmp(magic,"CDN1",4)&&
+      fread(stored,1,32,f)==32&&!memcmp(stored,key,32)&&
+      fread(raw,1,sizeof(raw),f)==sizeof(raw)&&raw[160]==0&&fgetc(f)==EOF&&!ferror(f);
+    fclose(f);if(!ok)return false;
+    dp_screen_name(clean,raw);if(strcmp(clean,raw)||!*clean)return false;
+    snprintf(out,161,"%s",clean);return true;
+}
+static inline bool dp_stash_name(const char *part,const unsigned char key[32],const char *name){
+    char cleaned[161]={0};dp_screen_name(cleaned,name);if(!*cleaned)return false;
+    FILE *f=fopen(part,"wb");if(!f)return false;
+    bool ok=fwrite("CDN1",1,4,f)==4&&fwrite(key,1,32,f)==32&&fwrite(cleaned,1,sizeof(cleaned),f)==sizeof(cleaned);
+    if(fclose(f)!=0)ok=false;
+    if(!ok)remove(part);return ok;
 }

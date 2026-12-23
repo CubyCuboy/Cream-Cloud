@@ -13,6 +13,13 @@ int main(int argc,char **argv){
  assert(!cc_dbg_parse("video-work decode-us=127.0.0.1",&e));assert(!cc_dbg_parse("video-work path=/secret",&e));
  CcDbgSession small={0};for(unsigned i=0;i<CC_DBG_CAP+24;++i){assert(cc_dbg_parse("time=1700000000 event=1 result=-1 tick=8",&e));cc_dbg_add(&small,&e);}
  assert(cc_dbg_n(&small)==CC_DBG_CAP);
+ CcDbgSession ordered={0};
+ for(unsigned i=1;i<=CC_DBG_CAP+5;++i){e.epoch=i;e.kind=(i%2)?DBG_ERROR:DBG_VIDEO;strcpy(e.detail,"event=1 result=-1");cc_dbg_add(&ordered,&e);}
+ CcDbgWindow window;cc_dbg_window_order(&ordered,1,0,0,true,&window);
+ assert(window.count==CC_DBG_ROWS&&window.rows[0].epoch==7&&window.rows[1].epoch==9);
+ cc_dbg_window_order(&ordered,1,0,0,false,&window);
+ assert(window.rows[0].epoch==197&&window.rows[1].epoch==195);
+ cc_dbg_window_order(&ordered,1,0,1,true,&window);assert(window.rows[0].epoch==9);
  cc_runtime_init(argv[1]);assert(!cc_debug_verbose());enqueue("event=1 result=-3 tick=99");cc_runtime_shutdown();
  CcDebugView v={.previous=true};assert(cc_debug_view(&v));assert(v.window.total==3 && v.window.unclean);
  v.filter=1;assert(cc_debug_view(&v)&&v.window.total==1);

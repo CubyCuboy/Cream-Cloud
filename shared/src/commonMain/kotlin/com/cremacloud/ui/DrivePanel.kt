@@ -1066,8 +1066,8 @@ private fun CloudMiiPicture(file:DriveFile,side:Int) {
     val bitmap=remember(file.miiAvatar) {
         file.miiAvatar?.let(::driveMiiPng)?.let { decodeImagePreviewOrNull(it,"miiimg00.png","image/png") }
     }
-    if(bitmap!=null) Image(bitmap,contentDescription=file.name,
-        modifier=Modifier.size(side.dp).clip(RoundedCornerShape(8.dp)),contentScale=ContentScale.Fit)
+    if(bitmap!=null) MiiPortrait(bitmap,file.name,
+        Modifier.size(side.dp).clip(RoundedCornerShape(8.dp)))
     else Box(Modifier.size(side.dp).clip(RoundedCornerShape(8.dp))
         .background(MaterialTheme.colorScheme.surfaceVariant),contentAlignment=Alignment.Center) {
         Text(initialsOf(file.name),style=MaterialTheme.typography.labelMedium)
@@ -1292,12 +1292,7 @@ internal fun ReceivedAccountCard(
                 contentAlignment = Alignment.Center
             ) {
                 if (avatar != null) {
-                    Image(
-                        bitmap = avatar,
-                        contentDescription = name,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    MiiPortrait(avatar,name,Modifier.fillMaxSize())
                 } else {
                     Text(
                         text = initialsOf(name),
@@ -1347,7 +1342,7 @@ internal fun ReceivedAccountCard(
                 backup.issue?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         }
-        TransferRecordActions(onPrimary = onOpenEmulator, onHide = onHide, onDelete = onDelete)
+        TransferRecordActions(primaryLabel=tr("account_direct_title"),onPrimary = onOpenEmulator, onHide = onHide, onDelete = onDelete)
         }
     }
 }

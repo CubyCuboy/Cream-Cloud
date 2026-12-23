@@ -55,24 +55,47 @@ internal actual object AccountBackups {
         return out.toByteArray()
     }
 
-    /** An account thumbnail may only originate from miiimg00 of the matching
-     * profile whose account.dat is actually present. Never inspect keys/certs. */
-    internal fun avatarFromZip(zip: ZipFile): DriveMiiAvatar? = profileAvatar(zip,null)
-    private fun profileAvatar(zip: ZipFile, profileId:String?): DriveMiiAvatar? {
+    private fun selectedProfileEntries(zip: ZipFile, profileId: String?): Pair<String,List<Pair<MatchResult,ZipEntry>>>? {
         require(zip.size() <= 8192)
         val all=zip.entries().asSequence().filterNot { it.isDirectory }
             .mapNotNull { e -> actPathRegex.matchEntire(normalizedEntry(e.name))?.let { it to e } }.toList()
-        val ids=all.filter { it.first.groupValues[2].equals("account.dat",true) }
+        val ids=all.filter { it.first.groupValues[2].equals("account.dat",true) && it.second.size>0 }
             .map { it.first.groupValues[1].lowercase() }.distinct()
-        // A multi-account package has no single unambiguous avatar.
         val id=if(profileId==null) ids.singleOrNull() ?: return null else ids.singleOrNull { it==profileId } ?: return null
-        for(filename in listOf("miiimg00.dat","miiimg00.png")) {
-            val entry=all.filter { it.first.groupValues[1].equals(id,true) &&
-                it.first.groupValues[2].equals(filename,true) }.singleOrNull()?.second ?: continue
-            val raw=runCatching { decodeMiiRaw(readEntry(zip,entry,262144)) }.getOrNull() ?: continue
-            driveMiiFromRaw(id,raw)?.let { return it }
-        }
-        return null
+        val entries=all.filter { it.first.groupValues[1].equals(id,true) }
+        if(entries.count { it.first.groupValues[2].equals("account.dat",true) }!=1)return null
+        return id to entries
+    }
+
+    /** A portrait must belong to the selected account, not another ZIP entry. Prefer the largest
+     * valid original image for UI. The 32 pixel marker remains only for legacy Drive metadata. */
+    private fun profileRaster(zip:ZipFile, profileId:String?): Pair<String,MiiRaster>? {
+        val (id,entries)=selectedProfileEntries(zip,profileId) ?: return null
+        val raster=listOf("miiimg00.dat","miiimg00.png").mapNotNull { filename ->
+            val entry=entries.filter { it.first.groupValues[2].equals(filename,true) }.singleOrNull()?.second
+                ?: return@mapNotNull null
+            runCatching { decodeMiiRaster(readEntry(zip,entry,MII_SOURCE_MAX_BYTES.toLong())) }.getOrNull()
+        }.maxByOrNull { it.width*it.height } ?: return null
+        return id to raster
+    }
+    internal fun avatarFromZip(zip:ZipFile):DriveMiiAvatar? {
+        val (id,raster)=profileRaster(zip,null)?:return null
+        return driveMiiFromRaw(id, miiThumbnail(raster))
+    }
+
+    internal fun localProfileFromZip(zip:ZipFile,sourceId:String): OfflineMiiSource {
+        val (id,entries)=selectedProfileEntries(zip,sourceId) ?: error(tr("account_direct_invalid"))
+        val record=entries.single { it.first.groupValues[2].equals("account.dat",true) }.second
+        // Only extract the two public appearance fields. Never install the console's account.dat,
+        // transferable identifier, principal, UUID, cached password, certificates or keys.
+        val public=parseOfflineMii(readEntry(zip,record,65536),id) ?: error(tr("account_direct_invalid"))
+        return public.copy(raster=profileRaster(zip,id)?.second)
+    }
+
+    internal suspend fun localProfile(backupId:String,sourceId:String):OfflineMiiSource {
+        val backup=ReceivedBackups.list().singleOrNull { it.id==backupId } ?: error(tr("core_account_zip_missing"))
+        check(backup.games.isEmpty() && backup.issue==null) { tr("account_direct_invalid") }
+        return ZipFile(ReceivedBackups.archiveFile(backupId)).use { localProfileFromZip(it,sourceId) }
     }
 
     internal fun avatarFromAccountBytes(bytes:ByteArray):DriveMiiAvatar? {
@@ -106,12 +129,19 @@ internal actual object AccountBackups {
         }
     }
 
+    private data class AccountCacheKey(val backup:ReceivedBackup,val length:Long,val modified:Long)
+    private val summaries=object:LinkedHashMap<AccountCacheKey,AccountBackupSummary>(16,0.75f,true) {
+        override fun removeEldestEntry(eldest:MutableMap.MutableEntry<AccountCacheKey,AccountBackupSummary>?)=size>24
+    }
+
     // Legacy archives are indexed by entry name. Only the public manifest and Mii thumbnail are decoded.
     private fun summary(backup: ReceivedBackup): AccountBackupSummary? {
         val archive = ReceivedBackups.archiveFile(backup.id)
         if (!archive.isFile || backup.games.isNotEmpty()) return null
+        val key=AccountCacheKey(backup,archive.length(),archive.lastModified())
+        synchronized(summaries) { summaries[key] }?.let { return it }
         var manifestText: String? = null
-        var avatar: DriveMiiAvatar? = null
+        var avatar: ByteArray? = null
         val discoveredProfiles = linkedMapOf<String, String>()
         var hasOtp = false
         var hasSeeprom = false
@@ -133,7 +163,7 @@ internal actual object AccountBackups {
                     certPathRegex.matches(name) -> hasCerts = true
                 }
             }
-            avatar = runCatching { avatarFromZip(zip) }.getOrNull()
+            avatar = runCatching { profileRaster(zip,null)?.second?.let(::miiRasterPng) }.getOrNull()
         }
         if (discoveredProfiles.isEmpty()) return null
         val manifest = manifestText?.let(::parsePublicManifest)
@@ -148,13 +178,15 @@ internal actual object AccountBackups {
         val profiles = discoveredProfiles.map { (id, name) -> AccountProfileInfo(id, name) }
         val title = backup.name.removeSuffix(".zip")
         return AccountBackupSummary(backup.id, title, backup.source, backup.receivedAt,
-            network, profiles, hasOtp, hasSeeprom, hasCerts, emptyList(), profiles.firstOrNull()?.name ?: title, avatar?.let(::driveMiiPng))
+            network, profiles, hasOtp, hasSeeprom, hasCerts, emptyList(), profiles.firstOrNull()?.name ?: title, avatar).also {
+            synchronized(summaries) { summaries[key]=it }
+        }
     }
 
     internal suspend fun publicAppearance(backupId: String, sourceId: String): LocalProfileAppearance.Public {
         val backup = ReceivedBackups.list().singleOrNull { it.id == backupId } ?: error(tr("core_account_zip_missing"))
         val visible = summary(backup)?.profiles?.singleOrNull { it.id == sourceId } ?: error(tr("profile_target_unavailable"))
-        val png = ZipFile(ReceivedBackups.archiveFile(backupId)).use { zip -> profileAvatar(zip,sourceId)?.let(::driveMiiPng) }
+        val png = ZipFile(ReceivedBackups.archiveFile(backupId)).use { zip -> profileRaster(zip,sourceId)?.second?.let(::miiRasterPng) }
         return LocalProfileAppearance.Public(visible.name,png)
     }
 
@@ -163,6 +195,9 @@ internal actual object AccountBackups {
     }
 
     actual suspend fun list(): List<AccountBackupSummary> = withContext(Dispatchers.IO) {
-        ReceivedBackups.list().mapNotNull { runCatching { summary(it) }.getOrNull() }
+        val backups=ReceivedBackups.list()
+        val ids=backups.mapTo(hashSetOf()) { it.id }
+        synchronized(summaries) { summaries.keys.removeAll { it.backup.id !in ids } }
+        backups.mapNotNull { runCatching { summary(it) }.getOrNull() }
     }
 }

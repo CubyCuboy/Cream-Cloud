@@ -9,6 +9,7 @@
 #include "localization.h"
 #include "gesture_swipe.h"
 #include "update.h"
+#include "update_transaction.h"
 #include "appearance_theme.h"
 #include "input_preferences.h"
 #include "controller_status.h"
@@ -351,7 +352,7 @@ static bool start_host(char ip[16])
     return true;
 }
 
-static bool system_exit,update_exit_requested;
+static bool system_exit,update_exit_requested,update_restart_requested;
 static FILE *diagnostic;
 static size_t diagnostic_bytes;
 
@@ -1055,6 +1056,8 @@ static void open_section(int section)
     }
     view.home = section == UI_HOME;
     view.history = section == UI_HISTORY;
+    view.movement_open=view.movement_detail=view.movement_confirm=false;
+    view.movement_page=view.movement_cursor=0;
     if(view.history){memset(view.activity_ips,0,sizeof(view.activity_ips));view.activity_ip_slot=0;view.activity_tab=HISTORY_RECEIVED;view.activity_cursor=0;drive_show_page(DRIVE_RECEIVED);}
     if(section!=UI_SENT && section!=UI_RECEIVED) view.activity_return=false;
     bool file_section = section == UI_RECEIVED || section == UI_RECEIVED_MEDIA || section == UI_GALLERY ||
@@ -1093,6 +1096,7 @@ static void open_section(int section)
     view.gallery = section == UI_GALLERY || section == UI_RECEIVED_MEDIA;
     view.gallery_filter_nav=false;
     view.cloud_inspect=false;
+    view.cloud_account_open=view.cloud_account_confirm=false;
     view.cloud_workspace=section==UI_CLOUD;
     view.cloud_column=CLOUD_FOCUS_FILES;
     view.cloud_location=DRIVE_LIB_SAVES;
@@ -1224,6 +1228,23 @@ static bool cloud_browser_input(int *input,uint32_t *keys,bool *network,bool *ac
     }
     const bool have=d->selected<d->count;
     const bool ready=!d->busy && !d->transfer && !d->list_error;
+    if(view.cloud_account_open){
+        if(back){if(view.cloud_account_confirm)view.cloud_account_confirm=false;else view.cloud_account_open=false;audio_play(SOUND_BACK);}
+        else if(!d->busy&&!d->transfer&&(hit==UI_CLOUD_ACCOUNT_CHANGE||(buttons&VPAD_BUTTON_A))){
+            if(!view.cloud_account_confirm)view.cloud_account_confirm=true;
+            else{
+                view.cloud_account_open=view.cloud_account_confirm=view.cloud_inspect=false;
+                view.cloud_column=CLOUD_FOCUS_FILES;view.cloud_location=DRIVE_LIB_SAVES;
+                drive_unlink();drive_library(DRIVE_LIB_SAVES);
+                if(*network||(*network=start_network(ac)))drive_action();
+                audio_play(SOUND_ACCEPT);
+            }
+        }
+        return true;
+    }
+    if(hit==UI_CLOUD_ACCOUNT||(!view.cloud_inspect&&(buttons&VPAD_BUTTON_A)&&view.cloud_column==CLOUD_FOCUS_PROFILE)){
+        view.cloud_account_open=true;view.cloud_account_confirm=false;audio_play(SOUND_OPEN);return true;
+    }
     if(view.cloud_inspect) {
         if(back || (buttons&VPAD_BUTTON_ZR) || !have) {
             view.cloud_inspect=false;
@@ -1253,7 +1274,7 @@ static bool cloud_browser_input(int *input,uint32_t *keys,bool *network,bool *ac
     if(buttons&VPAD_BUTTON_LEFT) {
         if(view.cloud_column>CLOUD_FOCUS_LOCATIONS && --view.cloud_column==CLOUD_FOCUS_LOCATIONS)
             view.cloud_location=drive_cloud_library();
-    } else if((buttons&VPAD_BUTTON_RIGHT) && view.cloud_column<CLOUD_FOCUS_DETAILS) {
+    } else if((buttons&VPAD_BUTTON_RIGHT) && view.cloud_column<CLOUD_FOCUS_PROFILE) {
         ++view.cloud_column;
     }
     if(view.cloud_column==CLOUD_FOCUS_LOCATIONS) {
@@ -1675,22 +1696,35 @@ static bool update_input(int hit,uint32_t buttons,bool *network,bool *ac,bool ot
         if(update_exit_requested)return false;
         view.update_notes_full=view.update_confirm=false;
         if(hit==UI_NONE && (buttons&VPAD_BUTTON_A))hit=UI_UPDATE_EXIT;
-        if(hit!=UI_UPDATE_EXIT)return false;
+        else if(hit==UI_NONE && (buttons&VPAD_BUTTON_X)&&update_restart_supported())hit=UI_UPDATE_RESTART;
+        if(hit!=UI_UPDATE_EXIT && !(hit==UI_UPDATE_RESTART&&update_restart_supported()))return false;
         buttons=0;
     }
     if(hit==UI_NONE && !buttons)return false; /* No note scans/font work while idle. */
     const bool waiting=phase==UPDATE_CHECKING || update_staging(phase);
     const bool safe_cancel=phase==UPDATE_CHECKING || phase==UPDATE_DOWNLOADING;
     if(view.update_notes_full){
-        const size_t limit=ui_update_full_limit();
+        const size_t limit=ui_update_full_limit(&view);
         if(hit==UI_BACK || (buttons&(VPAD_BUTTON_B|VPAD_BUTTON_X))){
-            view.update_notes_full=false;view.update_scroll=0;audio_play(SOUND_BACK);
+            view.update_notes_full=false;view.update_scroll=0;
+            if(view.update_notes_from_offer){
+                view.update_notes_from_offer=false;view.home=true;view.settings_open=false;
+                view.update_layer=UPDATE_LAYER_OFFER;
+            }
+            audio_play(SOUND_BACK);
         }else if((hit==UI_UPDATE_NOTES_UP||(buttons&VPAD_BUTTON_UP))&&view.update_scroll)--view.update_scroll;
         else if((hit==UI_UPDATE_NOTES_DOWN||(buttons&VPAD_BUTTON_DOWN))&&view.update_scroll<limit)++view.update_scroll;
         return hit!=UI_NONE||buttons!=0;
     }
-    if(!view.update_confirm && update_view()->notes[0] && (hit==UI_UPDATE_NOTES_FULL || (buttons&VPAD_BUTTON_X))){
-        view.update_notes_full=true;view.update_scroll=0;audio_play(SOUND_OPEN);return true;
+    if(!view.update_confirm){
+        const bool have_new=update_view()->notes[0] && phase!=UPDATE_CURRENT;
+        if(hit==UI_UPDATE_NOTES_INSTALLED || (buttons&VPAD_BUTTON_L) ||
+           (!have_new && (buttons&VPAD_BUTTON_X)) ||
+           (have_new && (hit==UI_UPDATE_NOTES_FULL || (buttons&(VPAD_BUTTON_X|VPAD_BUTTON_R))))){
+            view.update_notes_current=hit==UI_UPDATE_NOTES_INSTALLED||(buttons&VPAD_BUTTON_L)||!have_new;
+            view.update_notes_from_offer=false;view.update_notes_full=true;view.update_scroll=0;
+            audio_play(SOUND_OPEN);return true;
+        }
     }
     if(hit==UI_BACK || (buttons&VPAD_BUTTON_B)) {
         if(view.update_confirm) {
@@ -1716,16 +1750,6 @@ static bool update_input(int hit,uint32_t buttons,bool *network,bool *ac,bool ot
         if(buttons&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT)) {
             view.settings_selected=(buttons&VPAD_BUTTON_RIGHT)?1:0;
             audio_play(SOUND_MOVE);
-        }
-    } else {
-        const size_t limit=ui_update_notes_limit();
-        if(hit==UI_UPDATE_NOTES_UP || (buttons&VPAD_BUTTON_UP)) {
-            if(view.update_scroll)--view.update_scroll;
-            return true;
-        }
-        if(hit==UI_UPDATE_NOTES_DOWN || (buttons&VPAD_BUTTON_DOWN)) {
-            if(view.update_scroll<limit)++view.update_scroll;
-            return true;
         }
     }
     if(hit==UI_NONE && (buttons&VPAD_BUTTON_A))hit=ui_update_primary(&view);
@@ -1764,15 +1788,16 @@ static bool update_input(int hit,uint32_t buttons,bool *network,bool *ac,bool ot
                 audio_play(SOUND_ERROR);
             }
         }
-    } else if(hit==UI_UPDATE_EXIT && phase==UPDATE_READY && !view.update_confirm) {
+    } else if((hit==UI_UPDATE_EXIT || hit==UI_UPDATE_RESTART) && phase==UPDATE_READY && !view.update_confirm) {
         if(other_work) {
             snprintf(view.settings_notice,sizeof(view.settings_notice),cc_text(CC_TX_WAIT_FOR_TASKS_TO_FINISH_BEFORE_EXITIN_0439));
             audio_play(SOUND_ERROR);
         } else {
             /* Finish all content consumers, then attempt the verified rename.
-             * The OS menu transition is requested after cleanup, never by a
-             * remote launch or by reopening the new app. */
+             * The only optional relaunch is an explicit request via the documented
+             * Aroma API after a successful transaction and all consumers stop. */
             audio_play(SOUND_ACCEPT);
+            update_restart_requested=hit==UI_UPDATE_RESTART&&update_restart_supported();
             update_exit_requested=true;
             system_exit=true;
         }
@@ -2370,17 +2395,21 @@ int main(int argc, char **argv)
             const uint32_t a=(pad_sample?pad.trigger:0)|(ir.visible?0u:external_buttons);
             if(!first && !update_exit_requested){
                 if(a&VPAD_BUTTON_A)requested=UI_UPDATE_EXIT;
-                if(graphics && ir.visible && ir.clicked && !ir.grab_block &&
-                   ui_touch(ir.x,ir.y,&view)==UI_UPDATE_EXIT)requested=UI_UPDATE_EXIT;
+                else if((a&VPAD_BUTTON_X)&&update_restart_supported())requested=UI_UPDATE_RESTART;
+                if(graphics && ir.visible && ir.clicked && !ir.grab_block){
+                    const int point=ui_touch(ir.x,ir.y,&view);
+                    if(point==UI_UPDATE_EXIT||point==UI_UPDATE_RESTART)requested=point;
+                }
                 if(graphics && down && !update_ready_touch && ui_touch_enabled()){
                     VPADTouchData point={0};
                     VPADGetTPCalibratedPointEx(VPAD_CHAN_0,VPAD_TP_854X480,&point,&pad.tpNormal);
-                    if(ui_touch(point.x,point.y,&view)==UI_UPDATE_EXIT)requested=UI_UPDATE_EXIT;
+                    const int chosen=ui_touch(point.x,point.y,&view);
+                    if(chosen==UI_UPDATE_EXIT||chosen==UI_UPDATE_RESTART)requested=chosen;
                 }
             }
             if(pad_sample)update_ready_touch=down;
             view.controller_pointer=ir;
-            if(requested==UI_UPDATE_EXIT){
+            if(requested==UI_UPDATE_EXIT||requested==UI_UPDATE_RESTART){
                 const bool busy=drive_view()->busy || lan_transfer_active() || send_queue_busy() ||
                     file_browser_view()->loading || saves_background_busy() || audio_picker_busy();
                 dirty|=update_input(requested,0,&network,&ac,busy);
@@ -2637,7 +2666,7 @@ int main(int argc, char **argv)
                           touch_x>=167 && touch_y>=142 && touch_y<430 && sw.dy) {
                     ui_settings_scroll(&view,sw.dy);dirty=true;hit=UI_NONE;
                 } else if(view.settings_open && view.settings_page==UI_SAVE_LAYOUT_PAGE && !view.queue_open &&
-                          touch_x>=168 && touch_y>=173 && touch_y<401 && abs(dx)>42 && abs(dx)>abs(dy))
+                          touch_x>=(ui_drawer_enabled()?48:168) && touch_y>=140 && touch_y<401 && abs(dx)>42 && abs(dx)>abs(dy))
                     hit=dx<0?UI_NEXT:UI_PREVIOUS;
                 else if ((view.cloud || view.queue_open || view.settings_open || view.files_open) && abs(dy)>=36 && abs(dy)>abs(dx))
                     buttons |= dy<0 ? VPAD_BUTTON_DOWN : VPAD_BUTTON_UP;
@@ -2849,8 +2878,10 @@ int main(int argc, char **argv)
                rest screen, diagnostics or sidebar behind a confirmation. */
             if(ir.visible&&(ir.clicked||ir.held||ir.grab_block||ir.grabbing)&&!gamepad_action)buttons&=~VPAD_BUTTON_A;
             if(ir.visible&&(ir.grab_block||ir.grabbing)&&!gamepad_action)buttons&=~VPAD_BUTTON_B;
-            uint32_t sheet_keys=buttons&(VPAD_BUTTON_A|VPAD_BUTTON_B|VPAD_BUTTON_X|VPAD_BUTTON_UP|VPAD_BUTTON_DOWN|VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT);
-            dirty|=update_input(hit,sheet_keys,&network,&ac,false);
+            uint32_t sheet_keys=buttons&(VPAD_BUTTON_A|VPAD_BUTTON_B|VPAD_BUTTON_X|VPAD_BUTTON_Y|VPAD_BUTTON_L|VPAD_BUTTON_R|VPAD_BUTTON_UP|VPAD_BUTTON_DOWN|VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT);
+            const bool busy=drive_view()->busy || lan_transfer_active() || send_queue_busy() ||
+                file_browser_view()->loading || saves_background_busy() || audio_picker_busy();
+            dirty|=update_input(hit,sheet_keys,&network,&ac,busy);
             hit=UI_NONE;buttons=0;action_plus=false;touch_rest_held=false;
             goto update_modal_workers;
         }
@@ -3500,6 +3531,44 @@ int main(int argc, char **argv)
             hit = UI_NONE;
             buttons = 0;
         }
+        if(view.history && !view.queue_open && !view.settings_open){
+            if(!view.movement_open && (hit==UI_HISTORY_ARCHIVE||(buttons&VPAD_BUTTON_PLUS))){
+                view.movement_open=true;view.movement_page=view.movement_cursor=0;
+                view.movement_detail=view.movement_confirm=false;
+                const bool ok=movement_open();
+                snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",ok?"":cc_text(CC_TX_MOVEMENT_ERROR));
+                hit=UI_NONE;buttons=0;dirty=true;audio_play(SOUND_OPEN);
+            }else if(view.movement_open){
+                const size_t count=movement_count();
+                if(hit==UI_BACK||(buttons&VPAD_BUTTON_B)){
+                    if(view.movement_confirm)view.movement_confirm=false;
+                    else if(view.movement_detail)view.movement_detail=false;
+                    else view.movement_open=false;
+                    audio_play(SOUND_BACK);
+                }else if(!view.movement_detail){
+                    if(hit==2||(buttons&VPAD_BUTTON_X)||(view.movement_confirm&&(buttons&VPAD_BUTTON_A))){
+                        if(count&&!view.movement_confirm)view.movement_confirm=true;
+                        else if(count&&view.movement_confirm){
+                            bool ok=media_clear_movement_archive();view.movement_confirm=false;
+                            view.movement_page=view.movement_cursor=0;
+                            snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(ok?CC_TX_MOVEMENT_DONE:CC_TX_MOVEMENT_ERROR));
+                            audio_play(ok?SOUND_ACCEPT:SOUND_ERROR);
+                        }
+                    } else if(!view.movement_confirm){
+                        if(hit==0||(buttons&(VPAD_BUTTON_L|VPAD_BUTTON_LEFT))){
+                            if(view.movement_page){--view.movement_page;view.movement_cursor=0;}
+                        }else if(hit==1||(buttons&(VPAD_BUTTON_R|VPAD_BUTTON_RIGHT))){
+                            if((view.movement_page+1)*3<count){++view.movement_page;view.movement_cursor=0;}
+                        }else if(hit>=10&&hit<=12&&view.movement_page*3+(size_t)(hit-10)<count){
+                            view.movement_cursor=(unsigned)(hit-10);view.movement_detail=true;
+                        }else if((buttons&VPAD_BUTTON_A)&&view.movement_page*3+view.movement_cursor<count)view.movement_detail=true;
+                        else if((buttons&VPAD_BUTTON_UP)&&view.movement_cursor)--view.movement_cursor;
+                        else if((buttons&VPAD_BUTTON_DOWN)&&view.movement_cursor<2&&view.movement_page*3+view.movement_cursor+1<count)++view.movement_cursor;
+                    }
+                }
+                dirty|=(hit!=UI_NONE||buttons);hit=UI_NONE;buttons=0;
+            }
+        }
         if(view.history && !view.queue_open && !view.settings_open) {
             unsigned tab=view.activity_tab;
             if(hit<=UI_HISTORY_TAB0 && hit>=UI_HISTORY_TAB2)tab=(unsigned)(UI_HISTORY_TAB0-hit);
@@ -3936,6 +4005,7 @@ int main(int argc, char **argv)
         if (view.connections_open && !view.lan_ip_open && !view.target && !view.queue_open && !view.settings_open &&
             hit != UI_QUEUE && hit != UI_SETTINGS && !(buttons & (VPAD_BUTTON_ZR|VPAD_BUTTON_ZL))) {
             size_t count = view.connection_count, total = count + view.count;
+            if(view.lan_private_ips&&view.lan_action==6)view.lan_action=0;
             if(buttons&VPAD_BUTTON_L){hit=active?UI_STOP:UI_HOST;buttons&=~VPAD_BUTTON_L;}
             else if(buttons&VPAD_BUTTON_R){hit=UI_SEARCH;buttons&=~VPAD_BUTTON_R;}
             bool peer_ip=(hit<=UI_LAN_PEER_IP0 && hit>UI_LAN_PEER_IP0-6);
@@ -4178,24 +4248,6 @@ int main(int argc, char **argv)
                 audio_play(SOUND_KEY);dirty=true;
                 hit=UI_NONE;buttons&=~(VPAD_BUTTON_Y|VPAD_BUTTON_A);
             }
-            if(view.settings_page==UI_MOVEMENT_PAGE && !view.cache_page){
-                if(view.movement_confirm&&(hit==UI_BACK||(buttons&VPAD_BUTTON_B))){
-                    view.movement_confirm=false;hit=UI_NONE;buttons=0;dirty=true;
-                } else if(hit!=UI_BACK && !(buttons&VPAD_BUTTON_B)){
-                    int nav=(buttons&(VPAD_BUTTON_L|VPAD_BUTTON_LEFT|VPAD_BUTTON_UP))?0:
-                        (buttons&(VPAD_BUTTON_R|VPAD_BUTTON_RIGHT|VPAD_BUTTON_DOWN))?1:
-                        (buttons&VPAD_BUTTON_X)||(view.movement_confirm&&(buttons&VPAD_BUTTON_A))?2:hit;
-                    if(nav==0&&!view.movement_confirm&&view.movement_page)--view.movement_page;
-                    if(nav==1&&!view.movement_confirm&&(view.movement_page+1)*3<movement_count())++view.movement_page;
-                    if(nav==2&&movement_count()){
-                        if(!view.movement_confirm)view.movement_confirm=true;
-                        else{bool ok=media_clear_movement_archive();view.movement_confirm=false;view.movement_page=0;
-                            snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(ok?CC_TX_MOVEMENT_DONE:CC_TX_MOVEMENT_ERROR));
-                            audio_play(ok?SOUND_ACCEPT:SOUND_ERROR);}
-                    }
-                    if(nav>=0||buttons){dirty=true;hit=UI_NONE;buttons=0;}
-                }
-            }
             size_t elements = view.cache_page==1?5:view.cache_page==2?1:
                 view.cache_page==3?2:view.cache_page>=4?0:ui_settings_count(&view);
             if(view.cache_page==3 && (buttons&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT)))
@@ -4256,9 +4308,6 @@ int main(int argc, char **argv)
                     view.cache_page=2;view.settings_selected=0;audio_play(SOUND_BACK);
                 } else if(view.cache_page==3 && index==1 && view.cache.ready && view.cache_expected){
                     home_menu_protect();cache_begin(true);audio_play(SOUND_START);
-                } else if (!view.settings_page && index==UI_MOVEMENT_TILE) {
-                    view.settings_page=UI_MOVEMENT_PAGE;view.settings_selected=0;view.movement_page=0;view.movement_confirm=false;
-                    bool ok=movement_open();snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",ok?"":cc_text(CC_TX_MOVEMENT_ERROR));audio_play(SOUND_OPEN);
                 } else if(!view.settings_page && index==UI_SETUP_SETTINGS_TILE) {
                     view.setup=(SetupWizard){.active=true,.contact=touched,
                         .prefs=ui_setup_current(view.lan_private_ips,view.lan_live_status)};
@@ -4284,8 +4333,9 @@ int main(int argc, char **argv)
                     if(view.settings_page==UI_UPDATE_PAGE) {
                         /* Distinguish failure before/after the first presented frame. */
                         update_entry_pending=true;cc_runtime_event(CC_LOG_UPDATE,200);
-                        view.update_notes_full=false;
+                        view.update_notes_full=view.update_notes_current=view.update_notes_from_offer=false;
                         view.update_confirm=false;
+                        view.workspace_nav=false;
                         view.update_scroll=0;
                         audio_play(SOUND_OPEN);
                     }
@@ -5729,7 +5779,7 @@ int main(int argc, char **argv)
 #endif
     }
 
-    if(graphics && update_exit_requested)ui_exit_screen(false);
+    if(graphics && update_exit_requested)ui_exit_screen(false,update_restart_requested);
     controller_rumble_stop();
 #ifdef CREAM_PERF
     if (perf_enabled()) perf_toggle(sd ? WHBGetSdCardMountPath() : NULL, ui_backend());
@@ -5758,16 +5808,16 @@ int main(int argc, char **argv)
     if (ac) ACFinalize();
     stop_diagnostic();
     if (graphics) {
-        if(update_exit_requested)ui_exit_screen(true);
+        if(update_exit_requested)ui_exit_screen(true,update_restart_requested);
         audio_shutdown();
         ui_shutdown();
     }
     else WHBLogConsoleFree();
+    int update_apply_result=CC_UPDATE_APPLY_NOT_STAGED;
     if(update_exit_requested) {
-        const int result=update_apply_on_exit();
-        cc_runtime_event(CC_LOG_UPDATE,result<0?result:100+result);
+        update_apply_result=update_apply_on_exit();
+        cc_runtime_event(CC_LOG_UPDATE,update_apply_result<0?update_apply_result:100+update_apply_result);
     }
-    update_release_loader();
     cc_runtime_shutdown();
     if (sd) {
         // Old versions persisted ordinary notices. Leave recovery journals intact.
@@ -5781,11 +5831,17 @@ int main(int argc, char **argv)
     }
     KPADShutdown();
     home_menu_update(false);
+    if(!update_exit_requested)update_release_loader();
     if(update_exit_requested) {
         /* process_running() deliberately ended our application loop without
          * a ProcUI EXITING event. Ask the OS to leave and process its messages
          * until WHB performs ProcUIShutdown. No SYS exit shortcut. */
-        SYSLaunchMenu();
+        /* Never restart the previous, failed or unverified package. The
+           documented Aroma launch export is optional; a synchronous failure
+           is handled by the ordinary menu route. */
+        const bool restarted=update_restart_requested&&update_restart_after_apply(update_apply_result);
+        update_release_loader();
+        if(!restarted)SYSLaunchMenu();
         const OSTime deadline=OSGetSystemTime()+OSMillisecondsToTicks(6000);
         while(WHBProcIsRunning()){
             if(OSGetSystemTime()>=deadline){

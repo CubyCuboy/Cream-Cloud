@@ -103,5 +103,5 @@ assert 'static const CcTextId about_lines[]' in ui and 'CcTextId kind,text' in u
 assert 'CcTextId name;' in (root/'appearance_theme.h').read_text(encoding='utf8')
 assert 'CcTextId music_picker_kind_text' in (root/'music_picker.h').read_text(encoding='utf8')
 assert 'strcmp(link->status,"Desconectado")' in ui
-assert 'label(244,423,565,2,muted,cc_text(' in ui
+assert 'CC_TX_CREDIT_PAGES' in ui and 'contains(about_next,x,y)' in ui
 print(f"Locale: {len(pairs)} sorted ES/EN keys, format safety, system detection, manual persistence, fallback and controller/touch entry passed.")

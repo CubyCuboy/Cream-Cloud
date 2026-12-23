@@ -28,7 +28,7 @@ assert "if(page==UI_SAVE_LAYOUT_PAGE){draw_saved_layout(view);return;}" in ui
 assert "transition_local=saved_preview_change?7:" in ui
 assert "view.settings_open && view.settings_page==UI_SAVE_LAYOUT_PAGE && !view.queue_open &&" in main
 preview_render = between(ui, "static void draw_saved_layout(", "enum { UPDATE_NOTES_WIDTH")
-assert "saved_layout_card(i,grid)" in preview_render
+assert "draw_saved_shelf_card(saved_layout_card(i,grid)" in preview_render and "draw_saved_shelf_heading(view,true)" in preview_render
 assert "if(applied) action_icon" in preview_render
 assert tx("12 juegos · 2 filas de 6") in preview_render and "draw_pad_button" in preview_render
 assert all(api not in preview_render for api in ("saves_game(", "audio_picker", "stat(", "fopen("))
@@ -41,6 +41,7 @@ source = r"""
 #include <string.h>
 #include "appearance_theme.h"
 typedef struct { int x,y,w,h; } Rect;
+#include "workspace_width.h"
 typedef struct {
     bool settings_open, queue_open, saved_preview_grid;
     unsigned settings_page, cache_page;
@@ -91,8 +92,8 @@ static void geometry(bool grid,unsigned count){
     assert(saved_layout_slots(grid)==count);
     for(unsigned i=0;i<count;++i) {
         const Rect r=saved_layout_card(i,grid);
-        assert(r.x>saved_layout_frame.x && r.x+r.w<saved_layout_frame.x+saved_layout_frame.w);
-        assert(r.y>saved_layout_frame.y && r.y+r.h<saved_layout_frame.y+saved_layout_frame.h);
+        Rect real=saved_library_card(i,grid);assert(r.x==real.x && r.y==real.y && r.w==real.w && r.h==real.h);
+        assert(r.x>=(compact_drawer?48:168) && r.x+r.w<=844 && r.y>=140 && r.y+r.h<=391);
         for(unsigned j=0;j<i;++j)assert(disjoint(r,saved_layout_card(j,grid)));
     }
 }
@@ -107,9 +108,9 @@ int main(void) {
     assert(event(UI_NONE,VPAD_BUTTON_DOWN,true) && model.saved_preview_cursor==3);
     assert(event(UI_NONE,VPAD_BUTTON_UP,true) && model.saved_preview_cursor==2);
     assert(event(tap(saved_layout_next),0,true) && model.saved_preview_cursor==14);
-    assert(tap(saved_layout_card(5,true))==17 && tap(saved_layout_card(6,true))==UI_NONE);
+    assert(tap(saved_layout_card(5,true))==11 && tap(saved_layout_card(11,true))==17);
     assert(tap(saved_layout_next)==UI_NONE);
-    assert(event(tap(saved_layout_card(5,true)),0,true) && model.saved_preview_cursor==17);
+    assert(event(tap(saved_layout_card(11,true)),0,true) && model.saved_preview_cursor==17);
     assert(!writes && !appearance_rev);
     assert(event(tap(proto_settings_back),0,true) && model.settings_page==1 && !save_grid_mode);
     open_from_appearance();assert(model.saved_preview_cursor==0 && !model.saved_preview_grid);

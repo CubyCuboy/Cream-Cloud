@@ -25,21 +25,27 @@ typedef struct { int x,y,w,h; } Rect;
 #include "workspace_width.h"
 static bool compact_drawer;
 typedef struct {
-    bool update_confirm,update_notes_full,settings_open;unsigned cache_page;
+    bool update_confirm,update_notes_full,update_notes_current,update_notes_from_offer,home,settings_open;unsigned cache_page,update_layer;
     size_t settings_selected,update_scroll;
     unsigned settings_page;
     char settings_notice[120];
 } UiView;
-enum { UI_NONE=-1, UI_BACK=-2, VPAD_BUTTON_B=1, VPAD_BUTTON_A=2,
-       VPAD_BUTTON_LEFT=4, VPAD_BUTTON_RIGHT=8, VPAD_BUTTON_UP=16, VPAD_BUTTON_DOWN=32, VPAD_BUTTON_X=64 };
+enum { UI_NONE=-1, UI_BACK=-2,UI_UP_DIAG=-3100,UI_UPDATE_NOTES_INSTALLED=-3110,UI_UPDATE_RESTART=-3111,UPDATE_LAYER_OFFER=1, VPAD_BUTTON_B=1, VPAD_BUTTON_A=2,
+       VPAD_BUTTON_LEFT=4, VPAD_BUTTON_RIGHT=8, VPAD_BUTTON_UP=16, VPAD_BUTTON_DOWN=32, VPAD_BUTTON_X=64,VPAD_BUTTON_Y=128,VPAD_BUTTON_L=256,VPAD_BUTTON_R=512 };
 enum { SOUND_BACK,SOUND_MOVE,SOUND_ERROR,SOUND_START,SOUND_OPEN,SOUND_ACCEPT };
 static void audio_play(int sound) {(void)sound;}
 static void home_menu_protect(void){}
-static bool system_exit,update_exit_requested;
+static bool system_exit,update_exit_requested,update_restart_requested,restart_supported;
 static UiView view;
 static UpdateView doc;
 static int checks,installs,cancels;
-static bool network_expected;
+static bool network_expected;static struct{bool busy,loading;}other;
+#define drive_view() (&other)
+#define file_browser_view() (&other)
+#define lan_transfer_active() false
+#define send_queue_busy() false
+#define saves_background_busy() false
+#define audio_picker_busy() false
 const UpdateView *update_view(void){return &doc;}
 bool update_check(void){++checks;doc.phase=UPDATE_CHECKING;return true;}
 bool update_install(void){++installs;doc.phase=UPDATE_DOWNLOADING;return true;}
@@ -53,8 +59,9 @@ static int cloud_measure(const char *s,int size){
     for(;*s;++s)if(((unsigned char)*s&0xc0)!=0x80)width+=7*size;
     return width;
 }
-size_t ui_update_notes_limit(void);
-size_t ui_update_full_limit(void);
+size_t ui_update_full_limit(const UiView *v);
+const char *update_installed_notes(void){return "installed notes\nkeep original";}
+bool update_restart_supported(void){return restart_supported;}
 """
 constants=cut(header,"enum { UI_UPDATE_PAGE","int ui_update_primary")
 rects="\n".join(s for s in ui.splitlines() if s.startswith("static const Rect update_"))
@@ -88,14 +95,14 @@ source=decl+constants+rects+"\n"+measure+helpers+notes+input_impl+harness+r"""
 static int tap(Rect r){return update_page_touch(&view,r.x+r.w/2,r.y+r.h/2);}
 int main(void){
     assert(disjoint(update_notes_open,update_back) && disjoint(update_notes_open,update_primary_button));
-    assert(disjoint(update_card,update_notes_panel) && disjoint(update_notes_panel,update_primary_button));
-    assert(disjoint(update_notes_up,update_notes_down) && disjoint(update_confirm_cancel,update_confirm_ok));
+    assert(disjoint(update_card,update_note_installed) && disjoint(update_note_installed,update_notes_open));
+    assert(disjoint(update_note_installed,update_note_hint) && disjoint(update_note_hint,update_primary_button));
+    assert(disjoint(update_confirm_cancel,update_confirm_ok));
     assert(disjoint(update_reader_body,update_reader_back)&&disjoint(update_reader_body,update_reader_up)&&disjoint(update_reader_body,update_reader_down));
     assert(update_reader.x*2+update_reader.w==854 && update_confirm_panel.x*2+update_confirm_panel.w==854);
     assert(update_reader_body.w>=UPDATE_NOTES_WIDTH && update_reader_back.y>update_reader_body.y+update_reader_body.h);
     assert(update_confirm_panel.w>=700&&update_confirm_cancel.h>=48&&update_confirm_ok.w>=340);
-    assert(update_notes_up.x>=update_notes_panel.x && update_notes_down.y+update_notes_down.h<=
-        update_notes_panel.y+update_notes_panel.h);
+    assert(disjoint(update_ready_menu_choice,update_ready_restart));
     bool network=false,ac=false;
     view.settings_page=UI_UPDATE_PAGE;
     doc.phase=UPDATE_IDLE;
@@ -109,30 +116,25 @@ int main(void){
     assert(update_input(UI_NONE,VPAD_BUTTON_B,&network,&ac,false) && cancels==1);
     doc.phase=UPDATE_AVAILABLE;
     snprintf(doc.notes,sizeof(doc.notes),"%s","Cambios\r\nPrimera línea\nÑandú\nRetoques\nNube\nGalería\nLAN");
-    assert(ui_update_notes_limit()==3);
+    assert(tap(update_note_installed)==UI_UPDATE_NOTES_INSTALLED);
+    assert(update_input(tap(update_note_installed),0,&network,&ac,false)&&view.update_notes_full&&view.update_notes_current);
+    ui_update_full_limit(&view);
+    assert(!strcmp(update_notes_cache.raw,update_installed_notes()));
+    assert(update_input(UI_BACK,0,&network,&ac,false)&&!view.update_notes_full);
     assert(tap(update_notes_open)==UI_UPDATE_NOTES_FULL && update_input(tap(update_notes_open),0,&network,&ac,false));
     assert(view.update_notes_full && update_input(UI_NONE,VPAD_BUTTON_X,&network,&ac,false) && !view.update_notes_full);
     char orig[120];snprintf(orig,sizeof(orig),"%s",doc.notes);doc.notes[0]=0;
     for(unsigned row=0;row<80;++row)strcat(doc.notes,"SD / LAN\n");
     assert(update_input(UI_NONE,VPAD_BUTTON_X,&network,&ac,false) && view.update_notes_full);
-    assert(tap(update_primary_button)==UI_NONE && ui_update_full_limit()>50);
+    assert(tap(update_primary_button)==UI_NONE && ui_update_full_limit(&view)>50);
     for(unsigned i=0;i<100;++i)assert(update_input(tap(update_reader_down),0,&network,&ac,false));
-    assert(view.update_scroll==ui_update_full_limit());
-    /* Long Spanish/English release text reflows using the physical width.
-       The fixed reader must not accidentally reuse the wider preview index. */
+    assert(view.update_scroll==ui_update_full_limit(&view));
+    /* The same full reader has identical geometry in classic/drawer modes. */
     char original_notes[sizeof(doc.notes)];memcpy(original_notes,doc.notes,sizeof doc.notes);
     memset(doc.notes,0,sizeof doc.notes); for(unsigned i=0;i<89;++i)strcat(doc.notes,i%2?"archivo ":"profile ");
-    compact_drawer=false;ui_update_notes_limit();size_t narrow=update_notes_cache.count;
-    compact_drawer=true;ui_update_notes_limit();size_t wide=update_notes_cache.count;
-    assert(wide<narrow && update_notes_cache.width==pane_rect(true,update_preview_body).w);
-    ui_update_full_limit();assert(update_notes_cache.width==update_reader_body.w && update_notes_cache.count>=narrow);
-    for(int wid=0;wid<2;wid++){
-        assert(disjoint(pane_rect(wid,update_notes_up),pane_rect(wid,update_preview_body)));
-        assert(disjoint(pane_rect(wid,update_notes_down),pane_rect(wid,update_preview_body)));
-        Rect v=pane_rect(wid,update_preview_body);assert(v.x>=34&&v.x+v.w<=840);
-        assert(v.y+v.h<=update_notes_panel.y+update_notes_panel.h);
-        Rect header=pane_rect(wid,(Rect){226,79,369,48});assert(disjoint(header,pane_rect(wid,update_diag_entry)));
-    }
+    compact_drawer=false;ui_update_full_limit(&view);size_t narrow=update_notes_cache.count;
+    compact_drawer=true;ui_update_full_limit(&view);size_t wide=update_notes_cache.count;
+    assert(wide==narrow && update_notes_cache.width==update_reader_body.w);
     compact_drawer=false;memcpy(doc.notes,original_notes,sizeof doc.notes);
 
     view.settings_open=true;
@@ -147,14 +149,14 @@ int main(void){
     assert(update_input(tap(update_reader_back),0,&network,&ac,false) && !view.update_notes_full && !view.update_scroll);
     assert(installs==0 && cancels==1);
     snprintf(doc.notes,sizeof(doc.notes),"%s",orig);
-    assert(tap(update_notes_up)==UI_NONE && tap(update_notes_down)==UI_UPDATE_NOTES_DOWN);
-    assert(update_input(tap(update_notes_down),0,&network,&ac,false) && view.update_scroll==1);
-    assert(update_input(tap(update_notes_up),0,&network,&ac,false) && view.update_scroll==0);
+    assert(ui_update_sheet(&view)==3); /* base wizard fenced too */
+    assert(tap(update_note_installed)==UI_UPDATE_NOTES_INSTALLED && tap(update_notes_open)==UI_UPDATE_NOTES_FULL);
+    for(int x=0;x<854;x+=11)assert(update_page_touch(&view,x,224)==UI_NONE); /* status rail inert */
     assert(update_input(tap(update_primary_button),0,&network,&ac,false));
     assert(view.update_confirm && !installs && view.settings_selected==0);
     view.settings_selected=1;assert(dispatch_modal(UI_NONE,VPAD_BUTTON_A,(FakeIR){.visible=true,.clicked=true})&&!installs&&view.update_confirm);
     view.settings_selected=0;assert(release_tap(1,UI_UPDATE_INSTALL,UI_UPDATE_INSTALL,false,false)==UI_NONE);
-    assert(tap(update_back)==UI_NONE && tap(update_notes_down)==UI_NONE &&
+    assert(tap(update_back)==UI_NONE && update_page_touch(&view,update_notes_open.x+update_notes_open.w-1,360)==UI_NONE &&
            update_page_touch(&view,45,150)==UI_NONE);
     assert(update_input(UI_NONE,VPAD_BUTTON_A,&network,&ac,false) && !view.update_confirm && !installs);
     assert(update_input(UI_UPDATE_INSTALL,0,&network,&ac,false) && view.update_confirm && !installs);
@@ -179,10 +181,14 @@ int main(void){
     assert(ui_update_primary(&view)==UI_UPDATE_EXIT);
     for(int y=0;y<480;y+=7)for(int x=0;x<854;x+=7)
         assert(update_page_touch(&view,x,y)==(contains(update_ready_return,x,y)?UI_UPDATE_EXIT:UI_NONE));
+    restart_supported=true;
+    assert(tap(update_ready_menu_choice)==UI_UPDATE_EXIT && tap(update_ready_restart)==UI_UPDATE_RESTART);
     assert(!update_input(UI_UPDATE_INSTALL,0,&network,&ac,false) && !update_exit_requested && installs==1);
-    assert(update_input(tap(update_ready_return),0,&network,&ac,true) && !system_exit && !update_exit_requested);
+    assert(update_input(tap(update_ready_menu_choice),0,&network,&ac,true) && !system_exit && !update_exit_requested);
     assert(!update_input(UI_NONE,VPAD_BUTTON_B,&network,&ac,false) && view.settings_page==UI_UPDATE_PAGE);
-    assert(!update_input(UI_NONE,VPAD_BUTTON_X,&network,&ac,false) && !view.update_notes_full);
+    assert(update_input(UI_NONE,VPAD_BUTTON_X,&network,&ac,false) && !view.update_notes_full &&
+           system_exit && update_exit_requested && update_restart_requested);
+    system_exit=update_exit_requested=update_restart_requested=false;
     assert(!update_input(UI_BACK,VPAD_BUTTON_A,&network,&ac,false) && !system_exit);
     assert(update_input(UI_NONE,VPAD_BUTTON_A,&network,&ac,false) && system_exit && update_exit_requested);
     assert(!update_input(UI_UPDATE_EXIT,0,&network,&ac,false));

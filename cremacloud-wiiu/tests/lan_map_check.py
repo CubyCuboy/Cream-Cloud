@@ -106,6 +106,9 @@ int main(void) {
         Rect peer=lan_map_card(i);
         assert(r.x>=peer.x+peer.w || r.x+r.w<=peer.x);
         Rect eye=lan_map_peer_ip(peer);
+        Rect open=lan_map_action_for(peer,false),hidden=lan_map_action_for(peer,true);
+        assert(open.x>=eye.x+eye.w && hidden.x==eye.x && hidden.w>open.w &&
+               hidden.x+hidden.w==peer.x+peer.w-7);
         assert(r.x>=eye.x+eye.w || r.x+r.w<=eye.x || r.y>=eye.y+eye.h || r.y+r.h<=eye.y);
     }
   }

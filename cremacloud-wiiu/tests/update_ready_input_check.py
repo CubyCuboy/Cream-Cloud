@@ -14,7 +14,7 @@ code=r"""
 #include <stdint.h>
 #include <assert.h>
 #include "update.h"
-enum{UI_NONE=-1,UI_UPDATE_EXIT=-206,UI_UPDATE_PAGE=16,VPAD_BUTTON_A=1,VPAD_CHAN_0=0,VPAD_TP_854X480=1};
+enum{UI_NONE=-1,UI_UPDATE_EXIT=-206,UI_UPDATE_RESTART=-3111,UI_UPDATE_PAGE=16,VPAD_BUTTON_A=1,VPAD_BUTTON_X=2,VPAD_CHAN_0=0,VPAD_TP_854X480=1};
 typedef struct {int x,y,touched;} VPADTouchData;
 typedef struct {int x,y;bool visible,clicked,grab_block;} Cursor;
 static UpdateView doc;
@@ -22,12 +22,13 @@ static const UpdateView *update_view(void){return &doc;}
 static struct { bool settings_open,queue_open,workspace_nav,resting,alerts_modal,update_notes_full,update_confirm;
  unsigned settings_page,cache_page; char settings_notice[30]; Cursor controller_pointer;int touch_fx;}view;
 static struct {uint32_t trigger; VPADTouchData tpNormal;}pad;
-static bool update_exit_requested,update_ready_presented,update_ready_touch,graphics=true,pad_sample=true,network,ac,dirty,touch_enabled=true,busy_now;
+static bool restart_supported,update_exit_requested,update_ready_presented,update_ready_touch,graphics=true,pad_sample=true,network,ac,dirty,touch_enabled=true,busy_now;
 static int globals,returns,aborts,calibrates;
 static uint32_t external_buttons;
 static Cursor ir;
 static void ui_scroll_abort(int id){assert(id==1||id==2);aborts++;}
 static void touch_fx_suspend(int *v){(void)v;}
+bool update_restart_supported(void){return restart_supported;}
 static bool ui_touch_enabled(void){return touch_enabled;}
 static void VPADGetTPCalibratedPointEx(int chan,int mode,VPADTouchData *out,const VPADTouchData *p){++calibrates;*out=*p;}
 /* The actual rectangle and all points on either side are exercised in update_ui_check. */
@@ -41,7 +42,7 @@ static void *never(void){return 0;}
 #define saves_background_busy() (false)
 #define audio_picker_busy() (false)
 static bool update_input(int hit,uint32_t b,bool *n,bool *a,bool blocked){
- assert(hit==UI_UPDATE_EXIT&&!b);++returns;if(!blocked)update_exit_requested=true;return true;
+ assert((hit==UI_UPDATE_EXIT||hit==UI_UPDATE_RESTART)&&!b);++returns;if(!blocked)update_exit_requested=true;return true;
 }
 static void step(void){
  do {
@@ -64,7 +65,7 @@ int main(void){
  ir.x=50;ir.y=60;ir.grab_block=true;step();assert(returns==1);
  ir.grab_block=false;step();assert(returns==2);
  ir.clicked=false;pad.trigger=VPAD_BUTTON_A;step();assert(returns==3&&!update_exit_requested);
- busy_now=false;pad.trigger=0;ir.visible=false;external_buttons=VPAD_BUTTON_A;step();
+ busy_now=false;pad.trigger=0;ir.visible=false;restart_supported=true;external_buttons=VPAD_BUTTON_X;step();
  assert(returns==4&&update_exit_requested&&globals==1);
  step();assert(returns==4&&globals==1);
  return 0;

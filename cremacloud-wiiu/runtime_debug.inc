@@ -13,8 +13,6 @@ static void dbg_observe(unsigned which,const char *line){
     dbg_enter();cc_dbg_add(&debug_sessions[which],&e);dbg_leave();
     atomic_fetch_add(&dbg_revision,1);
 }
-static long long dbg_day(unsigned mode){if(!mode)return 0;time_t t=time(NULL);if(t<=0)return -86400;
-    long long n=(long long)t;return (n/86400-(mode==2))*86400;}
 unsigned cc_debug_generation(void){return atomic_load(&dbg_revision);}
 bool cc_debug_verbose(void){return atomic_load(&dbg_verbose);}
 void cc_debug_set_verbose(bool enabled){atomic_store(&dbg_verbose,enabled);atomic_store(&dbg_write_pref,true);atomic_fetch_add(&dbg_revision,1);}
@@ -22,9 +20,12 @@ bool cc_debug_view(CcDebugView *v){
     if(atomic_flag_test_and_set_explicit(&dbg_lock,memory_order_acquire))return false;
     const CcDbgSession *s=v->preview?&debug_frozen:&debug_sessions[v->previous?1:0];
     const unsigned rev=cc_debug_generation();
-    const unsigned filter=v->preview?0:v->filter;long long day=v->preview?0:dbg_day(v->day);
-    cc_dbg_window(s,filter,day,v->offset,&v->window);
-    if(v->offset>=v->window.total && v->offset){v->offset=v->window.total?v->window.total-1:0;cc_dbg_window(s,filter,day,v->offset,&v->window);}
+    const unsigned filter=v->preview?0:v->filter;
+    cc_dbg_window_order(s,filter,0,v->offset,v->oldest,&v->window);
+    const unsigned max=v->window.total>CC_DBG_ROWS?v->window.total-CC_DBG_ROWS:0;
+    if(v->offset>max){
+        v->offset=max;cc_dbg_window_order(s,filter,0,v->offset,v->oldest,&v->window);
+    }
     v->generation=rev;dbg_leave();return true;
 }
 bool cc_debug_freeze(CcDebugView *v){
@@ -32,9 +33,8 @@ bool cc_debug_freeze(CcDebugView *v){
     if(atomic_flag_test_and_set_explicit(&dbg_lock,memory_order_acquire))return false;
     const CcDbgSession *s=&debug_sessions[v->previous?1:0];
     debug_frozen.total=0;debug_frozen.started=s->started;
-    long long day=dbg_day(v->day);
     for(unsigned i=cc_dbg_n(s);i>0;--i){const CcDbgEvent *e=&s->events[(s->total-i)%CC_DBG_CAP];
-        if(cc_dbg_match(e,v->filter,day))debug_frozen.events[debug_frozen.total++]=*e;}
+        if(cc_dbg_match(e,v->filter,0))debug_frozen.events[debug_frozen.total++]=*e;}
     debug_frozen.clean=s->clean;
     bool ok=debug_frozen.total&&debug_frozen.started>0;
     dbg_leave();if(ok){v->preview=true;v->offset=0;cc_debug_view(v);}return ok;

@@ -83,6 +83,7 @@ static bool dp_access(DPJob *j,DPBuffer*b){return j->access[0]!=0;}
 fixture+=src[src.index('static void dp_purge'):]
 fixture+=r'''
 static bool exists(void){FILE *f=fopen("./cache/drive-avatar-v1.bin","rb");if(!f)return false;fclose(f);return true;}
+static bool name_exists(void){FILE *f=fopen("./cache/drive-name-v1.bin","rb");if(!f)return false;fclose(f);return true;}
 static void request_at(OSTime t){assert(drive_profile());dp_tick(t);assert(dp_active);dp_work(NULL);dp_tick(t);}
 int main(void){
     char longname[225];memset(longname,'n',sizeof(longname));longname[222]=0;
@@ -91,17 +92,17 @@ int main(void){
     for(int i=0;i<8;++i)assert(!dp_photo_url(bad[i]));
     unsigned char imgout[DP_BYTES];assert(!drive_profile_decode(oversized,sizeof(oversized),imgout));assert(!drive_profile_decode(img,7,imgout));
     unsigned char buf[9]; DPBuffer bounded={buf,0,8};assert(dp_receive("12345678",1,8,&bounded)==8);assert(dp_receive("x",1,1,&bounded)==0);
-    request_at(1);assert(gets==1&&photos==1&&exists()&&dp_ui.photo&&!strcmp(dp_ui.name,"Demo")&&dp_ui.rgba[0]==12&&dp_ui.rgba[1]==34);
+    request_at(1);assert(gets==1&&photos==1&&exists()&&name_exists()&&dp_ui.photo&&!strcmp(dp_ui.name,"Demo")&&dp_ui.rgba[0]==12&&dp_ui.rgba[1]==34);
     for(int t=2;t<71;++t){drive_profile();dp_tick(t);}assert(!dp_active&&gets==1);
     memset(&dp_ui,0,sizeof(dp_ui));dp_next=0;request_at(75);assert(gets==2&&photos==1&&dp_ui.photo);
     owner="002";name="New";dp_next=0;request_at(76);assert(photos==2&&!strcmp(dp_ui.name,"New")); /* same URL, new identity */
-    dp_next=0;link="https://example.com/a";request_at(77);assert(!dp_ui.photo&&!strcmp(dp_ui.name,"New")&&!exists()&&photos==2);
+    dp_next=0;name="";link="https://example.com/a";request_at(77);assert(!dp_ui.photo&&!strcmp(dp_ui.name,"New")&&!exists()&&photos==2);
     dp_next=0;link="";request_at(78);assert(!dp_ui.photo&&!strcmp(dp_ui.name,"New"));
     dp_next=0;link="https://lh3.googleusercontent.com/a/updated";request_at(79);assert(dp_ui.photo&&photos==3);
     dp_next=0;drive_profile();dp_tick(80);assert(dp_active);dp_work(NULL);dp_reset();view.linked=false;
     dp_tick(81);assert(!drive_profile()&&!dp_ui.name[0]&&!dp_ui.photo&&dp_active);
-    dp_work(NULL);dp_tick(82);assert(!exists()); /* stale worker may never publish a previous account */
-    setup_auth_ready=true;dp_next=0;request_at(90);assert(dp_ui.photo&&!exists()); /* staged wizard grants are RAM-only */
+    dp_work(NULL);dp_tick(82);assert(!exists()&&!name_exists()); /* stale worker may never publish a previous account */
+    setup_auth_ready=true;dp_next=0;request_at(90);assert(dp_ui.photo&&!exists()&&!name_exists()); /* staged wizard grants are RAM-only */
     dp_reset();setup_auth_ready=false;dp_shutdown();assert(!exists());
 }
 '''

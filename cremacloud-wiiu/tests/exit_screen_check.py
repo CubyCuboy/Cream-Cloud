@@ -3,8 +3,8 @@ from pathlib import Path
 root=Path(__file__).resolve().parents[1]
 main=(root/'main.c').read_text('utf8')
 ui=(root/'ui.c').read_text('utf8')
-start=main.index('if(graphics && update_exit_requested)ui_exit_screen(false);')
-finish=main.index('if(update_exit_requested)ui_exit_screen(true);',start)
+start=main.index('if(graphics && update_exit_requested)ui_exit_screen(false,update_restart_requested);')
+finish=main.index('if(update_exit_requested)ui_exit_screen(true,update_restart_requested);',start)
 assert start < main.index('pthread_join(discovery.thread',start) < finish
 assert finish < main.index('audio_shutdown();',finish) < main.index('ui_shutdown();',finish)
 assert finish < main.index('update_apply_on_exit();',finish) < main.index('SYSLaunchMenu();',finish)

@@ -24,19 +24,19 @@ if(view.setup.active){
     bool changed=false;unsigned n=setup_rows(w->step),count=setup_items(w);
     if(keys&VPAD_BUTTON_UP){w->focus=(w->focus+count-1)%count;dirty=true;}
     if(keys&VPAD_BUTTON_DOWN){w->focus=(w->focus+1)%count;dirty=true;}
-    if(w->focus>=n && (keys&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT))){
-        unsigned next=setup_footer_move(w,w->focus,(keys&VPAD_BUTTON_LEFT)?-1:1);
-        if(next!=w->focus){w->focus=next;audio_play(SOUND_MOVE);dirty=true;}
-    }
+    /* LEFT/RIGHT operate steps, never alter an option. UP/DOWN moves the
+       option focus; A or an explicit tap chooses it. Review requires A/tap. */
+    if(choice==UI_NONE && (keys&VPAD_BUTTON_LEFT) && w->step){choice=(int)n+1;keys&=~VPAD_BUTTON_A;}
+    if(choice==UI_NONE && (keys&VPAD_BUTTON_RIGHT) && w->step<SETUP_PAGES-1){choice=(int)n;keys&=~VPAD_BUTTON_A;}
     if(keys&VPAD_BUTTON_B){
         if(!w->first){(void)drive_setup_finish(false);w->active=false;view.settings_notice[0]=0;audio_play(SOUND_BACK);dirty=true;goto update_input_finished;}
         if(w->step){w->step--;w->focus=0;changed=true;}
-    }else if(choice>=0 || (keys&VPAD_BUTTON_A) || ((keys&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT))&&w->focus<n)){
+    }else if(choice>=0 || (keys&VPAD_BUTTON_A)){
         unsigned i=choice>=0?(unsigned)choice:w->focus;w->focus=i;dirty=true;
         if(i<n){
             if(w->step==3){const DriveView *d=drive_view();
                 if(!drive_setup_ready()&&!d->pending&&!d->busy){w->auth_attempt=true;w->error=mount && drive_setup_begin()?0:3;audio_play(w->error?SOUND_ERROR:SOUND_OPEN);}
-            }else {changed=setup_edit(w,i,(keys&VPAD_BUTTON_LEFT)?-1:1);audio_play(SOUND_KEY);}
+            }else {changed=setup_edit(w,i,1);audio_play(SOUND_KEY);}
         }else if(i==n){
             if(w->step==SETUP_PAGES-1){
                 /* Reapply the persisted draft if an interrupted first-run commit is retried.

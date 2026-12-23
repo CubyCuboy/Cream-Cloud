@@ -5,7 +5,7 @@ root = Path(__file__).resolve().parents[1]
 ui = (root/'ui.c').read_text(encoding='utf-8')
 assert 'draw_control_dpad(x,y,button,colors,style);return;' in ui
 assert 'draw_control_dpad(x,y,direction,colors,CONTROL_WIIU);' in ui
-assert 'draw_pad_button_as(tile.x+8,tile.y+34,PAD_DOWN' in ui
+assert 'draw_pad_button_as(tile.x+8,tile.y+26,PAD_DOWN' in ui
 assert 'if(!visible_pad_button(button))return;' in ui
 assert 'draw_direction_caption(' in ui and 'draw_pad_button(x,y-4,direction' in ui
 assert 'settings_scroll_down={' not in ui and 'settings_scroll_up={' not in ui

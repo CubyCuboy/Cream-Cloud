@@ -23,11 +23,28 @@ internal data class CemuInstall(
 
 internal expect fun chooseCemuFolder(onResult: (String?) -> Unit)
 
+internal data class CemuAccountImportPreview(
+    val install: CemuInstall,
+    val backupId: String,
+    val sourceId: String,
+    val sourceName: String,
+    val portrait: ByteArray?,
+    val newProfileId: String,
+    val canMakePrimary: Boolean,
+    val recoveryPending: Boolean,
+    internal val sourceFingerprint: String,
+    internal val settingsFingerprint: String?
+)
+internal data class CemuAccountImportResult(val profileId:String,val primary:Boolean,val settingsBackup:String?)
+
 internal data class SaveVersionComparison(val added: Int, val changed: Int, val removed: Int, val unchanged: Int)
 
 internal expect object CemuSaves {
     fun selectedEmulator(): WiiUEmulator
     suspend fun selectEmulator(emulator: WiiUEmulator): CemuInstall?
+    suspend fun previewAccountImport(install:CemuInstall,backupId:String,sourceId:String):CemuAccountImportPreview
+    suspend fun importLocalAccount(preview:CemuAccountImportPreview,makePrimary:Boolean,emulatorClosed:Boolean):CemuAccountImportResult
+    suspend fun recoverAccountSelection(install:CemuInstall,emulatorClosed:Boolean):String
     suspend fun importAccountAppearance(install: CemuInstall, backupId: String, sourceId: String, targetId: String)
     suspend fun scan(): CemuInstall?
     suspend fun configure(path: String): CemuInstall

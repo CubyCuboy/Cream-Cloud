@@ -15,7 +15,8 @@ native=(R/"cremacloud-wiiu/ui.c").read_text(encoding="utf8")
 main=(R/"cremacloud-wiiu/main.c").read_text(encoding="utf8")
 kotlin=(R/"shared/src/commonMain/kotlin/com/cremacloud/ui/ConfigScreen.kt").read_text(encoding="utf8")
 assert "if (v->settings_page == 8) return CC_CREDITS_COUNT;" in native
-assert "draw_source_qr(628,168,155,entry->url)" in native
+assert "draw_source_qr(q.x,q.y,credit_qr.w,entry->url)" in native
+assert "contains(about_next,x,y)" in native and "credit_move=page==75" in native
 assert "view.settings_selected+1<elements" in main and "UI_CREDIT_SECTION_NEXT" in main
 assert "CreamThirdPartyCredits()" in kotlin and "uri.openUri(entry.url)" in kotlin
 doc=(R/"docs/THIRD-PARTY-CREDITS.md").read_text(encoding="utf8")

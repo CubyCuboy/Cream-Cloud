@@ -5,8 +5,12 @@ static inline Rect setup_box(const SetupWizard *w,unsigned i){
     unsigned n=setup_rows(w->step),foot=setup_items(w)-n;
     if(i<n){
         if(w->step==0)return (Rect){27,117+(int)i*83,800,74};
-        if(w->step==3)return (Rect){27,118,800,83};
-        return (Rect){27,114+(int)i*64,800,59};
+        if(w->step==1){
+            if(i<7)return (Rect){27+(int)(i%3)*269,114+(int)(i/3)*70,262,65};
+            return (Rect){27+(int)(i-7)*269,326,262,64};
+        }
+        if(w->step==2)return (Rect){27,114+(int)i*45,800,41};
+        return (Rect){27,118,800,83};
     }
     if(i==n){
         if(foot==1)return (Rect){27,407,800,58};

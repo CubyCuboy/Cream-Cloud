@@ -5,7 +5,7 @@ extern bool drive_profile_decode(const unsigned char *,size_t,unsigned char[DP_B
 typedef struct {unsigned char *p;size_t used,cap;} DPBuffer;
 typedef struct {
     char access[sizeof(access_token)],refresh[sizeof(refresh_token)],app[sizeof(client)],app_secret[sizeof(secret)];
-    char file[360],part[370];bool purge,persist,verified,want_retry;
+    char file[360],part[370],namefile[360],namepart[370];bool purge,persist,verified,want_retry;
     unsigned epoch;
     DriveProfile info;
 } DPJob;
@@ -61,7 +61,8 @@ static bool dp_access(DPJob *j,DPBuffer *b){
 }
 /* Remove all disk records from an old session even if unlink raced a fetch.
  * All SD I/O, including purge, is serialized on this optional worker. */
-static void dp_purge(const DPJob *j){if(*j->file){remove(j->file);remove(j->part);}}
+static void dp_purge_avatar(const DPJob *j){if(*j->file){remove(j->file);remove(j->part);}}
+static void dp_purge(const DPJob *j){dp_purge_avatar(j);if(*j->namefile){remove(j->namefile);remove(j->namepart);}}
 static void *dp_work(void *unused){
     (void)unused;DPJob *j=&dp_job;
     OSThread *self=OSGetCurrentThread();OSSetThreadAffinity(self,OS_THREAD_ATTRIB_AFFINITY_ANY);
@@ -75,7 +76,25 @@ static void *dp_work(void *unused){
     const char *id=string(u,"permissionId"),*link=string(u,"photoLink");
     if(!dp_identity(id)){cJSON_Delete(doc);goto done;}
     dp_screen_name(j->info.name,string(u,"displayName"));j->verified=true;
-    if(!dp_photo_url(link)){if(j->persist)dp_purge(j);cJSON_Delete(doc);goto done;}
+    if(j->persist&&*j->namefile){
+        unsigned char identity[32];mbedtls_sha256_context names;mbedtls_sha256_init(&names);
+        bool valid=mbedtls_sha256_starts_ret(&names,0)==0&&
+            mbedtls_sha256_update_ret(&names,(const unsigned char*)id,strlen(id)+1)==0&&
+            mbedtls_sha256_finish_ret(&names,identity)==0;mbedtls_sha256_free(&names);
+        char cached_name[161]={0};
+        bool cached=valid&&dp_read_name(j->namefile,identity,cached_name);
+        if(!cached)remove(j->namefile);
+        if(cached&&!*j->info.name)snprintf(j->info.name,sizeof(j->info.name),"%s",cached_name);
+        if(valid&&*j->info.name&&(!cached||strcmp(cached_name,j->info.name))&&!atomic_load(&dp_stop)&&
+           dp_stash_name(j->namepart,identity,j->info.name)){
+            if(!atomic_load(&dp_stop)){
+                /* Some FAT implementations do not replace an existing file. */
+                remove(j->namefile);
+                if(rename(j->namepart,j->namefile)!=0)remove(j->namepart);
+            }else remove(j->namepart);
+        }
+    }
+    if(!dp_photo_url(link)){if(j->persist)dp_purge_avatar(j);cJSON_Delete(doc);goto done;}
     unsigned char key[32];mbedtls_sha256_context hash;mbedtls_sha256_init(&hash);
     bool keyed=mbedtls_sha256_starts_ret(&hash,0)==0 &&
         mbedtls_sha256_update_ret(&hash,(const unsigned char*)id,strlen(id)+1)==0 &&
@@ -83,7 +102,7 @@ static void *dp_work(void *unused){
         mbedtls_sha256_finish_ret(&hash,key)==0;mbedtls_sha256_free(&hash);
     if(j->persist && keyed && *j->file && dp_read_cache(j->file,key,j->info.rgba))j->info.photo=true;
     else{
-        if(j->persist)dp_purge(j);
+        if(j->persist)dp_purge_avatar(j);
         unsigned char *src=malloc(DP_INPUT_LIMIT+1);
         if(src){DPBuffer img={src,0,DP_INPUT_LIMIT};
             j->info.photo=dp_request(link,NULL,NULL,&img)&&drive_profile_decode(src,img.used,j->info.rgba);
@@ -102,6 +121,9 @@ static void dp_paths(DPJob *j){
     int n=snprintf(j->file,sizeof(j->file),"%s" CREAM_CONFIG_DIR "/cache/drive-avatar-v1.bin",mount_path);
     if(n<=0||(size_t)n>=sizeof(j->file)){*j->file=0;return;}
     snprintf(j->part,sizeof(j->part),"%s.part",j->file);
+    n=snprintf(j->namefile,sizeof(j->namefile),"%s" CREAM_CONFIG_DIR "/cache/drive-name-v1.bin",mount_path);
+    if(n<=0||(size_t)n>=sizeof(j->namefile)){*j->namefile=0;return;}
+    snprintf(j->namepart,sizeof(j->namepart),"%s.part",j->namefile);
 }
 static void dp_reset(void){
     ++dp_epoch;dp_wanted=false;dp_next=0;dp_needs_purge=true;
