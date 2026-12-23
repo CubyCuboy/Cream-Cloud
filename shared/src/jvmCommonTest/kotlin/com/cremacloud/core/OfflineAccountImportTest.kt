@@ -189,6 +189,32 @@ internal class OfflineAccountImportTest {
         assertFails { recoverAccountSettings(base) }
     }
 
+    @Test fun utf16XmlCannotBypassExternalEntityChecks()=fixture { baseDir,root,base,install,_ ->
+        // Every ASCII character is followed by NUL, escaping a UTF-8 substring
+        // check if the parser subsequently auto-detects UTF-16 from the raw bytes.
+        val unsafe=("<?xml version=\"1.0\" encoding=\"UTF-16LE\"?>"+
+            "<!DOCTYPE content []>"+
+            "<content><Account><PersistentId>2147483649</PersistentId></Account></content>")
+            .toByteArray(Charsets.UTF_16LE)
+        baseDir.resolve("settings.xml").writeBytes(unsafe)
+        val incoming=source()
+        val plan=prepareAccountImport(root,base,install,incoming,"test",id)
+        assertFalse(plan.canMakePrimary)
+        assertFails { installOfflineAccount(root,base,plan,incoming,true) }
+        assertContentEquals(unsafe,baseDir.resolve("settings.xml").readBytes())
+    }
+
+    @Test fun identicalSettingsAtDifferentLocationInvalidatePrimaryPreview()=fixture { baseDir,root,base,install,settings ->
+        val other=baseDir.resolve("different-emulator-settings").apply { mkdir() }
+        other.resolve("settings.xml").writeBytes(settings)
+        val incoming=source()
+        val plan=prepareAccountImport(root,base,install,incoming,"test",id)
+        assertFails { installOfflineAccount(root,LocalCemuEntry(other),plan,incoming,true) }
+        assertContentEquals(settings,baseDir.resolve("settings.xml").readBytes())
+        assertContentEquals(settings,other.resolve("settings.xml").readBytes())
+        assertFalse(baseDir.resolve("mlc01/usr/save/system/act/80000041").exists())
+    }
+
     @Test fun malformedSettingsCannotBecomePrimaryAndDoNotOverwriteExistingSettings()=fixture { baseDir,root,base,install,_ ->
         val unsafe="<!DOCTYPE content SYSTEM \"file:///private\"><content><Account><PersistentId>0</PersistentId></Account></content>"
         baseDir.resolve("settings.xml").writeText(unsafe)

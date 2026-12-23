@@ -2183,7 +2183,13 @@ class CremaCloudViewModel(
             catch(err:Exception){
                 if(revision!=connectionRevision || _clientState.value.targetAddress.trim()!=target)return@launch
                 val reason=tr("ui_error_descargando_821c1620",item.filename)
-                _clientState.update { it.copy(transferBanner=reason) }
+                val confirmed=testTransferClient.localDownloadCheckpointBytes(target,item)
+                _clientState.update { current -> current.copy(transferBanner=reason,
+                    serverOutbox=current.serverOutbox.map { offer ->
+                        if(offer.id==item.id && offer.sha256==item.sha256 && offer.sizeBytes==item.sizeBytes &&
+                            offer.filename==item.filename && offer.mimeType==item.mimeType)
+                            offer.copy(confirmedBytes=confirmed) else offer
+                    }) }
                 recordPeerFileFailure(notice,reason)
                 rememberReceiptError(target,item)
                 flushReceiptError(target,item,revision)

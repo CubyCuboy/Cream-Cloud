@@ -3457,6 +3457,7 @@ private fun TransferScreen(
                     OutboxPendingRow(
                         item = item,
                         onDownload = onDownloadOutbox,
+                        origin = remoteName?.let { com.cremacloud.ui.hideLanAddresses(it) },
                         onReject = { dismissed.add(item.id) }
                     )
                 }
@@ -3535,9 +3536,11 @@ private sealed interface ReceivedHistoryItem {
 private fun OutboxPendingRow(
     item: OutboxFileSummary,
     onDownload: (OutboxFileSummary) -> Unit,
+    origin:String? = null,
     onReject: () -> Unit = {}
 ) {
     val colors = MaterialTheme.colorScheme
+    val recoverable=item.confirmedBytes in 1 until item.sizeBytes
     Surface(color = colors.surface, shape = RoundedCornerShape(14.dp),
         border = androidx.compose.foundation.BorderStroke(1.dp, colors.outlineVariant), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3549,12 +3552,22 @@ private fun OutboxPendingRow(
                     Text(item.filename, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     Text(formatByteSize(item.sizeBytes), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 }
-                CollectionLabel(tr("ui_por_aceptar_bcde01f9"))
+                CollectionLabel(tr(if(recoverable)"transfer_download_interrupted" else "ui_por_aceptar_bcde01f9"))
+            }
+            if(recoverable) {
+                origin?.let { Text("${tr("ui_origen_0285f6d3")}: $it",
+                    style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant) }
+                LinearProgressIndicator(progress={item.confirmedBytes.toFloat()/item.sizeBytes},modifier=Modifier.fillMaxWidth())
+                Text(tr("transfer_download_verified_missing",formatByteSize(item.confirmedBytes),
+                    formatByteSize(item.sizeBytes-item.confirmedBytes)),style=MaterialTheme.typography.bodySmall,
+                    color=colors.onSurfaceVariant)
             }
             HorizontalDivider(color = colors.outlineVariant.copy(alpha = .65f))
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Button(onClick = { onDownload(item) }) { Text(tr("ui_aceptar_y_descargar_838acc68")) }
+                Button(onClick = { onDownload(item) }) {
+                    Text(tr(if(recoverable)"transfer_download_continue" else "ui_aceptar_y_descargar_838acc68"))
+                }
                 TextButton(onClick = onReject) { Text(tr("ui_rechazar_2b004c12"), color = colors.error) }
             }
         }

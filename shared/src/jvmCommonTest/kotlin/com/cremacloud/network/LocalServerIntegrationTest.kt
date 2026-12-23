@@ -26,6 +26,59 @@ import kotlin.test.assertTrue
 class LocalServerIntegrationTest {
 
     @Test
+    fun interruptedDownloadContinuesOnlyFromConfirmedBlock(): Unit = runBlocking {
+        val listener=com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1",0),0)
+        val block=com.cremacloud.testtransfer.ResumeUploadStore.BLOCK
+        val payload=ByteArray(block*2+19){i->(i%251).toByte()}
+        val offer=com.cremacloud.testtransfer.OutboxFileSummary("resume-test","sample.bin",
+            "application/octet-stream",payload.size,NetworkHelpers.sha256Hex(payload),"2026-01-01T00:00:00Z")
+        val failing=java.util.concurrent.atomic.AtomicBoolean(true)
+        val offsets=java.util.Collections.synchronizedList(mutableListOf<Int>())
+        listener.createContext("/api/v1/test-files/"){ exchange->
+            try{
+                val path=exchange.requestURI.path
+                if(path.endsWith("/resume")) {
+                    val body="""{"resume_version":1}""".encodeToByteArray()
+                    exchange.sendResponseHeaders(200,body.size.toLong())
+                    exchange.responseBody.write(body)
+                } else if(path.endsWith("/outbox")) {
+                    val body=JsonCodec.stringify(jsonObjectOf("files" to listOf(jsonObjectOf(
+                        "id" to offer.id,"filename" to offer.filename,"mime_type" to offer.mimeType,
+                        "size_bytes" to offer.sizeBytes,"sha256" to offer.sha256,"created_at" to offer.createdAt))))
+                        .encodeToByteArray()
+                    exchange.sendResponseHeaders(200,body.size.toLong())
+                    exchange.responseBody.write(body)
+                }else if(path.endsWith("/outbox-block/${offer.id}")) {
+                    val offset=exchange.requestHeaders.getFirst("X-Crema-Offset").toInt()
+                    offsets.add(offset)
+                    if(failing.get() && offset>=block)exchange.sendResponseHeaders(503,-1)
+                    else {
+                        val bytes=payload.copyOfRange(offset,minOf(offset+block,payload.size))
+                        exchange.responseHeaders.add("X-Crema-Offset",offset.toString())
+                        exchange.responseHeaders.add("X-Crema-Block-Sha256",NetworkHelpers.sha256Hex(bytes))
+                        exchange.sendResponseHeaders(200,bytes.size.toLong())
+                        exchange.responseBody.write(bytes)
+                    }
+                }else exchange.sendResponseHeaders(404,-1)
+            }finally{exchange.close()}
+        }
+        listener.start()
+        val url="http://127.0.0.1:${listener.address.port}"
+        val client=HttpTestTransferClient()
+        try {
+            assertFailsWith<IOException> { client.downloadResumable(url,offer,null){} }
+            val resumed=client.listOutbox(url).single()
+            assertEquals(block,resumed.confirmedBytes)
+            failing.set(false);offsets.clear()
+            val data=client.downloadResumable(url,resumed,null){}
+            assertContentEquals(payload,data)
+            assertEquals(listOf(block,block*2),offsets.toList())
+            assertEquals(0,client.localDownloadCheckpointBytes(url,offer))
+            assertFailsWith<IOException>{client.downloadResumable(url,resumed,null){}}
+        }finally{listener.stop(0)}
+    }
+
+    @Test
     fun liveHeartbeatMeasuresBothLanRolesAndNeverCompletesAManualTest(): Unit = runBlocking {
         val root=Files.createTempDirectory("cream-live-rtt").toFile()
         val server=EmbeddedLocalServer();val client=HttpLocalClient();val wire=HttpTestTransferClient()

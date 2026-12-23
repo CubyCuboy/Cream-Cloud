@@ -1,6 +1,6 @@
 package com.cremacloud.core
 
-import java.io.ByteArrayInputStream
+import java.io.StringReader
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 import java.util.UUID
@@ -10,6 +10,7 @@ import javax.xml.transform.dom.DOMSource
 import javax.xml.transform.stream.StreamResult
 import org.w3c.dom.Document
 import org.w3c.dom.Element
+import org.xml.sax.InputSource
 
 /**
  * Cemu-compatible local account creation. See Cemu's Cafe/Account/Account.cpp
@@ -129,12 +130,18 @@ private data class ActiveSettingsDocument(val document:Document,val root:Element
 private fun activeSettingsXml(bytes:ByteArray):ActiveSettingsDocument? = runCatching {
     require(bytes.size in 1..settingsBound)
     val text=bytes.decodeToString(throwOnInvalidSequence=true)
-    require(!text.contains("<!DOCTYPE",true) && !text.contains("<!ENTITY",true))
+    require('\u0000' !in text && !text.contains("<!DOCTYPE",true) && !text.contains("<!ENTITY",true))
     val factory=DocumentBuilderFactory.newInstance().apply {
         isExpandEntityReferences=false
         isNamespaceAware=false
     }
-    val document=factory.newDocumentBuilder().parse(ByteArrayInputStream(bytes))
+    // Parse the same strictly decoded UTF-8 characters we checked above.
+    // Parsing the original bytes allowed a UTF-16 declaration to bypass the checks.
+    // Reject external lookups even on providers without all Xerces-specific features.
+    val builder=factory.newDocumentBuilder().apply {
+        setEntityResolver { _, _ -> throw org.xml.sax.SAXException("External XML resolution disabled") }
+    }
+    val document=builder.parse(InputSource(StringReader(text.removePrefix("\uFEFF"))))
     val root=document.documentElement.takeIf { it.tagName=="content" }?:return null
     val account=directElements(root,"Account").singleOrNull()?:return null
     val id=directElements(account,"PersistentId").singleOrNull()?:return null
@@ -182,10 +189,12 @@ internal fun recoverAccountSettings(base:CemuEntry):String {
 internal fun prepareAccountImport(root:CemuEntry,base:CemuEntry?,install:CemuInstall,source:OfflineMiiSource,
                                   backupId:String,sourceId:String):CemuAccountImportPreview {
     val targetId=nextLocalProfileId(root)
-    val settings=runCatching { base?.child(settingsFile)?.accountRead(settingsBound) }.getOrNull()
+    val settingsEntry=runCatching { base?.child(settingsFile) }.getOrNull()
+    val settings=runCatching { settingsEntry?.accountRead(settingsBound) }.getOrNull()
     val primary=settings?.let { runCatching { primarySettingBytes(it,targetId);true }.getOrDefault(false) }?:false
     return CemuAccountImportPreview(install,backupId,sourceId,source.name,source.portrait,targetId,primary,
-        missingSettingsRecovery(base)!=null,source.fingerprint(),settings?.let(::sha256))
+        missingSettingsRecovery(base)!=null,source.fingerprint(),settings?.let(::sha256),
+        settingsEntry?.storageId?.takeIf { settings!=null })
 }
 
 /** File transaction with readback. Desktop replacement is atomic. SAF providers may require
@@ -259,7 +268,8 @@ internal fun installOfflineAccount(root:CemuEntry,base:CemuEntry?,preview:CemuAc
     check(root.storageId==preview.install.rootId && root.location==preview.install.location)
     val current=prepareAccountImport(root,base,preview.install,source,preview.backupId,preview.sourceId)
     check(preview.newProfileId==current.newProfileId && preview.sourceFingerprint==current.sourceFingerprint &&
-        (!makePrimary || preview.settingsFingerprint==current.settingsFingerprint)) { tr("account_direct_changed") }
+        (!makePrimary || (preview.settingsFingerprint==current.settingsFingerprint &&
+            preview.settingsStorageId==current.settingsStorageId))) { tr("account_direct_changed") }
     check(!makePrimary || current.canMakePrimary) { tr("account_direct_primary_unavailable") }
     val target=current.newProfileId
     val act=checkNotNull(root.path("usr","save","system","act"))
@@ -268,7 +278,9 @@ internal fun installOfflineAccount(root:CemuEntry,base:CemuEntry?,preview:CemuAc
     val portrait=source.raster?.let(::miiRasterTga)
     val selection=if(makePrimary) {
         val folder=checkNotNull(base)
-        val before=checkNotNull(folder.child(settingsFile)).accountRead(settingsBound)
+        val setting=checkNotNull(folder.child(settingsFile))
+        check(setting.storageId==current.settingsStorageId) { tr("account_direct_changed") }
+        val before=setting.accountRead(settingsBound)
         check(sha256(before)==current.settingsFingerprint)
         AccountSelectionTransaction(folder,before,primarySettingBytes(before,target))
     } else null

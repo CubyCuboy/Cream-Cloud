@@ -80,7 +80,9 @@ data class OutboxFileSummary(
     val sizeBytes: Int,
     val sha256: String,
     val createdAt: String,
-    val receiptVersion: Int = 0
+    val receiptVersion: Int = 0,
+    /** Local verified-block checkpoint only, never supplied by the sender. */
+    val confirmedBytes: Int = 0
 )
 
 data class PeerRecentTransfer(val name: String, val state: String, val bytes: Long, val total: Long)
@@ -115,6 +117,7 @@ interface TestTransferClientBridge {
     ): TransferredFileRecord
 
     suspend fun listOutbox(baseUrl: String): List<OutboxFileSummary>
+    fun localDownloadCheckpointBytes(baseUrl:String,item:OutboxFileSummary):Int = 0
     suspend fun reportOutboxFailure(baseUrl: String, item: OutboxFileSummary): Boolean = false
     suspend fun declineOutbox(baseUrl: String, item: OutboxFileSummary): Boolean = false
 

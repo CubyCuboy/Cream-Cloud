@@ -1651,5 +1651,9 @@
   "upd4_unsigned_status": "Confirmar instalador sin firma",
   "upd4_unsigned_footer": "El archivo está verificado, pero no el publicador. Abre solo si confías en esta versión. Windows mantiene sus avisos y permisos.",
   "upd4_unsigned_accept": "Abrir MSI sin firma",
-  "upd4_unsigned_preconsent": "Permitir que se abra un MSI verificado pero sin firma si es necesario. Es una excepción temporal y Windows seguirá mostrando sus avisos."
+  "upd4_unsigned_preconsent": "Permitir que se abra un MSI verificado pero sin firma si es necesario. Es una excepción temporal y Windows seguirá mostrando sus avisos.",
+  "transfer_download_interrupted": "Descarga interrumpida",
+  "transfer_download_verified_missing": "Verificado: {0} · Falta: {1}",
+  "transfer_download_continue": "Continuar descarga",
+  "transfer_download_checkpoint_unavailable": "El progreso guardado ya no está disponible. Actualiza la lista antes de volver a descargar."
 }

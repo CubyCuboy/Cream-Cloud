@@ -1651,5 +1651,9 @@
   "upd4_unsigned_status": "Confirm unsigned installer",
   "upd4_unsigned_footer": "The file is verified, but its publisher is not. Open only if you trust this release. Windows security prompts remain enabled.",
   "upd4_unsigned_accept": "Open unsigned MSI",
-  "upd4_unsigned_preconsent": "Allow a verified but unsigned MSI to open if needed. This is a temporary exception; Windows security prompts remain enabled."
+  "upd4_unsigned_preconsent": "Allow a verified but unsigned MSI to open if needed. This is a temporary exception; Windows security prompts remain enabled.",
+  "transfer_download_interrupted": "Interrupted download",
+  "transfer_download_verified_missing": "Verified: {0} · Remaining: {1}",
+  "transfer_download_continue": "Continue download",
+  "transfer_download_checkpoint_unavailable": "The saved progress is no longer available. Refresh the list before downloading again."
 }

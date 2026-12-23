@@ -33,7 +33,8 @@ internal data class CemuAccountImportPreview(
     val canMakePrimary: Boolean,
     val recoveryPending: Boolean,
     internal val sourceFingerprint: String,
-    internal val settingsFingerprint: String?
+    internal val settingsFingerprint: String?,
+    internal val settingsStorageId: String?
 )
 internal data class CemuAccountImportResult(val profileId:String,val primary:Boolean,val settingsBackup:String?)
 

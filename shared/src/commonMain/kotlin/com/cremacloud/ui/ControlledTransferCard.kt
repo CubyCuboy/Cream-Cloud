@@ -54,12 +54,6 @@ private fun transferActionLabel(action: TransferControlAction): String = tr(when
     TransferControlAction.CANCEL -> "transfer_control_cancel"
 })
 
-private fun formatControlledSize(bytes: Long): String = when {
-    bytes >= 1048576 -> "${(bytes / 104858L) / 10.0} MiB"
-    bytes >= 1024 -> "${(bytes / 102L) / 10.0} KiB"
-    else -> "$bytes B"
-}
-
 private fun formatControlledDuration(millis: Long): String {
     val seconds = millis.coerceAtLeast(0L) / 1000
     return "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
@@ -134,8 +128,8 @@ internal fun ControlledTransferCard(
                 transfer.elapsedMillis?.let {Text(tr("transfer_control_elapsed",formatControlledDuration(it)),
                     style=MaterialTheme.typography.bodySmall,color=scheme.onSurfaceVariant)}
                 transfer.sample?.let {sample ->
-                    val text=sample.total?.let {"${formatControlledSize(sample.bytes)} / ${formatControlledSize(it)}"}
-                        ?: formatControlledSize(sample.bytes)
+                    val text=sample.total?.let {"${formatByteSize(sample.bytes)} / ${formatByteSize(it)}"}
+                        ?: formatByteSize(sample.bytes)
                     Text(text,style=MaterialTheme.typography.bodySmall,color=scheme.onSurfaceVariant)
                 }
             }

@@ -31,6 +31,8 @@ class HttpTestTransferClient(
     private val readTimeoutMs: Int = 20000
 ) : TestTransferClientBridge {
 
+    private val partialDownloads=DownloadCheckpointStore()
+
     override suspend fun uploadFile(
         baseUrl: String,
         senderName: String,
@@ -197,7 +199,7 @@ class HttpTestTransferClient(
             conn.requestMethod="POST";conn.connectTimeout=connectTimeoutMs;conn.readTimeout=readTimeoutMs
             conn.setRequestProperty("X-Crema-Sha256",item.sha256)
             conn.doOutput=true;conn.setFixedLengthStreamingMode(0);conn.outputStream.close()
-            conn.responseCode==200
+            (conn.responseCode==200).also { if(it)partialDownloads.discard(base,item) }
         }finally{conn.disconnect()}
     }
 
@@ -308,7 +310,7 @@ class HttpTestTransferClient(
         }
         val obj = JsonCodec.parseObject(String(bytes, StandardCharsets.UTF_8))
         val items = obj.arrayOrNull("files")?.items.orEmpty()
-        items.mapNotNull { entry ->
+        val offers=items.mapNotNull { entry ->
             val fileObj = entry as? JsonValue.Obj ?: return@mapNotNull null
             OutboxFileSummary(
                 id = fileObj.stringOrNull("id") ?: return@mapNotNull null,
@@ -320,7 +322,16 @@ class HttpTestTransferClient(
                 receiptVersion = fileObj.intOrNull("receipt_version") ?: 0
             )
         }
+        partialDownloads.reconcile(normalized,offers)
+        val hasCheckpoint=offers.any { partialDownloads.progress(normalized,it)>0 }
+        // Reconfirm capability before advertising the action. A temporarily
+        // unreachable capability endpoint must not erase an otherwise valid prefix.
+        val supported=hasCheckpoint && runCatching { resumeSupported(normalized) }.getOrDefault(false)
+        offers.map { offer -> offer.copy(confirmedBytes=if(supported)partialDownloads.progress(normalized,offer) else 0) }
     }
+
+    override fun localDownloadCheckpointBytes(baseUrl:String,item:OutboxFileSummary):Int =
+        partialDownloads.progress(NetworkHelpers.normalizeBaseUrl(baseUrl),item)
 
     override suspend fun downloadOutboxFile(
         baseUrl: String,
@@ -331,7 +342,12 @@ class HttpTestTransferClient(
     ): TransferredFileRecord = withContext(Dispatchers.IO) {
         val startNanos=System.nanoTime()
         val normalized = NetworkHelpers.normalizeBaseUrl(baseUrl)
-        val resumable = item.sizeBytes in 1..ResumeUploadStore.MAX && item.sha256.length == 64 && resumeSupported(normalized)
+        val resumable = item.sizeBytes in 1..ResumeUploadStore.MAX &&
+            item.sha256.matches(Regex("[a-fA-F0-9]{64}")) && resumeSupported(normalized)
+        if(!resumable) {
+            partialDownloads.discard(normalized,item)
+            if(item.confirmedBytes>0)throw IOException(tr("transfer_download_checkpoint_unavailable"))
+        }
         execution?.capabilities(resumable,true)
         execution?.checkpoint()
         val target = File(targetDir)
@@ -451,11 +467,17 @@ class HttpTestTransferClient(
         )
     }
 
-    private suspend fun downloadResumable(baseUrl:String,item:OutboxFileSummary,execution:TransferExecution?,
+    internal suspend fun downloadResumable(baseUrl:String,item:OutboxFileSummary,execution:TransferExecution?,
         onProgress:(com.cremacloud.core.TransferSample)->Unit):ByteArray {
-        val bytes=ByteArray(item.sizeBytes)
-        var offset=0
+        require(item.sizeBytes in 1..ResumeUploadStore.MAX)
+        val partial=partialDownloads.take(baseUrl,item)
+        if(item.confirmedBytes>0 && (partial==null || partial.offset!=item.confirmedBytes))
+            throw IOException(tr("transfer_download_checkpoint_unavailable"))
+        val bytes=partial?.bytes?:ByteArray(item.sizeBytes)
+        var offset=partial?.offset?:0
         val meter=com.cremacloud.core.TransferMeter()
+        if(offset>0)meter.sample(offset.toLong(),bytes.size.toLong(),force=true)?.let(onProgress)
+        try {
         while(offset<bytes.size){
             execution?.checkpoint()
             val length=minOf(ResumeUploadStore.BLOCK,bytes.size-offset)
@@ -500,6 +522,10 @@ class HttpTestTransferClient(
             meter.sample(offset.toLong(),bytes.size.toLong(),offset==bytes.size)?.let(onProgress)
         }
         return bytes
+        }catch(failure:IOException) {
+            partialDownloads.remember(baseUrl,item,bytes,offset)
+            throw failure
+        }
     }
 
     /** The remote sender is marked delivered only after local verification and import.

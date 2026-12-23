@@ -63,12 +63,17 @@ import com.cremacloud.testtransfer.canOpenSavedFile
 import com.cremacloud.testtransfer.decodeImagePreviewOrNull
 import com.cremacloud.testtransfer.openSavedFile
 
-fun formatByteSize(bytes: Int): String {
-    return when {
-        bytes < 1024 -> "$bytes B"
-        bytes < 1024 * 1024 -> "${bytes / 1024} KB"
-        else -> "${bytes / (1024 * 1024)} MB"
-    }
+fun formatByteSize(bytes:Int):String = formatByteSize(bytes.toLong())
+
+/** Decimal byte units shared by histories and live transfers; never label bits as bytes. */
+fun formatByteSize(bytes:Long):String {
+    val value=bytes.coerceAtLeast(0L)
+    val units=listOf("B","KB","MB","GB","TB","PB","EB")
+    var scale=1L
+    var unit=0
+    while(unit<units.lastIndex && value/scale>=1000) { scale*=1000;unit++ }
+    if(unit==0)return "$value B"
+    return "${value/scale}.${(value%scale)/(scale/10)} ${units[unit]}"
 }
 
 @Composable
