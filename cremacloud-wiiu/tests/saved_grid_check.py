@@ -141,8 +141,8 @@ int main(void) {
     assert(ui_scroll_begin(&v,1,370,170,1000) && sc_pos()==112); /* no jumping on partial last page */
     for(int drawer=0;drawer<=1;++drawer)for(int grid=0;grid<=1;++grid){
         sc_reset();compact_drawer=drawer;v=(UiView){.grid=grid};register_shelf(&v,29);sc_close();
-        const ScZone z=sc_z[SC_SAVES];const int slots=grid?12:4, pitch=grid?(drawer?135:112):(drawer?203:169);
-        const int x=drawer?34:169,w=drawer?810:669;
+        const ScZone z=sc_z[SC_SAVES];const int slots=grid?12:4, pitch=grid?(drawer?132:112):(drawer?199:169);
+        const int x=drawer?48:169,w=drawer?796:669;
         assert(z.r.x==x && z.r.y==140 && z.r.w==w && z.r.h==251 && z.pitch==pitch && z.horiz);
         assert(z.per==(grid?2:1) && z.visible==(grid?6:4));
         for(int i=0;i<slots;++i){

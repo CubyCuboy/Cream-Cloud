@@ -32,5 +32,18 @@ static inline unsigned nc_actions(unsigned kind,unsigned out[3]){
  default:out[0]=NA_INFO;return 1;
  }
 }
+/* One capability mask drives painted targets, touch hit tests and controller focus. */
+static inline unsigned nc_row_buttons(NoticeRow row,unsigned caps){
+ if(!row.id)return 0;
+ return (1u<<NC_CHOOSE)|(1u<<NC_READ)|(row.kind!=NC_IN?(1u<<NC_DELETE):0)|
+        ((caps && row.kind!=NC_OUT && row.kind!=NC_INFO)?(1u<<NC_MENU):0);
+}
+static inline unsigned nc_footer_buttons(unsigned n,unsigned selected,unsigned erasable){
+ return (1u<<NC_BACK)|(n?1u<<NC_ALL:0)|(selected?1u<<NC_BULK_READ:0)|(erasable?1u<<NC_BULK_DELETE:0);
+}
+static inline unsigned nc_option_buttons(unsigned kind,unsigned caps){
+ unsigned a[3],n=nc_actions(kind,a),m=0;
+ for(unsigned i=0;i<n;i++)if(caps&(1u<<a[i]))m|=1u<<i;return m;
+}
 static inline bool nc_pending(unsigned kind){return kind==NC_IN||kind==NC_OUT;}
 static inline bool nc_marked(uint64_t id,const uint64_t *ids,unsigned n){while(n--)if(ids[n]==id)return true;return false;}

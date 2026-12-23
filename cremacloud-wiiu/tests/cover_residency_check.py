@@ -27,7 +27,7 @@ static int SDL_UpdateTexture(SDL_Texture *t,const SDL_Rect *r,const uint32_t *sr
     for(int y=0;y<r->h;++y)memcpy(t->pixels+WIDTH*(r->y+y)+r->x,src+WIDTH*y,r->w*4);
     return 0;
 }
-static bool capture;
+static bool capture,sc_frame_only;
 static SDL_Rect sc_clip;
 static struct {uint32_t pixels[SAVE_ICON*SAVE_ICON],grid[SAVE_GRID_COVER*SAVE_GRID_COVER];bool opaque;} icon_job;
 '''
@@ -65,6 +65,25 @@ static void gpu_test(void){
     update_scene_saved(false);assert(fulls==8);update_scene_saved(true);assert(fulls==10);
     shelf_reset(true);
 }
+/* Two separated dirty bands: do not lock each renderer for each cover on
+ * a retained scroll frame, but don't upload their clean gap on ordinary frames.
+ * End the drag and replay identical changes to catch a leaked scroll flag. */
+static void retained_upload_test(void){
+    update_scene_saved(true);equal_outputs();
+    for(unsigned mode=0;mode<3;++mode){
+        sc_frame_only=(mode==1);
+        unsigned u=uploads,f=fulls;
+        canvas[8*WIDTH+2]^=17; canvas[20*WIDTH+7]^=39;
+        update_scene_saved(true);equal_outputs();
+        assert(uploads-u==(sc_frame_only?2u:4u) && fulls==f);
+        u=uploads;update_scene_saved(true);assert(uploads==u);
+    }
+    /* A large gap should never turn into one expensive nearly full upload. */
+    sc_frame_only=true;unsigned u=uploads,f=fulls;
+    canvas[WIDTH+1]^=17;canvas[(HEIGHT-2)*WIDTH+1]^=39;
+    update_scene_saved(true);equal_outputs();assert(uploads-u==4 && fulls==f);
+    sc_frame_only=false;shelf_reset(true);
+}
 static void hot_library(void){
     CcCoverKey keys[CC_COVER_SLOTS]={0};uint64_t stamp=0;unsigned cold=0;bool hit;
     for(unsigned pass=0;pass<4;++pass)for(unsigned u=1;u<=56;++u){
@@ -94,7 +113,7 @@ static void disk_test(void){
     CcDiskCovers legacy={0};assert(!cc_disk_admit(&legacy,"older","game-0000000000000005-3.bin",4));
     for(unsigned i=0;i<4;++i)assert(exists("older",g[i]));
 }
-int main(void){test_pixels();gpu_test();hot_library();disk_test();return 0;}
+int main(void){test_pixels();gpu_test();retained_upload_test();hot_library();disk_test();return 0;}
 '''
 assert 'cc_cover_find(cover_keys,CACHE_SIZE,icon_job.id,(unsigned)icon_job.device)' in saves
 assert 'read_title_name(' not in func(saves,'static void request_icon(')
@@ -109,4 +128,4 @@ with tempfile.TemporaryDirectory() as tmp:
     else:cmd=['cc','-std=c11','-I',str(root),'cover.c','-o','cover']
     subprocess.run(cmd,cwd=d,check=True);subprocess.run([str(d/('cover.exe' if os.name=='nt' else 'cover'))],cwd=d,check=True)
     assert (d/'cache/save.dat').read_bytes()==b'keep'
-print('Cover LRU: 56-game round trips, protected in-flight entries, MLC/USB identities, disk limits, cropped grid rasters and GPU scene pair reuse passed.')
+print('Cover LRU: 56-game round trips, protected in-flight entries, MLC/USB identities, disk limits, cropped grid rasters and GPU scene pair reuse and scoped scroll uploads passed.')

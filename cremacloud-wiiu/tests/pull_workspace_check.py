@@ -50,6 +50,19 @@ int main(void){
    assert(app_hit(pane_unx(wide,disp.x+disp.w/2),disp.y+disp.h/2)==id);
    assert(app_hit(real.x,APP_DOC_TOP-1)==UI_NONE);assert(app_hit(real.x,APP_DOC_TOP+APP_DOC_HEIGHT)==UI_NONE);
  }
+ /* Last two cells are a live, inert preview, not an eighth palette.
+    Every visible color, clock, layout and TV setting keeps its own hit target. */
+ for(int wide=0;wide<2;wide++){
+   Rect sample=app_palette_sample();appearance_pos=app_reveal(0,sample);
+   Rect seen=pane_rect(wide,app_display(sample,appearance_pos));
+   assert(seen.w>400 && seen.y>=APP_DOC_TOP && seen.y+seen.h<=APP_DOC_TOP+APP_DOC_HEIGHT);
+   assert(app_hit(pane_unx(wide,seen.x+seen.w/2),seen.y+seen.h/2)==UI_NONE);
+   Rect choices[]={appearance_resolution,appearance_save_grid,appearance_clock};
+   for(int i=0;i<3;i++){
+     Rect a=pane_rect(wide,choices[i]);assert(a.w>=218 && a.h>=76);
+     if(i){Rect prev=pane_rect(wide,choices[i-1]);assert(prev.x+prev.w+3<=a.x);}
+   }
+ }
  assert(ui_appearance_open()==5&&appearance_pos==0);
  for(int id=1;id<=2;id++){
    sc_reset();Rect zone=pane_rect(id==2,(Rect){168,APP_DOC_TOP,672,APP_DOC_HEIGHT});

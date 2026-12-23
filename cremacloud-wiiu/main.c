@@ -803,7 +803,7 @@ static void transfer_toast(unsigned direction,const char *label)
     snprintf(view.toast_title,sizeof(view.toast_title),"%s",label);
     view.toast_message[0]=0;
 }
-static void add_transfer_issue(unsigned direction, unsigned key, const char *title, const char *message)
+static void add_transfer_issue(unsigned direction, unsigned key, const char *title, const char *message, AudioNotice tone)
 {
     static unsigned seen[ISSUE_LIMIT * 2], next_seen,serial;
     if (key) {
@@ -821,6 +821,7 @@ static void add_transfer_issue(unsigned direction, unsigned key, const char *tit
     snprintf(issue->title,sizeof(issue->title),"%s",title);
     snprintf(issue->message,sizeof(issue->message),"%s",message);
     transfer_toast(direction,title);
+    audio_notice(tone); /* Only after deduplication and real inbox insertion. */
     if(message && strcmp(message,title))snprintf(view.toast_message,sizeof(view.toast_message),"%s",message);
 }
 static void remove_transfer_issue(unsigned index)
@@ -880,12 +881,14 @@ static bool nc_heal_peer(const LanServer *p){
         }
     }return changed;
 }
-static void nc_reconcile_queue(const QueueView *q){
+static bool nc_reconcile_queue(const QueueView *q){
+    bool healed=false;
     for(unsigned j=view.issue_count;j--;){
         const TransferIssue *e=&view.issues[j];
         if(e->notice_kind!=NC_OUT&&e->notice_kind!=NC_REMOTE_FILE_FAIL&&e->notice_kind!=NC_SEND_FAIL)continue;
         const uint64_t key=((uint64_t)e->retry_batch<<32)|(unsigned)e->retry_target;
         bool offered=false,retire=nc_marked(key,q->confirmed,(unsigned)q->confirmed_n);
+        if(retire && e->notice_kind!=NC_OUT)healed=true;
         for(size_t k=0;k<q->count&&!retire;++k){
             const SendRow *r=&q->rows[k];
             if(r->batch!=e->retry_batch||r->target!=e->retry_target)continue;
@@ -895,7 +898,7 @@ static void nc_reconcile_queue(const QueueView *q){
             break;
         }
         if(retire||(e->notice_kind==NC_OUT&&!offered))remove_transfer_issue(j);
-    }
+    }return healed;
 }
 
 static bool receiver(const LanServer *device)
@@ -941,7 +944,7 @@ static void notify_dock(const char *message)
 {
     if (!message || !*message) return;
     if (view.issue_count && !strcmp(view.issues[0].message,message)) return;
-    add_transfer_issue(ISSUE_GENERAL,0,cc_source(CC_TX_NOTIFICATION_0712),message);
+    add_transfer_issue(ISSUE_GENERAL,0,cc_source(CC_TX_NOTIFICATION_0712),message,AUDIO_NOTICE_INFO);
     view.alert_selected = 0;
     audio_play(SOUND_PROFILE);
 }
@@ -1651,6 +1654,11 @@ static void drop_input(int hit,uint32_t buttons,OutboundLink *pool,LanServer *cl
     view.drop_plan=NULL;audio_play(SOUND_DISCONNECT);
 }
 #include "notice_input.inc"
+/* UI invokes only while composing notification rows, never once per input poll. */
+unsigned inbox_row_capabilities(const UiView *m,NoticeRow row,unsigned index){
+    const TransferIssue *e=nc_offer_id(row.id)||index<(unsigned)m->offer_pending?NULL:&m->issues[index-(unsigned)m->offer_pending];
+    return inbox_capabilities(m->notch_demo,row,e,nearby,nearby_count);
+}
 static bool update_staging(UpdatePhase phase)
 {
     return phase==UPDATE_DOWNLOADING || phase==UPDATE_VERIFYING || phase==UPDATE_INSTALLING;
@@ -1949,13 +1957,16 @@ int main(int argc, char **argv)
             bool received=object->stored;
             /* LAN transfer history remains in Recibidos/Enviados. The bell
                surfaces failures only; a success heals this exact sender/file. */
+            bool was_failed=false;
             for(unsigned j=view.issue_count;j--;){
                 TransferIssue *e=&view.issues[j];
-                if(e->notice_kind==NC_RECEIVE_FAIL && nc_same_receipt(&e->notice_object,object))
-                    remove_transfer_issue(j);
+                if(e->notice_kind==NC_RECEIVE_FAIL && nc_same_receipt(&e->notice_object,object)){
+                    remove_transfer_issue(j);was_failed=true;
+                }
             }
+            if(was_failed&&received)audio_notice(AUDIO_NOTICE_RESOLVED);
             if(!received){
-                add_transfer_issue(ISSUE_RECEIVED,0,cc_source(CC_TX_LAN_RECEPTION_0534),received_notice);
+                add_transfer_issue(ISSUE_RECEIVED,0,cc_source(CC_TX_LAN_RECEPTION_0534),received_notice,AUDIO_NOTICE_ERROR);
                 view.issues[0].notice_kind=NC_RECEIVE_FAIL;view.issues[0].notice_object=*object;
             }
             if (!received) view.lan_error_until = OSGetSystemTime() + OSSecondsToTicks(3);
@@ -1975,6 +1986,7 @@ int main(int argc, char **argv)
                 char incoming[128];
                 snprintf(incoming,sizeof(incoming),"Solicitud · %.45s · %.60s",offer->device,offer->file);
                 transfer_toast(ISSUE_RECEIVED,incoming);
+                audio_notice(AUDIO_NOTICE_INCOMING); /* Edge: unique offer serial. */
                 audio_play(SOUND_OPEN);
             }
             else view.offer_open = false;
@@ -2018,7 +2030,7 @@ int main(int argc, char **argv)
                 dirty = true;
             }
             if (operation != DISCONNECT_LINK && link_job.success) {
-                if(!checking || link_job.probe_ms>=0)dirty|=nc_heal_peer(&link_job.device);
+                if((!checking || link_job.probe_ms>=0) && nc_heal_peer(&link_job.device)){audio_notice(AUDIO_NOTICE_RESOLVED);dirty=true;}
                 link->misses = 0;
                 if (!checking) {
                     lan_register_verified(&link_job.device);
@@ -2049,7 +2061,7 @@ int main(int argc, char **argv)
                     view.lan_error_until = OSGetSystemTime() + OSSecondsToTicks(3);
                     lan_result_cue = SOUND_ERROR;
                     nc_heal_peer(&link_job.device); /* replace this peer's old failure */
-                    add_transfer_issue(ISSUE_GENERAL,0,link_job.device.name,notice);view.issues[0].notice_kind=NC_LINK;view.issues[0].notice_peer=link_job.device;
+                    add_transfer_issue(ISSUE_GENERAL,0,link_job.device.name,notice,AUDIO_NOTICE_ERROR);view.issues[0].notice_kind=NC_LINK;view.issues[0].notice_peer=link_job.device;
                 }
                 dirty = true;
             } else if ((checking && ++link->misses >= 2) || operation == RECOVER_LINK) {
@@ -2147,7 +2159,7 @@ int main(int argc, char **argv)
                         link->probe_ended=now;
                         link->probe_ms=remote.phase==LAN_PROBE_MEASURED?remote.ms:-1;
                         link->probe_ok=link->probe_ms>=0;
-                        if(link->probe_ok)nc_heal_peer(&link->device);
+                        if(link->probe_ok && nc_heal_peer(&link->device))audio_notice(AUDIO_NOTICE_RESOLVED);
                         link->probe_reveal=0;
                         dirty=true;
                     }
@@ -2159,7 +2171,7 @@ int main(int argc, char **argv)
                 if (!link->disconnected) {
                     lan_result_cue=link->probe_ok?SOUND_SUCCESS:SOUND_ERROR;
                     if(link->probe_ok) {
-                        nc_heal_peer(&link->device);
+                        if(nc_heal_peer(&link->device))audio_notice(AUDIO_NOTICE_RESOLVED);
                         ++test_ok;
                         if(link->probe_ms>=0)snprintf(notice,sizeof(notice),"%.62s: %d ms.",link->device.name,link->probe_ms);
                         else notice[0]=0;
@@ -2168,7 +2180,7 @@ int main(int argc, char **argv)
                         snprintf(notice,sizeof(notice),cc_text(CC_TX_63S_DID_NOT_RESPOND_TO_TEST_0006),link->device.name);
                         view.lan_error_until=now+OSSecondsToTicks(3);
                         nc_heal_peer(&link->device);
-                        add_transfer_issue(ISSUE_GENERAL,0,link->device.name,notice);view.issues[0].notice_kind=NC_LINK;view.issues[0].notice_peer=link->device;
+                        add_transfer_issue(ISSUE_GENERAL,0,link->device.name,notice,AUDIO_NOTICE_ERROR);view.issues[0].notice_kind=NC_LINK;view.issues[0].notice_peer=link->device;
                     }
                     dirty=true;
                 }
@@ -2240,7 +2252,7 @@ int main(int argc, char **argv)
         bool active = view.hosting || connected_count || reconnecting || view.target;
         size_t old_sent = queue_view.sent, old_failed = queue_view.failed;
         if (send_queue_snapshot(&queue_view)) {
-            nc_reconcile_queue(&queue_view);
+            if(nc_reconcile_queue(&queue_view))audio_notice(AUDIO_NOTICE_RESOLVED);
             if(queue_view.sent>old_sent)cc_runtime_event(CC_LOG_QUEUE,(int)(queue_view.sent-old_sent));
             if(queue_view.failed>old_failed)cc_runtime_event(CC_LOG_QUEUE,-(int)(queue_view.failed-old_failed));
             for (size_t i = 0; i < queue_view.count; ++i) {
@@ -2250,7 +2262,8 @@ int main(int argc, char **argv)
                 if(row->state==OFFERED&&!row->receiver_failed)key^=0x80000000u;
                 char title[95];
                 snprintf(title,sizeof(title),"LAN · %.46s · %.34s",row->game,row->device);
-                add_transfer_issue(ISSUE_SENT,key,title,row->error);
+                add_transfer_issue(ISSUE_SENT,key,title,row->error,
+                    row->state==OFFERED&&!row->receiver_failed?AUDIO_NOTICE_INFO:AUDIO_NOTICE_ERROR);
                 if(view.issue_count && view.issues[0].key==key) {
                     view.issues[0].notice_kind=row->state==OFFERED?(row->receiver_failed?NC_REMOTE_FILE_FAIL:NC_OUT):NC_SEND_FAIL;view.issues[0].queue_attempt=row->attempts;
                     view.issues[0].retry_batch=row->batch;
@@ -5523,16 +5536,17 @@ int main(int argc, char **argv)
             dirty=true; /* Activity journal supplies the rows, no duplicate success alert. */
         }
         if (drive_tick()) dirty = true;
-        unsigned healed=drive_take_resolved_ticket();
+        unsigned healed=drive_take_resolved_ticket();bool drive_notice_cleared=false;
         if(healed)for(unsigned j=view.issue_count;j--;)
-            if(view.issues[j].drive_ticket==healed){remove_transfer_issue(j);dirty=true;}
+            if(view.issues[j].drive_ticket==healed){remove_transfer_issue(j);dirty=drive_notice_cleared=true;}
         MediaItem recent_media;
         while(media_take_received(NULL,&recent_media)){cc_runtime_event(CC_LOG_RECEIVE,1);dirty=true;}
         char issue_title[95], issue_error[160];
         unsigned issue = drive_take_issue(issue_title,sizeof(issue_title),issue_error,sizeof(issue_error));
+        if(drive_notice_cleared && !issue)audio_notice(AUDIO_NOTICE_RESOLVED);
         if(issue)cc_runtime_event(CC_LOG_DRIVE_ERROR,-1);
         if (issue) {
-            add_transfer_issue(issue,0,issue_title,issue_error);
+            add_transfer_issue(issue,0,issue_title,issue_error,AUDIO_NOTICE_ERROR);
             view.issues[0].notice_cloud=view.issues[0].notice_error=true;view.issues[0].drive_ticket=drive_issue_ticket();
             if(view.issues[0].drive_ticket)view.issues[0].notice_kind=NC_DRIVE;
             dirty = true;
@@ -5677,7 +5691,7 @@ int main(int argc, char **argv)
                 lan_result_cue=SOUND_CUE_COUNT;
             }
             dirty = false;
-        } else if (graphics && !dirty && ui_ready() && ui_animating(&view)) {
+        } else if (graphics && !dirty && ui_ready() && ui_scroll_overlay_allowed(OSTicksToMilliseconds(OSGetSystemTime())) && ui_animating(&view)) {
             const uint64_t drawn_ms=OSTicksToMilliseconds(OSGetSystemTime());
             ui_animate(&view);
             ui_scroll_did_animate(drawn_ms);

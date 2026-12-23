@@ -10,6 +10,9 @@ typedef enum { SOUND_KEY, SOUND_MOVE, SOUND_ACCEPT, SOUND_BACK, SOUND_START,
                SOUND_ERASE, SOUND_SPACE, SOUND_NO_RESULTS, SOUND_REST_POUR, SOUND_CUE_COUNT } SoundCue;
 void audio_init(const char *sd_mount);
 void audio_play(SoundCue cue);
+/* Physical Wii Remote notices only. UI clicks, hover and focus stay local. */
+typedef enum { AUDIO_NOTICE_INFO,AUDIO_NOTICE_INCOMING,AUDIO_NOTICE_ERROR,AUDIO_NOTICE_RESOLVED,AUDIO_NOTICE_COUNT } AudioNotice;
+void audio_notice(AudioNotice notice);
 void audio_pointer_hover(bool soft);
 unsigned audio_effect_bank(void);
 unsigned audio_remote_speaker_level(void);

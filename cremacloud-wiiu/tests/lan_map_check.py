@@ -78,7 +78,7 @@ int main(void) {
   Rect map=proto_lan_map;
   for(unsigned wide=0;wide<2;++wide){
     Rect host=pane_rect(wide,proto_lan_host),find=pane_rect(wide,proto_lan_find),ip=pane_rect(wide,proto_lan_ip);
-    assert(host.x==(wide?34:168)&&ip.x+ip.w<=840&&host.x+host.w<find.x&&find.x+find.w<ip.x);
+    assert(host.x==(wide?48:168)&&ip.x+ip.w<=840&&host.x+host.w<find.x&&find.x+find.w<ip.x);
     assert(wide?find.w>proto_lan_find.w:find.w==proto_lan_find.w);
     assert(pane_rect(wide,proto_lan_probe_all).x>pane_rect(wide,proto_lan_drop).x);
   }

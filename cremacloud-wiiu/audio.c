@@ -623,6 +623,7 @@ bool audio_adjust(unsigned kind,int direction)
     if (next>100) next=100;
     if (device) SDL_LockAudioDevice(device);
     levels[kind]=next;
+    if(kind==1){atomic_store(&remote_effect_muted,next==0);if(!next)remote_audio_forget();}
     const bool unmuted=kind==0 && direction>0 && music_silenced;
     if(unmuted)music_silenced=false;
     if (device) SDL_UnlockAudioDevice(device);
@@ -1970,7 +1971,7 @@ void audio_play(SoundCue cue){audio_play_gain(cue,256);}
 static void audio_play_gain(SoundCue cue,unsigned gain)
 {
     if (!device || atomic_load(&video_focus) || (unsigned)cue >= SOUND_CUE_COUNT) return;
-    if(levels[1]>0)remote_audio_request(cue);
+    /* Local feedback only. The physical speaker is driven by inbox events. */
     SDL_LockAudioDevice(device);
     const bool quiet = cue == SOUND_KEY || cue == SOUND_MOVE;
     if (!quiet || effect_position >= effect_length || effect_length - effect_position <= (2880u << 8)) {
@@ -2002,9 +2003,15 @@ static void audio_play_gain(SoundCue cue,unsigned gain)
 
 void audio_pointer_hover(bool soft){audio_play_gain(SOUND_MOVE,soft?94:170);}
 
+void audio_notice(AudioNotice notice){
+    atomic_store(&remote_effect_muted,levels[1]==0);
+    if(levels[1]>0)remote_audio_request(notice);
+}
+
 void audio_suspend(void)
 {
     atomic_store_explicit(&os_audio_suspended,true,memory_order_release);
+    remote_audio_forget();
     atomic_store_explicit(&clear_transients,true,memory_order_release);
     audio_rest_fill(false);
 #ifdef CREAM_MUSIC_PREFETCH

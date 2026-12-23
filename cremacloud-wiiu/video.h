@@ -21,10 +21,11 @@ unsigned video_dropped_frames(void);
 unsigned video_unique_presented_frames(void);
 void video_note_present(unsigned revision);
 /* Cumulative work counters, in microseconds; local log stores interval deltas. */
-typedef struct { unsigned decode,convert,upload,scene,seek_drop,rate_drop,late_drop,pts_backwards,decode_late,queue_late,native_reorder,queue_full_ms,parallel_pictures; } VideoWork;
+typedef struct { unsigned decode,convert,upload,scene,seek_drop,rate_drop,late_drop,pts_backwards,decode_late,queue_late,native_reorder,queue_full_ms,parallel_pictures,demux,audio_decode,audio_backpressure,audio_overflow,audio_trim,audio_staged_peak,tv_swap,pad_swap,gpu_compose,output_count; } VideoWork;
 VideoWork video_work(void);
 void video_note_upload(unsigned us);
 void video_note_scene(void);
+void video_note_output(unsigned tv_us,unsigned pad_us,unsigned compose_us);
 bool video_tick(void);
 bool video_present_picture(void);
 unsigned video_frame_revision(void);

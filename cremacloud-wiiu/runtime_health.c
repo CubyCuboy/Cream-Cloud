@@ -117,6 +117,33 @@ void cc_runtime_present(uint32_t us)
         if(slow_run>=3)slow_pending=true;
     } else if(slow_run) --slow_run;
 }
+/* Count distinct *visible scroll positions*, not main-loop ticks or repeated
+ * pointer-only frames. Split streams at section/input changes and on idle. */
+static struct {unsigned scope,input,n,moved,partial;int pos;uint64_t first,last,paint,upload,swap;unsigned gap;} sc_stats;
+static void sc_publish(void){
+    if(sc_stats.n>=2 && sc_stats.last-sc_stats.first>=150000){
+        char line[LOG_LINE];snprintf(line,sizeof(line),
+            "scroll scope=%u input=%u us=%llu presented=%u moves=%u retained=%u max-gap-us=%u paint-us=%llu upload-us=%llu swap-us=%llu",
+            sc_stats.scope,sc_stats.input,(unsigned long long)(sc_stats.last-sc_stats.first),
+            sc_stats.n,sc_stats.moved,sc_stats.partial,sc_stats.gap,(unsigned long long)sc_stats.paint,
+            (unsigned long long)sc_stats.upload,(unsigned long long)sc_stats.swap);
+        enqueue(line);
+    }
+    memset(&sc_stats,0,sizeof(sc_stats));
+}
+void cc_runtime_scroll_present(unsigned scope,unsigned input,int px,bool retained,unsigned paint,unsigned upload,unsigned swap,uint64_t now){
+    if(!running)return;
+    if(sc_stats.n && (!scope || scope!=sc_stats.scope || input!=sc_stats.input || now<sc_stats.last || now-sc_stats.last>300000))sc_publish();
+    if(!scope)return;
+    if(!sc_stats.n){sc_stats.scope=scope;sc_stats.input=input;sc_stats.first=now;sc_stats.pos=px;}
+    else{
+        unsigned gap=(unsigned)(now-sc_stats.last);if(gap>sc_stats.gap)sc_stats.gap=gap;
+        if(px!=sc_stats.pos)++sc_stats.moved;
+    }
+    ++sc_stats.n;sc_stats.pos=px;sc_stats.last=now;sc_stats.partial+=(unsigned)retained;
+    sc_stats.paint+=paint;sc_stats.upload+=upload;sc_stats.swap+=swap;
+    if(now-sc_stats.first>=1000000)sc_publish();
+}
 void cc_runtime_event(CcRuntimeEvent event,int result)
 {
     char line[LOG_LINE];
@@ -180,6 +207,20 @@ void cc_runtime_tick(unsigned status,unsigned backend,unsigned fallbacks,bool vi
     if(video_busy || work.parallel_pictures!=work_snapshot.parallel_pictures || work.queue_full_ms!=work_snapshot.queue_full_ms){
         snprintf(line,sizeof(line),"video-pipeline dual-core-pictures=%u presenter-queue-full-ms=%u",
             work.parallel_pictures-work_snapshot.parallel_pictures,work.queue_full_ms-work_snapshot.queue_full_ms);
+        enqueue(line);
+    }
+    if(video_busy || work.demux!=work_snapshot.demux || work.audio_decode!=work_snapshot.audio_decode ||
+       work.audio_overflow!=work_snapshot.audio_overflow) {
+        snprintf(line,sizeof(line),"video-audio demux-us=%u audio-decode-us=%u ring-backpressure-polls=%u overflow-samples=%u trim-samples=%u stage-peak-samples=%u",
+            work.demux-work_snapshot.demux,work.audio_decode-work_snapshot.audio_decode,
+            work.audio_backpressure-work_snapshot.audio_backpressure,work.audio_overflow-work_snapshot.audio_overflow,
+            work.audio_trim-work_snapshot.audio_trim,work.audio_staged_peak);
+        enqueue(line);
+    }
+    if(work.output_count!=work_snapshot.output_count) {
+        snprintf(line,sizeof(line),"video-output frames=%u tv-swap-us=%u pad-swap-us=%u composite-us=%u",
+            work.output_count-work_snapshot.output_count,work.tv_swap-work_snapshot.tv_swap,
+            work.pad_swap-work_snapshot.pad_swap,work.gpu_compose-work_snapshot.gpu_compose);
         enqueue(line);
     }
     work_snapshot=work;

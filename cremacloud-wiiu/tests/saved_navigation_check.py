@@ -32,6 +32,7 @@ shelf=slice_ui('static Rect profile_shelf(', 'static size_t first_save_card(')
 oldrects='\n'.join(l for l in ui.splitlines() if l.startswith(('static const Rect previous_button =','static const Rect next_button =','static const Rect transfer_button =')))
 extras=r'''
 #include "workspace_width.h"
+#include "drawer_motion.h"
 enum {UI_ROCKOLA_ROWS=5,SC_ROCKOLA=1,CAROUSEL_Y=169,CAROUSEL_H=179};
 static int sc_owner,pixels;
 static int sc_pos(void){return pixels;}
@@ -71,7 +72,16 @@ int main(void){
     sc_owner=SC_ROCKOLA;pixels=120;thumb(10,0);assert(last.y==149+58);
     for(int mode=0;mode<2;mode++){
         Rect first=profile_shelf(mode,0),end=profile_shelf(mode,2);
-        assert(first.x==(mode?34:94)&&end.x+end.w<=840);
+        assert(first.x==(mode?48:94)&&end.x+end.w<=840);
+        if(mode){
+            /* Two physical pixels separate the wider grip from the first card.
+             * Test the shared vertical band so the grip cannot steal a card tap. */
+            DrawerMotion grip={0}; int y=first.y+first.h/2;
+            assert(first.x==pane_x(true,168)&&first.x==DRAWER_GRIP_W+2);
+            assert(drawer_down(&grip,1,DRAWER_GRIP_W-1,y,1)); grip.owner=0;
+            assert(!drawer_down(&grip,1,DRAWER_GRIP_W,y,2));
+            assert(!drawer_down(&grip,1,first.x,y,3));
+        }
         assert(profile_shelf(mode,1).x>first.x+first.w);
         Rect l=profile_prev(mode),r=profile_next(mode);
         assert(l.x+l.w<r.x&&(!mode||l.y>first.y+first.h));

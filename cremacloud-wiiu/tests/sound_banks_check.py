@@ -41,6 +41,7 @@ static char mount_path[192]="fixture";
 static void audio_path(char path[440],const char *name){snprintf(path,440,"%s",name);}
 static unsigned previews;
 void audio_play(SoundCue cue){assert(cue==SOUND_ACCEPT);++previews;}
+void audio_notice(AudioNotice notice){assert(notice==AUDIO_NOTICE_INFO);}
 static int fat_rename(const char *src,const char *dst){
     FILE *exists=fopen(dst,"rb");if(exists){fclose(exists);return -1;}
     return rename(src,dst);

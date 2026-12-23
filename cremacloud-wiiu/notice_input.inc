@@ -231,7 +231,12 @@ static void inbox_input(int hit,uint32_t btn,bool sim,OutboundLink *pool,const L
     if(btn&VPAD_BUTTON_DOWN){if(view.alerts_cursor+1<n&&!v->footer)++view.alerts_cursor;else v->footer=true;return;}
     if(btn&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT)){
         unsigned *c=v->footer?&v->foot_col:&v->col;unsigned step=(btn&VPAD_BUTTON_RIGHT)?1:3;
-        *c=(*c+step)%4;if(!v->footer&&*c==NC_MENU&&n&&ui_inbox_row(m,view.alerts_cursor).kind==NC_OUT)*c=(*c+step)%4;return;
+        *c=(*c+step)%4;
+        if(!v->footer&&n){unsigned i=view.alerts_cursor<n?view.alerts_cursor:n-1;
+            NoticeRow row=ui_inbox_row(m,i);const TransferIssue *e=nc_offer_id(row.id)?NULL:&m->issues[i-m->offer_pending];
+            unsigned mask=nc_row_buttons(row,inbox_capabilities(sim,row,e,nearby,npeer));
+            for(unsigned j=0;j<NC_COLUMNS&&!(mask&(1u<<*c));++j)*c=(*c+step)%4;
+        }return;
     }
     int tap=-1;bool trigger=!!(btn&VPAD_BUTTON_A);
     if(hit<=NB_FOOT&&hit>NB_FOOT-4){v->footer=true;v->foot_col=(unsigned)(NB_FOOT-hit);trigger=true;}
@@ -260,8 +265,10 @@ static void inbox_input(int hit,uint32_t btn,bool sim,OutboundLink *pool,const L
     uint64_t id=tap>=0?ui_inbox_painted((unsigned)tap):ui_inbox_painted(view.alerts_cursor);
     int i=inbox_find(m,id);if(i<0)return;
     view.alerts_cursor=(unsigned)i;NoticeRow row=ui_inbox_row(m,(unsigned)i);
-    if(v->col==NC_MENU&&row.kind==NC_OUT){
-        if(tap>=0)return; /* no hidden touchscreen action */
+    const TransferIssue *entry=nc_offer_id(id)?NULL:&m->issues[i-m->offer_pending];
+    unsigned row_caps=inbox_capabilities(sim,row,entry,nearby,npeer);
+    if(!(nc_row_buttons(row,row_caps)&(1u<<v->col))){
+        if(tap>=0)return; /* stale pointer target must not become another action */
         v->col=NC_READ;
     }
     if(v->col==NC_READ)inbox_flag(sim,id,false,!row.read);
@@ -272,8 +279,7 @@ static void inbox_input(int hit,uint32_t btn,bool sim,OutboundLink *pool,const L
     }else{
         if(row.kind==NC_OUT){v->col=NC_READ;return;}
         v->target=id;v->menu_index=0;v->popup=NP_ACTIONS;
-        const TransferIssue *e=nc_offer_id(id)?NULL:&m->issues[i-m->offer_pending];
-        v->available=inbox_capabilities(sim,row,e,nearby,npeer);
+        v->available=row_caps;
         if(!v->available&&row.kind!=NC_INFO)v->feedback=row.kind==NC_RECEIVE_FAIL?CC_TX_NC_SOURCE_RETRY:CC_TX_NC_UNAVAILABLE;
         audio_play(SOUND_OPEN);
     }

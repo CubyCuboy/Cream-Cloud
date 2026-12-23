@@ -308,6 +308,8 @@ static void check_release(void)
         return;
     }
     worker_view.phase=UPDATE_AVAILABLE;
+    /* Presentation only: expose the already validated release asset size in its offer. */
+    worker_view.expected_bytes=(unsigned)worker_offer.bytes;
     snprintf(worker_view.version,sizeof(worker_view.version),"%s",worker_offer.version);
     snprintf(worker_view.filename,sizeof(worker_view.filename),"%s",worker_offer.name);
     snprintf(worker_view.status,sizeof(worker_view.status),cc_text(CC_TX_VERSION_S_AVAILABLE_U_MIB_1065),worker_offer.version,

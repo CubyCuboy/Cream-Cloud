@@ -99,3 +99,80 @@ with tempfile.TemporaryDirectory() as d:
  cmd=['cl','/nologo','/std:c11','/utf-8','/I'+str(r),'check.c'] if shutil.which('cl') else ['cc','-std=c11','-I',str(r),'check.c','-o',out]
  subprocess.run(cmd,cwd=p,check=True);subprocess.run([str(p/out)],cwd=p,check=True)
 print('Actual foreground router: quiet gating, four outcomes, incoming interruption, touch drain, pointer and manual override passed.')
+
+# Execute the production offer renderer and its production touch geometry in both languages.
+ui=(r/'ui.c').read_text('utf8')
+def block(start,end):
+    a=ui.index(start);return ui[a:ui.index(end,a+1)]
+layout=r"""
+#include <assert.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+#include "update.h"
+#include "localization.h"
+typedef struct {int x,y,w,h;} Rect;
+typedef struct {bool update_save_error;unsigned update_choice;} UiView;
+typedef unsigned Icon;
+enum {ICON_UPDATE,ICON_BACK,ICON_STOP,ICON_GEAR,UPDATE_LAYER_OFFER=1,UI_UP_ACTION0=-3101,UI_NONE=-1};
+static uint32_t ink,accent=1,muted=2,cream=3,border=4;
+static int lang,height,labels,focused,body_rows;
+static Rect boxes[30];
+static const char *texts[30];
+static UpdateView u;
+static const char *catalog[CC_TX_COUNT][2]={
+#define CC_ITEM(id,n,es,en) [id]={es,en},
+#include "localization_catalog.inc"
+#undef CC_ITEM
+};
+const char *cc_text(CcTextId id){assert(id<CC_TX_COUNT&&catalog[id][lang]);return catalog[id][lang];}
+const UpdateView *update_view(void){return &u;}
+const char *update_legacy_backup_name(void){return "";}
+static int cloud_font_height(int s){return height;}
+static bool contains(Rect r,int x,int y){return x>=r.x&&x<r.x+r.w&&y>=r.y&&y<r.y+r.h;}
+static bool overlaps(Rect a,Rect b){return a.x<b.x+b.w&&b.x<a.x+a.w&&a.y<b.y+b.h&&b.y<a.y+a.h;}
+static uint32_t icon_mix(uint32_t a,uint32_t b,int t){return a+b+t;}
+static void card(Rect r,uint32_t a,uint32_t b){assert(r.x>=0&&r.y>=0&&r.x+r.w<=854&&r.y+r.h<=480);}
+static void pill(Rect r,int round,uint32_t a){card(r,a,a);}
+static void action_icon(int x,int y,int size,Icon i,uint32_t c){}
+static void file_browser_size(char *out,size_t n,unsigned bytes){assert(bytes==3145728);snprintf(out,n,"3 MiB");}
+static char copies[30][100];static Rect selection;
+static void focus_line(Rect r){focused++;selection=r;}
+static void record(Rect r,const char *s){assert(labels<30);for(int i=0;i<labels;i++)assert(!overlaps(r,boxes[i]));boxes[labels]=r;snprintf(copies[labels],sizeof(copies[0]),"%s",s);texts[labels]=copies[labels];++labels;}
+static void fit_label(int x,int y,int w,int size,uint32_t tone,const char *s){
+    int h=size==3?24:height;record((Rect){x,y+(7*size-h)/2,w,h},s);
+}
+static int cloud_wrap(int x,int y,int w,int size,uint32_t c,const char *s,int max){
+    assert(max>0);body_rows=max;record((Rect){x,y,w,max*(height+2)},s);return max*(height+2);
+}
+static int saw(const char *s){for(int i=0;i<labels;i++)if(!strcmp(texts[i],s))return 1;return 0;}
+""" +block('static Rect up_action_rect(', 'static const Rect drop_no_box=')+block('static void draw_detected_update(', 'static void draw_up_layer(')+r"""
+int main(void){
+ snprintf(u.version,sizeof(u.version),"9.12.100");snprintf(u.notes,sizeof(u.notes),"Wii U release notes");
+ for(lang=0;lang<2;lang++)for(height=16;height<=22;height+=2)for(int error=0;error<2;error++)for(int known=0;known<2;known++)
+ for(int choice=0;choice<4;choice++){
+    UiView v={.update_save_error=error,.update_choice=choice};
+    u.expected_bytes=known?3145728:0;snprintf(u.filename,sizeof(u.filename),"%s",known?"Cream_Cloud.wuhb":"");
+    labels=focused=body_rows=0;draw_detected_update(&v);assert(focused==1&&body_rows>=2);
+    assert(saw(CREAM_UPDATE_VERSION)&&saw(u.version)&&saw(u.notes)&&saw(cc_text(CC_TX_UP_NEW_TITLE)));
+    assert(saw(cc_text(CC_TX_SIZE_1011))==known && saw("3 MiB")==known);
+    assert(saw(known?u.filename:cc_text(CC_TX_UP_NO_DATA))&&saw(cc_text(CC_TX_UP_SAVE_ERROR))==error);
+    assert(saw(cc_text(CC_TX_UP_OPEN))&&saw(cc_text(CC_TX_UP_LATER))&&saw(cc_text(CC_TX_UP_SKIP))&&saw(cc_text(CC_TX_UP_DISABLE)));
+    for(int i=0;i<4;i++){
+      Rect b=up_action_rect(UPDATE_LAYER_OFFER,i);assert(b.w>300&&b.h>=40);
+      assert((selection.x==b.x&&selection.y==b.y)==(choice==i));
+      assert(up_layer_hit(UPDATE_LAYER_OFFER,b.x,b.y)==UI_UP_ACTION0-i);
+      assert(up_layer_hit(UPDATE_LAYER_OFFER,b.x+b.w-1,b.y+b.h-1)==UI_UP_ACTION0-i);
+      assert(up_layer_hit(UPDATE_LAYER_OFFER,b.x+b.w,b.y)==UI_NONE);
+    }
+    assert(up_layer_hit(UPDATE_LAYER_OFFER,700,255)==UI_NONE);
+ }
+ return 0;
+}
+"""
+with tempfile.TemporaryDirectory() as d:
+ p=Path(d);(p/'layout.c').write_text(layout,'utf-8');out='layout.exe' if os.name=='nt' else 'layout'
+ cmd=['cl','/nologo','/std:c11','/utf-8','/I'+str(r),'layout.c'] if shutil.which('cl') else ['cc','-std=c11','-I',str(r),'layout.c','-o',out]
+ subprocess.run(cmd,cwd=p,check=True);subprocess.run([str(p/out)],cwd=p,check=True)
+print('Release offer: real version, notes and file data, optional verified size; no overlapping captions or pointer targets across languages, errors and font heights.')

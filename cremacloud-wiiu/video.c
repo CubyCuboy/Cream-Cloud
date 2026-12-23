@@ -31,6 +31,7 @@ static atomic_int status, duration, position, jump, resume_from;
 static atomic_uint quality_tier, decoder_backend, decoder_fallbacks;
 static atomic_uint present_fps=VIDEO_PRESENT_FPS, decoded_count, dropped_count;
 static atomic_uint decode_us,convert_us,upload_us,scene_count;
+static atomic_uint tv_swap_us,pad_swap_us,gpu_compose_us,output_count;
 static unsigned unique_presented, last_present_revision; /* rendering thread */
 static int requested_seek=-1; /* UI thread, consumed on opening */
 /* Bounded six-picture FIFO, plus displayed and worker-owned slots.
@@ -83,7 +84,11 @@ static unsigned frame_revision;
 #ifdef CREAM_VIDEO_AUDIO
 #include <libswresample/swresample.h>
 #include "audio.h"
+#include "video_audio_stage.h"
 static atomic_bool clip_audio;
+static ClipAudioStage timed_audio; /* one worker; bounded ~200KiB */
+static atomic_uint audio_backpressure,audio_overflow,audio_trim,audio_staged_peak,demux_us,audio_decode_us;
+static void drain_timed_audio(ClipClock *clock);
 static void refresh_clip_audio(void)
 {
     bool has=atomic_load(&clip_audio) && !atomic_load(&cancel);
@@ -140,6 +145,9 @@ static bool schedule_picture(unsigned w,unsigned h,int pts,bool preview,ClipCloc
         const uint32_t ticks=SDL_GetTicks();
         const bool playing=clip_active();
         const int ahead=pts-clip_clock_update(clock,ticks,playing);
+#ifdef CREAM_VIDEO_AUDIO
+        if(playing && !preview)drain_timed_audio(clock);
+#endif
         if(preview || (playing && ahead<=VIDEO_PREROLL_MS+100)) {
             pthread_mutex_lock(&picture_lock);
             if(!interrupted() && queued<VIDEO_READY_DEPTH && (preview || clip_active())) {
@@ -166,44 +174,33 @@ static int clip_ms(int64_t t, AVRational base)
 }
 
 #ifdef CREAM_VIDEO_AUDIO
-/* Pace short, interleaved audio packets against the same timeline as video.
- * Large discontinuities never block the video decoder or play early.  */
+/* Timed audio cannot sleep the shared demux/decode worker waiting for
+ * the device ring. Keep future PCM and pump opportunistically, including
+ * while waiting for picture space. Audio-only keeps its independent path. */
+static unsigned stage_pending(void *opaque){(void)opaque;return audio_clip_pending();}
+static size_t stage_write(void *opaque,const int16_t *pcm,size_t n)
+{(void)opaque;return audio_clip_write(pcm,n);}
+static void drain_timed_audio(ClipClock *clock)
+{
+    if(!timed_audio.len || interrupted() || !clip_active())return;
+    const int now=clip_clock_update(clock,SDL_GetTicks(),true);
+    const ClipStagePump result=clip_stage_pump(&timed_audio,now,stage_pending,stage_write,NULL);
+    if(result.blocked)atomic_fetch_add(&audio_backpressure,1);
+    if(result.trimmed)atomic_fetch_add(&audio_trim,result.trimmed);
+}
 static void queue_timed_audio(const int16_t *pcm,size_t count,int64_t at,ClipClock *clock)
 {
-    static const int16_t silence[256*2];
-    const unsigned window=VIDEO_AUDIO_BUFFER_MS*VIDEO_PCM_PER_MS;
-    size_t sent=0;
-    while(sent<count && !interrupted()) {
-        const bool playing=clip_active();
-        const int now=clip_clock_update(clock,SDL_GetTicks(),playing);
-        if(!playing){SDL_Delay(8);continue;}
-        const unsigned pending=audio_clip_pending();
-        const int64_t raw=clip_audio_delta(at+(int64_t)sent,now,pending);
-        if(raw>(int64_t)window)break;
-        int64_t delta=clip_audio_correction(raw);
-        if(delta<0) {
-            /* After a decode stall, rejoin media time instead of letting audio lag indefinitely. */
-            const size_t remaining=count-sent;
-            sent+=-delta>=(int64_t)remaining?remaining:(size_t)(-delta);
-            continue;
-        }
-        if(pending>=window){SDL_Delay(2);continue;}
-        size_t space=window-pending,n;
-        if(delta>0) {
-            n=(size_t)delta;
-            if(n>256)n=256;
-            if(n>space)n=space;
-            if(!audio_clip_write(silence,n))SDL_Delay(2);
-        } else {
-            n=count-sent;
-            if(n>space)n=space;
-            n=audio_clip_write(pcm+sent*2,n);
-            sent+=n;
-            if(!n)SDL_Delay(2);
-        }
-    }
+    drain_timed_audio(clock);
+    if(interrupted())return;
+    size_t copied=clip_stage_push(&timed_audio,pcm,count,at);
+    unsigned peak=atomic_load(&audio_staged_peak);
+    if(timed_audio.frames>peak)atomic_store(&audio_staged_peak,timed_audio.frames);
+    /* Grossly non-interleaved or malformed streams may exceed the staging
+     * budget. Keep earlier timestamped audio and never freeze video. Log
+     * actual overflowing sample frames rather than hiding the condition. */
+    if(copied<count)atomic_fetch_add(&audio_overflow,(unsigned)(count-copied));
+    drain_timed_audio(clock);
 }
-
 static bool audio_send_packet(AVCodecContext *codec,SwrContext *convert,AVFrame *frame,AVPacket *packet,
                               int64_t *written,ClipClock *clock,AVRational base,int64_t origin,
                               int64_t *next_sample)
@@ -286,6 +283,7 @@ static bool decode_attempt(bool allow_hw)
     AVFrame *audio_frame=NULL;
     int audio_track=-1;
     int64_t written=0,next_audio_sample=AV_NOPTS_VALUE;
+    clip_stage_reset(&timed_audio);atomic_store(&audio_staged_peak,0);
 #endif
     AVPacket *packet=NULL;
     AVFrame *frame=NULL;
@@ -443,6 +441,7 @@ static bool decode_attempt(bool allow_hw)
             if(audio_track>=0) {
                 audio_clip_mode(true,false);
                 audio_clip_reset();
+                clip_stage_reset(&timed_audio);
                 avcodec_flush_buffers(audio_decoder);
                 if(audio_only)written=(int64_t)seek*VIDEO_PCM_PER_MS;
                 next_audio_sample=(int64_t)seek*VIDEO_PCM_PER_MS;
@@ -502,8 +501,17 @@ static bool decode_attempt(bool allow_hw)
             continue;
         }
 #endif
+#ifdef CREAM_VIDEO_AUDIO
+        if(audio_track>=0)drain_timed_audio(&clock);
+#endif
         if(!eof) {
+#ifdef CREAM_VIDEO_AUDIO
+            const uint64_t demux_start=SDL_GetPerformanceCounter();
+#endif
             int got=av_read_frame(file,packet);
+#ifdef CREAM_VIDEO_AUDIO
+            atomic_fetch_add(&demux_us,clip_elapsed_us(demux_start));
+#endif
             if(got==AVERROR_EOF) {eof=true; const uint64_t decode_start=SDL_GetPerformanceCounter();
                 const int flush_result=CLIP_SEND(NULL);atomic_fetch_add(&decode_us,clip_elapsed_us(decode_start));
                 if(flush_result<0)goto finish;}
@@ -511,10 +519,14 @@ static bool decode_attempt(bool allow_hw)
             else {
                 if(packet->stream_index!=track) {
 #ifdef CREAM_VIDEO_AUDIO
-                    if(packet->stream_index==audio_track && (!atomic_load(&paused) || target<0) &&
-                       !audio_send_packet(audio_decoder,resample,audio_frame,packet,NULL,&clock,
-                           file->streams[audio_track]->time_base,audio_origin,&next_audio_sample)) {
-                        audio_track=-1;atomic_store(&clip_audio,false);refresh_clip_audio();
+                    if(packet->stream_index==audio_track && (!atomic_load(&paused) || target<0)) {
+                        const uint64_t audio_start=SDL_GetPerformanceCounter();
+                        if(!audio_send_packet(audio_decoder,resample,audio_frame,packet,NULL,&clock,
+                            file->streams[audio_track]->time_base,audio_origin,&next_audio_sample)) {
+                            audio_track=-1;clip_stage_reset(&timed_audio);
+                            atomic_store(&clip_audio,false);refresh_clip_audio();
+                        }
+                        atomic_fetch_add(&audio_decode_us,clip_elapsed_us(audio_start));
                     }
 #endif
                     av_packet_unref(packet);continue;
@@ -639,13 +651,30 @@ static bool decode_attempt(bool allow_hw)
         if(interrupted())continue;
         if(got==AVERROR_EOF) {
             if(used_native && !any_picture)goto finish;
-            while(atomic_load(&pending_frame) && !interrupted())SDL_Delay(4);
+            while(atomic_load(&pending_frame) && !interrupted()) {
+#ifdef CREAM_VIDEO_AUDIO
+                if(audio_track>=0)drain_timed_audio(&clock);
+#endif
+                SDL_Delay(4);
+            }
             if(interrupted())continue;
 #ifdef CREAM_VIDEO_AUDIO
             if(audio_track>=0) {
                 audio_send_packet(audio_decoder,resample,audio_frame,NULL,NULL,&clock,
                     file->streams[audio_track]->time_base,audio_origin,&next_audio_sample);
-                while(audio_clip_pending() && !interrupted())SDL_Delay(4);
+                while((timed_audio.len || audio_clip_pending()) && !interrupted()) {
+                    drain_timed_audio(&clock);
+                    /* At EOF don't wait indefinitely for an invalid future
+                     * timestamp beyond the known media duration. */
+                    if(timed_audio.len) {
+                        const int64_t sample=timed_audio.chunks[timed_audio.head].at;
+                        const int limit=total>0?total+1000:clock.elapsed+2000;
+                        if(sample>(int64_t)limit*VIDEO_PCM_PER_MS) {
+                            atomic_fetch_add(&audio_overflow,timed_audio.frames);clip_stage_reset(&timed_audio);
+                        }
+                    }
+                    SDL_Delay(4);
+                }
                 if(interrupted())continue;
             }
 #endif
@@ -883,10 +912,24 @@ VideoWork video_work(void) {
                        atomic_load(&upload_us),atomic_load(&scene_count),atomic_load(&drop_seek),
                        atomic_load(&drop_rate),atomic_load(&drop_late),atomic_load(&pts_backwards),
                        atomic_load(&decode_late),atomic_load(&queue_late),atomic_load(&native_reorder_inputs),
-                       atomic_load(&queue_full_ms),atomic_load(&parallel_pictures)};
+                       atomic_load(&queue_full_ms),atomic_load(&parallel_pictures)
+#ifdef CREAM_VIDEO_AUDIO
+                       ,atomic_load(&demux_us),atomic_load(&audio_decode_us),atomic_load(&audio_backpressure),
+                       atomic_load(&audio_overflow),atomic_load(&audio_trim),atomic_load(&audio_staged_peak)
+#else
+                       ,0,0,0,0,0,0
+#endif
+                       ,atomic_load(&tv_swap_us),atomic_load(&pad_swap_us),
+                       atomic_load(&gpu_compose_us),atomic_load(&output_count)
+                       };
 }
 void video_note_upload(unsigned us){atomic_fetch_add(&upload_us,us);}
 void video_note_scene(void){atomic_fetch_add(&scene_count,1);}
+void video_note_output(unsigned tv_us,unsigned pad_us,unsigned compose_us)
+{
+    atomic_fetch_add(&tv_swap_us,tv_us);atomic_fetch_add(&pad_swap_us,pad_us);
+    atomic_fetch_add(&gpu_compose_us,compose_us);atomic_fetch_add(&output_count,1);
+}
 
 void video_note_present(unsigned revision)
 {
@@ -947,6 +990,7 @@ unsigned video_unique_presented_frames(void){return 0;}
 VideoWork video_work(void){return (VideoWork){0};}
 void video_note_upload(unsigned us){(void)us;}
 void video_note_scene(void){}
+void video_note_output(unsigned tv_us,unsigned pad_us,unsigned compose_us){(void)tv_us;(void)pad_us;(void)compose_us;}
 void video_note_present(unsigned revision){(void)revision;}
 bool video_tick(void){return false;}
 bool video_present_picture(void){return false;}

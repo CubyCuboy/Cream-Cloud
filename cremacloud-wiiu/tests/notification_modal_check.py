@@ -75,6 +75,8 @@ static int ui_workspace_section(const UiView *v){(void)v;return 0;}
 #define ui_update_sheet(v) ((v)->update_notes_full?1u:(v)->update_confirm?2u:0u)
 #define alerts_blur_level(shade) do{assert(shade<110);record('K');alerts_backdrop_ready=true;}while(0)
 #define draw_update_sheet(v) record((v)->update_notes_full?'T':'I')
+#define draw_detected_update(v) record('U')
+#define sc_close() ((void)0)
 #define draw_drop(...) record('D')
 #define draw_alerts_modal(...) record('N')
 static void render_overlay(const UiView *view){pass_count=0;passes[0]=0;
@@ -93,6 +95,8 @@ int main(void){
  view.update_notes_full=true;expect_frame("SCRKT");expect_frame("KT");
  view.update_notes_full=false;view.update_confirm=true;expect_frame("SCRKI");expect_frame("KI");
  view.update_confirm=false;expect_frame("S");
+ view.update_layer=UPDATE_LAYER_OFFER;expect_frame("SCRKU");expect_frame("KU");
+ view.update_layer=0;expect_frame("S");
  view.queue=&queue_view;view.queue_open=view.dock_details=true;view.dock_tab=2;
  view.issue_count=3;
  view.issues[0]=(TransferIssue){.serial=20,.notice_kind=NC_SEND_FAIL,.retry_batch=8,.queue_attempt=1};
@@ -103,10 +107,10 @@ int main(void){
  dispatch(UI_DOCK_ALERTS,0);assert(view.alerts_modal&&view.queue_open&&view.dock_details);paint();
  tap(1,NC_MENU);option(0);assert(mutations==1);
  queue_view.rows[0].attempts=2;
- tap(1,NC_MENU);option(0);assert(mutations==1);dispatch(UI_BACK,0);
+ tap(1,NC_MENU);assert(view.alerts_modal&&view.inbox.popup==NP_NONE);option(0);assert(mutations==1); /* no fake popup to dismiss */
  tap(0,NC_DELETE);assert(!view.inbox.popup&&offers==0);
  tap(0,NC_MENU);live_offer=10;option(1);assert(offers==0);dispatch(UI_BACK,0);
- live_offer=9;tap(0,NC_MENU);option(0);assert(offers==1);
+ live_offer=9;tap(0,NC_MENU);assert(view.inbox.popup==NP_ACTIONS && (view.inbox.available&(1u<<NA_ACCEPT)));option(0);assert(offers==1);
  tap(2,NC_MENU);option(0);assert(mutations==3);view.links=&p;view.link_count=1;
  tap(2,NC_MENU);option(1);assert(mutations==4 && view.inbox.popup==NP_PROBE && view.inbox.probe.state==NPR_WAIT);
  LanServer other=p;other.port++;
@@ -118,7 +122,7 @@ int main(void){
  dispatch(UI_BACK,0);
  tap(2,NC_MENU);option(2);assert(drops==1&&view.inbox.popup==NP_NONE); /* routed to shared, default-cancel confirmation */
  /* Backend confirmation/cancellation verified in peer_drop_check. */
- drive_ok=17;tap(3,NC_MENU);option(0);assert(mutations==5);dispatch(UI_BACK,0);
+ drive_ok=17;tap(3,NC_MENU);assert(view.alerts_modal&&view.inbox.popup==NP_NONE);option(0);assert(mutations==5);
  drive_ok=14;tap(3,NC_MENU);option(0);assert(mutations==6);
  view.issues[0].read=false;
  /* Drawn row index 1 is still id20 even after a new row came in. */

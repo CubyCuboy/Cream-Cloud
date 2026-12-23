@@ -1,8 +1,12 @@
 #pragma once
 /* Geometry is in document coordinates; HUD and footer never scroll. */
-enum { APP_DOC_TOP=132,APP_DOC_HEIGHT=300,APP_DOC_END=665,APP_DOC_RANGE=APP_DOC_END-(APP_DOC_TOP+APP_DOC_HEIGHT) };
+enum { APP_DOC_TOP=132,APP_DOC_HEIGHT=300,APP_DOC_END=776,APP_DOC_RANGE=APP_DOC_END-(APP_DOC_TOP+APP_DOC_HEIGHT) };
 static inline Rect app_palette_card(unsigned i){
-    return (Rect){168+(int)(i%3)*225,153+(int)(i/3)*64,216,57};
+    return (Rect){168+(int)(i%3)*225,155+(int)(i/3)*80,216,71};
+}
+static inline Rect app_palette_sample(void){
+    /* Complete the last row beside palette seven without adding a focus target. */
+    Rect last=app_palette_card(6);return (Rect){last.x+225,last.y,445,last.h};
 }
 static inline int app_reveal(int pos,Rect r){
     int lo=r.y-APP_DOC_TOP-7,hi=r.y+r.h-APP_DOC_TOP-APP_DOC_HEIGHT+7;

@@ -10,7 +10,9 @@ typedef struct {int x,y,w,h;} Rect;
 int main(void){
  for(int id=1;id<=2;id++){
     DrawerMotion g={0};
-    assert(!drawer_down(&g,id,54,200,1));
+    assert(!drawer_down(&g,id,48,200,1));
+    assert(drawer_down(&g,id,45,DRAWER_GRIP_Y+2,2));assert(drawer_up(&g,false,false,3,true));
+    assert(drawer_down(&g,id,162+45,DRAWER_GRIP_Y+DRAWER_GRIP_H-1,4));assert(!drawer_up(&g,true,false,5,true));
     assert(drawer_down(&g,id,16,DRAWER_GRIP_Y,5));drawer_drag(&g,24,15);assert(drawer_up(&g,false,false,22,true)); /* a wobbly first tap still opens */
     drawer_target(&g,false,30,true);
     assert(drawer_down(&g,id,14,222,200));
@@ -38,7 +40,7 @@ int main(void){
  }
  assert(drawer_shell(true,false,true,false)==RAIL_HANDLE && drawer_shell(true,false,false,false)==RAIL_SKIP);
  for(int wide=0;wide<2;wide++){
-    Rect r=pane_rect(wide,(Rect){168,140,672,55});assert(r.x==(wide?34:168)&&r.x+r.w==840);
+    Rect r=pane_rect(wide,(Rect){168,140,672,55});assert(r.x==(wide?48:168)&&r.x+r.w==840);
     for(int a=168;a<=840;a++){
         int x=pane_x(wide,a);
         assert(pane_unx(wide,x)==a);

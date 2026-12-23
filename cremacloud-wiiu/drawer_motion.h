@@ -1,7 +1,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
-enum { DRAWER_GRIP_W=32,DRAWER_GRIP_Y=188,DRAWER_GRIP_H=104,DRAWER_TRAVEL=162, RAIL_SKIP=0, RAIL_CLASSIC, RAIL_HANDLE };
+enum { DRAWER_GRIP_W=46,DRAWER_GRIP_Y=175,DRAWER_GRIP_H=130,DRAWER_TRAVEL=162, RAIL_SKIP=0, RAIL_CLASSIC, RAIL_HANDLE };
 static inline int drawer_shell(bool hidden,bool demo,bool eligible,bool opening){
     if(!hidden)return RAIL_CLASSIC;
     return !demo&&eligible&&!opening?RAIL_HANDLE:RAIL_SKIP;
