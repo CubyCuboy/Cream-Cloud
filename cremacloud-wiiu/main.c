@@ -29,6 +29,7 @@
 #include <stdlib.h>
 #include <sys/stat.h>
 #include <dirent.h>
+#include <errno.h>
 #include <unistd.h>
 
 #include <arpa/inet.h>
@@ -124,86 +125,167 @@ static void prepare_sd_layout(const char *mount)
     }
 }
 
+/* Online export is an explicit local copy of the user's existing
+ * Dumpling files. No account identity is installed, no network involved. */
+static atomic_bool online_stop,online_done;
+static atomic_uint online_bytes;
+static struct {
+    pthread_t thread;
+    bool active,ok;
+    char mount[192],notice[180];
+} online_job;
+
+/* Some SD FAT devoptab versions have no lstat implementation. */
+static int online_stat(const char *path,struct stat *st)
+{
+    int rc=lstat(path,st);
+    return rc && (errno==ENOSYS || errno==ENOTSUP)?stat(path,st):rc;
+}
+
 static bool online_file(const char *path, long expected)
 {
     struct stat info;
-    return stat(path, &info) == 0 && S_ISREG(info.st_mode) &&
+    return online_stat(path, &info) == 0 && S_ISREG(info.st_mode) &&
         (expected < 0 || info.st_size == expected);
 }
 
-static bool copy_online_entry(const char *source, const char *destination, unsigned depth, size_t *remaining)
+static bool online_verify_copy(const char *source,const char *destination)
 {
-    struct stat info;
-    if (depth >= 16 || stat(source, &info) != 0) return false;
-    if (S_ISREG(info.st_mode)) {
-        if (info.st_size < 0 || (uint64_t)info.st_size > *remaining) return false;
-        FILE *in = fopen(source, "rb");
-        if (!in) return false;
-        FILE *out = fopen(destination, "wb");
-        bool ok = out != NULL;
-        char buffer[4096];
-        size_t size;
-        while (ok && (size = fread(buffer, 1, sizeof(buffer), in)) != 0) {
-            if (size > *remaining) { ok = false; break; }
-            *remaining -= size;
-            ok = fwrite(buffer, 1, size, out) == size;
-        }
-        ok = ok && !ferror(in);
-        fclose(in);
-        if (out && fclose(out) != 0) ok = false;
-        if (!ok) remove(destination);
-        return ok;
+    FILE *a=fopen(source,"rb"),*b=fopen(destination,"rb");
+    bool ok=a && b;
+    char first[4096],second[4096];
+    while(ok && !atomic_load(&online_stop)){
+        size_t x=fread(first,1,sizeof(first),a),y=fread(second,1,sizeof(second),b);
+        if(x!=y || memcmp(first,second,x)){ok=false;break;}
+        if(x<sizeof(first)){ok=!ferror(a)&&!ferror(b);break;}
     }
-    if (!S_ISDIR(info.st_mode) || mkdir(destination, 0777) != 0) return false;
-    DIR *dir = opendir(source);
-    if (!dir) return false;
-    struct dirent *entry;
-    bool ok = true;
-    while (ok && (entry = readdir(dir))) {
-        if (entry->d_name[0] == '.') continue;
-        char from[768], to[768];
-        int a = snprintf(from, sizeof(from), "%s/%s", source, entry->d_name);
-        int b = snprintf(to, sizeof(to), "%s/%s", destination, entry->d_name);
-        ok = a > 0 && b > 0 && (size_t)a < sizeof(from) && (size_t)b < sizeof(to)
-            && copy_online_entry(from, to, depth + 1, remaining);
-    }
-    closedir(dir);
-    return ok;
+    if(a)fclose(a);if(b)fclose(b);
+    return ok && !atomic_load(&online_stop);
 }
 
-static bool prepare_online_export(const char *mount, char *notice, size_t capacity)
+static bool copy_online_entry(const char *source,const char *destination,unsigned depth,size_t *remaining,unsigned *entries)
 {
-    if (!mount) {
-        snprintf(notice, capacity, cc_text(CC_TX_COULD_NOT_MOUNT_THE_SD_CARD_0693));
-        return false;
-    }
-    char source[360], from[600], to[600];
-    if (!archive_dumpling_root(mount,source,true,true)) {
-        snprintf(notice, capacity, cc_text(CC_TX_FIRST_DUMP_THE_ONLINE_FILES_TO_THIS_SD_0404));
-        return false;
-    }
-    char root[400], part[450], final[450];
-    unsigned long long id = (unsigned long long)OSGetTime();
-    snprintf(root, sizeof(root), "%s" CREAM_CONFIG_DIR "/Online", mount);
-    mkdir(root, 0777);
-    snprintf(part, sizeof(part), "%s/.preparando-%llx", root, id);
-    snprintf(final, sizeof(final), "%s/Online-%llx", root, id);
-    bool ok = mkdir(part, 0777) == 0;
-    size_t remaining = 64 * 1024 * 1024;
-    const char *names[] = {"otp.bin", "seeprom.bin", "mlc01", "network_services.xml"};
-    for (size_t i = 0; ok && i < sizeof(names)/sizeof(*names); ++i) {
-        snprintf(from, sizeof(from), "%s/%s", source, names[i]);
-        if (i == 3 && !online_file(from, -1)) {
-            snprintf(from, sizeof(from), "%s" CREAM_CONFIG_DIR "/%s", mount, names[i]);
-            if (!online_file(from, -1)) continue;
+    struct stat info;
+    if(depth>=16 || !*entries || atomic_load(&online_stop) || online_stat(source,&info)!=0)return false;
+    --*entries;
+    if(S_ISREG(info.st_mode)){
+        if(info.st_size<0 || (uint64_t)info.st_size>*remaining)return false;
+        FILE *in=fopen(source,"rb");
+        if(!in)return false;
+        FILE *out=fopen(destination,"wb");
+        bool ok=out!=NULL;
+        char buffer[4096];size_t size;uint64_t copied=0;
+        while(ok && !atomic_load(&online_stop) && (size=fread(buffer,1,sizeof(buffer),in))!=0){
+            if(size>*remaining){ok=false;break;}
+            *remaining-=size;copied+=size;
+            ok=fwrite(buffer,1,size,out)==size;
+            if(ok)atomic_fetch_add(&online_bytes,(unsigned)size);
         }
-        snprintf(to, sizeof(to), "%s/%s", part, names[i]);
-        ok = copy_online_entry(from, to, 0, &remaining);
+        ok=ok && !ferror(in) && copied==(uint64_t)info.st_size && !atomic_load(&online_stop);
+        fclose(in);
+        if(out && fclose(out)!=0)ok=false;
+        if(ok)ok=online_verify_copy(source,destination);
+        if(!ok)remove(destination);
+        return ok;
     }
-    ok = ok && rename(part, final) == 0;
-    snprintf(notice, capacity, ok ? cc_text(CC_TX_COPY_IN_CREAM_CLOUD_CONFI_ONLINE_0316) :
-        cc_text(CC_TX_COPY_INCOMPLETE_CHECK_FREE_SPACE_ON_SD_0317));
-    return ok;
+    if(!S_ISDIR(info.st_mode) || mkdir(destination,0777)!=0)return false;
+    DIR *dir=opendir(source);
+    if(!dir)return false;
+    struct dirent *entry;bool ok=true;
+    while(ok && !atomic_load(&online_stop)){
+        errno=0;entry=readdir(dir);
+        if(!entry){ok=errno==0;break;}
+        if(entry->d_name[0]=='.')continue;
+        if(strpbrk(entry->d_name,"/\\:")){ok=false;break;}
+        char from[768],to[768];
+        int a=snprintf(from,sizeof(from),"%s/%s",source,entry->d_name);
+        int b=snprintf(to,sizeof(to),"%s/%s",destination,entry->d_name);
+        ok=a>0 && b>0 && (size_t)a<sizeof(from) && (size_t)b<sizeof(to) &&
+            copy_online_entry(from,to,depth+1,remaining,entries);
+    }
+    closedir(dir);
+    return ok && !atomic_load(&online_stop);
+}
+
+/* Clean only the uniquely created hidden staging folder, without following
+ * links or touching any pre-existing dump or published backup. */
+static void online_clear_stage(const char *path,unsigned depth)
+{
+    struct stat st;
+    if(depth>=18 || online_stat(path,&st)!=0)return;
+    if(!S_ISDIR(st.st_mode)){remove(path);return;}
+    DIR *dir=opendir(path);if(!dir)return;
+    struct dirent *e;
+    while((e=readdir(dir))){
+        if(!strcmp(e->d_name,".") || !strcmp(e->d_name,"..") || strpbrk(e->d_name,"/\\:"))continue;
+        char child[768];int n=snprintf(child,sizeof(child),"%s/%s",path,e->d_name);
+        if(n>0 && n<(int)sizeof(child))online_clear_stage(child,depth+1);
+    }
+    closedir(dir);rmdir(path);
+}
+
+static bool prepare_online_export(const char *mount,char *notice,size_t capacity)
+{
+    if(!mount){
+        snprintf(notice,capacity,"%s",cc_text(CC_TX_COULD_NOT_MOUNT_THE_SD_CARD_0693));return false;
+    }
+    char source[360],from[600],to[600];
+    if(!archive_dumpling_root(mount,source,true,true)){
+        snprintf(notice,capacity,"%s",cc_text(CC_TX_FIRST_DUMP_THE_ONLINE_FILES_TO_THIS_SD_0404));return false;
+    }
+    char root[400],part[450],final[450];struct stat existing;
+    unsigned long long id=(unsigned long long)OSGetTime();
+    snprintf(root,sizeof(root),"%s" CREAM_CONFIG_DIR "/Online",mount);
+    mkdir(root,0777);
+    if(online_stat(root,&existing)!=0 || !S_ISDIR(existing.st_mode))goto failed;
+    snprintf(part,sizeof(part),"%s/.preparando-%llx",root,id);
+    snprintf(final,sizeof(final),"%s/Online-%llx",root,id);
+    if(mkdir(part,0777)!=0)goto failed;
+    bool ok=true;size_t remaining=64*1024*1024;unsigned entries=8192;
+    const char *names[]={"otp.bin","seeprom.bin","mlc01","network_services.xml"};
+    for(size_t i=0;ok && i<sizeof(names)/sizeof(*names);++i){
+        snprintf(from,sizeof(from),"%s/%s",source,names[i]);
+        if(i==3 && !online_file(from,-1)){
+            snprintf(from,sizeof(from),"%s" CREAM_CONFIG_DIR "/%s",mount,names[i]);
+            if(!online_file(from,-1))continue;
+        }
+        snprintf(to,sizeof(to),"%s/%s",part,names[i]);
+        ok=copy_online_entry(from,to,0,&remaining,&entries);
+    }
+    ok=ok && !atomic_load(&online_stop) && online_stat(final,&existing)!=0 && errno==ENOENT && rename(part,final)==0;
+    if(ok){
+        snprintf(notice,capacity,cc_text(CC_TX_ONLINE_EXPORT_COMPLETE),id);return true;
+    }
+    online_clear_stage(part,0);
+failed:
+    snprintf(notice,capacity,"%s",cc_text(atomic_load(&online_stop)?CC_TX_ONLINE_EXPORT_CANCELLED:CC_TX_COPY_INCOMPLETE_CHECK_FREE_SPACE_ON_SD_0317));
+    return false;
+}
+
+static void *online_export_run(void *unused)
+{
+    (void)unused;
+    OSThread *worker=OSGetCurrentThread();
+    OSSetThreadAffinity(worker,OS_THREAD_ATTRIB_AFFINITY_ANY);
+    if(OSGetThreadPriority(worker)<23)OSSetThreadPriority(worker,23);
+    online_job.ok=prepare_online_export(online_job.mount,online_job.notice,sizeof(online_job.notice));
+    atomic_store_explicit(&online_done,true,memory_order_release);
+    return NULL;
+}
+
+static bool online_export_start(const char *mount)
+{
+    if(online_job.active || !mount || !*mount || strlen(mount)>=sizeof(online_job.mount))return false;
+    snprintf(online_job.mount,sizeof(online_job.mount),"%s",mount);
+    atomic_store(&online_stop,false);atomic_store(&online_done,false);atomic_store(&online_bytes,0);
+    online_job.active=pthread_create(&online_job.thread,NULL,online_export_run,NULL)==0;
+    return online_job.active;
+}
+
+static void online_export_shutdown(void)
+{
+    if(!online_job.active)return;
+    atomic_store(&online_stop,true);pthread_join(online_job.thread,NULL);online_job.active=false;
 }
 
 static bool find_manual_host(LanServer *server, char *test_path, size_t path_size)
@@ -1924,6 +2006,16 @@ int main(int argc, char **argv)
             continue;
         }
         if(cache_tick(OSTicksToMilliseconds(OSGetSystemTime())))dirty=true;
+        if(online_job.active){
+            unsigned bytes=atomic_load(&online_bytes);
+            if(bytes!=view.online_export_bytes){view.online_export_bytes=bytes;dirty=true;}
+            if(atomic_load_explicit(&online_done,memory_order_acquire)){
+                pthread_join(online_job.thread,NULL);online_job.active=false;view.online_exporting=false;
+                snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",online_job.notice);
+                audio_play(online_job.ok?SOUND_SUCCESS:atomic_load(&online_stop)?SOUND_BACK:SOUND_ERROR);
+                dirty=true;
+            }
+        }
         if(speed_tick() && view.settings_open && view.settings_page==12)dirty=true;
         const bool reacquired=atomic_exchange_explicit(&home_audio_released,false,memory_order_acq_rel);
         if (audio_paused || reacquired) {
@@ -2873,6 +2965,10 @@ int main(int argc, char **argv)
         if(gamepad_action)ir=(WiiPointerCursor){0};
         ir.grabbing=ir_drawer_grip || (ir_scroll && ir.grabbing && !gamepad_action);
         view.controller_pointer=ir;
+        if(view.online_exporting){
+            if(hit==UI_BACK || (buttons&VPAD_BUTTON_B)){atomic_store(&online_stop,true);dirty=true;}
+            hit=UI_NONE;buttons=0;goto update_input_finished;
+        }
         if(view.cloud && (drive_view()->restoring || drive_view()->restore_finished)){
             const DriveView *result=drive_view();
             if(!result->restoring){
@@ -3771,6 +3867,13 @@ int main(int argc, char **argv)
                             if (file_browser_enter(view.files_selected)) {
                                 view.files_selected = 0;
                                 view.file_notice[0] = 0;
+                            } else if(!strcmp(media_mime(entry->name),"application/zip")){
+                                char selected_zip[600];
+                                if(file_browser_get_path(view.files_selected,selected_zip,sizeof(selected_zip))){
+                                    open_section(UI_RECEIVED);
+                                    if(!drive_open_sd_backup(selected_zip))notify_dock(cc_source(CC_TX_RESTORE_OPEN_SD_FAILED));
+                                    dirty=true;
+                                }
                             } else if (!strncmp(media_mime(entry->name),"image/",6)) {
                                 MediaItem preview = {0};
                                 snprintf(preview.name,sizeof(preview.name),"%s",entry->name);
@@ -4363,7 +4466,11 @@ int main(int argc, char **argv)
                         snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",ok ?
                             cc_text(CC_TX_CACHE_CLEARED_REBUILT_WHEN_YOU_EXPORT_0239) :
                             cc_text(CC_TX_WAIT_FOR_TRANSFER_TO_FINISH_OR_CHECK_S_0435));
-                    } else ok=prepare_online_export(mount,view.settings_notice,sizeof(view.settings_notice));
+                    } else {
+                        ok=online_export_start(mount);
+                        view.online_exporting=ok;view.online_export_bytes=0;
+                        snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(ok?CC_TX_ONLINE_EXPORT_COPYING:CC_TX_RESTORE_OPEN_SD_FAILED));
+                    }
                     audio_play(ok ? SOUND_ACCEPT : SOUND_ERROR);
                 } else if (view.settings_page==5) {
                     view.settings_notice[0]=0;
@@ -5402,7 +5509,7 @@ int main(int argc, char **argv)
                 dirty = true;
             }
             if (!detail || drive->review) view.received_actions = view.received_picker = false;
-            if (detail && !drive->review && !drive->busy && (view.received_actions || view.received_picker ||
+            if (detail && drive->backup.count && !drive->review && !drive->busy && (view.received_actions || view.received_picker ||
                 hit == UI_RECEIVED_ACTIONS || (buttons & VPAD_BUTTON_A))) {
                 uint32_t ids[12];
                 char names[12][64];
@@ -5431,7 +5538,7 @@ int main(int argc, char **argv)
                         if (choice == 0) drive_pick_slot_source();
                         else if (choice == 1) drive_export_opened();
                         else if (choice == 2) drive_storage();
-                        else view.delete_dialog = 3;
+                        else if(!drive->sd_source)view.delete_dialog = 3;
                         if (choice != 2) view.received_actions = false;
                     }
                     else if ((buttons & VPAD_BUTTON_A) || hit == UI_RECEIVED_PICK || hit == UI_DRIVE_SEND ||
@@ -5610,7 +5717,10 @@ int main(int argc, char **argv)
         const DriveView *restore_feedback_view=drive_view();
         if(view.cloud && restore_feedback_view->restoring){
             const int stage=restore_feedback(restore_feedback_view->percent);
-            if(stage!=heard_restore_stage)audio_play(stage==RESTORE_FEEDBACK_RECOVER?SOUND_BACK:SOUND_START);
+            if(stage!=heard_restore_stage){
+                const SoundCue sounds[]={SOUND_START,SOUND_PROFILE,SOUND_OPEN,SOUND_SEARCH,SOUND_TAB,SOUND_MARK,SOUND_SUCCESS,SOUND_BACK};
+                audio_play(sounds[stage]);
+            }
             else if(stage==RESTORE_FEEDBACK_VERIFY && restore_feedback_view->percent/10>heard_restore_progress/10)audio_play(SOUND_MOVE);
             heard_restore_stage=stage;
             heard_restore_progress=restore_feedback_view->percent;
@@ -5831,7 +5941,7 @@ int main(int argc, char **argv)
         if (home_menu_locked)
             home_menu_update(drive_view()->busy || lan_transfer_active() || send_queue_busy() ||
                              media_work_active() || saves_background_busy() ||
-                             discovery.started || link_job.active || update_staging(update_view()->phase));
+                             discovery.started || link_job.active || online_job.active || update_staging(update_view()->phase));
 #ifdef CREAM_PERF_BASELINE
         OSSleepTicks(OSMillisecondsToTicks(8));
 #else
@@ -5855,6 +5965,7 @@ int main(int argc, char **argv)
     }
     cancel_link();
     cc_cache_sweep_close(&maintenance);
+    online_export_shutdown();
     update_shutdown();
     send_queue_shutdown();
     speed_shutdown();

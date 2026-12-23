@@ -2953,6 +2953,7 @@ static int up_layer_hit(unsigned layer,int x,int y){
 static const Rect drop_no_box={97,386,311,43},drop_yes_box={446,386,311,43},drop_prev_box={645,148,54,32},drop_next_box={704,148,54,32};
 int ui_touch(int x, int y, const UiView *view)
 {
+    if(view->online_exporting)return contains(restore_leave,x,y)?UI_BACK:UI_NONE;
     if(view->setup.active)return setup_hit(view,x,y);
     if(update_view()->phase==UPDATE_READY)return update_page_touch(view,x,y);
     if(view->update_layer)return up_layer_hit(view->update_layer,x,y);
@@ -3650,14 +3651,16 @@ static int ui_touch_at(int x,int y,const UiView *view)
                 const int primary[] = {UI_RECEIVED_PICK,UI_DRIVE_MATCH,UI_DRIVE_SEND,UI_DRIVE_UPLOAD};
                 const int more[] = {UI_DRIVE_SLOT,UI_DRIVE_EXPORT,UI_DRIVE_STORAGE,UI_DRIVE_REMOVE};
                 for (unsigned i = 0; i < 4; ++i)
-                    if (contains(received_button(i),x,y)) return view->received_more ? more[i] : primary[i];
+                    if (contains(received_button(i),x,y)) return view->received_more ? (d->sd_source && i==3?UI_NONE:more[i]) : primary[i];
                 return UI_NONE;
             }
-            if (contains(search_button,x,y)) return d->review ? UI_DRIVE : UI_RECEIVED_ACTIONS;
+            if (d->backup.count && contains(search_button,x,y)) return d->review ? UI_DRIVE : UI_RECEIVED_ACTIONS;
             if (x>=54 && x<796 && y>=230 && y<374) {
-                size_t first = sc_index(d->profile > 2 ? d->profile-2 : 0);
-                size_t index = first+(size_t)(y-230)/48;
-                if (index<(d->review?d->restore_destinations:d->backup.count)) return (int)index;
+                const unsigned step=d->review?64:48,rows=d->review?2:3;
+                size_t cursor=d->review?d->review_cursor:d->profile;
+                size_t first=sc_index(cursor>=rows?cursor-rows+1:0);
+                size_t index=first+(size_t)(y-230)/step;
+                if((unsigned)(y-230)%step<step-6 && index<(d->review?d->restore_destinations:d->backup.count))return (int)index;
             }
             return UI_NONE;
         }
@@ -9840,7 +9843,9 @@ static void draw_received_overlay(const UiView *view, const DriveView *drive)
         for (unsigned i = 0; i < 4; ++i) {
             Rect rect = received_button(i);
             rect.x += offset;
-            shortcut_state(rect,view->received_more ? more[i] : actions[i],view->received_choice == i);
+            if(view->received_more && i==3 && drive->sd_source)
+                shortcut_state(rect,cc_text(CC_TX_RESTORE_ORIGINAL_SD),false);
+            else shortcut_state(rect,view->received_more ? more[i] : actions[i],view->received_choice == i);
         }
     }
 }
@@ -10595,7 +10600,10 @@ static void draw_page(const UiView *view)
             snprintf(profiles,sizeof(profiles),"%u %s",(unsigned)d->backup.count,
                      d->backup.count == 1 ? cc_text(CC_TX_PROFILE_1179) : cc_text(CC_TX_PROFILES_1180));
             label(111, 170, 220, 2, muted, profiles);
-            if (d->review) fit_label(330,170,449,2,accent,d->storage_summary);
+            if(d->review){
+                fit_label(330,170,449,2,accent,d->storage_summary);
+                fit_label(54,191,732,1,muted,cc_text(CC_TX_RESTORE_PATH_HINT));
+            }
         } else {
             label(54, 143, drive_name_available() || drive_can_browse_save() ? 240 : 535, 3, ink,
                   d->pending ? cc_text(CC_TX_LINK_GOOGLE_DRIVE_1078) :
@@ -10649,19 +10657,28 @@ static void draw_page(const UiView *view)
         } else if (d->detail) {
             const size_t count=d->review?d->restore_destinations:d->backup.count;
             const size_t cursor=d->review?d->review_cursor:d->profile;
-            size_t first=sc_open(SC_DRIVE_DETAIL,(Rect){54,230,742,138},48,1,3,0,count,cursor>2?cursor-2:0);
-            for(size_t i=first;i<count && i<first+3+sc_extra;++i){
-                Rect entry=sc_box((Rect){54,230+(int)(i-first)*48,742,42});
+            const unsigned rows=d->review?2:3,step=d->review?64:48;
+            size_t first=sc_open(SC_DRIVE_DETAIL,(Rect){54,230,742,138},step,1,rows,0,count,cursor>=rows?cursor-rows+1:0);
+            for(size_t i=first;i<count && i<first+rows+sc_extra;++i){
+                Rect entry=sc_box((Rect){54,230+(int)(i-first)*step,742,step-6});
                 card(entry,i==cursor?accent:border,i==cursor?beige:cream);
                 if(d->review){
                     action_icon(65,entry.y+11,2,ICON_SAVE,muted);
                     action_icon(412,entry.y+11,2,ICON_WIIU_CONSOLE,accent);
                     fit_label(92,entry.y+5,293,2,ink,d->review_rows[i].from);
                     fit_label(443,entry.y+5,340,2,ink,d->review_rows[i].to);
-                    char id[44];snprintf(id,sizeof(id),"SD  /  %08x",d->review_rows[i].source);
-                    fit_label(92,entry.y+26,290,1,muted,id);
-                    snprintf(id,sizeof(id),"%s  /  %08x",d->usb?"USB":cc_text(CC_TX_CONSOLE_0309),d->review_rows[i].target);
-                    fit_label(443,entry.y+26,340,1,muted,id);
+                    char id[44],size[32],meta[90];
+                    snprintf(id,sizeof(id),"SD / %08x",d->review_rows[i].source);
+                    fit_label(92,entry.y+23,293,1,muted,id);
+                    file_browser_size(size,sizeof(size),d->review_rows[i].source_bytes);
+                    snprintf(meta,sizeof(meta),"%s / ZIP: %s",size,d->review_rows[i].source_date[0]?d->review_rows[i].source_date:cc_text(CC_TX_UP_NO_DATA));
+                    fit_label(92,entry.y+39,293,1,ink,meta);
+                    snprintf(id,sizeof(id),"%s / %08x",d->usb?"USB":cc_text(CC_TX_CONSOLE_0309),d->review_rows[i].target);
+                    fit_label(443,entry.y+23,340,1,muted,id);
+                    if(d->review_rows[i].destination_known)file_browser_size(size,sizeof(size),d->review_rows[i].destination_bytes);
+                    else snprintf(size,sizeof(size),"%s",cc_text(CC_TX_UP_NO_DATA));
+                    snprintf(meta,sizeof(meta),"%s / %s",size,d->review_rows[i].destination_date[0]?d->review_rows[i].destination_date:cc_text(CC_TX_UP_NO_DATA));
+                    fit_label(443,entry.y+39,340,1,ink,meta);
                 }else{
                     const uint32_t *face=saves_account_picture(d->backup.profiles[i].id,d->backup.profiles[i].name);
                     small_picture(62,entry.y+4,34,face,ICON_INFO);
@@ -12168,7 +12185,9 @@ static void draw_restore_feedback(const UiView *view,const DriveView *d)
     for(int y=0;y<HEIGHT;++y)horizontal(0,y,WIDTH,background);
     card((Rect){48,52,758,394},border,cream);
     fit_label(68,77,718,3,ink,cc_text(CC_TX_PREPARING_RESTORATION_0781));
-    fit_label(68,110,718,2,muted,d->backup.title);
+    const SaveItem *restore_game=saves_game_by_title(d->restore_title_id);
+    char restore_name[32];snprintf(restore_name,sizeof(restore_name),"%016llx",(unsigned long long)d->restore_title_id);
+    fit_label(68,110,718,2,muted,restore_game?restore_game->name:d->backup.title[0]?d->backup.title:restore_name);
     if(running){
         fit_label(68,158,718,2,tone,cc_text(phases[phase]));
         pill((Rect){98,224,55,54},12,beige);action_icon(110,232,4,ICON_SAVE,tone);
@@ -12189,13 +12208,31 @@ static void draw_restore_feedback(const UiView *view,const DriveView *d)
         const unsigned rise=(notch_options&NOTCH_REDUCE_MOTION)||age>=220?0:(220-age)*16/220;
         pill((Rect){382,167+(int)rise,90,90},30,icon_mix(cream,tone,47));
         action_icon(403,188+(int)rise,6,failed?ICON_INFO:ICON_CHECK,tone);
-        cloud_wrap(96,285,659,2,ink,cc_tr(d->restore.message),3);
+        cloud_wrap(96,280,659,2,ink,cc_tr(d->restore.message),3);
+        if(d->restore.backup[0]){
+            char where[194];snprintf(where,sizeof(where),"SD:/%s",d->restore.backup);
+            fit_label(92,363,670,1,muted,where);
+        }
         shortcut_id(restore_leave,CC_TX_B_BACK_0208);
         if(failed&&!d->restore.pending&&(d->detail||d->restore.can_retry))
             shortcut_id(restore_retry_button,CC_TX_A_RETRY_0081);
     }
 }
 
+static void draw_online_export(const UiView *view)
+{
+    for(int y=0;y<HEIGHT;++y)horizontal(0,y,WIDTH,background);
+    card((Rect){48,52,758,394},border,cream);
+    pill((Rect){74,79,50,50},12,beige);action_icon(88,92,3,ICON_SAVE,accent);
+    fit_label(143,77,633,3,ink,cc_text(CC_TX_ONLINE_EXPORT_COPYING));
+    fit_label(143,113,633,2,muted,cc_text(CC_TX_ONLINE_EXPORT_PRIVATE));
+    cloud_wrap(76,169,696,2,ink,cc_text(CC_TX_ONLINE_EXPORT_COPY_ONLY),3);
+    activity_line(76,264,696);
+    char size[32],label[100];file_browser_size(size,sizeof(size),view->online_export_bytes);
+    snprintf(label,sizeof(label),cc_text(CC_TX_ONLINE_EXPORT_BYTES),size);
+    fit_label(76,288,696,2,ink,label);
+    shortcut_id(restore_leave,CC_TX_B_CANCEL_0202);
+}
 static void draw_screen(const UiView *view)
 {
 #ifdef CC_HOVER_SHAPES
@@ -12203,6 +12240,7 @@ static void draw_screen(const UiView *view)
 #endif
     render_wiimote=view->wiimote_control;
     pane_wide=legacy_pane(view);
+    if(view->online_exporting){sc_close();draw_online_export(view);return;}
     if(view->setup.active){sc_close();draw_setup(view);return;}
     if(view->cloud && (drive_view()->restoring || drive_view()->restore_finished)){
         sc_close();draw_restore_feedback(view,drive_view());return;

@@ -6,8 +6,9 @@ typedef struct {
 } RestoreMap;
 
 typedef struct {
-    char message[180], details[180];
-    bool pending, can_retry;
+    char message[180], details[180], backup[150];
+    uint64_t title_id;
+    bool usb,pending,can_retry;
 } RestoreIncident;
 
 typedef struct {
@@ -17,6 +18,13 @@ typedef struct {
     bool space_known;
     int target_dir;
 } RestoreStorage;
+typedef struct {
+    uint64_t source_bytes,destination_bytes;
+    bool source_known,destination_known;
+    char destination_date[11];
+} RestorePreview;
+bool restore_describe(const char *zip,uint64_t title,bool usb,const RestoreMap *maps,size_t count,
+                      RestorePreview preview[BACKUP_PROFILES],char source_date[11]);
 bool restore_target_ready(uint64_t title, bool usb, uint32_t target);
 /* Read-only comparison; never establishes a restoration journal or writes a save. */
 bool restore_compare(const char *zip,uint64_t title,bool usb,const RestoreMap *maps,size_t count,unsigned *same);

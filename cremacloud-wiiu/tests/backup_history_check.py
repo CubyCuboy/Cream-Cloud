@@ -7,7 +7,7 @@ restore=(root/"restore.c").read_text(encoding="utf8")
 drive=(root/"drive.c").read_text(encoding="utf8")
 main=(root/"main.c").read_text(encoding="utf8")
 assert restore.index("backup_verify_game(zip,title,running)") < restore.index("Context *ctx = open_context(&plan);",restore.index("bool restore_apply"))
-assert restore.index("keep_previous_backup(mount,ctx,&archive)") < restore.index("save_plan(journal, &ctx->plan)")
+assert restore.index("keep_previous_backup(mount,ctx,&archive,incident)") < restore.index("save_plan(journal, &ctx->plan)")
 assert "drive_history_game(game.title_id)" in main and "drive_show_page(DRIVE_HISTORY)" in drive
 assert "inspect_game=history_game" in drive and "view.page==DRIVE_HISTORY" in drive
 assert "backup_version_insert(history_versions" in drive

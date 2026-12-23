@@ -14,6 +14,7 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <time.h>
 #include <zlib.h>
 
 enum { COPY_BUFFER = 16384, RESTORE_PATH = 680, LEGACY_MAGIC = 0x43435232, JOURNAL_MAGIC = 0x43435233 };
@@ -72,6 +73,7 @@ static void incident_text(RestoreIncident *incident, const char *text)
 
 static void describe_incident(RestoreIncident *incident, const RestorePlan *plan)
 {
+    incident->title_id=plan->title;incident->usb=plan->usb;
     const char *file = strrchr(plan->zip,'/');
     snprintf(incident->details,sizeof(incident->details),"%.84s · %016llx · %u destino(s) · %s",
              file ? file+1 : plan->zip,(unsigned long long)plan->title,(unsigned)plan->count,
@@ -898,7 +900,7 @@ static bool compare_profile(Context *ctx, const char *zip, size_t index, uint32_
     return ok && running() && (tree.files || (!source && tree.same));
 }
 
-static bool keep_previous_backup(const char *mount, Context *ctx, const BackupInfo *archive)
+static bool keep_previous_backup(const char *mount, Context *ctx, const BackupInfo *archive,RestoreIncident *incident)
 {
     ArchiveProfile profiles[BACKUP_PROFILES] = {0};
     size_t count = 0;
@@ -933,6 +935,7 @@ static bool keep_previous_backup(const char *mount, Context *ctx, const BackupIn
     struct stat previous;
     if (ok) ok=stat(final,&previous)!=0 && errno==ENOENT && rename(temp,final)==0;
     if (!ok) remove(temp);
+    else snprintf(incident->backup,sizeof(incident->backup),"%s",name);
     return ok;
 }
 
@@ -1019,9 +1022,98 @@ bool restore_compare(const char *zip,uint64_t title,bool usb,const RestoreMap *m
     return ok && running();
 }
 
+/* Bounded, read-only preview. The restoration transaction revalidates
+ * profiles, bytes, quota and free space when the user confirms. */
+typedef struct {
+    const RestoreMap *maps;
+    size_t count;
+    uint64_t title;
+    RestorePreview *preview;
+} PreviewSource;
+
+static bool preview_source_entry(void *opaque,uint64_t title,uint32_t id,const char *relative,
+    bool folder,FILE *file,uint16_t method,uint32_t packed,uint32_t size,uint32_t crc)
+{
+    (void)relative;(void)file;(void)method;(void)packed;(void)crc;
+    PreviewSource *src=(PreviewSource *)opaque;
+    if(!running())return false;
+    if(title!=src->title)return true;
+    for(size_t i=0;i<src->count;++i)if(src->maps[i].source==id){
+        if(!folder) {
+            src->preview[i].source_known=true;
+            if(UINT64_MAX-src->preview[i].source_bytes<size)return false;
+            src->preview[i].source_bytes+=size;
+        }
+    }
+    return true;
+}
+
+static bool preview_target_tree(Context *ctx,const char *path,unsigned depth,unsigned *remaining,
+                                uint64_t *bytes,FSTime *latest)
+{
+    if(depth>=24 || !running() || !*remaining)return false;
+    FSDirectoryHandle dir;
+    if(FSOpenDir(&ctx->fs,&ctx->cmd,path,&dir,FS_ERROR_FLAG_ALL)!=FS_STATUS_OK)return false;
+    FSDirectoryEntry e;int rc;bool ok=true;
+    while(ok && (rc=FSReadDir(&ctx->fs,&ctx->cmd,dir,&e,FS_ERROR_FLAG_ALL))==FS_STATUS_OK){
+        e.name[sizeof(e.name)-1]=0;
+        if(!strcmp(e.name,".") || !strcmp(e.name,"..") || !strncasecmp(e.name,".cream-",7))continue;
+        if(!running() || !*remaining || strpbrk(e.name,"/\\:") || (e.info.flags&FS_STAT_LINK)){ok=false;break;}
+        --*remaining;
+        if(e.info.flags&FS_STAT_DIRECTORY){
+            char child[RESTORE_PATH];
+            int n=snprintf(child,sizeof(child),"%s/%s",path,e.name);
+            ok=n>0 && n<(int)sizeof(child) && preview_target_tree(ctx,child,depth+1,remaining,bytes,latest);
+        }else{
+            if(UINT64_MAX-*bytes<e.info.size){ok=false;break;}
+            *bytes+=e.info.size;if(e.info.modified>*latest)*latest=e.info.modified;
+        }
+    }
+    FSCloseDir(&ctx->fs,&ctx->cmd,dir,FS_ERROR_FLAG_ALL);
+    return ok && rc==FS_STATUS_END;
+}
+
+bool restore_describe(const char *zip,uint64_t title,bool usb,const RestoreMap *maps,size_t count,
+                      RestorePreview preview[BACKUP_PROFILES],char source_date[11])
+{
+    if(!zip || !maps || !preview || !source_date || !count || count>BACKUP_PROFILES ||
+       (uint32_t)(title>>32)!=0x00050000)return false;
+    memset(preview,0,sizeof(*preview)*BACKUP_PROFILES);source_date[0]=0;
+    struct stat st;
+    if(stat(zip,&st)!=0 || !S_ISREG(st.st_mode))return false;
+    struct tm when;
+    if(st.st_mtime>0 && localtime_r(&st.st_mtime,&when) && when.tm_year>80)
+        strftime(source_date,11,"%Y-%m-%d",&when);
+    PreviewSource source={.maps=maps,.count=count,.title=title,.preview=preview};
+    if(!backup_read(zip,NULL,preview_source_entry,&source))return false;
+    RestorePlan plan={.title=title,.usb=usb,.count=count};
+    for(size_t i=0;i<count;++i){
+        if(!preview[i].source_known || (!maps[i].source!=!maps[i].target) || !local_account(maps[i].target))return false;
+        plan.profiles[i].map=maps[i];
+    }
+    Context *ctx=open_context(&plan);
+    if(!ctx)return false;
+    bool valid=directory(ctx,ctx->base)==1 && published_profiles(ctx);
+    unsigned remaining=8192;
+    for(size_t i=0;valid && i<count;++i){
+        char root[180];FSTime latest=0;
+        destination(ctx,maps[i].target,root,sizeof(root));
+        preview[i].destination_known=preview_target_tree(ctx,root,0,&remaining,&preview[i].destination_bytes,&latest);
+        if(preview[i].destination_known && latest){
+            OSCalendarTime t={0};FSTimeToCalendarTime(latest,&t);
+            if(t.tm_year>1980 && t.tm_year<=9999 && t.tm_mon>=0 && t.tm_mon<12 && t.tm_mday>=1 && t.tm_mday<=31)
+                snprintf(preview[i].destination_date,11,"%04d-%02d-%02d",t.tm_year,t.tm_mon+1,t.tm_mday);
+        }
+    }
+    close_context(ctx);
+    return valid && running();
+}
+
 bool restore_apply(const char *mount, const char *zip, uint64_t title, bool usb,
                    const RestoreMap *profiles, size_t count, RestoreIncident *incident)
 {
+    if(!incident)return false;
+    incident->backup[0]=0;incident->title_id=title;incident->usb=usb;
     if (!zip || !profiles || !count || count > BACKUP_PROFILES || (uint32_t)(title >> 32) != 0x00050000) {
         incident_text(incident,"Selecciona un juego Wii U y al menos un destino válido.");
         return false;
@@ -1192,7 +1284,7 @@ bool restore_apply(const char *mount, const char *zip, uint64_t title, bool usb,
     }
     if (ok) {
         atomic_store(&progress,4);
-        if (!keep_previous_backup(mount,ctx,&archive)) {
+        if (!keep_previous_backup(mount,ctx,&archive,incident)) {
             incident_text(incident,"No se pudo guardar la copia previa en la SD.");
             close_context(ctx);
             return false;
@@ -1300,6 +1392,7 @@ bool restore_retry(const char *mount, RestoreIncident *incident)
     RestorePlan plan;
     if (incident->pending || !disk_path(retry,sizeof(retry),mount,"creamcloud-restauracion.reintento") ||
         !read_plan(retry,&plan)) return false;
+    describe_incident(incident,&plan);
     Context *ctx = open_context(&plan);
     if (!ctx) return false;
     bool unchanged = directory(ctx,ctx->base) == 1;

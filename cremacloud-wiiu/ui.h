@@ -176,7 +176,8 @@ typedef struct {
     unsigned cache_group,settings_top;
     size_t cache_processed,cache_expected;
     uint64_t cache_reclaimed,cache_feedback_until;
-    bool cache_failed;
+    bool cache_failed,online_exporting;
+    unsigned online_export_bytes;
     uint8_t marked_games[SAVE_GAME_LIMIT], marked_profiles[SAVE_PROFILE_LIMIT];
     char query[41], rename[241], settings_notice[120], queue_notice[100];
     UiTransfer transfer;
