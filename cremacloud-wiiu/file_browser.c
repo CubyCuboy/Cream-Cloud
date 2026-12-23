@@ -1,4 +1,5 @@
 #include "file_browser.h"
+#include "display_bytes.h"
 #include "cream_paths.h"
 #include "drive.h"
 #include "home_menu.h"
@@ -595,11 +596,5 @@ bool file_browser_delete(size_t index)
 
 void file_browser_size(char *out, size_t capacity, uint64_t bytes)
 {
-    const char *units[] = {"B","KiB","MiB","GiB","TiB"};
-    unsigned unit = 0;
-    uint64_t divisor = 1;
-    while (unit < 4 && bytes / divisor >= 1024) { divisor *= 1024; ++unit; }
-    if (!unit) snprintf(out,capacity,"%llu B",(unsigned long long)bytes);
-    else snprintf(out,capacity,"%llu.%llu %s",(unsigned long long)(bytes/divisor),
-                  (unsigned long long)((bytes%divisor)*10/divisor),units[unit]);
+    cream_display_bytes(out, capacity, bytes);
 }
