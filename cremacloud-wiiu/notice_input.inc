@@ -21,6 +21,45 @@ static const LanServer *inbox_peer(const LanServer *p,const LanServer *list,size
     for(size_t j=0;j<n;++j)if(inbox_match(p,&list[j]))return list+j;
     return NULL;
 }
+/* The sheet owns a snapshot of identity, never a row index. A successful
+   heartbeat may heal/delete its inbox row while a manual test is still running. */
+static void inbox_probe_begin(bool sim,const LanServer *peer){
+    view.inbox_probe_peer=*peer;nc_probe_start(&view.inbox.probe,sim,OSTicksToMilliseconds(OSGetSystemTime()));
+    view.inbox.popup=NP_PROBE;view.inbox.feedback=0;
+}
+static void inbox_probe_job(const LanServer *peer,bool finished,bool ok,int rtt){
+    NoticeProbe *p=&view.inbox.probe;
+    if(view.inbox.popup!=NP_PROBE||!nc_probe_active(p)||p->sim||!inbox_match(peer,&view.inbox_probe_peer))return;
+    if(finished)nc_probe_finish(p,ok,rtt,OSTicksToMilliseconds(OSGetSystemTime()));else p->state=NPR_RUN;
+}
+static bool inbox_probe_tick(bool sim,OutboundLink *pool){
+    NoticeNav *v=&view.inbox;NoticeProbe *p=&v->probe;
+    if(!view.alerts_modal||v->popup!=NP_PROBE)return false;
+    uint64_t now=OSTicksToMilliseconds(OSGetSystemTime());
+    if(sim!=p->sim){v->popup=NP_NONE;return true;}
+    if(p->state==NPR_OK&&now>=p->finished&&now-p->finished>=1600){v->popup=NP_NONE;v->feedback=0;return true;}
+    if(!nc_probe_active(p)||(p->checked&&now-p->checked<70))return false;
+    p->checked=now;
+    if(sim){
+        const UiView *m=ui_inbox_model(&view);const UiConnection *l=NULL;
+        for(size_t j=0;j<m->connection_count;j++)if(inbox_match(&m->connections[j].device,&view.inbox_probe_peer)){l=m->connections+j;break;}
+        if(!l || (view.notch_preview_disconnected&1u) || view.notch_preview_probe_peer!=0)
+            nc_probe_finish(p,false,-1,now);
+        else if(view.inbox_demo.retried&(1u<<SAMPLE_ERROR_LAN))
+            nc_probe_finish(p,l->probe_ok&&l->probe_ended!=0,l->probe_ms,now);
+    }else{
+        bool present=false;
+        for(size_t j=0;j<CONNECTION_LIMIT;j++)if(!pool[j].disconnected&&inbox_match(&pool[j].device,&view.inbox_probe_peer)){
+            present=true;
+            /* Do not adopt a previous heartbeat, RTT or an older probe. */
+            if(p->state==NPR_WAIT&&!pool[j].manual_test&&!pool[j].client_test_start&&!pool[j].probe_reveal&&
+               now>=p->since+1200)nc_probe_finish(p,false,-1,now);
+            break;
+        }
+        if(!present)nc_probe_finish(p,false,-1,now);
+    }
+    return !nc_probe_active(p);
+}
 static void inbox_flag(bool sim,uint64_t id,bool select,bool value){
     if(sim){
         if(!id||id>14)return;
@@ -100,7 +139,9 @@ static bool inbox_run(bool sim,uint64_t id,unsigned action,OutboundLink *pool,co
             /* Seeded diagnostic belongs to PC #0; never borrow the currently focused peer. */
             if(action==NA_DROP){demo_drop_open(0);return true;}
             else if(action==NA_TEST){if(view.notch_preview_disconnected&1u)return false;
-                view.notch_preview_probe_peer=0;view.notch_preview_probe=OSGetSystemTime();}
+                if(!m->connection_count)return false;
+                view.notch_preview_probe_peer=0;view.notch_preview_probe=OSGetSystemTime();
+                inbox_probe_begin(true,&m->connections[0].device);}
             else if(action==NA_CONNECT){view.notch_preview_disconnected&=~1u;view.inbox_demo.retried|=1u<<(id-1);}
             else return false;
             view.notch_preview_changed=OSGetSystemTime();
@@ -120,7 +161,7 @@ static bool inbox_run(bool sim,uint64_t id,unsigned action,OutboundLink *pool,co
     const LanServer *p=action==NA_CONNECT?inbox_peer(&e->notice_peer,nearby,n):inbox_peer(&e->notice_peer,view.links,view.link_count);
     if(!p)return false;
     if(action==NA_CONNECT)return connection_request_link(pool,p,true);
-    if(action==NA_TEST)return connection_queue_probe(pool,p,false);
+    if(action==NA_TEST){if(!connection_queue_probe(pool,p,false))return false;inbox_probe_begin(false,p);return true;}
     if(action==NA_DROP){connection_request_drop(pool,p,closing,closing_count);return true;}
     return false;
 }
@@ -131,6 +172,22 @@ static void inbox_input(int hit,uint32_t btn,bool sim,OutboundLink *pool,const L
     if(!n)view.alerts_cursor=0;
     else if(view.alerts_cursor>=n)view.alerts_cursor=n-1;
     if(v->exit_ms)return; /* Outgoing rows cannot intercept the incoming gesture. */
+    if(v->popup==NP_PROBE){
+        if(back){
+            v->popup=NP_NONE;v->feedback=0;
+            /* Errors can be replaced with a fresh record by the shared LAN
+               reconciliation. Reopen options only for the same verified peer. */
+            if(v->probe.state==NPR_ERR){
+                for(unsigned j=0;j<n;j++){NoticeRow row=ui_inbox_row(m,j);
+                    if(row.kind!=NC_LINK||j<m->offer_pending)continue;
+                    const TransferIssue *e=m->issues+j-m->offer_pending;
+                    if(sim?row.id!=v->target:!inbox_match(&view.inbox_probe_peer,&e->notice_peer))continue;
+                    v->target=row.id;v->available=inbox_capabilities(sim,row,e,nearby,npeer);v->menu_index=1;v->popup=NP_ACTIONS;break;
+                }
+            }
+        }
+        return; /* no duplicate probe, no click-through on disappearing rows */
+    }
     if(v->popup==NP_DELETE||v->popup==NP_DISCONNECT){
         if(btn&(VPAD_BUTTON_UP|VPAD_BUTTON_LEFT))v->yes=false;
         if(btn&(VPAD_BUTTON_DOWN|VPAD_BUTTON_RIGHT))v->yes=true;
@@ -164,7 +221,7 @@ static void inbox_input(int hit,uint32_t btn,bool sim,OutboundLink *pool,const L
         }
         bool ok=inbox_run(sim,row.id,action,pool,nearby,npeer,closing,closing_count);
         v->feedback=ok?CC_TX_NC_EXECUTED:CC_TX_NC_UNAVAILABLE;
-        if(ok){v->popup=NP_NONE;inbox_flag(sim,row.id,false,true);}
+        if(ok){if(action!=NA_TEST)v->popup=NP_NONE;else v->feedback=0;inbox_flag(sim,row.id,false,true);}
         audio_play(ok?SOUND_ACCEPT:SOUND_ERROR);return;
     }
     if(back){view.alerts_modal=false;audio_play(SOUND_BACK);return;}

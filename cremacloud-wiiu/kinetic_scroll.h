@@ -11,6 +11,16 @@ typedef struct {
  uint64_t stamp, moved, tick;
  bool down, drag, stopped, rejected;
 } KineticScroll;
+/* One phase-locked 30 Hz deadline (thirds of a millisecond). Rendering time
+ * is part of each period, not a delay to add after presentation. Long stalls
+ * re-anchor without replaying stale positions or burst-redrawing old frames. */
+static inline bool cc_scroll_due(uint64_t due,uint64_t ms){return !due||ms*3u+2u>=due;}
+static inline uint64_t cc_scroll_presented(uint64_t due,uint64_t ms){
+ const uint64_t t=ms*3u;
+ if(!due||t>=due+100u)return t+100u;
+ if(t+2u<due)return due; /* unrelated, urgent model redraw before this slot */
+ return due+100u;
+}
 static inline float ks_clamp(float p,float ceiling){return p<0?0:p>ceiling?ceiling:p;}
 static inline void ks_begin(KineticScroll *s,float position,float limit,int along,int across,uint64_t ms){
  const bool stopped=fabsf(s->v)>0.01f;

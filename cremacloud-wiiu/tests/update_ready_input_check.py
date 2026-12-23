@@ -8,6 +8,7 @@ stop=src.index('        const uint32_t scroll_nav=',at)
 assert stop<src.index('if(ui_scroll_frame(&view,',stop)
 assert src.index('update_input_finished:',stop)>src.index('dirty|=update_input(hit,buttons,&network,&ac,busy)',stop)
 gate=src[at:stop]
+assert "if(update_exit_requested)break;" in gate
 code=r"""
 #include <stdbool.h>
 #include <stdint.h>
@@ -43,9 +44,11 @@ static bool update_input(int hit,uint32_t b,bool *n,bool *a,bool blocked){
  assert(hit==UI_UPDATE_EXIT&&!b);++returns;if(!blocked)update_exit_requested=true;return true;
 }
 static void step(void){
+ do {
 """+gate+r"""
  ++globals;
  update_input_finished:;
+ } while(false);
 }
 int main(void){
  step();assert(globals==1);

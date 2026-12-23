@@ -295,7 +295,8 @@ for(unsigned i=CONTROL_POINTER_SIZE;i<CONTROL_OPTION_COUNT;++i){
     for(unsigned j=i+1;j<CONTROL_OPTION_COUNT;++j)assert(disjoint(effect,input_effect_card(j)));
 }
 
-    assert(ui_settings_move(1,2,0,1)==THEME_COUNT+2 && ui_settings_move(1,THEME_COUNT+2,1,0)==THEME_COUNT+1);
+    assert(ui_settings_move(1,2,0,1)==5 && ui_settings_move(1,5,0,-1)==2);
+    assert(ui_settings_move(1,5,0,1)==APPEARANCE_AERO && ui_settings_move(1,APPEARANCE_AERO,1,0)==APPEARANCE_SOLID);
     assert(ui_settings_move(1,APPEARANCE_SOLID,0,1)==APPEARANCE_DARK);
     assert(ui_settings_move(1,APPEARANCE_AERO,0,1)==APPEARANCE_LIGHT);
     assert(ui_settings_move(1,APPEARANCE_DARK,-1,0)==APPEARANCE_LIGHT);

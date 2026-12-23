@@ -46,7 +46,7 @@ int main(void)
 {
     UiView v={.connection_count=3,.hosting=true};
     assert(ui_dock_link_move(&v,-1,0,0)==DOCK_PEER_TEST);
-    assert(ui_dock_link_move(&v,DOCK_PEER_TEST,-1,0)==DOCK_PEER_TEST);
+    assert(ui_dock_link_move(&v,DOCK_PEER_TEST,-1,0)==-1); /* Left leaves the first inline action for the device list */
     assert(ui_dock_link_move(&v,DOCK_PEER_TEST,0,-1)==-1);
     assert(ui_dock_link_move(&v,DOCK_PEER_TEST,1,0)==DOCK_PEER_IP);
     assert(ui_dock_link_move(&v,DOCK_PEER_IP,1,0)==DOCK_PEER_DROP);

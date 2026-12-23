@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 /* The demuxer and both decoders share this absolute, pause-aware media timeline. */
-enum { VIDEO_PCM_PER_MS=48, VIDEO_OUTPUT_LEAD_MS=33, VIDEO_AUDIO_BUFFER_MS=240, VIDEO_PREROLL_MS=96, VIDEO_READY_DEPTH=4 };
+enum { VIDEO_PCM_PER_MS=48, VIDEO_OUTPUT_LEAD_MS=33, VIDEO_AUDIO_BUFFER_MS=240, VIDEO_PREROLL_MS=180, VIDEO_READY_DEPTH=6 };
 typedef struct { uint32_t last; int elapsed; bool moving; } ClipClock;
 
 static inline void clip_clock_start(ClipClock *clock,uint32_t ticks,int position,int lead,bool playing)
@@ -128,9 +128,25 @@ static inline bool clip_render_due(uint32_t now,uint32_t due,unsigned fps)
 }
 static inline bool clip_skip_queued(uint32_t now,uint32_t oldest,uint32_t next,unsigned fps)
 {
-    /* Preserve a near-due picture through phase jitter. Skip only when
-       genuinely behind by > one full frame plus lead, and successor is due. */
-    return (int32_t)(now-oldest)>(fps==60?24:48) && clip_render_due(now,next,fps);
+    /* Real Wii U output occasionally stalls for 50–65ms. A frame just one
+       render late must survive instead of causing a chain of needless skips.
+       The larger window is bounded; genuinely stale pictures still catch up. */
+    return (int32_t)(now-oldest)>(fps==60?65:100) && clip_render_due(now,next,fps);
+}
+/* Sustained smaller A/V skew needs correction too. Four consecutive late
+ * presents distinguish backlog from a single 60ms scene rebuild. A hard
+ * threshold lets the renderer recover after a much longer system stall. */
+static inline bool clip_catchup_queued(uint32_t now,uint32_t oldest,uint32_t next,
+                                      unsigned fps,unsigned *late_run)
+{
+    if((int32_t)(now-oldest)>(fps==60?24:42)) {
+        if(*late_run<4)++*late_run;
+    }else *late_run=0;
+    return *late_run>=4 && clip_render_due(now,next,fps);
+}
+static inline bool clip_expired_queued(uint32_t now,uint32_t oldest,uint32_t next,unsigned fps)
+{
+    return (int32_t)(now-oldest)>(fps==60?120:200) && clip_render_due(now,next,fps);
 }
 /* Collapse source rates above the display cadence before scaling/upload. Use
  * one millisecond of tolerance for timestamps rounded down at exact cadence. */

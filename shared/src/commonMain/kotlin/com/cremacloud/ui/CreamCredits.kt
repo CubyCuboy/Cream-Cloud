@@ -11,7 +11,7 @@ internal val creamCredits = listOf(
     Credit("sfx", "UI Sounds", "DAEDAL", "CC0 1.0", "https://daedal.art/resources/ui-sounds/"),
     Credit("sfx", "Retro Menu Sound Effects", "NSFRL / Taylor Nickens", "CC0 1.0", "https://nsfrl.itch.io/retro-menu-sound-fx"),
     Credit("art", "ComicHandArt · QuietPointer", "Quiet Pointer contributors", "MIT", "https://github.com/quietapps/QuietPointer/blob/main/QuietPointer/Cursor/HandCursorRenderer.swift"),
-    Credit("art", "Wii Homebrew Cursors 1.1a · generic_grab.png", "drmr", "Public domain (2010-06-05)", "https://wiibrew.org/w/index.php?title=Wii_Homebrew_Cursors&oldid=85291"),
+    Credit("art", "Wii Homebrew Cursors 1.1a · Player 1 point & grab", "drmr", "Public domain (2010-06-05)", "https://wiibrew.org/w/index.php?title=Wii_Homebrew_Cursors&oldid=85291"),
     Credit("art", "Wii U / Wii Remote / GamePad", "Nintendo", "Trademarks; no endorsement", "https://www.nintendo.com/"),
     Credit("art", "Google Drive", "Google", "Brand guidelines", "https://developers.google.com/workspace/drive/api/guides/branding"),
     Credit("art", "GameTDB game covers", "GameTDB / respective game publishers", "Remote content; not a bundled art license", "https://www.gametdb.com/"),

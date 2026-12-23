@@ -15,7 +15,8 @@ assert 'view.notch_preview_paused^=bit' in handler and 'preview_front(&view.prev
 assert 'notch_preview_pinned_key' in handler
 assert 'gpu_dock_tab_started ? composite_dock_tab' in ui
 assert 'view->notch_demo && !gpu_notch_started && !gpu_dock_tab_started' in ui
-assert 'dock_tab!=DOCK_ALERTS && n && !view->queue_detail' in ui
+assert 'dock_tab!=DOCK_ALERTS && !view->queue_detail)dock_footer' in ui
+assert 'dock_footer(view,0,dock_summary_footer(dock_summary_height(view)),false)' in ui
 assert 'item.key!=view->dock_transfer_key' in ui
 # Adapted real functions, tiny independent C harness.
 code=r"""

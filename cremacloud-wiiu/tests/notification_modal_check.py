@@ -14,7 +14,8 @@ code=r'''
 #include "localization.h"
 enum {VPAD_BUTTON_A=1,VPAD_BUTTON_B=2,VPAD_BUTTON_UP=4,VPAD_BUTTON_DOWN=8,VPAD_BUTTON_X=16,VPAD_BUTTON_Y=32,
 VPAD_BUTTON_LEFT=64,VPAD_BUTTON_RIGHT=128};enum {SOUND_OPEN,SOUND_BACK,SOUND_ACCEPT,SOUND_ERROR};
-typedef int OutboundLink;
+typedef struct {LanServer device;bool disconnected,manual_test;uint64_t client_test_start,probe_reveal;} OutboundLink;
+static OutboundLink test_pool[CONNECTION_LIMIT];
 static UiView view,demo;static QueueView queue_view;
 static unsigned mutations,offers,drops,execs,withdraws;static unsigned drive_ok,live_offer;
 static uint64_t painted[65];static LanServer p={.host="10.0.0.2",.port=8765,.name="Phone",.type="android"};
@@ -34,13 +35,14 @@ bool send_queue_retry_attempt(unsigned b,size_t t,unsigned attempt){assert(b==8&
 bool send_queue_withdraw(unsigned b,size_t t,unsigned attempt){assert(b==8&&!t&&attempt==1);++mutations;++withdraws;return true;}
 static bool issue_execute(void){++execs;++mutations;return true;}
 static bool connection_request_link(OutboundLink *l,const LanServer *s,bool h){assert(same_device(s,&p));++mutations;return true;}
-static bool connection_queue_probe(OutboundLink *l,const LanServer *s,bool h){assert(same_device(s,&p)&&!h);++mutations;return true;}
+static bool connection_queue_probe(OutboundLink *l,const LanServer *s,bool h){assert(same_device(s,&p)&&!h);l[0]=(OutboundLink){.device=*s,.manual_test=true};++mutations;return true;}
 static unsigned sim_prompt;static void demo_drop_open(unsigned id){assert(!id);++sim_prompt;}
 static void connection_request_drop(OutboundLink *l,const LanServer *s,LanServer *list,size_t *n){assert(same_device(s,&p));++mutations;++drops;}
 uint64_t ui_inbox_painted(unsigned i){return i<65?painted[i]:0;}
 const UiView *ui_inbox_model(const UiView *v){
  if(!(v->settings_open&&v->settings_page==UI_NOTCH_PREVIEW_PAGE))return v;
  demo.notch_demo=true;demo.issue_count=0;demo.offer_pending=false;
+ demo.connection_count=1;demo.connections[0]=(UiConnection){.device=p,.probe_ms=17,.probe_ok=true,.probe_ended=now};
  const unsigned k[]={NC_IN,NC_OUT,NC_INFO,NC_INFO,NC_SEND_FAIL,NC_RECEIVE_FAIL,NC_DRIVE,NC_LINK};
  for(unsigned i=0;i<8;++i)if(preview_notice_visible(i,v->inbox_demo.deleted|v->inbox_demo.retried,v->demo_alert_outcome,(v->notch_preview_disconnected&1u)!=0)){
   demo.issues[demo.issue_count++]=(TransferIssue){.serial=i+1,.notice_kind=(i<2&&v->demo_alert_outcome[i])||(v->inbox_demo.retried&(1u<<i))?NC_INFO:k[i],
@@ -54,7 +56,7 @@ static void paint(void){
  for(unsigned i=0;i<m->issue_count+m->offer_pending;i++)painted[i]=ui_inbox_row(m,i).id;
 }
 static int dispatch(int hit,unsigned buttons){
- int dirty=0;OutboundLink outbound[1];LanServer nearby[]={p},closing[8];size_t nearby_count=1,closing_count=0;
+ int dirty=0;OutboundLink *outbound=test_pool;LanServer nearby[]={p},closing[8];size_t nearby_count=1,closing_count=0;
 '''+gate+r'''
  return dirty;
 }
@@ -100,7 +102,14 @@ int main(void){
  tap(0,NC_MENU);live_offer=10;option(1);assert(offers==0);dispatch(UI_BACK,0);
  live_offer=9;tap(0,NC_MENU);option(0);assert(offers==1);
  tap(2,NC_MENU);option(0);assert(mutations==3);view.links=&p;view.link_count=1;
- tap(2,NC_MENU);option(1);assert(mutations==4);
+ tap(2,NC_MENU);option(1);assert(mutations==4 && view.inbox.popup==NP_PROBE && view.inbox.probe.state==NPR_WAIT);
+ LanServer other=p;other.port++;
+ inbox_probe_job(&other,true,true,1);assert(view.inbox.probe.state==NPR_WAIT&&view.inbox.probe.rtt==-1);
+ inbox_probe_job(&p,false,false,-1);assert(view.inbox.probe.state==NPR_RUN);
+ option(1);assert(mutations==4); /* repeat tap does not start another job */
+ inbox_probe_job(&p,true,false,37);assert(view.inbox.probe.state==NPR_ERR&&view.inbox.probe.rtt==-1);
+ dispatch(UI_BACK,0);assert(view.inbox.popup==NP_ACTIONS);
+ dispatch(UI_BACK,0);
  tap(2,NC_MENU);option(2);assert(drops==1&&view.inbox.popup==NP_NONE); /* routed to shared, default-cancel confirmation */
  /* Backend confirmation/cancellation verified in peer_drop_check. */
  drive_ok=17;tap(3,NC_MENU);option(0);assert(mutations==5);dispatch(UI_BACK,0);
@@ -136,11 +145,24 @@ int main(void){
  paint();assert(painted[0]==2);tap(0,NC_MENU);assert(!view.inbox.popup&&withdraws==0);
  tap(1,NC_MENU);option(0);assert(view.inbox_demo.retried&(1u<<4));paint();assert(painted[1]==6);
  tap(3,NC_MENU);option(2);assert(sim_prompt==1 && mutations==before && !(view.notch_preview_disconnected&1u));
- tap(3,NC_MENU);option(1);assert(view.notch_preview_probe&&mutations==before);
- now+=3000;dispatch(UI_NONE,0);paint();assert(ui_inbox_model(&view)->issue_count==3);
+ tap(3,NC_MENU);option(1);assert(view.notch_preview_probe&&mutations==before&&view.inbox.popup==NP_PROBE&&view.inbox.probe.sim);
+ now+=20;dispatch(UI_NONE,0);assert(view.inbox.probe.state==NPR_RUN&&view.inbox.probe.rtt==-1);
+ now+=3000;dispatch(UI_NONE,0);paint();assert(ui_inbox_model(&view)->issue_count==3 && view.inbox.popup==NP_PROBE);
+ assert(view.inbox.probe.state==NPR_OK&&view.inbox.probe.rtt==17&&mutations==before);
+ now+=1650;dispatch(UI_NONE,0);assert(view.inbox.popup==NP_NONE);
  reduced=true;dispatch(NB_FOOT-NC_ALL,0);dispatch(NB_FOOT-NC_BULK_DELETE,0);dispatch(NB_YES,0);
  assert(!view.inbox.exit_ms&&ui_inbox_model(&view)->issue_count==0&&view.offer_pending&&view.issue_count==0);
  dispatch(UI_DOCK_ALERTS,0);assert(!view.alerts_modal&&view.notch_preview_level==2);
+ /* Real completion is reported by the global probe, not disappearance of the error row. */
+ view=(UiView){.links=&p,.link_count=1,.issue_count=1};
+ view.issues[0]=(TransferIssue){.serial=552,.notice_kind=NC_LINK,.notice_peer=p};
+ dispatch(UI_DOCK_ALERTS,0);paint();tap(0,NC_MENU);option(1);
+ assert(view.inbox.popup==NP_PROBE);inbox_probe_job(&p,false,false,-1);
+ remove_transfer_issue(0);now+=90;dispatch(UI_NONE,0);
+ assert(view.inbox.popup==NP_PROBE&&view.inbox.probe.state==NPR_RUN&&view.inbox.probe.rtt==-1);
+ inbox_probe_job(&p,true,true,73);now+=500;dispatch(UI_NONE,0);
+ assert(view.inbox.probe.state==NPR_OK&&view.inbox.probe.rtt==73&&view.inbox.popup==NP_PROBE);
+ now+=1200;dispatch(UI_NONE,0);assert(!view.inbox.popup&&!view.issue_count);
  return 0;
 }
 '''

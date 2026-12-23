@@ -24,6 +24,10 @@ if(view.setup.active){
     bool changed=false;unsigned n=setup_rows(w->step),count=setup_items(w);
     if(keys&VPAD_BUTTON_UP){w->focus=(w->focus+count-1)%count;dirty=true;}
     if(keys&VPAD_BUTTON_DOWN){w->focus=(w->focus+1)%count;dirty=true;}
+    if(w->focus>=n && (keys&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT))){
+        unsigned next=setup_footer_move(w,w->focus,(keys&VPAD_BUTTON_LEFT)?-1:1);
+        if(next!=w->focus){w->focus=next;audio_play(SOUND_MOVE);dirty=true;}
+    }
     if(keys&VPAD_BUTTON_B){
         if(!w->first){(void)drive_setup_finish(false);w->active=false;view.settings_notice[0]=0;audio_play(SOUND_BACK);dirty=true;goto update_input_finished;}
         if(w->step){w->step--;w->focus=0;changed=true;}

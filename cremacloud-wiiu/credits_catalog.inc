@@ -7,7 +7,7 @@
     {1, "UI Sounds", "DAEDAL", "CC0 1.0", "https://daedal.art/resources/ui-sounds/"},
     {1, "Retro Menu Sound Effects", "NSFRL / Taylor Nickens", "CC0 1.0", "https://nsfrl.itch.io/retro-menu-sound-fx"},
     {2, "ComicHandArt · QuietPointer", "Quiet Pointer contributors", "MIT", "https://github.com/quietapps/QuietPointer/blob/main/QuietPointer/Cursor/HandCursorRenderer.swift"},
-    {2, "Wii Homebrew Cursors 1.1a · generic_grab.png", "drmr", "Public domain (2010-06-05)", "https://wiibrew.org/w/index.php?title=Wii_Homebrew_Cursors&oldid=85291"},
+    {2, "Wii Homebrew Cursors 1.1a · Player 1 point & grab", "drmr", "Public domain (2010-06-05)", "https://wiibrew.org/w/index.php?title=Wii_Homebrew_Cursors&oldid=85291"},
     {2, "Wii U / Wii Remote / GamePad", "Nintendo", "Trademarks; no endorsement", "https://www.nintendo.com/"},
     {2, "Google Drive", "Google", "Brand guidelines", "https://developers.google.com/workspace/drive/api/guides/branding"},
     {2, "GameTDB game covers", "GameTDB / respective game publishers", "Remote content; not a bundled art license", "https://www.gametdb.com/"},

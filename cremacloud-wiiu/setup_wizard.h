@@ -56,6 +56,15 @@ static inline bool setup_store(const char *m,const SetupWizard *w,bool done){
 static inline unsigned setup_rows(unsigned page){static const unsigned rows[]={3,4,4,1,0};return page<5?rows[page]:0;}
 /* Focus after options: Next, Back (unless first page), then Exit (reopened only). */
 static inline unsigned setup_items(const SetupWizard *w){return setup_rows(w->step)+1+(w->step>0)+(!w->first);}
+static inline unsigned setup_footer_move(const SetupWizard *w,unsigned current,int dx){
+    unsigned n=setup_rows(w->step),end=setup_items(w);
+    if(current<n || current>=end || end-n<2 || !dx)return current;
+    /* Visual order is Previous, Exit, Continue; the primary is index n. */
+    unsigned pos=current==n?end-n-1:current-n-1;
+    if(dx<0){if(pos)pos--;}else if(pos+1<end-n)pos++;
+    return pos+1==end-n?n:n+1+pos;
+}
+
 static inline bool setup_edit(SetupWizard *w,unsigned row,int direction){
     SetupOptions *p=&w->prefs;if(row>=setup_rows(w->step))return false;
     if(w->step==0){static const unsigned languages[]={0,2,1};p->lang=languages[row];}

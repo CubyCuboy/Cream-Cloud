@@ -2155,6 +2155,7 @@ int main(int argc, char **argv)
             }
             if (link->probe_reveal && now>=link->probe_reveal) {
                 link->probe_reveal=0;
+                inbox_probe_job(&link->device,true,link->probe_ok,link->probe_ms);
                 if (!link->disconnected) {
                     lan_result_cue=link->probe_ok?SOUND_SUCCESS:SOUND_ERROR;
                     if(link->probe_ok) {
@@ -2369,6 +2370,10 @@ int main(int argc, char **argv)
                     file_browser_view()->loading || saves_background_busy() || audio_picker_busy();
                 dirty|=update_input(requested,0,&network,&ac,busy);
             }
+            /* The return action has fenced all further input. Leave the tick
+             * immediately so the terminal screen is painted before any more
+             * work or worker joins. */
+            if(update_exit_requested)break;
             goto update_input_finished;
         }
         const uint32_t scroll_nav=VPAD_BUTTON_UP|VPAD_BUTTON_DOWN|VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT|
@@ -2392,8 +2397,9 @@ int main(int argc, char **argv)
             static uint32_t last_nav_hold;
             OSTime input_now = OSGetSystemTime();
             const uint32_t arrows=VPAD_BUTTON_UP|VPAD_BUTTON_DOWN|VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT;
-            const bool repeat_arrows=view.settings_open||view.workspace_nav||view.cloud_workspace||ui_saved_grid_active(&view);
-            if(repeat_arrows&&!view.queue_open){
+            const bool peer_arrows=view.connections_open||(view.queue_open&&view.dock_tab==DOCK_LINKS);
+            const bool repeat_arrows=view.settings_open||view.workspace_nav||view.cloud_workspace||ui_saved_grid_active(&view)||peer_arrows;
+            if(repeat_arrows&&(!view.queue_open||peer_arrows)){
                 uint32_t held=pad.hold&arrows;
                 if(!held)held=previous_vpad_stick&arrows;
                 if(held && (held&(held-1)))held=0;
@@ -2410,6 +2416,9 @@ int main(int argc, char **argv)
                 down_repeat = input_now + OSMillisecondsToTicks(105);
             }
             if(!repeat_arrows)last_nav_hold=0;
+            /* Stick edges and held-D-pad repeats are synthesized after sc_keys.
+             * Transfer focus from the actual scrolled viewport before stepping. */
+            if((buttons&arrows)&&!(sc_keys&scroll_nav)&&ui_scroll_frame(&view,scroll_now,true))dirty=true;
             if ((pad.hold & aroma_combo) == aroma_combo) buttons &= ~aroma_combo;
             bool can_hold = !view.resting && view.saved && !view.workspace_nav && !view.save_panel && !view.account_panel && !view.queue_open && !view.settings_open &&
                             !view.save_search && !view.multi && view.transfer.page == TRANSFER_NONE;
@@ -2476,7 +2485,7 @@ int main(int argc, char **argv)
             if(touch_active) {
                 last_touch_x=touch.x;
                 last_touch_y=touch.y;
-                int rest_touch=ui_touch(last_touch_x,last_touch_y,&view);
+                int rest_touch=scroll_owns?UI_NONE:ui_touch(last_touch_x,last_touch_y,&view);
                 touch_rest_held=!scroll_touch && (rest_touch==UI_REST_HOLD || rest_touch==UI_REST_RESUME);
                 if (!touched) {
                     fresh_touch = true;
@@ -2956,6 +2965,7 @@ int main(int argc, char **argv)
                 if(start_link_assisted(TEST_LINK,i,&link->device,link->probe_request)) {
                     snprintf(link->last_probe_request,sizeof(link->last_probe_request),"%s",link->probe_request);
                     link->probe_request[0]=0;link->manual_test=false;
+                    inbox_probe_job(&link->device,false,false,-1);
                     link->probe_started=OSGetSystemTime();link->probe_ended=0;link->probe_reveal=0;link->probe_ok=false;
                     dirty=true;
                 }
@@ -2982,6 +2992,7 @@ int main(int argc, char **argv)
                     break;
                 }
                 link->manual_test = false;
+                inbox_probe_job(&link->device,false,false,-1);
                 link->probe_started = OSGetSystemTime();
                 link->probe_ended = 0;
                 link->probe_reveal = 0;
@@ -3021,6 +3032,7 @@ int main(int argc, char **argv)
            OSGetSystemTime()-view.notch_preview_probe>=OSMillisecondsToTicks(PROBE_LEG_MS*2+PROBE_HOLD_MS+PROBE_TAIL_MS)){
             view.inbox_demo.retried|=1u<<SAMPLE_ERROR_LAN;dirty=true;
         }
+        if(inbox_probe_tick(sim_alerts,outbound))dirty=true;
         if(!view.offer_open && !view.delete_dialog && !view.update_confirm && !view.update_notes_full && !view.music_remove &&
            (hit==UI_DOCK_ALERTS || (sim_alerts && hit==UI_NOTCH_DEMO_ALERT))){
             if(view.inbox.exit_ms)inbox_delete(sim_alerts);
@@ -3114,7 +3126,10 @@ int main(int argc, char **argv)
                 bool detail=view.notch_preview_level==2;
                 int dx=(buttons&VPAD_BUTTON_LEFT)?-1:(buttons&VPAD_BUTTON_RIGHT)?1:0;
                 int dy=(buttons&VPAD_BUTTON_UP)?-1:(buttons&VPAD_BUTTON_DOWN)?1:0;
-                if(detail && (view.notch_preview_focus>=0 || dx>0) && (dx||dy)){
+                if(detail && view.notch_preview_focus>=0 && view.notch_preview_focus<DOCK_SESSION_IP && dy &&
+                   ((dy<0 && view.notch_preview_peer)||(dy>0 && view.notch_preview_peer+1<peers))){
+                    view.notch_preview_peer=dy<0?view.notch_preview_peer-1:view.notch_preview_peer+1;
+                }else if(detail && (view.notch_preview_focus>=0 || dx>0) && (dx||dy)){
                     if(view.notch_preview_focus==DOCK_PEER_TEST&&dx<0)view.notch_preview_focus=-1;
                     else view.notch_preview_focus=ui_preview_peer_move(&view,view.notch_preview_focus,dx,dy);
                 }else{
@@ -3206,6 +3221,7 @@ int main(int argc, char **argv)
             if(choose>=0) {
                 const int sections[]={UI_HOME,UI_LOCAL,UI_CLOUD,UI_SAVED,UI_FILES,UI_GALLERY,UI_HISTORY,UI_SETTINGS};
                 view.workspace_nav=ui_drawer_enabled();
+                if(view.queue_open){view.queue_open=false;view.dock_details=false;}
                 view.workspace_cursor=(unsigned)choose;
                 if(choose==7) {
                     view.settings_open=true;view.settings_page=view.cache_page=0;view.settings_selected=0;
@@ -4237,7 +4253,7 @@ int main(int argc, char **argv)
                         view.update_scroll=0;
                         audio_play(SOUND_OPEN);
                     }
-                    view.settings_selected=view.settings_page==UI_INPUT_SETTINGS_PAGE?ui_controller_style():
+                    view.settings_selected=view.settings_page==1?ui_appearance_open():view.settings_page==UI_INPUT_SETTINGS_PAGE?ui_controller_style():
                         view.settings_page==2 && (!audio_has_tracks() || !audio_music_output_available())?4:0;
                     view.settings_notice[0]=0;
                 } else if (view.settings_page>=7 && view.settings_page<=10) {
@@ -4440,7 +4456,10 @@ int main(int argc, char **argv)
                 const int dx=(buttons&VPAD_BUTTON_LEFT)?-1:(buttons&VPAD_BUTTON_RIGHT)?1:0;
                 const int dy=(buttons&VPAD_BUTTON_UP)?-1:(buttons&VPAD_BUTTON_DOWN)?1:0;
                 if(dx || dy) {
-                    view.dock_link_focus=ui_dock_link_move(&view,view.dock_link_focus,dx,dy);
+                    if(view.dock_link_focus<DOCK_SESSION_IP && dy &&
+                       ((dy<0 && view.dock_peer)||(dy>0 && view.dock_peer+1<view.connection_count)))
+                        view.dock_peer=dy<0?view.dock_peer-1:view.dock_peer+1;
+                    else view.dock_link_focus=ui_dock_link_move(&view,view.dock_link_focus,dx,dy);
                     buttons&=~(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT|VPAD_BUTTON_UP|VPAD_BUTTON_DOWN);
                     dirty=true;
                 }
@@ -4518,8 +4537,7 @@ int main(int argc, char **argv)
                 dock_had_live_content=false;hit=UI_NONE;buttons=0;dirty=true;
             }
             if(n)dock_had_live_content=true;
-            if(!n && view.dock_details){view.dock_details=false;view.dock_close_confirm=view.dock_stop_confirm=false;view.dock_link_focus=-1;dirty=true;}
-            if(n && !view.queue_detail && (hit==UI_DOCK_DETAILS || (buttons&VPAD_BUTTON_ZR))) {
+            if(!view.dock_close_confirm && !view.queue_detail && ui_dock_allows_expansion() && (hit==UI_DOCK_DETAILS || (buttons&VPAD_BUTTON_ZR))) {
                 view.dock_details=!view.dock_details;view.dock_transfer_focus=-1;view.queue_detail=false;view.dock_show_ip=false;view.dock_focus=view.dock_link_focus=-1;
                 hit=UI_NONE;buttons=0;dirty=true;
             } else if(view.dock_details && !view.queue_detail && (hit==UI_BACK || (buttons&VPAD_BUTTON_B))) {
@@ -5641,6 +5659,7 @@ int main(int argc, char **argv)
         } else if (graphics && !dirty && ui_ready() && ui_animating(&view)) {
             const uint64_t drawn_ms=OSTicksToMilliseconds(OSGetSystemTime());
             ui_animate(&view);
+            ui_scroll_did_animate(drawn_ms);
             rest_display_presented(&view.rest_display,drawn_ms);
         } else if (graphics) {
             if (!dirty) ui_idle(&view);
@@ -5673,6 +5692,7 @@ int main(int argc, char **argv)
 #endif
     }
 
+    if(graphics && update_exit_requested)ui_exit_screen(false);
     controller_rumble_stop();
 #ifdef CREAM_PERF
     if (perf_enabled()) perf_toggle(sd ? WHBGetSdCardMountPath() : NULL, ui_backend());
@@ -5701,6 +5721,7 @@ int main(int argc, char **argv)
     if (ac) ACFinalize();
     stop_diagnostic();
     if (graphics) {
+        if(update_exit_requested)ui_exit_screen(true);
         audio_shutdown();
         ui_shutdown();
     }

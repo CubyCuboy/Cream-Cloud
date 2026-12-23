@@ -33,15 +33,16 @@ static atomic_uint present_fps=VIDEO_PRESENT_FPS, decoded_count, dropped_count;
 static atomic_uint decode_us,convert_us,upload_us,scene_count;
 static unsigned unique_presented, last_present_revision; /* rendering thread */
 static int requested_seek=-1; /* UI thread, consumed on opening */
-/* Bounded four-picture FIFO, plus displayed and worker-owned slots.
+/* Bounded six-picture FIFO, plus displayed and worker-owned slots.
  * The UI takes ownership only when actually drawing. */
 static pthread_mutex_t picture_lock=PTHREAD_MUTEX_INITIALIZER;
 static _Alignas(32) uint32_t buffers[VIDEO_READY_DEPTH+2][FRAME_W*FRAME_H + 16];
 static uint32_t *decoded=buffers[0], *displayed=buffers[1];
 typedef struct { uint32_t *pixels; unsigned w,h,stride; int pts; uint32_t due; bool preview; } QueuedPicture;
 static QueuedPicture ready[VIDEO_READY_DEPTH]={{.pixels=buffers[2]},{.pixels=buffers[3]},
-    {.pixels=buffers[4]},{.pixels=buffers[5]}};
-static unsigned head,queued,displayed_w,displayed_h,displayed_stride;
+    {.pixels=buffers[4]},{.pixels=buffers[5]},{.pixels=buffers[6]},{.pixels=buffers[7]}};
+_Static_assert(VIDEO_READY_DEPTH==6,"initial buffer ownership must cover every slot");
+static unsigned head,queued,displayed_w,displayed_h,displayed_stride,late_run;
 static _Alignas(32) uint32_t compact[FRAME_W*FRAME_H];
 static unsigned compact_revision;
 static atomic_uint drop_seek,drop_rate,drop_late,last_consumed_tick,pts_backwards;
@@ -59,7 +60,7 @@ static void publish_picture(unsigned w,unsigned h,int pts,uint32_t due,bool prev
 }
 static void clear_pictures_locked(void)
 {
-    queued=0;
+    queued=0;late_run=0;
     atomic_store(&pending_frame,false);
 }
 static void discard_picture(void)
@@ -129,7 +130,7 @@ static bool clip_active(void)
     return !atomic_load(&paused) && !atomic_load(&suspended) && !atomic_load(&os_suspended);
 }
 
-/* Queue up to four real PTS pictures. No overwrite on a polling-only UI
+/* Queue up to six real PTS pictures. No overwrite on a polling-only UI
  * tick; the consumer chooses at render time. Preserve the true due time
  * even when late, so catch-up is measured against the media/audio clock. */
 static bool schedule_picture(unsigned w,unsigned h,int pts,bool preview,ClipClock *clock)
@@ -588,11 +589,13 @@ static bool decode_attempt(bool allow_hw)
             /* Native NV12 and software YUV420 go directly into RGBA8888 via
              * the worker's lookup-table converter. No 16-bit upload/swizzle. */
             const uint64_t convert_start=SDL_GetPerformanceCounter();
-#ifdef __WIIU__
-            if(used_native)clip_native_sync_pixels(&hw);
-#endif
             const unsigned upload_stride=clip_upload_width(w);
             if(!clip_convert_rows(&convert_rows,frame,decoded,w,h,upload_stride,used_native)) {
+#ifdef __WIIU__
+                /* The fast path invalidates each core's sampled rows itself.
+                 * Generic swscale still reads arbitrary rows on this core. */
+                if(used_native)clip_native_sync_pixels(&hw);
+#endif
                 scale=sws_getCachedContext(scale,frame->width,frame->height,frame->format,(int)w,(int)h,
                     AV_PIX_FMT_RGBA,SWS_FAST_BILINEAR,NULL,NULL,NULL);
                 uint8_t *planes[]={(uint8_t *)decoded,NULL,NULL,NULL};
@@ -807,11 +810,21 @@ bool video_present_picture(void)
             const uint32_t now=SDL_GetTicks();
             const unsigned fps=atomic_load(&present_fps);
             const bool playing=!atomic_load(&paused);
-            while(playing && queued>1u && !ready[head].preview &&
-                  clip_skip_queued(now,ready[head].due,ready[(head+1)%VIDEO_READY_DEPTH].due,fps)) {
-                head=(head+1)%VIDEO_READY_DEPTH;--queued;
-                atomic_fetch_add(&dropped_count,1);atomic_fetch_add(&drop_late,1);atomic_fetch_add(&queue_late,1);
-            }
+            /* Preserve a sequence through one slow UI frame; only one extra
+             * catch-up step per present unless the system genuinely stalled
+             * for many consecutive media intervals. Never leave modest skew
+             * permanently accumulating: four late presents trigger a step. */
+            bool stepped=false;
+            if(playing && queued>1u && !ready[head].preview) {
+                const uint32_t oldest=ready[head].due,next=ready[(head+1)%VIDEO_READY_DEPTH].due;
+                const bool persistent=clip_catchup_queued(now,oldest,next,fps,&late_run);
+                while(queued>1u && !ready[head].preview &&
+                      ((!stepped && (persistent || clip_skip_queued(now,ready[head].due,ready[(head+1)%VIDEO_READY_DEPTH].due,fps))) ||
+                       clip_expired_queued(now,ready[head].due,ready[(head+1)%VIDEO_READY_DEPTH].due,fps))) {
+                    head=(head+1)%VIDEO_READY_DEPTH;--queued;stepped=true;late_run=0;
+                    atomic_fetch_add(&dropped_count,1);atomic_fetch_add(&drop_late,1);atomic_fetch_add(&queue_late,1);
+                }
+            }else late_run=0;
             QueuedPicture *pic=&ready[head];
             if(pic->preview || (playing && clip_render_due(now,pic->due,fps))) {
                 displayed_w=pic->w;displayed_h=pic->h;displayed_stride=pic->stride;

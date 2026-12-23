@@ -1,0 +1,12 @@
+#pragma once
+/* Geometry is in document coordinates; HUD and footer never scroll. */
+enum { APP_DOC_TOP=132,APP_DOC_HEIGHT=300,APP_DOC_END=665,APP_DOC_RANGE=APP_DOC_END-(APP_DOC_TOP+APP_DOC_HEIGHT) };
+static inline Rect app_palette_card(unsigned i){
+    return (Rect){168+(int)(i%3)*225,153+(int)(i/3)*64,216,57};
+}
+static inline int app_reveal(int pos,Rect r){
+    int lo=r.y-APP_DOC_TOP-7,hi=r.y+r.h-APP_DOC_TOP-APP_DOC_HEIGHT+7;
+    if(pos>lo)pos=lo;if(pos<hi)pos=hi;
+    return pos<0?0:pos>APP_DOC_RANGE?APP_DOC_RANGE:pos;
+}
+static inline Rect app_display(Rect r,int pos){r.y-=pos;return r;}

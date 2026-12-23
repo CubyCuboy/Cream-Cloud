@@ -133,7 +133,7 @@ typedef struct {
     bool offer_open, offer_pending, alerts_modal;
     unsigned char demo_alert_outcome[2];
     unsigned alerts_cursor;
-    NoticeNav inbox; NoticeDemo inbox_demo; bool offer_read,offer_chosen;
+    LanServer inbox_probe_peer; NoticeNav inbox; NoticeDemo inbox_demo; bool offer_read,offer_chosen;
     char media_delete[120];
     unsigned verification;
     LanVerifyPhase verification_phase;
@@ -185,6 +185,8 @@ bool ui_init(const char *sd_mount);
 void ui_shutdown(void);
 void ui_suspend(void);
 void ui_draw(const UiView *view);
+/* Last safe screen, before blocking shutdown/installer work. */
+void ui_exit_screen(bool finalizing);
 SetupOptions ui_setup_current(bool privacy,bool live);
 bool ui_setup_apply(const char *mount,SetupOptions options);
 bool ui_save_capture(const char *path, const UiView *view);
@@ -194,6 +196,7 @@ bool ui_scroll_release(int,uint64_t,bool);
 void ui_scroll_abort(int);
 bool ui_scroll_frame(UiView *,uint64_t,bool);
 bool ui_scroll_draw_due(uint64_t);
+void ui_scroll_did_animate(uint64_t ms);
 void ui_scroll_did_draw(uint64_t);
 bool ui_scroll_at(const UiView *,int,int);
 bool ui_scroll_lock_pointer(int,int *,int *);
@@ -284,6 +287,7 @@ enum { UI_UP_DIAG=-3100, UI_UP_ACTION0=-3101 };
 enum { UI_UPDATE_PAGE=16, UI_UPDATE_SETTINGS_TILE=8, UI_LANGUAGE_SETTINGS_TILE=9 };
 enum { UI_UPDATE_CHECK=-203, UI_UPDATE_INSTALL=-204, UI_UPDATE_CANCEL=-205, UI_UPDATE_EXIT=-206,
        UI_UPDATE_NOTES_UP=-207, UI_UPDATE_NOTES_DOWN=-208, UI_UPDATE_NOTES_FULL=-495, UI_MODAL_ROW0=-740 };
+unsigned ui_appearance_open(void);
 bool ui_drawer_enabled(void);
 bool ui_drawer_frame(UiView *v,uint64_t ms);
 bool ui_drawer_pointer(UiView *v,int owner,bool first,bool down,bool lost,int x,int y,uint64_t ms);

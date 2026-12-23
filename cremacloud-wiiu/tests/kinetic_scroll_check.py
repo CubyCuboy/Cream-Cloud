@@ -21,6 +21,15 @@ static int travel(int advance,int dt,int frame,bool reduce){
  assert(k.v==0);return (int)k.p-start;
 }
 int main(void){
+ // At most one render per poll, target 150 unique samples over five seconds,
+ // even with a few 45 ms stalls. Deadlines follow start, not end of render.
+ unsigned draws=0;uint64_t due=0;
+ for(uint64_t now=100;now<5100;){
+    if(cc_scroll_due(due,now)){++draws;due=cc_scroll_presented(due,now);now+=draws%23==0?45:19;}
+    else now++;
+ }
+ assert(draws>=148&&draws<=151);
+ assert(cc_scroll_presented(600,105)==600); /* unrelated early redraw */
  WiiScrollChord chord={0};
  /* B-first, A-first and simultaneous: no back/click on release,
   * single B keeps its ordinary meaning, no pending back survives IR loss. */
@@ -66,6 +75,27 @@ int main(void){
  assert(ui_scroll_begin(&v,2,230,180,340));assert(ui_scroll_release(2,350,false)); /* catch coast, not a tap */
  ks_begin(&sc_pan,2,40,100,1,0);assert(ks_drag(&sc_pan,300,2,10));ks_release(&sc_pan,20,0);ks_tick(&sc_pan,50);assert(sc_pan.p==0&&sc_pan.v==0);
  ks_begin(&sc_pan,3,40,100,2,0);ks_drag(&sc_pan,30,1,15);ks_release(&sc_pan,200,0);assert(sc_pan.p==40&&sc_pan.v==0);
+ // The visible rail and both input sources share the same viewport, including
+ // IR-first/touch takeover, touch-first/IR suppression, D-pad then a new drag.
+ sc_reset();v=(UiView){SC_DOCK_PEER,9};Rect pr={37,106,775,257};
+ sc_open(v.k,pr,132,1,2,0,5,0);sc_close();assert(ui_scroll_at(&v,827,250));
+ assert(ui_scroll_begin(&v,2,827,104,10));assert(ui_scroll_drag(2,827,360,20));assert(sc_pos()==396);
+ assert(ui_scroll_begin(&v,1,600,280,25));assert(ui_scroll_drag(1,600,340,31));assert(sc_pos()==336);
+ assert(ui_scroll_release(2,32,0) && sc_pointer==1); /* stale IR cannot activate device */
+ assert(ui_scroll_begin(&v,2,620,245,34));assert(ui_scroll_drag(2,620,120,35) && sc_pos()==336);
+ assert(ui_scroll_release(2,36,0) && ui_scroll_release(1,37,1));
+ assert(ui_scroll_begin(&v,2,826,120,38));sc_reset(); /* D-pad */
+ assert(ui_scroll_begin(&v,1,826,300,39));assert(ui_scroll_release(2,40,0) && sc_pointer==1);
+ // Device departure while grabbed: remaining rows fit; no latent offset or click.
+ sc_open(v.k,pr,132,1,2,0,2,0);sc_close();assert(!sc_owner && ui_scroll_release(1,42,0));
+ sc_open(v.k,pr,132,1,2,0,3,0);sc_close();assert(ui_scroll_begin(&v,2,827,360,43));
+ assert(sc_pos()==132 && ui_scroll_release(2,44,1));sc_reset();
+ // Two pages of LAN devices; map remains hit-testable in its original coordinates.
+ v=(UiView){SC_LAN_MAP,1};sc_lan_register(pr,8,0,6);assert(ui_scroll_begin(&v,1,500,300,10));
+ assert(ui_scroll_drag(1,500,212,40));assert(sc_lan_target(8,0,6)==6);
+ x=501;y=209;assert(!sc_map(&v,&x,&y)&&y==209);assert(ui_scroll_release(1,51,1));
+ assert(ui_scroll_begin(&v,2,500,220,60));assert(ui_scroll_drag(2,500,320,98));
+ assert(sc_lan_target(8,7,6)==1);sc_lan_register(pr,6,1,6);assert(!sc_owner && ui_scroll_release(2,110,0));
  return 0;
 }
 '''

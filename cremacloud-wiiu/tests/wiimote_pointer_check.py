@@ -36,7 +36,7 @@ assert 'button==PAD_X?"1":"2"' in ui
 assert "view->wiimote_control?PAD_PLUS:PAD_ZL" in ui
 assert "(in & WPAD_BUTTON_MINUS) buttons |= VPAD_BUTTON_MINUS" in main
 assert "SDL_RenderCopy(out,(*pose),NULL,&target)" in ui and "&grip_texture[slot]:&pointer_texture[slot]" in ui
-assert "hand_fill()" in ui and "wii_hand_mask" in ui
+assert "hand_fill()" in ui and "cc_point_rgba" in ui
 
 source=r"""
 #include "wiimote_pointer.h"

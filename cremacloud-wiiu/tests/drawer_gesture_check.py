@@ -11,6 +11,8 @@ int main(void){
  for(int id=1;id<=2;id++){
     DrawerMotion g={0};
     assert(!drawer_down(&g,id,54,200,1));
+    assert(drawer_down(&g,id,16,DRAWER_GRIP_Y,5));drawer_drag(&g,24,15);assert(drawer_up(&g,false,false,22,true)); /* a wobbly first tap still opens */
+    drawer_target(&g,false,30,true);
     assert(drawer_down(&g,id,14,222,200));
     assert(!drawer_down(&g,3-id,10,230,210));
     drawer_drag(&g,45,320);assert(g.px==31);
@@ -53,7 +55,7 @@ dispatch=main[main.index('        int rail=ui_workspace_section(&view);'):main.i
 router=r"""
 #include <assert.h>
 #include <stdbool.h>
-typedef struct {bool workspace_nav,update_notes_full,alerts_modal,update_confirm,music_remove,settings_open;
+typedef struct {bool workspace_nav,queue_open,dock_details,update_notes_full,alerts_modal,update_confirm,music_remove,settings_open;
 unsigned workspace_cursor,settings_page,cache_page,settings_selected,music_count;char settings_notice[32];} View;
 enum {UI_NAV0=-100,UI_DRAWER_TOGGLE=-150,UI_QUEUE=-151,UI_DOCK_ALERTS=-152,UI_NONE=-1,
  UI_HOME=0,UI_LOCAL=1,UI_CLOUD=2,UI_SAVED=3,UI_FILES=4,UI_GALLERY=5,UI_HISTORY=6,UI_SETTINGS=7,
@@ -67,8 +69,8 @@ static void open_section(int n){section=n;}
 static void route(int hit,int buttons){
 """+dispatch+r"""}
 int main(void){
- route(UI_NONE,VPAD_BUTTON_ZL);assert(view.workspace_nav);
- route(UI_NAV0-3,0);assert(section==3&&view.workspace_nav&&view.workspace_cursor==3);
+ view.queue_open=true;view.dock_details=true;route(UI_NONE,VPAD_BUTTON_ZL);assert(view.workspace_nav&&view.queue_open);
+ route(UI_NAV0-3,0);assert(section==3&&view.workspace_nav&&view.workspace_cursor==3&&!view.queue_open&&!view.dock_details);
  route(UI_NONE,0);assert(view.workspace_nav&&section==3);
  route(UI_NONE,VPAD_BUTTON_B);assert(view.workspace_nav);
  route(UI_NONE,VPAD_BUTTON_DOWN);route(UI_NONE,VPAD_BUTTON_A);assert(section==4&&view.workspace_nav);

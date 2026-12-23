@@ -7,10 +7,18 @@ enum { NC_INFO,NC_IN,NC_OUT,NC_SEND_FAIL,NC_DRIVE,NC_LINK,NC_RECEIVE_FAIL,NC_FIL
 enum { NC_CHOOSE,NC_READ,NC_MENU,NC_DELETE, NC_COLUMNS };
 enum { NC_BACK,NC_ALL,NC_BULK_READ,NC_BULK_DELETE };
 enum { NA_ACCEPT,NA_DENY,NA_CANCEL,NA_RETRY,NA_CONNECT,NA_TEST,NA_DROP,NA_OPEN,NA_INFO };
-enum { NP_NONE,NP_ACTIONS,NP_DELETE,NP_DISCONNECT };
+enum { NP_NONE,NP_ACTIONS,NP_DELETE,NP_DISCONNECT,NP_PROBE };
+enum { NPR_IDLE,NPR_WAIT,NPR_RUN,NPR_OK,NPR_ERR };
+typedef struct {unsigned state;bool sim;int rtt;uint64_t since,checked,finished;} NoticeProbe;
+static inline bool nc_probe_active(const NoticeProbe *p){return p->state==NPR_WAIT||p->state==NPR_RUN;}
+static inline void nc_probe_start(NoticeProbe *p,bool sim,uint64_t now){*p=(NoticeProbe){.state=sim?NPR_RUN:NPR_WAIT,.sim=sim,.rtt=-1,.since=now};}
+static inline void nc_probe_finish(NoticeProbe *p,bool ok,int rtt,uint64_t now){
+ if(!nc_probe_active(p))return;
+ p->state=ok?NPR_OK:NPR_ERR;p->rtt=ok&&rtt>=0?rtt:-1;p->finished=now;
+}
 enum { NB_ROW=-3500,NB_ACTION=-4000,NB_FOOT=-4010,NB_YES=-4020,NB_NO=-4021 };
 typedef struct { unsigned col,foot_col,menu_index,popup,available;bool footer,yes;
- uint64_t target,delete_ids[65];unsigned delete_count;int feedback;uint64_t exit_ms;unsigned exit_frame;bool exit_sim; } NoticeNav;
+ uint64_t target,delete_ids[65];unsigned delete_count;int feedback;uint64_t exit_ms;unsigned exit_frame;bool exit_sim;NoticeProbe probe; } NoticeNav;
 typedef struct { unsigned read,selected,deleted,retried; } NoticeDemo;
 typedef struct {uint64_t id;unsigned kind;bool read,selected,pending;} NoticeRow;
 static inline bool nc_offer_id(uint64_t id){return (id>>32)==1;}

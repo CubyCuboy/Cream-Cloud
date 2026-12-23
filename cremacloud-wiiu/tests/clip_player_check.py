@@ -112,13 +112,79 @@ int main(void) {
         }
     }
     assert(produced>=148 && shown>=140 && shown<=150);
+    /* In the hardware logs one scene rebuild can block for 50–65ms. Do
+     * not compound the stall by dropping the oldest valid PTS immediately.
+     * A long genuine delay still converges one extra picture each present. */
+    discard_picture();
+    for(unsigned j=0;j<6;++j) {
+        decoded[0]=1000+j;publish_picture(1,1,1000+j*33,1000+j*33,false);
+    }
+    mock_ticks=1060;assert(video_present_picture());
+    assert(position==1000 && queued==5);
+    mock_ticks=1220;assert(video_present_picture());
+    assert(position==1066 && queued==3); /* only one real catch-up skip */
+    /* Bounded startup delay + reorder/conversion stalls and ~30Hz
+       presentation. The 180ms lead buffers those initial waits, keeping
+       real timestamps; no fabricated/interpolated pictures count. */
+    discard_picture();unsigned made=0,seen=0;previous=-1;deadline=0;
+    for(unsigned tick=0;tick<10000;++tick) {
+        while(made<300 && queued<VIDEO_READY_DEPTH &&
+              135+made*1000/30+((made*13u)%22u)<=tick) {
+            unsigned pts=made*1000/30;
+            decoded[0]=made+1;publish_picture(1,1,pts,pts+VIDEO_PREROLL_MS,false);++made;
+        }
+        if(tick==deadline) {
+            mock_ticks=tick;
+            if(video_present_picture()){
+                ++seen;assert(position>previous);previous=position;
+                const int skew=(int)tick-position-VIDEO_PREROLL_MS;
+                /* Relative to the real A/V clock and scan-out lead, no
+                 * cumulative drift is hidden by good frame counts. */
+                assert(skew>=-14 && skew<=120);
+            }
+            unsigned slot=(deadline/33)%37;
+            deadline+=(slot==5?60:slot==7?17:33);
+        }
+    }
+    assert(made>=294 && seen>=285 && seen<=300);
+    assert(10000-previous-VIDEO_PREROLL_MS<=120);
+    /* Long run with deliberately underperforming ~17Hz renderer for one
+       second, followed by restoration of 30Hz. After recovery its PTS must
+       return to within two refresh intervals, not simply stay 100ms late. */
+    discard_picture();made=seen=0;previous=-1;deadline=0;
+    unsigned recovered_max=0;
+    for(unsigned tick=0;tick<9000;++tick) {
+        while(made<270 && queued<VIDEO_READY_DEPTH &&
+              made*1000/30+135<=tick) {
+            const unsigned pts=made*1000/30;
+            decoded[0]=made+1;publish_picture(1,1,pts,pts+VIDEO_PREROLL_MS,false);++made;
+        }
+        if(tick==deadline) {
+            mock_ticks=tick;
+            if(video_present_picture()){
+                ++seen;assert(position>previous);previous=position;
+                int skew=(int)tick-position-VIDEO_PREROLL_MS;
+                if(tick>4500 && skew>0 && (unsigned)skew>recovered_max)
+                    recovered_max=(unsigned)skew;
+            }
+            deadline+=(tick>=1000 && tick<2200)?59:33;
+        }
+    }
+    assert(made>=263 && seen>=240);
+    assert(recovered_max<=42 && 9000-previous-VIDEO_PREROLL_MS<=75);
     /* Force every queue slot to cycle with distinct pixels and labels.
      * Keep displayed and worker memory separate even on wrap and discard. */
     discard_picture();unsigned last=0;
     for(unsigned lap=0;lap<8;++lap) {
         for(unsigned j=0;j<VIDEO_READY_DEPTH;++j) {
             unsigned serial=lap*VIDEO_READY_DEPTH+j+1;
-            assert(decoded!=displayed);decoded[0]=serial;
+            assert(decoded!=displayed);
+            for(unsigned k=0;k<VIDEO_READY_DEPTH;++k) {
+                assert(ready[k].pixels!=decoded && ready[k].pixels!=displayed);
+                for(unsigned m=k+1;m<VIDEO_READY_DEPTH;++m)
+                    assert(ready[k].pixels!=ready[m].pixels);
+            }
+            decoded[0]=serial;
             publish_picture(1,1,serial*33,serial*33,false);
         }
         for(unsigned j=0;j<VIDEO_READY_DEPTH;++j) {

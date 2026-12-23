@@ -14,7 +14,7 @@ assert '*x=CC_GRAB_PALM_X;*y=CC_GRAB_PALM_Y;return;' in ui
 assert 'if(cursor.grabbing)ox=oy=0' not in ui
 import hashlib
 assert hashlib.sha256((root/'licenses/drmr-generic-grab.png').read_bytes()).hexdigest() == "82c5235665800ab6b1e11d6af28228e530c98dd6f7b3a85e25a3dc581a3baff3"
-assert 'cc_grab_rgba+4*(y*CC_GRAB_W+x)' in ui and 'private_hand_material[tone],accent' in ui
+assert 'cc_grab_rgba+4*(y*CC_GRAB_W+x)' in ui and 'return pointer_art_tint(p,accent);' in ui
 assert 'load_private_grip(mount)' in ui and 'wiimote-grab.png' in ui and 'finish_private_hand(&image,3)' in ui
 assert not list((root/'content').glob('wiimote-grab*.png'))
 assert 'hover_gpu(out);' in ui and 'hover_probe=true' in ui and 'ui_touch(x,y,view)' in ui

@@ -1,7 +1,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
-enum { DRAWER_TRAVEL=162, RAIL_SKIP=0, RAIL_CLASSIC, RAIL_HANDLE };
+enum { DRAWER_GRIP_W=32,DRAWER_GRIP_Y=188,DRAWER_GRIP_H=104,DRAWER_TRAVEL=162, RAIL_SKIP=0, RAIL_CLASSIC, RAIL_HANDLE };
 static inline int drawer_shell(bool hidden,bool demo,bool eligible,bool opening){
     if(!hidden)return RAIL_CLASSIC;
     return !demo&&eligible&&!opening?RAIL_HANDLE:RAIL_SKIP;
@@ -20,11 +20,11 @@ static inline bool drawer_step(DrawerMotion *g,uint64_t ms){
     return old!=g->px;
 }
 static inline bool drawer_down(DrawerMotion *g,int owner,int x,int y,uint64_t ms){
-    if(g->owner||!owner||x<g->px||x>=g->px+32||y<195||y>=282)return false;
+    if(g->owner||!owner||x<g->px||x>=g->px+DRAWER_GRIP_W||y<DRAWER_GRIP_Y||y>=DRAWER_GRIP_Y+DRAWER_GRIP_H)return false;
     g->motion=0;g->owner=owner;g->anchor=g->last=x;g->base=g->px;g->dragged=false;g->sample=ms;g->velocity=0;return true;
 }
 static inline void drawer_drag(DrawerMotion *g,int x,uint64_t ms){
-    int dx=x-g->anchor;if(dx>4||dx<-4)g->dragged=true;
+    int dx=x-g->anchor;if(dx>10||dx< -10)g->dragged=true; /* stylus/IR jitter must still register as a single tap */
     if(g->dragged)g->px=drawer_limit(g->base+dx);
     if(x!=g->last&&ms>g->sample){uint64_t dt=ms-g->sample;g->velocity=dt<100?(x-g->last)*1000/(int)dt:0;g->last=x;g->sample=ms;}
 }

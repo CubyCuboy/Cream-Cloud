@@ -7,7 +7,7 @@ ui=(root/'ui.c').read_text(encoding='utf-8')
 cmake=(root/'CMakeLists.txt').read_text(encoding='utf-8')
 assert 'wiimote-original.png' in ui and 'load_private_hand(sd_mount)' in ui
 assert 'png_image_begin_read_from_stdio' in ui and 'finish_private_hand(&image,1)' in ui
-assert 'pointer_art_tint(private_hand_rgba+' in ui and 'hand_pixel(wii_hand_mask' in ui
+assert 'pointer_art_tint(private_hand_rgba+' in ui and 'pointer_art_tint(cc_point_rgba+' in ui
 assert 'pointer_palm_offset' in ui and 'a->x+ax,a->y+ay,b->x+bx,b->y+by,opacity' in ui
 assert 'dark_mode && control_prefs.pointer_light' in ui and 'hold_progress_segments(age' in ui
 assert 'CREAM_LOCAL_WII_POINTER "" CACHE FILEPATH' in cmake

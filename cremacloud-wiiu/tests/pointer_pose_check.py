@@ -1,8 +1,14 @@
 """Render the actual open/grip material and effect commands at the same IR point."""
-import os,shutil,subprocess,tempfile
+import hashlib,os,re,shutil,subprocess,tempfile
 from pathlib import Path
 root=Path(__file__).resolve().parents[1]
 ui=(root/'ui.c').read_text(encoding='utf8')
+# Compare compiled pixels to the lossless RGBA crops of the author's P1 images,
+# not the unnumbered generic pose. Protects the real numeral and outline.
+for header,stamp in [('wiimote_point.h','a172290e0534730e7aac6adaf0a7e5f7799f00ea8569483904fa5873ad8a80e5'),
+                     ('wiimote_grip.h','4bc176d88d7b4cf7546167af8a54c97909fd7ce6937ce2b3a339975293d8c4a2')]:
+    rows=(root/header).read_text('ascii').split(']={',1)[1].split('};',1)[0]
+    assert hashlib.sha256(bytes(map(int,re.findall(r'\d+',rows)))).hexdigest()==stamp
 def section(a,b): return ui[ui.index(a):ui.index(b,ui.index(a))]
 defn = section('static uint32_t icon_mix(uint32_t from, uint32_t to, unsigned amount)\n{','static uint32_t theme_fill(')
 metrics = section('static uint32_t hand_fill(void)','static bool hold_over_cup(int x,int y)\n{')
@@ -16,11 +22,11 @@ src=r"""
 #include <string.h>
 #include "wiimote_fx.h"
 #include "pointer_art.h"
-#include "wiimote_hand.h"
+#include "wiimote_point.h"
 #include "wiimote_grip.h"
 static bool dark_mode=true;
 static uint32_t accent=0x26aa77ffu,cream=0xffefdfffu;
-static uint8_t *private_hand_rgba,*private_grip_rgba,private_hand_material[256][4];
+static uint8_t *private_hand_rgba,*private_grip_rgba;
 static PointerArtBounds private_hand_bounds,private_grip_bounds;
 static unsigned private_hand_width,private_grip_width;
 static WiiPointerFx pointer_fx;
@@ -42,8 +48,8 @@ static unsigned pointer_hold_target_ms(WiiPointerFx *p){return 525;}
 static unsigned hold_progress_segments(unsigned a,bool cup){return a>525?24:a*24/525;}
 """+defn+metrics+motion+r"""
 int main(void){
-    uint32_t poses[3]={0x26aa77ffu,0x8846c1ffu,0xd76b2affu};
-    for(int t=0;t<3;t++){
+    uint32_t poses[5]={0x26aa77ffu,0x8846c1ffu,0xd76b2affu,0xf4f2eaffu,0x202020ffu};
+    for(int t=0;t<5;t++){
         accent=poses[t];
         unsigned whites=0,blacks=0,tones=0;
         for(unsigned i=0;i<CC_GRAB_W*CC_GRAB_H;i++){
@@ -51,19 +57,29 @@ int main(void){
             uint32_t col=grip_pixel(i%CC_GRAB_W,i/CC_GRAB_W);
             assert((col&255)==p[3]);
             if(p[3]!=255)continue;
-            if(!(p[0]|p[1]|p[2])){assert(col==hand_pixel(0xff00,hand_fill()));blacks++;}
-            if(p[0]==255&&p[1]==255&&p[2]==255){assert(col==hand_pixel(0xffff,hand_fill()));whites++;}
+            if(!(p[0]|p[1]|p[2])){assert(col==0x000000ffu);blacks++;}
+            if(p[0]==255&&p[1]==255&&p[2]==255){assert(col==0xffffffffu);whites++;}
             unsigned lum=pointer_art_luma(p[0],p[1],p[2]);
-            assert(col==hand_pixel(0xff00|lum,hand_fill()));
+            assert(col==pointer_art_tint(p,accent));
             tones+=lum>70&&lum<230;
         }
         assert(whites>100&&blacks>100&&tones>20);
+        /* The core strokes of each P1 stay legible against the adjacent glove,
+           including dark, light and near-gray theme accents. */
+        for(unsigned n=0;n<2;n++){
+            unsigned a=n?grip_pixel(19,23):pointer_tex_pixel(19,34);
+            unsigned b=n?grip_pixel(15,23):pointer_tex_pixel(15,34);
+            assert(pointer_art_luma(b>>24,(b>>16)&255,(b>>8)&255)>
+                   pointer_art_luma(a>>24,(a>>16)&255,(a>>8)&255)+48u);
+        }
+        for(unsigned y=0;y<CC_POINT_H;++y)for(unsigned x=0;x<CC_POINT_W;++x)
+            assert(pointer_tex_pixel(x,y)==pointer_art_tint(cc_point_rgba+4*(y*CC_POINT_W+x),accent));
     }
     uint8_t ref[]={7,7,7,255, 15,115,198,255, 231,231,231,255};
     private_hand_rgba=ref;private_hand_bounds=(PointerArtBounds){0,0,3,1,0,0};private_hand_width=3;
-    assert(pointer_art_material(private_hand_material,ref,3,private_hand_bounds));
+
     private_grip_rgba=ref;private_grip_bounds=private_hand_bounds;private_grip_width=3;
-    for(int t=0;t<3;t++){accent=poses[t];
+    for(int t=0;t<5;t++){accent=poses[t];
         for(unsigned i=0;i<3;i++)assert(grip_pixel(i,0)==pointer_tex_pixel(i,0));
     }
     private_hand_rgba=private_grip_rgba=NULL;
