@@ -30,11 +30,14 @@ static const Palette themes_dark[]={
     {CC_TX_SLATE_1267,0x161C21FF,0xECF3F8FF,0xBBC8D2FF,0xA3BFD0FF,0x202931FF,0x2B3740FF,0x788B9AFF,0xA1D3B7FF}
 };
 enum { THEME_COUNT=sizeof(themes)/sizeof(themes[0]),
-       APPEARANCE_SOLID=THEME_COUNT+1, APPEARANCE_AERO, APPEARANCE_LIGHT, APPEARANCE_DARK, APPEARANCE_SAVE_GRID, APPEARANCE_CLOCK, APPEARANCE_DRAWER };
+       APPEARANCE_SOLID=THEME_COUNT+1, APPEARANCE_AERO, APPEARANCE_LIGHT, APPEARANCE_DARK, APPEARANCE_SAVE_GRID, APPEARANCE_CLOCK, APPEARANCE_ENAMEL, APPEARANCE_DRAWER };
 enum { CLOCK_24H, CLOCK_12H, CLOCK_HIDDEN, CLOCK_MODE_COUNT };
 _Static_assert(sizeof(themes_dark)==sizeof(themes),"both modes must carry the same palettes");
 
-typedef struct { unsigned theme, notch; bool solid, dark, save_grid; unsigned clock; bool drawer; } AppearancePrefs;
+/* Keep the existing on-disk style slot compatible: 0 Aero, 1 Solid; 2 is Enamel.
+ * Palette and light/dark remain independent. */
+enum { MATERIAL_AERO, MATERIAL_SOLID, MATERIAL_ENAMEL, MATERIAL_COUNT };
+typedef struct { unsigned theme, notch, solid; bool dark, save_grid; unsigned clock; bool drawer; } AppearancePrefs;
 
 static inline const Palette *appearance_palette(unsigned index,bool dark)
 {
@@ -62,7 +65,7 @@ static inline AppearancePrefs appearance_read(FILE *file)
         pos=end;
     }
     prefs.theme=value[0]<THEME_COUNT?(unsigned)value[0]:0;
-    prefs.solid=value[1]==1;
+    prefs.solid=value[1]<MATERIAL_COUNT?(unsigned)value[1]:MATERIAL_AERO;
     prefs.notch=(unsigned)(value[2]&127u);
     prefs.dark=value[3]==1;
     prefs.save_grid=value[4]==1;
@@ -72,7 +75,7 @@ static inline AppearancePrefs appearance_read(FILE *file)
 }
 static inline bool appearance_write(FILE *file,AppearancePrefs prefs)
 {
-    return file && fprintf(file,"%u %u %u %u %u %u %u\n",prefs.theme,(unsigned)prefs.solid,
+    return file && fprintf(file,"%u %u %u %u %u %u %u\n",prefs.theme,prefs.solid<MATERIAL_COUNT?prefs.solid:MATERIAL_AERO,
         prefs.notch&127u,(unsigned)prefs.dark,(unsigned)prefs.save_grid,
         prefs.clock<CLOCK_MODE_COUNT?prefs.clock:CLOCK_24H,(unsigned)prefs.drawer)>0;
 }

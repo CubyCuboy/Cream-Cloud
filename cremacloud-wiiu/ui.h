@@ -263,7 +263,7 @@ const char *ui_backend(void);
 
 unsigned ui_tv_height(void);
 bool ui_select_theme(const char *mount, size_t index);
-bool ui_select_style(const char *mount,bool solid);
+bool ui_select_style(const char *mount,unsigned material);
 bool ui_select_appearance_choice(const char *mount,size_t choice);
 bool ui_saved_grid_active(const UiView *view);
 bool ui_saved_grid_preference(void);

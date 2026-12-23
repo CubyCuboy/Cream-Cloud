@@ -17,7 +17,7 @@ typedef struct {int x,y,w,h;}Rect;
 #include "appearance_document.h"
 #include "workspace_width.h"
 #include "drawer_motion.h"
-enum {THEME_COUNT=7,APPEARANCE_SOLID=8,APPEARANCE_AERO,APPEARANCE_LIGHT,APPEARANCE_DARK,APPEARANCE_SAVE_GRID,APPEARANCE_CLOCK,APPEARANCE_DRAWER};
+enum {THEME_COUNT=7,APPEARANCE_SOLID=8,APPEARANCE_AERO,APPEARANCE_LIGHT,APPEARANCE_DARK,APPEARANCE_SAVE_GRID,APPEARANCE_CLOCK,APPEARANCE_ENAMEL,APPEARANCE_DRAWER};
 enum {WIDTH=854,HEIGHT=480,UI_NONE=-4,UI_DOCK_DETAILS=-22,UI_NOTCH_PREVIEW_PAGE=20,DOCK_ALERTS=4};
 typedef struct {bool alerts_modal,offer_open,dock_close_confirm,issue_actions,queue_open,queue_detail,dock_details,settings_open;unsigned dock_tab,settings_page,notch_preview_level;}UiView;
 #include "scroll_viewport.inc"

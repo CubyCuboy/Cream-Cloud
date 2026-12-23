@@ -296,7 +296,8 @@ static const Rect drive_storage_button = { 470, 133, 166, 38 };
 enum { NOTCH_HIDE=1u, NOTCH_COLLAPSED=2u, NOTCH_QUIET_BELL=4u, NOTCH_NO_DEVICES=8u,
     NOTCH_NO_COUNTS=16u, NOTCH_NO_PIN=32u, NOTCH_REDUCE_MOTION=64u };
 static unsigned current_theme,notch_options,appearance_rev,clock_mode=CLOCK_24H;
-static bool solid_style,dark_mode,save_grid_mode;
+static unsigned solid_style;
+static bool dark_mode,save_grid_mode;
 static InputPrefs control_prefs=INPUT_PREFS_DEFAULT;
 static uint32_t background, ink, muted, accent, cream, beige, border, green;
 enum { REST_ART_COLS=6,REST_ART_ROWS=3,REST_ART_SIDE=160,REST_ART_FRAME_MS=37,REST_HINT_MS=12000 };
@@ -428,9 +429,10 @@ bool ui_select_theme(const char *mount,size_t index)
     return write_appearance(mount);
 }
 
-bool ui_select_style(const char *mount,bool solid)
+bool ui_select_style(const char *mount,unsigned material)
 {
-    solid_style=solid;
+    if(material>=MATERIAL_COUNT)return false;
+    solid_style=material;
     ++appearance_rev;
     return write_appearance(mount);
 }
@@ -444,8 +446,8 @@ bool ui_select_appearance_choice(const char *mount,size_t choice)
         return write_appearance(mount);
     }
     if(choice>=1 && choice<=THEME_COUNT)return ui_select_theme(mount,choice-1);
-    if(choice==APPEARANCE_SOLID || choice==APPEARANCE_AERO)
-        return ui_select_style(mount,choice==APPEARANCE_SOLID);
+    if(choice==APPEARANCE_SOLID || choice==APPEARANCE_AERO || choice==APPEARANCE_ENAMEL)
+        return ui_select_style(mount,choice==APPEARANCE_ENAMEL?MATERIAL_ENAMEL:choice==APPEARANCE_SOLID?MATERIAL_SOLID:MATERIAL_AERO);
     if(choice==APPEARANCE_LIGHT || choice==APPEARANCE_DARK) {
         dark_mode=choice==APPEARANCE_DARK;
         apply_theme(current_theme);
@@ -459,7 +461,7 @@ SetupOptions ui_setup_current(bool privacy,bool live){
 }
 bool ui_setup_apply(const char *mount,SetupOptions o){
     if(!setup_valid(o))return false;
-    dark_mode=o.dark!=0;compact_drawer=o.drawer!=0;solid_style=o.solid!=0;
+    dark_mode=o.dark!=0;compact_drawer=o.drawer!=0;solid_style=o.solid;
     if(o.reduce)notch_options|=NOTCH_REDUCE_MOTION;else notch_options&=~NOTCH_REDUCE_MOTION;
     if(o.quiet_notifications)notch_options|=NOTCH_QUIET_BELL;else notch_options&=~NOTCH_QUIET_BELL;
     apply_theme(o.theme);bool ok=write_appearance(mount);
@@ -1858,7 +1860,7 @@ static Rect theme_card(unsigned i)
     return app_palette_card(i);
 }
 static int appearance_pos;static size_t appearance_last=(size_t)-1;
-static const Rect appearance_resolution={168,687,218,85},appearance_style={511,447,327,68},appearance_aero={168,447,327,68};
+static const Rect appearance_resolution={168,687,218,85},appearance_style={394,447,218,68},appearance_aero={168,447,218,68},appearance_enamel={620,447,218,68};
 static const Rect appearance_save_grid={394,687,218,85};
 static const Rect appearance_menu={168,837,670,55};
 static const Rect appearance_clock={620,687,218,85};
@@ -1869,7 +1871,7 @@ static const Rect saved_layout_apply={613,440,226,34};
 static const Rect appearance_light={168,568,327,61},appearance_dark={511,568,327,61};
 static Rect app_choice(size_t id){
     if(id>=1&&id<=THEME_COUNT)return theme_card((unsigned)id-1);
-    switch(id){case APPEARANCE_AERO:return appearance_aero;case APPEARANCE_SOLID:return appearance_style;
+    switch(id){case APPEARANCE_AERO:return appearance_aero;case APPEARANCE_SOLID:return appearance_style;case APPEARANCE_ENAMEL:return appearance_enamel;
     case APPEARANCE_LIGHT:return appearance_light;case APPEARANCE_DARK:return appearance_dark;
     case APPEARANCE_SAVE_GRID:return appearance_save_grid;case APPEARANCE_CLOCK:return appearance_clock;
     case APPEARANCE_DRAWER:return appearance_menu;default:return appearance_resolution;}
@@ -2096,16 +2098,16 @@ size_t ui_settings_move(unsigned page,size_t current,int dx,int dy)
     if(current>=1 && current<=THEME_COUNT) {
         if(dy<0&&current>3)return current-3;
         if(dy>0&&current+3<=THEME_COUNT)return current+3;
-        if(dy>0)return (current-1)%3==2?APPEARANCE_SOLID:APPEARANCE_AERO;
+        if(dy>0)return (current-1)%3==2?APPEARANCE_ENAMEL:(current-1)%3==1?APPEARANCE_SOLID:APPEARANCE_AERO;
         if(dx<0 && current>1)return current-1;
         if(dx>0 && current<THEME_COUNT)return current+1;
-    } else if(current==APPEARANCE_SOLID || current==APPEARANCE_AERO) {
-        if(dy<0)return current==APPEARANCE_AERO?THEME_COUNT:THEME_COUNT-1;
+    } else if(current==APPEARANCE_SOLID || current==APPEARANCE_AERO || current==APPEARANCE_ENAMEL) {
+        if(dy<0)return current==APPEARANCE_AERO?THEME_COUNT:current==APPEARANCE_SOLID?5:6;
         if(dy>0)return current==APPEARANCE_AERO?APPEARANCE_LIGHT:APPEARANCE_DARK;
-        if(dx<0)return APPEARANCE_AERO;
-        if(dx>0)return APPEARANCE_SOLID;
+        if(dx<0)return current==APPEARANCE_ENAMEL?APPEARANCE_SOLID:APPEARANCE_AERO;
+        if(dx>0)return current==APPEARANCE_AERO?APPEARANCE_SOLID:APPEARANCE_ENAMEL;
     } else if(current==APPEARANCE_LIGHT || current==APPEARANCE_DARK) {
-        if(dy<0)return current==APPEARANCE_LIGHT?APPEARANCE_AERO:APPEARANCE_SOLID;
+        if(dy<0)return current==APPEARANCE_LIGHT?APPEARANCE_AERO:APPEARANCE_ENAMEL;
         if(dy>0)return current==APPEARANCE_LIGHT?0:APPEARANCE_SAVE_GRID;
         if(dx<0)return APPEARANCE_LIGHT;
         if(dx>0)return APPEARANCE_DARK;
@@ -3405,6 +3407,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
                 if (contains(theme_card(i),x,y)) return (int)i+1;
             if(contains(appearance_style,x,y))return APPEARANCE_SOLID;
             if(contains(appearance_aero,x,y))return APPEARANCE_AERO;
+            if(contains(appearance_enamel,x,y))return APPEARANCE_ENAMEL;
             if(contains(appearance_light,x,y))return APPEARANCE_LIGHT;
             if(contains(appearance_dark,x,y))return APPEARANCE_DARK;
             if(contains(appearance_save_grid,x,y))return APPEARANCE_SAVE_GRID;
@@ -3712,7 +3715,13 @@ static void card(Rect rect, uint32_t edge, uint32_t fill)
         }
     }else pill(rect, 12, edge);
     pill((Rect){rect.x + 1, rect.y + 1, rect.w - 2, rect.h - 2}, 11, fill);
-    if(!solid_style)horizontal(rect.x+14,rect.y+2,rect.w-28,dark_mode?icon_mix(fill,accent,58):0xFFFFFFB0);
+    if(solid_style!=MATERIAL_SOLID && rect.w>28)
+        horizontal(rect.x+14,rect.y+2,rect.w-28,dark_mode?icon_mix(fill,accent,58):0xFFFFFFB0);
+    if(solid_style==MATERIAL_ENAMEL && rect.w>28 && rect.h>8){
+        /* Opaque ceramic: thin lower lip, not a second translucent surface
+           or a newly allocated background. Shared by every card. */
+        horizontal(rect.x+13,rect.y+rect.h-3,rect.w-26,icon_mix(fill,edge,85));
+    }
 }
 
 static void focus_line(Rect rect)
@@ -4150,9 +4159,12 @@ static void glossy_button_fill(Rect rect,uint32_t edge,uint32_t fill,uint32_t sh
 {
     pill(rect,13,edge);
     pill((Rect){rect.x+2,rect.y+2,rect.w-4,rect.h-4},11,fill);
-    if(solid_style)return;
-    pill((Rect){rect.x+3,rect.y+3,rect.w-6,rect.h/2+3},10,shine);
-    horizontal(rect.x+12,rect.y+4,rect.w-24,0xFFFCF8FF);
+    if(solid_style==MATERIAL_SOLID)return;
+    if(solid_style==MATERIAL_AERO)
+        pill((Rect){rect.x+3,rect.y+3,rect.w-6,rect.h/2+3},10,shine);
+    if(rect.w>24)horizontal(rect.x+12,rect.y+4,rect.w-24,solid_style==MATERIAL_ENAMEL?icon_mix(fill,shine,160):0xFFFCF8FF);
+    if(solid_style==MATERIAL_ENAMEL && rect.w>26 && rect.h>9)
+        horizontal(rect.x+13,rect.y+rect.h-4,rect.w-26,icon_mix(fill,edge,95));
 }
 static void glossy_button_state(Rect rect, bool focused)
 {
@@ -5848,7 +5860,7 @@ static void draw_settings(const UiView *view)
             const Rect viewport={168,APP_DOC_TOP,672,APP_DOC_HEIGHT};
             appearance_pos=(int)sc_open(SC_APPEARANCE,viewport,1,1,APP_DOC_HEIGHT,0,APP_DOC_HEIGHT+APP_DOC_RANGE,(size_t)appearance_pos);
             if(!sc_paint)sc_clip=pane_rect(pane_wide,viewport);
-            fit_label(168,134-appearance_pos,667,1,muted,cc_text(CC_TX_STYLE_COLORS));
+            appearance_heading(132-appearance_pos,CC_TX_STYLE_COLORS);
             for(unsigned i=0;i<THEME_COUNT;i++){
                 Rect r=app_display(theme_card(i),appearance_pos);const Palette *p=appearance_palette(i,dark_mode);
                 if(r.y+r.h<=APP_DOC_TOP||r.y>=APP_DOC_TOP+APP_DOC_HEIGHT)continue;
@@ -5870,13 +5882,19 @@ static void draw_settings(const UiView *view)
                 fit_label(sample.x+119,sample.y+37,sample.w-130,2,p->text,cc_text(p->name));
             }
             appearance_heading(420-appearance_pos,CC_TX_STYLE_MATERIAL);
-            for(unsigned i=0;i<2;i++){
-                Rect r=app_display(i?appearance_style:appearance_aero,appearance_pos);bool selected=(solid_style==!!i);
-                card(r,view->settings_selected==(i?APPEARANCE_SOLID:APPEARANCE_AERO)?accent:border,selected?beige:cream);
-                Rect sw={r.x+10,r.y+10,54,r.h-20};pill(sw,9,icon_mix(cream,accent,92));
-                if(!i)for(int k=0;k<4;k++)pill((Rect){sw.x+3,sw.y+2+k*3,sw.w-6,3},1,icon_mix(cream,accent,28+k*18));
-                fit_label(r.x+75,r.y+8,r.w-111,2,ink,cc_text(i?CC_TX_SOLID_1008:CC_TX_FRUTIGER_AERO_1240));
-                fit_label(r.x+75,r.y+32,r.w-86,1,muted,cc_text(i?CC_TX_CLEAN_SURFACES_WITH_NO_REFLECTIONS_1006:CC_TX_SHINE_REFLECTIONS_AND_DEPTH_0221));
+            const Rect materials[]={appearance_aero,appearance_style,appearance_enamel};
+            const size_t material_ids[]={APPEARANCE_AERO,APPEARANCE_SOLID,APPEARANCE_ENAMEL};
+            const CcTextId material_names[]={CC_TX_FRUTIGER_AERO_1240,CC_TX_SOLID_1008,CC_TX_STYLE_ENAMEL};
+            const CcTextId material_details[]={CC_TX_STYLE_REFLECT,CC_TX_STYLE_OPAQUE,CC_TX_STYLE_CERAMIC};
+            for(unsigned i=0;i<MATERIAL_COUNT;i++){
+                Rect r=app_display(materials[i],appearance_pos);
+                const bool selected=solid_style==i;const unsigned saved=solid_style;
+                solid_style=i;
+                card(r,view->settings_selected==material_ids[i]?accent:border,selected?beige:cream);
+                Rect sw={r.x+11,r.y+9,34,r.h-18};glossy_button_state(sw,false);
+                solid_style=saved;
+                fit_label(r.x+53,r.y+8,r.w-85,2,ink,cc_text(material_names[i]));
+                fit_label(r.x+53,r.y+35,r.w-59,1,muted,cc_text(material_details[i]));
                 if(selected)action_icon(r.x+r.w-26,r.y+10,2,ICON_CHECK,accent);
             }
             appearance_heading(541-appearance_pos,CC_TX_STYLE_COLOR_MODE);
@@ -8952,8 +8970,14 @@ static bool draw_rest_logo(SDL_Renderer *out,Rect area)
         return SDL_RenderCopy(out,*texture,NULL,&dst)==0;
     }
     for(int y=0;y<area.h;++y)for(int x=0;x<area.w;++x){
-        const uint8_t *src=rgba+((y*LOGO_SIDE/area.h)*LOGO_SIDE+x*LOGO_SIDE/area.w)*4;
-        if(src[3]>=128)horizontal(area.x+x,area.y+y,1,((uint32_t)src[0]<<24)|((uint32_t)src[1]<<16)|((uint32_t)src[2]<<8)|255u);
+        const int x0=x*LOGO_SIDE/area.w,x1=(x+1)*LOGO_SIDE/area.w;
+        const int y0=y*LOGO_SIDE/area.h,y1=(y+1)*LOGO_SIDE/area.h;
+        uint32_t r=0,g=0,b=0,alpha=0;unsigned n=0;
+        for(int sy=y0;sy<y1;++sy)for(int sx=x0;sx<x1;++sx){
+            const uint8_t *src=rgba+(sy*LOGO_SIDE+sx)*4;
+            r+=src[0]*src[3];g+=src[1]*src[3];b+=src[2]*src[3];alpha+=src[3];++n;
+        }
+        if(alpha&&n)hud_pixel(area.x+x,area.y+y,((r/alpha)<<24)|((g/alpha)<<16)|((b/alpha)<<8)|255u,alpha/n);
     }
     return true;
 }
@@ -9458,10 +9482,13 @@ static void draw_rest_controls_layer(SDL_Renderer *out,const UiView *view,OSTime
     rest_gpu_progress=view->rest_progress;
     Rect key=rest_plus_rect(rest_hold_button);
     const bool chord=view->wiimote_control;
-    if(chord)key.x-=key.w/2+2;
+    if(chord){
+        key.w=(rest_hold_button.w-5)/2;
+        key.x=rest_hold_button.x+1;
+    }
     draw_rest_key(out,key,view->resting,view->rest_progress!=0,view->controller_kind<4,false);
     if(chord){
-        key.x+=key.w+4;
+        key.x+=key.w+3;
         draw_rest_key(out,key,view->resting,view->rest_progress!=0,true,true);
     }
     if(view->notch_demo){
@@ -11636,10 +11663,17 @@ static void dim_zone(Rect r,uint32_t tone,unsigned alpha);
 
 static void draw_notch_backdrop(const UiView *view)
 {
-    if(capture)notch_backdrop_ready=false;
-    blur_backdrop(&notch_backdrop,&notch_backdrop_ready,220);
-    if(view->dock_details || view->dock_tab==DOCK_ALERTS)
-        dim_zone((Rect){0,0,WIDTH,HEIGHT},0x101318ff,89);
+    static unsigned revision;
+    static int section=-2;
+    static bool expanded;
+    const int now_section=ui_workspace_section(view);
+    const bool detailed=view->dock_details || view->dock_tab==DOCK_ALERTS;
+    if(capture || revision!=appearance_rev || section!=now_section || detailed!=expanded)
+        notch_backdrop_ready=false;
+    revision=appearance_rev;section=now_section;expanded=detailed;
+    /* The shading is baked into the same cached last blur pass. Changing
+       levels costs one filter, never a 410k-pixel dim on each scroll frame. */
+    blur_backdrop(&notch_backdrop,&notch_backdrop_ready,detailed?148u:220u);
     if(capture)notch_backdrop_ready=false;
 }
 
@@ -11665,7 +11699,13 @@ static void render_notch_overlay(const UiView *view)
                 if(dock_under){memcpy(dock_under,canvas,sizeof(canvas));sc_under_ready=true;dock_under_valid=false;}
             }
         }
-        if(opened){draw_notch_backdrop(view);draw_dock_panel(view);}
+        if(opened){
+            draw_notch_backdrop(view);
+#ifndef CREAM_PERF_BASELINE
+            motion_count=0;
+#endif
+            lan_motion.kind=LAN_MOTION_NONE;draw_dock_panel(view);
+        }
         else notch_backdrop_ready=false;
         return;
     }
@@ -11686,6 +11726,10 @@ static void render_notch_overlay(const UiView *view)
         under=*view;under.queue_open=false;
         draw_page(&under);
         draw_notch_backdrop(view);
+#ifndef CREAM_PERF_BASELINE
+        motion_count=0;
+#endif
+        lan_motion.kind=LAN_MOTION_NONE;
     } else {
         notch_backdrop_ready=false;
         draw_page(view);
@@ -13423,6 +13467,10 @@ static unsigned composite_notch(SDL_Renderer *output,SDL_Texture *front,SDL_Text
     SDL_SetTextureAlphaMod(back,(Uint8)((NOTCH_MOTION_MS-ms)*255/NOTCH_MOTION_MS));
     const SDL_Rect header={0,0,WIDTH,DOCK_TOP};
     SDL_RenderCopy(output,back,&header,&header);
+    const int bottom=DOCK_TOP+(gpu_notch_goal>gpu_notch_from?gpu_notch_goal:gpu_notch_from);
+    const int gutter=compact_drawer&&opening?DRAWER_GRIP_W:0;
+    const SDL_Rect background_tail={gutter,bottom,WIDTH-gutter,HEIGHT-bottom};
+    if(background_tail.h>0)SDL_RenderCopy(output,back,&background_tail,&background_tail);
     SDL_SetTextureAlphaMod(back,backdrop_alpha);
     SDL_SetTextureBlendMode(back,backdrop_blend);
     if(patch.h>0){
@@ -13441,7 +13489,7 @@ static unsigned composite_notch(SDL_Renderer *output,SDL_Texture *front,SDL_Text
             SDL_SetTextureAlphaMod(back,alpha);SDL_SetTextureBlendMode(back,blend);
         }
     }
-    return patch.h>0?3:2;
+    return (patch.h>0?3:2)+(background_tail.h>0);
 }
 
 /* The Wii U SDL 16-bit component mapping does not reliably deliver RGB.
@@ -13563,7 +13611,7 @@ static void gpu_frame(const UiView *view, bool redraw)
     const bool fresh_sim=compact_drawer&&view->notch_demo&&!last_sim;
     if(layout_change||fresh_sim){
         sc_reset();sc_card_clear(false);sc_frame_only=false;
-        sc_rail_ready=sc_under_ready=sc_plane.valid=alerts_backdrop_ready=false;
+        sc_rail_ready=sc_under_ready=sc_plane.valid=alerts_backdrop_ready=notch_backdrop_ready=false;
         dock_under_valid=dock_panel_valid=save_blur_ready=false;
         transition_start=gpu_dock_tab_started=gpu_notch_started=gpu_dock_exit_started=0;
         notch_motion_started=0;gpu_notch_goal=notch_goal(view);gpu_clip_last_scene=0;

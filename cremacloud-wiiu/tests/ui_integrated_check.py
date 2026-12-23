@@ -299,8 +299,12 @@ for(unsigned i=CONTROL_POINTER_SIZE;i<CONTROL_OPTION_COUNT;++i){
 }
 
     assert(ui_settings_move(1,2,0,1)==5 && ui_settings_move(1,5,0,-1)==2);
-    assert(ui_settings_move(1,5,0,1)==APPEARANCE_AERO && ui_settings_move(1,APPEARANCE_AERO,1,0)==APPEARANCE_SOLID);
+    assert(ui_settings_move(1,5,0,1)==APPEARANCE_SOLID && ui_settings_move(1,APPEARANCE_AERO,1,0)==APPEARANCE_SOLID);
     assert(ui_settings_move(1,APPEARANCE_SOLID,0,1)==APPEARANCE_DARK);
+    assert(ui_settings_move(1,APPEARANCE_SOLID,1,0)==APPEARANCE_ENAMEL);
+    assert(ui_settings_move(1,APPEARANCE_ENAMEL,-1,0)==APPEARANCE_SOLID);
+    assert(ui_settings_move(1,APPEARANCE_DARK,0,-1)==APPEARANCE_ENAMEL);
+    assert(disjoint(appearance_style,appearance_enamel)&&disjoint(appearance_aero,appearance_enamel));
     assert(ui_settings_move(1,APPEARANCE_AERO,0,1)==APPEARANCE_LIGHT);
     assert(ui_settings_move(1,APPEARANCE_DARK,-1,0)==APPEARANCE_LIGHT);
     assert(ui_settings_move(1,APPEARANCE_LIGHT,0,-1)==APPEARANCE_AERO);

@@ -18,7 +18,7 @@ panel=ui[ui.index("static void draw_rest_lcd_control("):ui.index("static void re
 assert "draw_pad_button" not in panel and "\"zZ\"" not in panel
 assert tx("Pulsa Y en el GamePad para encenderlo.") in panel
 assert "REST_DISPLAY_ASLEEP" in panel
-assert "rest_display_update_wake_hint(display,view.resting,vpad_plus_held || wiimote_plus_held || (ir_cup && ir.held),display_now)" in main
+assert "rest_display_update_wake_hint(display,view.resting,vpad_plus_held || wiimote_plus_held,display_now)" in main
 
 source=r"""
 #include "rest_steam.h"

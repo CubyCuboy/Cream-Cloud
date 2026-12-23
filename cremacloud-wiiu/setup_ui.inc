@@ -8,7 +8,7 @@ static size_t cloud_line(char line[192],const char *text,int width,int size);
 #include "setup_layout.h"
 static const char *setup_text(const SetupWizard *w,unsigned id){return cc_text_in((CcTextId)id,(CcLanguageMode)w->prefs.lang);}
 static unsigned setup_value_id(const SetupOptions *o,unsigned row,unsigned step){
-    if(step==1)return row==0?themes[o->theme].name:row==1?(o->dark?607:605):row==2?(o->solid?1008:1240):(o->drawer?2022:2021);
+    if(step==1)return row==0?themes[o->theme].name:row==1?(o->dark?607:605):row==2?(o->solid==MATERIAL_ENAMEL?CC_TX_STYLE_ENAMEL:o->solid==MATERIAL_SOLID?1008:1240):(o->drawer?2022:2021);
     if(!row)return o->private_ips?718:723;
     if(row==1)return o->live?138:348;
     if(row==2)return o->hover==0?348:o->hover==1?2023:2024;
@@ -45,11 +45,15 @@ static void setup_copy(Rect r,int size,uint32_t color,const char *value,bool cen
     int height=cloud_font_height(size),top=r.y+(r.h-(height+2)*t->count+2)/2;
     for(int j=0;j<t->count;++j)cloud_top_label(r.x+(center?(r.w-t->px[j])/2:0),top+j*(height+2),r.w,size,color,t->line[j]);
 }
-static void setup_outline(Rect r,const Palette *p,bool focus,bool solid){
-    uint32_t surface=solid?p->surface:icon_mix(p->surface,p->panel,42);
+static void setup_outline(Rect r,const Palette *p,bool focus,unsigned material){
+    uint32_t surface=material==MATERIAL_AERO?icon_mix(p->surface,p->panel,42):p->surface;
     pill(r,14,focus?p->primary:p->outline);
     int d=focus?3:1;
     pill((Rect){r.x+d,r.y+d,r.w-2*d,r.h-2*d},14-d,surface);
+    if(material==MATERIAL_ENAMEL && r.w>30 && r.h>14){
+        horizontal(r.x+14,r.y+d+1,r.w-28,icon_mix(surface,p->primary,42));
+        horizontal(r.x+14,r.y+r.h-d-2,r.w-28,icon_mix(surface,p->outline,100));
+    }
 }
 /* These two components use exact physical rectangles, so the Settings
    pane and first-run wizard present identical cards without scaling glyphs. */
@@ -68,10 +72,10 @@ static void shared_palette_tile(Rect r,const Palette *p,bool selected,bool focus
     setup_copy((Rect){r.x+13,r.y+37,r.w-26,r.h-40},2,p->text,cc_text_in(p->name,locale),false);
 }
 static void shared_language_tile(Rect r,const Palette *p,bool focus,bool selected,unsigned row,
-                                 CcLanguageMode locale,const char *system,bool solid){
+                                 CcLanguageMode locale,const char *system,unsigned material){
     const CcLanguageMode choice=row==1?CC_LANG_SPANISH:row==2?CC_LANG_ENGLISH:locale;
     CcTextId title=row==1?CC_TX_ESPANOL_1227:row==2?CC_TX_ENGLISH_1226:CC_TX_SETUP_12;
-    setup_outline(r,p,focus,solid);
+    setup_outline(r,p,focus,material);
     Rect radio={r.x+18,r.y+(r.h-30)/2,30,30};
     pill(radio,15,selected?p->primary:p->outline);
     if(selected)action_icon(radio.x+7,radio.y+7,2,ICON_CHECK,p->base);
@@ -90,11 +94,11 @@ static void setup_footer(const SetupWizard *w,const Palette *p){
         if(primary){
             pill(r,16,focus?p->text:p->primary);
             if(focus)pill((Rect){r.x+4,r.y+4,r.w-8,r.h-8},12,p->primary);
-            draw_pad_button_as(r.x+12,r.y+18,w->step==SETUP_PAGES-1?PAD_A:PAD_R,(PadColors){p->panel,p->surface,p->text},(ControllerStyle)w->prefs.button_style);
+            draw_pad_button_as(r.x+12,r.y+18,w->step==SETUP_PAGES-1?PAD_A:render_wiimote?PAD_RIGHT:PAD_R,(PadColors){p->panel,p->surface,p->text},render_wiimote?CONTROL_WIIU:(ControllerStyle)w->prefs.button_style);
             setup_copy((Rect){r.x+45,r.y+4,r.w-57,r.h-8},2,p->base,setup_text(w,id),true);
         }else{
-            setup_outline(r,p,focus,w->prefs.solid!=0);
-            draw_pad_button_as(r.x+9,r.y+18,prev?PAD_L:PAD_B,(PadColors){p->surface,p->primary,p->text},(ControllerStyle)w->prefs.button_style);
+            setup_outline(r,p,focus,w->prefs.solid);
+            draw_pad_button_as(r.x+9,r.y+18,prev?(render_wiimote?PAD_LEFT:PAD_L):PAD_B,(PadColors){p->surface,p->primary,p->text},render_wiimote?CONTROL_WIIU:(ControllerStyle)w->prefs.button_style);
             setup_copy((Rect){r.x+40,r.y+4,r.w-49,r.h-8},2,p->text,setup_text(w,id),true);
         }
     }
@@ -109,6 +113,7 @@ static void draw_setup(const UiView *v){
         rest_center(269+lift,650,3,p->text,setup_text(w,2034));pill((Rect){265,321,324,5},3,p->outline);
         if(t)pill((Rect){265,321,(int)(324*t/17),5},3,p->primary);return;
     }
+    const unsigned saved_material=solid_style;solid_style=o->solid;
     unsigned page=w->step,n=setup_rows(page);char ordinal[20];
     static const Icon marks[]={ICON_LANGUAGE,ICON_PALETTE,ICON_EYE_OFF,ICON_CLOUD,ICON_CHECK};
     snprintf(ordinal,sizeof ordinal,"%u / %u",page+1,SETUP_PAGES);
@@ -123,31 +128,31 @@ static void draw_setup(const UiView *v){
         Rect r=setup_box(w,i);bool focus=w->focus==i;
         bool selected=!page && o->lang==(i==0?0:i==1?2:1);
         if(!page){
-            shared_language_tile(r,p,focus,selected,i,(CcLanguageMode)o->lang,setup_text(w,2013),o->solid!=0);
+            shared_language_tile(r,p,focus,selected,i,(CcLanguageMode)o->lang,setup_text(w,2013),o->solid);
         }else if(page==1 && i<7){
             shared_palette_tile(r,appearance_palette(i,o->dark!=0),o->theme==i,focus,(CcLanguageMode)o->lang);
         }else if(page==1){
-            setup_outline(r,p,focus,o->solid!=0);
+            setup_outline(r,p,focus,o->solid);
             unsigned row=i-6;
             action_icon(r.x+12,r.y+11,2,row==1?(o->dark?ICON_MOON:ICON_SUN):row==2?ICON_PALETTE:ICON_GEAR,p->primary);
             setup_copy((Rect){r.x+37,r.y+4,r.w-48,24},1,p->secondary,setup_text(w,2015+row),false);
             setup_copy((Rect){r.x+12,r.y+28,r.w-24,31},2,p->text,setup_text(w,setup_value_id(o,row,1)),false);
         }else if(page==2){
-            setup_outline(r,p,focus,o->solid!=0);
+            setup_outline(r,p,focus,o->solid);
             int side=266;
             setup_copy((Rect){r.x+20,r.y+3,r.w-side-48,r.h-6},2,p->text,setup_text(w,i==4?CC_TX_SETUP_BUTTON_SCHEME:i==5?CC_TX_HIGHLIGHT_ALERTS_0891:2025+i),false);
             Rect val={r.x+r.w-side-14,r.y+5,side,r.h-10};
             pill(val,13,icon_mix(p->surface,p->primary,30));
             setup_copy((Rect){val.x+9,val.y+2,val.w-18,val.h-4},2,p->text,setup_text(w,setup_value_id(o,i,page)),true);
         }else{
-            setup_outline(r,p,focus,o->solid!=0);
+            setup_outline(r,p,focus,o->solid);
             pill((Rect){r.x+16,r.y+17,49,49},15,p->panel);
             action_icon(r.x+29,r.y+30,3,drive_setup_ready()?ICON_CHECK:ICON_CLOUD,p->primary);
             setup_copy((Rect){r.x+81,r.y+7,r.w-105,r.h-14},3,p->text,setup_text(w,drive_setup_ready()?2030:drive_view()->pending?2031:2029),false);
         }
     }
     if(page==3){
-        const DriveView *d=drive_view();Rect panel={27,213,800,144};setup_outline(panel,p,false,o->solid!=0);
+        const DriveView *d=drive_view();Rect panel={27,213,800,144};setup_outline(panel,p,false,o->solid);
         if(d->pending){
             setup_copy((Rect){47,224,760,45},2,p->text,d->url,true);
             setup_copy((Rect){47,275,760,66},3,p->primary,d->code,true);
@@ -164,7 +169,7 @@ static void draw_setup(const UiView *v){
         const Icon review_icons[]={ICON_LANGUAGE,ICON_PALETTE,ICON_GAMEPAD,ICON_CLOUD};
         for(unsigned i=0;i<4;++i){
             Rect r={27+(int)(i%2)*405,114+(int)(i/2)*127,395,120};
-            setup_outline(r,p,false,o->solid!=0);
+            setup_outline(r,p,false,o->solid);
             pill((Rect){r.x+12,r.y+9,35,35},11,p->panel);
             action_icon(r.x+18,r.y+15,3,review_icons[i],p->primary);
             setup_copy((Rect){r.x+57,r.y+6,r.w-69,37},2,p->text,setup_text(w,heads[i]),false);
@@ -193,4 +198,5 @@ static void draw_setup(const UiView *v){
     }
     if(w->error)setup_copy((Rect){30,365,794,32},1,p->text,setup_text(w,w->error==3?2039:w->error==2?2038:2037),false);
     setup_footer(w,p);
+    solid_style=saved_material;
 }

@@ -14,7 +14,7 @@ typedef struct {
 } SetupWizard;
 enum { SETUP_FRESH,SETUP_RESUME,SETUP_EXISTING };
 static inline bool setup_valid(SetupOptions o){
-    return o.lang<3 && o.theme<7 && o.dark<2 && o.drawer<2 && o.solid<2 && o.private_ips<2 && o.live<2 && o.hover<3 && o.reduce<2 && o.button_style<3 && o.quiet_notifications<2;
+    return o.lang<3 && o.theme<7 && o.dark<2 && o.drawer<2 && o.solid<3 && o.private_ips<2 && o.live<2 && o.hover<3 && o.reduce<2 && o.button_style<3 && o.quiet_notifications<2;
 }
 static inline int setup_path(char *out,size_t cap,const char *m,const char *name){
     int n=m&&*m?snprintf(out,cap,"%s" CREAM_CONFIG_DIR "/%s",m,name):-1;return n>0 && (size_t)n<cap;
@@ -75,7 +75,7 @@ static inline unsigned setup_footer_move(const SetupWizard *w,unsigned current,i
 static inline bool setup_edit(SetupWizard *w,unsigned row,int direction){
     SetupOptions *p=&w->prefs;if(row>=setup_rows(w->step))return false;
     if(w->step==0){static const unsigned languages[]={0,2,1};p->lang=languages[row];}
-    else if(w->step==1){if(row<7)p->theme=row;else if(row==7)p->dark^=1;else if(row==8)p->solid^=1;else p->drawer^=1;}
+    else if(w->step==1){if(row<7)p->theme=row;else if(row==7)p->dark^=1;else if(row==8)p->solid=(p->solid+(direction<0?2u:1u))%3u;else p->drawer^=1;}
     else if(w->step==2){if(!row)p->private_ips^=1;else if(row==1)p->live^=1;else if(row==2)p->hover=(p->hover+(direction<0?2:1))%3;else if(row==3)p->reduce^=1;else if(row==4)p->button_style=(p->button_style+(direction<0?2:1))%3;else p->quiet_notifications^=1;}
     else return false;
     return true;

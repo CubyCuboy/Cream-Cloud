@@ -55,9 +55,9 @@ int main(void)
             assert(contrast(shimmer,p->surface)>contrast(quiet,p->surface));
             assert(mode?light(shimmer)>light(p->surface):light(shimmer)<light(p->surface));
         }
-        for(unsigned solid=0;solid<2;++solid) {
+        for(unsigned solid=0;solid<MATERIAL_COUNT;++solid) {
             for(unsigned dark=0;dark<2;++dark){
-                AppearancePrefs desired={.theme=theme,.notch=53,.solid=solid!=0,.dark=dark!=0};
+                AppearancePrefs desired={.theme=theme,.notch=53,.solid=solid,.dark=dark!=0};
                 FILE *file=tmpfile();
                 assert(file && appearance_write(file,desired));
                 rewind(file);
@@ -72,6 +72,9 @@ int main(void)
     FILE *out=tmpfile(); assert(out && appearance_write(out,wide)); rewind(out);
     assert(appearance_read(out).drawer); fclose(out);
     assert(!parse("2 1 5 0 1 1\n").drawer && !parse("2 1 5 0 1 1 9\n").drawer);
+    AppearancePrefs enamel=parse("4 2 17 1 0 0 1\n");
+    assert(enamel.theme==4 && enamel.solid==MATERIAL_ENAMEL && enamel.dark && enamel.drawer);
+    assert(parse("4 99 17 1\n").solid==MATERIAL_AERO);
     AppearancePrefs legacy=parse("5 1 77\n");
     assert(legacy.theme==5 && legacy.solid && legacy.notch==77 && !legacy.dark);
     legacy=parse("3\n");
@@ -80,7 +83,7 @@ int main(void)
     assert(!invalid.theme && invalid.solid && !invalid.notch && !invalid.dark);
     const AppearancePrefs malformed=parse("");
     assert(!malformed.theme && !malformed.solid && !malformed.notch && !malformed.dark);
-    puts("All 14 palette/mode pairs meet 4.5:1 on text tones, all 28 appearance combinations round-trip, and legacy preferences load.");
+    puts("All 14 palette/mode pairs meet 4.5:1 on text tones, all 42 appearance combinations round-trip, and legacy preferences load.");
     return 0;
 }
 """
