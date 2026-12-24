@@ -93,6 +93,6 @@ with tempfile.TemporaryDirectory() as d:
  cmd=['cl','/nologo','/std:c11','/experimental:c11atomics','/utf-8','/I'+str(root),'check.c',str(root/'localization.c')] if shutil.which('cl') else ['cc','-std=c11','-I',str(root),'check.c',str(root/'localization.c'),'-o','check']
  subprocess.run(cmd,cwd=p,check=True);subprocess.run([str(p/('check.exe' if os.name=='nt' else 'check'))],cwd=p,check=True)
 assert 'const unsigned panel_clip=material_content_begin(' in ui
-assert 'surface_shadow_profile(face,radius,false,dark_mode,solid_style)' in ui
-assert ui.index('surface_shadow_profile(face,radius,false,dark_mode,solid_style)') < ui.index('material_content_begin(face,solid_style,true,open,0)')
+assert 'surface_shadow_profile(join,radius,false,dark_mode,solid_style)' in ui
+assert ui.index('surface_shadow_profile(join,radius,false,dark_mode,solid_style)') < ui.index('material_content_begin(face,solid_style,true,open,0)')
 print('Native appearance: complete named ES/EN picker captions with production layout, nested material clips, stepped focus, shared tab shadow, elastic retarget/reduced motion.')

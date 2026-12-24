@@ -50,8 +50,8 @@ int main(void){
     gap(APP_MODE_HEADING,appearance_light.y,appearance_light.y+appearance_light.h,APP_DISPLAY_HEADING);
     gap(APP_DISPLAY_HEADING,appearance_resolution.y,appearance_resolution.y+appearance_resolution.h,APP_NAV_HEADING);
     gap(APP_NAV_HEADING,appearance_menu.y,appearance_menu.y+appearance_menu.h,APP_WALLPAPER_HEADING);
-    gap(APP_WALLPAPER_HEADING,app_wallpaper_card(0).y,app_wallpaper_card(WALLPAPER_COUNT-1).y+APP_WALLPAPER_H,APP_PATTERN_HEADING);
-    gap(APP_PATTERN_HEADING,app_pattern_card(0).y,app_pattern_card(PANEL_PATTERN_COUNT-1).y+APP_PATTERN_H,APP_DOC_END);
+    gap(APP_WALLPAPER_HEADING,app_intensity_card(false).y,app_wallpaper_card(WALLPAPER_COUNT-1).y+APP_WALLPAPER_H,APP_PATTERN_HEADING);
+    gap(APP_PATTERN_HEADING,app_intensity_card(true).y,app_pattern_card(PANEL_PATTERN_COUNT-1).y+APP_PATTERN_H,APP_DOC_END);
     for(unsigned wide=0;wide<2;wide++){
         compact_drawer=wide;
         Rect p=settings_root_viewport();
@@ -146,7 +146,7 @@ int main(void){
     }
     assert(CACHE_DOC_TOP-(140+SETTINGS_SECTION_H)==SETTINGS_PAD);
     assert(language_choice(0).y-(170+SETTINGS_SECTION_H)==SETTINGS_PAD);
-    const unsigned first[]={0,7,9,SETUP_WALLPAPER_FIRST,SETUP_PATTERN_FIRST},last[]={6,8,12,SETUP_PATTERN_FIRST-1,SETUP_APPEARANCE_ROWS-1};
+    const unsigned first[]={0,7,9,SETUP_WALLPAPER_INTENSITY,SETUP_PATTERN_INTENSITY},last[]={6,8,12,SETUP_PATTERN_FIRST-1,SETUP_PATTERN_INTENSITY-2};
     for(unsigned i=0;i<5;i++)gap(setup_appearance_headings[i],setup_appearance_top(first[i]),setup_appearance_top(last[i])+setup_appearance_height(last[i]),
         i<4?setup_appearance_headings[i+1]:SETUP_APPEARANCE_END);
     assert(online_settings_info.y>=(140+SETTINGS_SECTION_H)+4);

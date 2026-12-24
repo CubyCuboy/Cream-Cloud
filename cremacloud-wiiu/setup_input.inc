@@ -78,8 +78,8 @@ if(view.setup.active){
         goto update_input_finished;
     }
     bool changed=false;unsigned n=setup_rows(w->step),count=setup_items(w);
-    if(keys&VPAD_BUTTON_UP){w->focus=(w->focus+count-1)%count;dirty=true;}
-    if(keys&VPAD_BUTTON_DOWN){w->focus=(w->focus+1)%count;dirty=true;}
+    if(keys&VPAD_BUTTON_UP){w->focus=w->step==SETUP_APPEARANCE?setup_appearance_move(w->focus,count,-1):(w->focus+count-1)%count;dirty=true;}
+    if(keys&VPAD_BUTTON_DOWN){w->focus=w->step==SETUP_APPEARANCE?setup_appearance_move(w->focus,count,1):(w->focus+1)%count;dirty=true;}
     /* Left/right or shoulders operate steps, never alter an option. UP/DOWN moves the
        option focus; A or an explicit tap chooses it. Review requires A/tap. */
     if(choice==UI_NONE && (keys&(VPAD_BUTTON_L|VPAD_BUTTON_LEFT)) && w->step){choice=(int)n+1;keys&=~VPAD_BUTTON_A;}

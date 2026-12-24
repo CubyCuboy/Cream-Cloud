@@ -26,7 +26,7 @@ static Rect painted[3];static uint32_t tint[3];static unsigned calls;
 static void pill(Rect r,int radius,uint32_t color){assert(calls<3);painted[calls]=r;tint[calls++]=color;}
 static unsigned casts,solid_style;
 #define retro_fill pill
-static void surface_shadow_profile(Rect r,int radius,bool firm,bool dark,unsigned material){assert(radius==r.h/2&&!firm);++casts;}
+static void surface_shadow_profile(Rect r,int radius,bool firm,bool dark,unsigned material){assert(radius==(solid_style==MATERIAL_ENAMEL?6:r.h/2)&&!firm);++casts;}
 static bool has,output;
 static bool audio_has_tracks(void){return has;}
 static bool audio_music_output_available(void){return output;}
@@ -38,6 +38,27 @@ int main(void){
   calls=casts=0;setting_switch(r,p,true,true);assert(casts==1&&calls==3&&painted[2].x==128&&tint[2]==p->base);
   calls=casts=0;setting_switch(r,p,true,false);assert(casts==0&&calls==3&&painted[2].x==128&&tint[2]==p->secondary);
  }
+ /* A real user can read settings for seconds before toggling. Remember the
+    unchanged thumb instead of snapping after an arbitrary idle expiry. */
+ for(solid_style=0;solid_style<MATERIAL_COUNT;solid_style++){
+    const Palette *p=appearance_material_palette(0,false,solid_style);Rect r={100,80,52,28};
+    CcSwitchMotion *m=&switch_motion[1];*m=(CcSwitchMotion){0};switch_reduced=false;
+    fake_now=1000;calls=casts=0;setting_switch_keyed(r,p,false,true,1);
+    const uint32_t off=tint[1];assert(painted[2].x==104&&painted[2].w==20);
+    fake_now=9000;calls=casts=0;setting_switch_keyed(r,p,true,true,1);
+    assert(m->moving&&painted[2].x==104&&painted[2].w==20&&cc_switch_due(m,fake_now));
+    fake_now+=100;calls=casts=0;setting_switch_keyed(r,p,true,true,1);
+    assert(painted[2].w>24&&painted[2].x>=104&&painted[2].x+painted[2].w<=148&&tint[1]!=off&&tint[1]!=p->primary);
+    CcSwitchPose stretched=cc_switch_pose(m,fake_now);
+    calls=casts=0;setting_switch_keyed(r,p,false,true,1);
+    CcSwitchPose reversed=cc_switch_pose(m,fake_now);
+    assert(reversed.left==stretched.left&&reversed.right==stretched.right&&reversed.progress==stretched.progress);
+    fake_now+=320;calls=casts=0;setting_switch_keyed(r,p,false,true,1);
+    assert(painted[2].x==104&&painted[2].w==20&&!cc_switch_due(m,fake_now));
+    switch_reduced=true;fake_now+=1;calls=casts=0;setting_switch_keyed(r,p,true,true,1);
+    assert(painted[2].x==128&&painted[2].w==20&&!cc_switch_due(m,fake_now));
+ }
+ solid_style=0;
  for(unsigned h=0;h<2;++h)for(unsigned o=0;o<2;++o){has=h;output=o;
   for(unsigned i=0;i<SOUND_OPTION_COUNT;++i)assert(sound_control_enabled(i)==((i>=4&&i!=8)||(h&&o)));}
  assert(SETTINGS_SECTION_H>=35);

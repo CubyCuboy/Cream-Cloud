@@ -166,6 +166,19 @@ static void shared_setting_tile_tail(Rect r,const Palette *p,bool focus,Icon ico
 static void shared_setting_tile(Rect r,const Palette *p,bool focus,Icon icon,const char *title,const char *value,unsigned material){
     shared_setting_tile_tail(r,p,focus,icon,title,value,material,0);
 }
+static const CcTextId decor_labels[]={CC_TX_NORMAL_1234,CC_TX_DECOR_SOFT,CC_TX_DECOR_STRONG,CC_TX_DISABLED_0348};
+static void shared_decor_intensity(Rect r,const Palette *p,bool focus,bool pattern,unsigned intensity,CcLanguageMode locale){
+    if(intensity>=DECOR_INTENSITY_COUNT)intensity=DECOR_NORMAL;
+    settings_panel_row(r,p,focus,true);
+    const unsigned scope=material_content_begin(r,solid_style,true,focus,1);
+    action_icon(r.x+13,r.y+(r.h-24)/2,3,ICON_PALETTE,p->primary);
+    setup_copy((Rect){r.x+48,r.y+3,r.w-220,r.h-6},2,p->text,
+        cc_text_in(pattern?CC_TX_DECOR_PATTERN_INTENSITY:CC_TX_DECOR_WALLPAPER_INTENSITY,locale),false);
+    setup_copy((Rect){r.x+r.w-160,r.y+4,104,r.h-8},1,p->secondary,cc_text_in(decor_labels[intensity],locale),true);
+    const unsigned count=intensity==DECOR_OFF?0:intensity==DECOR_SOFT?1:intensity==DECOR_STRONG?3:2;
+    for(unsigned i=0;i<3;i++)pill((Rect){r.x+r.w-50+(int)i*12,r.y+r.h/2+8-(int)i*5,7,7+(int)i*5},2,i<count?p->primary:p->outline);
+    material_content_end(scope);
+}
 static void shared_appearance_choice(Rect r,const Palette *p,bool focus,unsigned field,const SetupOptions *o,CcLanguageMode locale){
     const Icon icons[]={ICON_SUN,ICON_PALETTE,ICON_GEAR};
     const CcTextId labels[]={CC_TX_SETUP_16,CC_TX_SETUP_17,CC_TX_SETUP_18};
@@ -216,11 +229,11 @@ static void settings_panel_tile(Rect r,const Palette *p,bool focus,Icon icon,con
     settings_panel_tile_contents(r,p,icon,title,value);
 }
 static void setting_switch_keyed(Rect r,const Palette *p,bool on,bool allowed,unsigned key){
-    CcSwitchPose pose={on?CC_SWITCH_ONE:0,0};
+    CcSwitchPose pose=cc_switch_rest(on);
     if(!capture&&key<CC_SWITCH_COUNT)
         pose=cc_switch_update(&switch_motion[key],on,switch_reduced||!allowed,OSTicksToMilliseconds(OSGetSystemTime()));
     const unsigned mix=(unsigned)pose.progress*255u/CC_SWITCH_ONE;
-    uint32_t edge=allowed?icon_mix(p->outline,p->primary,mix):p->outline;
+    uint32_t edge=allowed?icon_mix(p->outline,p->text,mix/2):p->outline;
     const int radius=solid_style==MATERIAL_ENAMEL?6:r.h/2;
     if(allowed)surface_shadow_profile(r,radius,false,(p->base>>24)<128,solid_style);
     Rect inside={r.x+2,r.y+2,r.w-4,r.h-4};
@@ -228,11 +241,11 @@ static void setting_switch_keyed(Rect r,const Palette *p,bool on,bool allowed,un
     if(solid_style==MATERIAL_ENAMEL){retro_fill(r,radius,edge);retro_fill(inside,4,track);}
     else{pill(r,radius,edge);pill(inside,(r.h-4)/2,track);}
     int knob=r.h-8,span=r.w-knob-8;
-    /* Compress the thumb against the physical stop during the overshoot.
-       Its shape never crosses the stroke or the accessible hit target. */
-    int squash=(int)(pose.squash*knob/CC_SWITCH_ONE),travel=cc_switch_thumb_travel(pose,span);
-    int w=knob-squash,h=knob+squash/2;
-    Rect thumb={r.x+4+travel+(pose.progress==CC_SWITCH_ONE?squash:0),r.y+(r.h-h)/2,w,h};
+    /* Independent start/end edges stretch visibly and catch up. The shell
+       stays fixed in all styles; color follows the same elapsed motion. */
+    const int left=cc_switch_edge_travel(pose.left,span),right=cc_switch_edge_travel(pose.right,span);
+    int w=knob+right-left,h=knob;
+    Rect thumb={r.x+4+left,r.y+(r.h-h)/2,w,h};
     const uint32_t tone=allowed?icon_mix(p->text,p->base,mix):p->secondary;
     if(solid_style==MATERIAL_ENAMEL)retro_fill(thumb,3,tone);
     else pill(thumb,w<h?w/2:h/2,tone);
@@ -267,9 +280,9 @@ static void shared_control_tile(Rect r,const Palette *p,bool focus,unsigned opti
         const unsigned scope=material_content_begin(r,solid_style,true,focus&&available,1);
         pill((Rect){r.x+12,r.y+12,34,34},9,p->panel);
         action_icon(r.x+20,r.y+20,2,touch?ICON_STYLUS:ICON_MOTION,p->primary);
-        setup_copy((Rect){r.x+59,r.y+4,r.w-234,25},2,p->text,cc_text_in(title,locale),false);
-        setup_copy((Rect){r.x+59,r.y+28,r.w-234,25},1,p->secondary,cc_text_in(details,locale),false);
-        setup_copy((Rect){r.x+r.w-168,r.y+4,86,r.h-8},1,available?(on?p->primary:p->secondary):p->secondary,
+        setup_copy((Rect){r.x+59,r.y+4,r.w-274,25},2,p->text,cc_text_in(title,locale),false);
+        setup_copy((Rect){r.x+59,r.y+28,r.w-274,25},1,p->secondary,cc_text_in(details,locale),false);
+        setup_copy((Rect){r.x+r.w-208,r.y+4,132,r.h-8},1,available?(on?p->primary:p->secondary):p->secondary,
             cc_text_in(on?CC_TX_ENABLED_0138:CC_TX_DISABLED_0348,locale),true);
         setting_switch_keyed((Rect){r.x+r.w-66,r.y+(r.h-28)/2,52,28},p,on,available,touch?0:1);
         material_content_end(scope);return;
@@ -338,11 +351,11 @@ static void draw_setup(const UiView *v){
         rest_center(269+lift,650,3,p->text,setup_text(w,2034));pill((Rect){265,321,324,5},3,p->outline);
         if(t)pill((Rect){265,321,(int)(324*t/17),5},3,p->primary);return;
     }
-    const unsigned saved_material=solid_style,saved_pattern=current_pattern;const bool saved_dark=dark_mode;
+    const unsigned saved_material=solid_style,saved_pattern=current_pattern,saved_wall_intensity=current_wallpaper_intensity,saved_pattern_intensity=current_pattern_intensity;const bool saved_dark=dark_mode;
     const Palette *saved_palette=appearance_material_palette(current_theme,saved_dark,saved_material);
     /* Live and staged panels use the same material tokens; temporarily stage
        the draw colors without changing preferences, selection or revision. */
-    solid_style=o->solid;current_pattern=o->pattern;dark_mode=o->dark!=0;apply_palette_colors(p);
+    solid_style=o->solid;current_pattern=o->pattern;current_wallpaper_intensity=o->wallpaper_intensity;current_pattern_intensity=o->pattern_intensity;dark_mode=o->dark!=0;apply_palette_colors(p);
     unsigned page=w->step,n=setup_rows(page);char ordinal[20];
     static const Icon marks[]={ICON_LANGUAGE,ICON_PALETTE,ICON_EYE_OFF,ICON_GAMEPAD,ICON_CLOUD,ICON_CHECK};
     snprintf(ordinal,sizeof ordinal,"%u / %u",page+1,SETUP_PAGES);
@@ -372,7 +385,9 @@ static void draw_setup(const UiView *v){
         }else if(page==1 && i<7){
             shared_palette_tile(r,appearance_material_palette(i,o->dark!=0,o->solid),o->theme==i,focus,(CcLanguageMode)o->lang);
         }else if(page==SETUP_APPEARANCE){
-            if(i<10)shared_appearance_choice(r,p,focus,i-7,o,(CcLanguageMode)o->lang);
+            if(i==SETUP_WALLPAPER_INTENSITY||i==SETUP_PATTERN_INTENSITY)
+                shared_decor_intensity(r,p,focus,i==SETUP_PATTERN_INTENSITY,i==SETUP_PATTERN_INTENSITY?o->pattern_intensity:o->wallpaper_intensity,(CcLanguageMode)o->lang);
+            else if(i<10)shared_appearance_choice(r,p,focus,i-7,o,(CcLanguageMode)o->lang);
             else if(i<SETUP_WALLPAPER_FIRST)shared_appearance_display(r,p,focus,i-10,o,(CcLanguageMode)o->lang);
             else if(i<SETUP_PATTERN_FIRST)shared_wallpaper_tile(r,p,o->solid,i-SETUP_WALLPAPER_FIRST,o->wallpaper==i-SETUP_WALLPAPER_FIRST,focus,(CcLanguageMode)o->lang);
             else shared_pattern_tile(r,p,o->solid,i-SETUP_PATTERN_FIRST,o->pattern==i-SETUP_PATTERN_FIRST,focus,(CcLanguageMode)o->lang);
@@ -449,5 +464,5 @@ static void draw_setup(const UiView *v){
     }
     if(w->error){pill((Rect){27,367,800,30},6,p->base);setup_copy((Rect){30,367,794,28},1,p->text,setup_text(w,w->error==3?2039:w->error==2?2038:2037),false);}
     setup_footer(w,p);
-    solid_style=saved_material;current_pattern=saved_pattern;dark_mode=saved_dark;apply_palette_colors(saved_palette);
+    solid_style=saved_material;current_pattern=saved_pattern;current_wallpaper_intensity=saved_wall_intensity;current_pattern_intensity=saved_pattern_intensity;dark_mode=saved_dark;apply_palette_colors(saved_palette);
 }

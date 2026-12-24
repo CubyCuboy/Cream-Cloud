@@ -10,35 +10,64 @@ move='static size_t move(unsigned page,size_t current,int dx,int dy){\n'+ui[a:b]
 a=ui.index('bool ui_select_appearance_choice(')
 b=ui.index('\n}\n',a)+3
 select=ui[a:b]
+a=ui.index("static void wallpaper_blit(");b=ui.index("static void draw_app_wallpaper(",a)
+blit=ui[a:b]
 code=r'''
 #include "wallpaper_render.h"
 #include "setup_wizard.h"
 #include <assert.h>
 #include <string.h>
 typedef struct {int x,y,w,h;} Rect;
+#include "material_clip.h"
+enum{WIDTH=854,HEIGHT=480,CAPTURE_STRIDE=WIDTH*3};
+static uint32_t canvas[WIDTH*HEIGHT];static uint8_t *capture;static Rect sc_clip;static CcContentClip content_clip;
 #include "appearance_document.h"
 #include "setup_layout.h"
-static unsigned current_wallpaper,current_pattern,current_theme,notch_options,appearance_rev,clock_mode,solid_style;
+static unsigned current_wallpaper,current_pattern,current_theme,notch_options,appearance_rev,clock_mode,solid_style,current_wallpaper_intensity,current_pattern_intensity;
 static bool compact_drawer,dark_mode;
 static unsigned writes;
 static bool write_appearance(const char *mount){(void)mount;writes++;return true;}
 static bool ui_select_theme(const char *mount,size_t idx){current_theme=(unsigned)idx;return write_appearance(mount);}
 static bool ui_select_style(const char *mount,unsigned idx){solid_style=idx;return write_appearance(mount);}
 static void apply_theme(unsigned t){current_theme=t;}
-'''+move+'\n'+select+r'''
+'''+move+'\n'+select+'\n'+blit+r'''
 static AppearancePrefs parse(const char *value){
     FILE *f=tmpfile();assert(f && fputs(value,f)>=0);rewind(f);
     AppearancePrefs p=appearance_read(f);fclose(f);return p;
 }
 static bool overlap(Rect a,Rect b){return a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y;}
 static uint32_t rgb[320*180], full[854*480], mini[152*80];
+static void test_partial_preview(void){
+    /* Direct wallpaper thumbnail memcpy formerly respected the rectangular
+       scissor but ignored its parent material and escaped onto round rims.
+       Exercise the real blit, with both scroll and nested material masks. */
+    const Rect r={4,8,152,80};sc_clip=(Rect){16,17,100,48};
+    for(unsigned i=0;i<152*80;i++)mini[i]=0x800000ffu+i*256u;
+    for(unsigned stepped=0;stepped<2;stepped++){
+        for(unsigned i=0;i<WIDTH*HEIGHT;i++)canvas[i]=0xfeedc0ff;
+        const unsigned scope=cc_content_begin(&content_clip,cc_content_mask((Rect){16,17,100,48},16,3,1,stepped));
+        wallpaper_blit(r,mini);
+        for(int y=0;y<HEIGHT;y++)for(int x=0;x<WIDTH;x++){
+            int lo=x,hi=x+1;bool visible=x>=sc_clip.x&&x<sc_clip.x+sc_clip.w&&y>=sc_clip.y&&y<sc_clip.y+sc_clip.h&&cc_content_span(&content_clip,y,&lo,&hi);
+            assert(canvas[y*WIDTH+x]==(visible?mini[(y-r.y)*r.w+x-r.x]:0xfeedc0ff));
+        }
+        cc_content_end(&content_clip,scope);
+    }
+}
 int main(void){
-    assert(WALLPAPER_COUNT>=9);
+    test_partial_preview();assert(WALLPAPER_COUNT>=9);
     for(unsigned t=0;t<THEME_COUNT;t++)for(unsigned m=0;m<MATERIAL_COUNT;m++)for(unsigned d=0;d<2;d++){
         const Palette *p=appearance_material_palette(t,d!=0,m);
         WallpaperColors colors;wallpaper_colors(&colors,p,d!=0);
         double fg[]={wallpaper_luminance(p->text),wallpaper_luminance(p->secondary),wallpaper_luminance(p->primary),wallpaper_luminance(p->success)};
         for(unsigned j=0;j<256;j++)assert(wallpaper_tone_safe(colors.tone[j],fg));
+        for(unsigned level=0;level<DECOR_INTENSITY_COUNT;level++){
+            wallpaper_colors_level(&colors,p,d!=0,level);
+            for(unsigned j=0;j<256;j++){
+                assert(wallpaper_tone_safe(colors.tone[j],fg));
+                if(level==DECOR_OFF)assert(colors.tone[j]==p->base);
+            }
+        }
         uint64_t hashes[WALLPAPER_COUNT]={0};
         for(unsigned i=1;i<WALLPAPER_COUNT;i++){
             wallpaper_raster(rgb,320,180,i,p,d!=0);
@@ -75,9 +104,10 @@ int main(void){
         assert(current_wallpaper==i&&appearance_rev==prior+1&&current_theme==3&&solid_style==MATERIAL_ENAMEL&&dark_mode&&notch_options==17&&compact_drawer);
         size_t id=APPEARANCE_WALLPAPER_FIRST+i;
         size_t up=move(1,id,0,-1),down=move(1,id,0,1),left=move(1,id,-1,0),right=move(1,id,1,0);
-        assert(up==(i<3?APPEARANCE_DRAWER:id-3));
+        assert(up==(i<3?APPEARANCE_WALLPAPER_INTENSITY:id-3));
         assert(down<APPEARANCE_END&&left>=APPEARANCE_WALLPAPER_FIRST&&right<APPEARANCE_END);
-        assert(move(1,APPEARANCE_DRAWER,0,1)==APPEARANCE_WALLPAPER_FIRST);
+        assert(move(1,APPEARANCE_DRAWER,0,1)==APPEARANCE_WALLPAPER_INTENSITY);
+        assert(move(1,APPEARANCE_WALLPAPER_INTENSITY,0,1)==APPEARANCE_WALLPAPER_FIRST);
         if(i%3&&i>0)assert(left==id-1);
         if(i%3<2&&i+1<WALLPAPER_COUNT)assert(right==id+1);
         Rect r=app_wallpaper_card(i);int pos=app_reveal(0,r);Rect shown=app_display(r,pos);
@@ -105,6 +135,24 @@ int main(void){
     }
     assert(parse("2 1 3 0 0 0 0 1 4\n").pattern==4);
     assert(parse("2 1 3 0 0 0 0 1\n").pattern==PANEL_PATTERN_NONE);
+    assert(parse("2 1 3 0 0 0 0 1 4\n").wallpaper_intensity==DECOR_NORMAL);
+    for(unsigned w=0;w<DECOR_INTENSITY_COUNT;w++)for(unsigned p=0;p<DECOR_INTENSITY_COUNT;p++){
+        AppearancePrefs v={.wallpaper=1,.pattern=4,.wallpaper_intensity=w,.pattern_intensity=p};
+        FILE *f=tmpfile();assert(f&&appearance_write(f,v));rewind(f);
+        AppearancePrefs saved=appearance_read(f);fclose(f);
+        assert(saved.wallpaper==1&&saved.pattern==4&&saved.wallpaper_intensity==w&&saved.pattern_intensity==p);
+    }
+    const unsigned oldwall=current_wallpaper,oldpattern=current_pattern;
+    assert(ui_select_appearance_choice(NULL,APPEARANCE_WALLPAPER_INTENSITY)&&current_wallpaper_intensity==DECOR_STRONG&&current_pattern_intensity==DECOR_NORMAL);
+    assert(ui_select_appearance_choice(NULL,APPEARANCE_PATTERN_INTENSITY)&&current_pattern_intensity==DECOR_STRONG&&current_wallpaper_intensity==DECOR_STRONG);
+    for(unsigned n=0;n<DECOR_INTENSITY_COUNT;n++)assert(ui_select_appearance_choice(NULL,APPEARANCE_PATTERN_INTENSITY));
+    assert(current_pattern_intensity==DECOR_STRONG&&current_wallpaper==oldwall&&current_pattern==oldpattern);
+    SetupWizard w={.step=SETUP_APPEARANCE,.focus=SETUP_WALLPAPER_INTENSITY};
+    assert(setup_appearance_move(12,SETUP_APPEARANCE_ROWS,1)==SETUP_WALLPAPER_INTENSITY);
+    assert(setup_appearance_move(SETUP_PATTERN_FIRST-1,SETUP_APPEARANCE_ROWS,1)==SETUP_PATTERN_INTENSITY);
+    assert(setup_edit(&w,w.focus,1)&&w.prefs.wallpaper_intensity==DECOR_STRONG&&w.prefs.pattern_intensity==DECOR_NORMAL);
+    assert(setup_edit(&w,SETUP_PATTERN_INTENSITY,1)&&w.prefs.pattern_intensity==DECOR_STRONG);
+    assert(setup_valid(w.prefs));
     puts("All wallpaper pigments safe for text, secondary/accent/success; 420 distinct palette/material/mode rasters, native dimensions, append-only preferences, real DPAD/selection and setup hit geometry passed.");
     return 0;
 }

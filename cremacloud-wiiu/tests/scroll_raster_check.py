@@ -11,13 +11,14 @@ code=r"""
 #include <stdlib.h>
 #include <math.h>
 #include "appearance_theme.h"
+#include "wallpaper_render.h"
 enum {WIDTH=330,HEIGHT=300,CAPTURE_STRIDE=WIDTH*3};
 typedef struct{int x,y,w,h;}Rect;
 #include "material_clip.h"
 static CcContentClip content_clip;
 static uint32_t canvas[WIDTH*HEIGHT],reference[WIDTH*HEIGHT],accent=0xb3642aff,background=0xf4e9daff,beige=0xecd7c3ff,border=0x344658ff;
 
-static bool sc_frame_only,dark_mode,material_shadow_skip;static unsigned solid_style,current_pattern;static uint8_t *capture;
+static bool sc_frame_only,dark_mode,material_shadow_skip;static unsigned solid_style,current_pattern,current_pattern_intensity;static uint8_t *capture;
 static unsigned writes;static Rect sc_clip;
 static unsigned sc_paint=1;
 static int rounded_opaque_inset(int radius,int edge);
@@ -173,8 +174,8 @@ static void material_tests(void){
     /* Every named footer mode is anchored to the panel and at most 16% high;
      * full opacity of text/icons elsewhere is untouched. */
     memcpy(reference,canvas,sizeof(canvas));
-    for(unsigned pattern=1;pattern<PANEL_PATTERN_COUNT;pattern++){
-        paint(background);current_pattern=pattern;card(large,border,p->surface);
+    for(unsigned level=0;level<DECOR_INTENSITY_COUNT;level++)for(unsigned pattern=1;pattern<PANEL_PATTERN_COUNT;pattern++){
+        current_pattern_intensity=level;paint(background);current_pattern=pattern;card(large,border,p->surface);
         unsigned changed=0;
         for(int y=0;y<HEIGHT;y++)for(int x=0;x<WIDTH;x++)if(canvas[y*WIDTH+x]!=reference[y*WIDTH+x]){
             assert(x>=large.x+12&&x<large.x+large.w-12);
@@ -182,8 +183,9 @@ static void material_tests(void){
             for(unsigned j=0;j<4;j++)assert(contrast(canvas[y*WIDTH+x],labels[j])>=4.5);
             changed++;
         }
-        assert(changed>0);
+        assert((level==DECOR_OFF)==(changed==0));
     }
+    current_pattern_intensity=DECOR_NORMAL;
     /* Use a selected pattern during the cache equivalence check below. */
     current_pattern=PANEL_PATTERN_CIRCUIT;paint(background);card(large,border,p->surface);
     /* The shadow, shape and material skin survive scrolling twice exactly,

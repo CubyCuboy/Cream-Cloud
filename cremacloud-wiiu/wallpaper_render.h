@@ -179,13 +179,13 @@ static inline bool wallpaper_tone_safe(uint32_t color,const double foreground[4]
     for(unsigned i=0;i<4;i++)if(wallpaper_contrast(v,foreground[i])<4.5)return false;
     return true;
 }
-static inline void wallpaper_colors(WallpaperColors *colors,const Palette *p,bool dark){
+static inline void wallpaper_colors_level(WallpaperColors *colors,const Palette *p,bool dark,unsigned intensity){
     const double foreground[4]={wallpaper_luminance(p->text),wallpaper_luminance(p->secondary),wallpaper_luminance(p->primary),wallpaper_luminance(p->success)};
-    uint32_t low=appearance_mix_tone(p->base,dark?appearance_shadow_cast(p->primary,true):p->surface,dark?86:165);
+    uint32_t low=appearance_mix_tone(p->base,dark?appearance_shadow_cast(p->primary,true):p->surface,decor_scale(dark?86:165,intensity));
     if(!wallpaper_tone_safe(low,foreground))low=p->base;
     uint32_t high=p->base;
     /* Curve can use more chroma when the actual palette affords it. */
-    for(unsigned a=72;a>0;a-=4){
+    for(int a=(int)decor_scale(72,intensity);a>0;a-=4){
         uint32_t c=appearance_mix_tone(p->base,p->primary,a);
         if(wallpaper_tone_safe(c,foreground)){high=c;break;}
     }
@@ -194,14 +194,15 @@ static inline void wallpaper_colors(WallpaperColors *colors,const Palette *p,boo
         colors->tone[i]=wallpaper_tone_safe(c,foreground)?c:p->base;
     }
 }
+static inline void wallpaper_colors(WallpaperColors *colors,const Palette *p,bool dark){wallpaper_colors_level(colors,p,dark,DECOR_NORMAL);}
 static inline unsigned wallpaper_tone_at(unsigned id,int x,int y,bool dark){
     unsigned tone=wallpaper_pattern(id,x,y);
     return id==WALLPAPER_STARS && dark?255-tone:tone;
 }
-static inline void wallpaper_raster(uint32_t *out,int w,int h,unsigned id,const Palette *p,bool dark)
+static inline void wallpaper_raster_level(uint32_t *out,int w,int h,unsigned id,const Palette *p,bool dark,unsigned intensity)
 {
     if(!out||w<=0||h<=0)return;
-    WallpaperColors colors;wallpaper_colors(&colors,p,dark);
+    WallpaperColors colors;wallpaper_colors_level(&colors,p,dark,intensity);
     const bool thumb=w<200 && h<130;
     for(int y=0;y<h;y++)for(int x=0;x<w;x++){
         unsigned tone;
@@ -216,3 +217,5 @@ static inline void wallpaper_raster(uint32_t *out,int w,int h,unsigned id,const 
         out[y*w+x]=colors.tone[tone];
     }
 }
+
+static inline void wallpaper_raster(uint32_t *out,int w,int h,unsigned id,const Palette *p,bool dark){wallpaper_raster_level(out,w,h,id,p,dark,DECOR_NORMAL);}

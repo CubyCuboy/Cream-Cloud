@@ -11,7 +11,7 @@
 
 /* Isolated staged settings. Nothing in this model opens a socket or alters user data. */
 enum { UI_SETUP_SETTINGS_TILE=12, SETUP_LANGUAGE=0, SETUP_APPEARANCE, SETUP_PRIVACY, SETUP_CONTROLS, SETUP_DRIVE, SETUP_REVIEW, SETUP_PAGES, SETUP_WELCOME=SETUP_PAGES };
-typedef struct { unsigned lang,theme,dark,drawer,solid,private_ips,live,hover,reduce,button_style,quiet_notifications; InputPrefs input; bool input_staged; unsigned grid,clock,tv; bool display_staged; unsigned wallpaper, pattern; CloudZonePreference cloud_zone; } SetupOptions;
+typedef struct { unsigned lang,theme,dark,drawer,solid,private_ips,live,hover,reduce,button_style,quiet_notifications; InputPrefs input; bool input_staged; unsigned grid,clock,tv; bool display_staged; unsigned wallpaper, pattern; CloudZonePreference cloud_zone;unsigned wallpaper_intensity,pattern_intensity; } SetupOptions;
 typedef struct {
     SetupOptions prefs; unsigned step,focus,error; bool active,first,contact,auth_attempt;
     uint64_t welcome_at; unsigned welcome_frame; int control_scroll,appearance_scroll; bool scroll_grip;
@@ -19,7 +19,7 @@ typedef struct {
 } SetupWizard;
 enum { SETUP_FRESH,SETUP_RESUME,SETUP_EXISTING };
 static inline bool setup_valid(SetupOptions o){
-    return o.lang<3 && o.theme<7 && o.dark<2 && o.drawer<2 && o.solid<3 && o.private_ips<2 && o.live<2 && o.hover<3 && o.reduce<2 && o.button_style<3 && o.quiet_notifications<2 && (!o.input_staged || input_prefs_valid(o.input)) && o.grid<2 && o.clock<3 && o.tv<3 && o.wallpaper<WALLPAPER_COUNT && o.pattern<PANEL_PATTERN_COUNT && cloud_zone_valid(o.cloud_zone);
+    return o.lang<3 && o.theme<7 && o.dark<2 && o.drawer<2 && o.solid<3 && o.private_ips<2 && o.live<2 && o.hover<3 && o.reduce<2 && o.button_style<3 && o.quiet_notifications<2 && (!o.input_staged || input_prefs_valid(o.input)) && o.grid<2 && o.clock<3 && o.tv<3 && o.wallpaper<WALLPAPER_COUNT && o.pattern<PANEL_PATTERN_COUNT && cloud_zone_valid(o.cloud_zone) && o.wallpaper_intensity<DECOR_INTENSITY_COUNT && o.pattern_intensity<DECOR_INTENSITY_COUNT;
 }
 static inline int setup_path(char *out,size_t cap,const char *m,const char *name){
     int n=m&&*m?snprintf(out,cap,"%s" CREAM_CONFIG_DIR "/%s",m,name):-1;return n>0 && (size_t)n<cap;
@@ -32,7 +32,11 @@ static inline bool setup_load_file(const char *m,const char *name,SetupWizard *w
     if(!setup_path(p,sizeof p,m,name))return false;FILE *f=fopen(p,"rb");if(!f)return false;
     bool ok=false;
     if(fgets(line,sizeof line,f)){
-        if(!strncmp(line,"CCSETUP7 ",9)){
+        if(!strncmp(line,"CCSETUP8 ",9)){
+            unsigned touch=0;
+            ok=sscanf(line,"CCSETUP8 %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %c",&step,&o.lang,&o.theme,&o.dark,&o.drawer,&o.solid,&o.private_ips,&o.live,&o.hover,&o.reduce,&o.button_style,&o.quiet_notifications,&touch,&o.input.pointer_size,&o.input.pointer_trail,&o.input.pointer_light,&o.input.touch_trail,&o.input.touch_click,&o.input.touch_hold,&o.input.touch_vibration,&o.grid,&o.clock,&o.tv,&o.wallpaper,&o.pattern,&o.cloud_zone.zone,&o.cloud_zone.offset,&o.wallpaper_intensity,&o.pattern_intensity,&extra)==29 && touch<2;
+            o.input.style=(ControllerStyle)o.button_style;o.input.hover=o.hover;o.input.touch_enabled=touch!=0;o.input_staged=o.display_staged=true;
+        }else if(!strncmp(line,"CCSETUP7 ",9)){
             unsigned touch=0;
             ok=sscanf(line,"CCSETUP7 %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %c",&step,&o.lang,&o.theme,&o.dark,&o.drawer,&o.solid,&o.private_ips,&o.live,&o.hover,&o.reduce,&o.button_style,&o.quiet_notifications,&touch,&o.input.pointer_size,&o.input.pointer_trail,&o.input.pointer_light,&o.input.touch_trail,&o.input.touch_click,&o.input.touch_hold,&o.input.touch_vibration,&o.grid,&o.clock,&o.tv,&o.wallpaper,&o.pattern,&o.cloud_zone.zone,&o.cloud_zone.offset,&extra)==27 && touch<2;
             o.input.style=(ControllerStyle)o.button_style;o.input.hover=o.hover;o.input.touch_enabled=touch!=0;o.input_staged=o.display_staged=true;
@@ -86,7 +90,7 @@ static inline bool setup_store(const char *m,const SetupWizard *w,bool done){
     if(done && setup_done(m))return true;
     FILE *f=fopen(tmp,"wb");if(!f)return false; SetupOptions o=w->prefs;
     if(!o.input_staged){o.input=input_defaults();o.input.style=(ControllerStyle)o.button_style;o.input.hover=o.hover;}
-    bool ok=done?fputs("CCSETUP-DONE-1\n",f)>=0:fprintf(f,"CCSETUP7 %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u\n",w->step,o.lang,o.theme,o.dark,o.drawer,o.solid,o.private_ips,o.live,o.hover,o.reduce,o.button_style,o.quiet_notifications,(unsigned)o.input.touch_enabled,o.input.pointer_size,o.input.pointer_trail,o.input.pointer_light,o.input.touch_trail,o.input.touch_click,o.input.touch_hold,o.input.touch_vibration,o.grid,o.clock,o.tv,o.wallpaper,o.pattern,o.cloud_zone.zone,o.cloud_zone.offset)>0;
+    bool ok=done?fputs("CCSETUP-DONE-1\n",f)>=0:fprintf(f,"CCSETUP8 %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u\n",w->step,o.lang,o.theme,o.dark,o.drawer,o.solid,o.private_ips,o.live,o.hover,o.reduce,o.button_style,o.quiet_notifications,(unsigned)o.input.touch_enabled,o.input.pointer_size,o.input.pointer_trail,o.input.pointer_light,o.input.touch_trail,o.input.touch_click,o.input.touch_hold,o.input.touch_vibration,o.grid,o.clock,o.tv,o.wallpaper,o.pattern,o.cloud_zone.zone,o.cloud_zone.offset,o.wallpaper_intensity,o.pattern_intensity)>0;
     if(fclose(f))ok=false;if(!ok){remove(tmp);return false;}
     if(rename(tmp,p)){if(done){remove(p);if(rename(tmp,p)){remove(tmp);return false;}}
         else{remove(prev);bool old=rename(p,prev)==0;if(rename(tmp,p)){if(old)rename(prev,p);remove(tmp);return false;}}}
@@ -125,20 +129,20 @@ static inline void setup_reveal_control(SetupWizard *w){
     if(w->control_scroll<0)w->control_scroll=0;
     if(w->control_scroll>CONTROL_DOC_RANGE)w->control_scroll=CONTROL_DOC_RANGE;
 }
-enum { SETUP_APPEARANCE_H=280, SETUP_WALLPAPER_FIRST=13, SETUP_PATTERN_FIRST=SETUP_WALLPAPER_FIRST+WALLPAPER_COUNT,SETUP_APPEARANCE_ROWS=SETUP_PATTERN_FIRST+PANEL_PATTERN_COUNT,
+enum { SETUP_APPEARANCE_H=280, SETUP_WALLPAPER_FIRST=13, SETUP_PATTERN_FIRST=SETUP_WALLPAPER_FIRST+WALLPAPER_COUNT,SETUP_WALLPAPER_INTENSITY=SETUP_PATTERN_FIRST+PANEL_PATTERN_COUNT,SETUP_PATTERN_INTENSITY,SETUP_APPEARANCE_ROWS,
        SETUP_COLOR_HEADING=SETTINGS_PAD,SETUP_COLOR_TOP=SETUP_COLOR_HEADING+SETTINGS_SECTION_H+SETTINGS_PAD,SETUP_COLOR_H=65,SETUP_COLOR_STEP=SETUP_COLOR_H+SETTINGS_ROW_GAP,
        SETUP_MATERIAL_HEADING=SETUP_COLOR_TOP+2*SETUP_COLOR_STEP+SETUP_COLOR_H+SETTINGS_PAD,SETUP_MATERIAL_TOP=SETUP_MATERIAL_HEADING+SETTINGS_SECTION_H+SETTINGS_PAD,SETUP_MATERIAL_H=64,
        SETUP_DISPLAY_HEADING=SETUP_MATERIAL_TOP+SETUP_MATERIAL_H+SETTINGS_PAD,SETUP_NAV_TOP=SETUP_DISPLAY_HEADING+SETTINGS_SECTION_H+SETTINGS_PAD,SETUP_NAV_H=60,
        SETUP_DISPLAY_TOP=SETUP_NAV_TOP+SETUP_NAV_H+SETTINGS_ROW_GAP,SETUP_DISPLAY_H=74,
-       SETUP_WALLPAPER_HEADING=SETUP_DISPLAY_TOP+SETUP_DISPLAY_H+SETTINGS_PAD, SETUP_WALLPAPER_TOP=SETUP_WALLPAPER_HEADING+SETTINGS_SECTION_H+SETTINGS_PAD,
+       SETUP_WALLPAPER_HEADING=SETUP_DISPLAY_TOP+SETUP_DISPLAY_H+SETTINGS_PAD, SETUP_WALLPAPER_LEVEL_TOP=SETUP_WALLPAPER_HEADING+SETTINGS_SECTION_H+SETTINGS_PAD,SETUP_DECOR_LEVEL_H=56,SETUP_WALLPAPER_TOP=SETUP_WALLPAPER_LEVEL_TOP+SETUP_DECOR_LEVEL_H+SETTINGS_ROW_GAP,
        SETUP_WALLPAPER_H=138,SETUP_WALLPAPER_STEP=SETUP_WALLPAPER_H+SETTINGS_ROW_GAP,
        SETUP_PATTERN_HEADING=SETUP_WALLPAPER_TOP+((WALLPAPER_COUNT+2)/3-1)*SETUP_WALLPAPER_STEP+SETUP_WALLPAPER_H+SETTINGS_PAD,
-       SETUP_PATTERN_TOP=SETUP_PATTERN_HEADING+SETTINGS_SECTION_H+SETTINGS_PAD,
+       SETUP_PATTERN_LEVEL_TOP=SETUP_PATTERN_HEADING+SETTINGS_SECTION_H+SETTINGS_PAD,SETUP_PATTERN_TOP=SETUP_PATTERN_LEVEL_TOP+SETUP_DECOR_LEVEL_H+SETTINGS_ROW_GAP,
        SETUP_APPEARANCE_END=SETUP_PATTERN_TOP+((PANEL_PATTERN_COUNT+2)/3-1)*SETUP_WALLPAPER_STEP+SETUP_WALLPAPER_H+SETTINGS_PAD,
        SETUP_APPEARANCE_RANGE=SETUP_APPEARANCE_END-SETUP_APPEARANCE_H };
 static const int setup_appearance_headings[]={SETUP_COLOR_HEADING,SETUP_MATERIAL_HEADING,SETUP_DISPLAY_HEADING,SETUP_WALLPAPER_HEADING,SETUP_PATTERN_HEADING};
-static inline int setup_appearance_top(unsigned row){return row<7?SETUP_COLOR_TOP+(int)(row/3)*SETUP_COLOR_STEP:row<9?SETUP_MATERIAL_TOP:row==9?SETUP_NAV_TOP:row<SETUP_WALLPAPER_FIRST?SETUP_DISPLAY_TOP:row<SETUP_PATTERN_FIRST?SETUP_WALLPAPER_TOP+(int)((row-SETUP_WALLPAPER_FIRST)/3)*SETUP_WALLPAPER_STEP:SETUP_PATTERN_TOP+(int)((row-SETUP_PATTERN_FIRST)/3)*SETUP_WALLPAPER_STEP;}
-static inline int setup_appearance_height(unsigned row){return row<7?SETUP_COLOR_H:row<9?SETUP_MATERIAL_H:row==9?SETUP_NAV_H:row<SETUP_WALLPAPER_FIRST?SETUP_DISPLAY_H:SETUP_WALLPAPER_H;}
+static inline int setup_appearance_top(unsigned row){if(row==SETUP_WALLPAPER_INTENSITY)return SETUP_WALLPAPER_LEVEL_TOP;if(row==SETUP_PATTERN_INTENSITY)return SETUP_PATTERN_LEVEL_TOP;return row<7?SETUP_COLOR_TOP+(int)(row/3)*SETUP_COLOR_STEP:row<9?SETUP_MATERIAL_TOP:row==9?SETUP_NAV_TOP:row<SETUP_WALLPAPER_FIRST?SETUP_DISPLAY_TOP:row<SETUP_PATTERN_FIRST?SETUP_WALLPAPER_TOP+(int)((row-SETUP_WALLPAPER_FIRST)/3)*SETUP_WALLPAPER_STEP:SETUP_PATTERN_TOP+(int)((row-SETUP_PATTERN_FIRST)/3)*SETUP_WALLPAPER_STEP;}
+static inline int setup_appearance_height(unsigned row){if(row==SETUP_WALLPAPER_INTENSITY||row==SETUP_PATTERN_INTENSITY)return SETUP_DECOR_LEVEL_H;return row<7?SETUP_COLOR_H:row<9?SETUP_MATERIAL_H:row==9?SETUP_NAV_H:row<SETUP_WALLPAPER_FIRST?SETUP_DISPLAY_H:SETUP_WALLPAPER_H;}
 static inline void setup_reveal_appearance(SetupWizard *w){
     if(w->step!=SETUP_APPEARANCE || w->focus>=SETUP_APPEARANCE_ROWS)return;
     unsigned row=w->focus;int top=111+setup_appearance_top(row);
@@ -170,6 +174,21 @@ static inline void setup_focus_visible(SetupWizard *w){
 }
 static inline unsigned setup_rows(unsigned page){static const unsigned rows[]={3,SETUP_APPEARANCE_ROWS,3,CONTROL_OPTION_COUNT,4,0};return page<SETUP_PAGES?rows[page]:0;}
 /* Focus after options: Next, Back (unless first page), then Exit (reopened only). */
+/* Directional traversal follows visible rows, although the two new
+ * choices are appended to persisted IDs for compatibility. */
+static inline unsigned setup_appearance_at(unsigned pos){
+    if(pos<SETUP_WALLPAPER_FIRST)return pos;
+    if(pos==SETUP_WALLPAPER_FIRST)return SETUP_WALLPAPER_INTENSITY;
+    if(pos<=SETUP_PATTERN_FIRST)return pos-1;
+    if(pos==SETUP_PATTERN_FIRST+1)return SETUP_PATTERN_INTENSITY;
+    if(pos<SETUP_APPEARANCE_ROWS)return pos-2;
+    return pos;
+}
+static inline unsigned setup_appearance_move(unsigned row,unsigned count,int dir){
+    unsigned at=0;for(;at<count;at++)if(setup_appearance_at(at)==row)break;
+    if(at>=count)at=0;
+    return setup_appearance_at((at+count+(dir<0?count-1:1))%count);
+}
 static inline unsigned setup_items(const SetupWizard *w){return setup_rows(w->step)+1+(w->step>0)+(!w->first);}
 static inline unsigned setup_footer_move(const SetupWizard *w,unsigned current,int dx){
     unsigned n=setup_rows(w->step),end=setup_items(w);
@@ -184,6 +203,8 @@ static inline bool setup_edit(SetupWizard *w,unsigned row,int direction){
     SetupOptions *p=&w->prefs;if(row>=setup_rows(w->step))return false;
     if(w->step==0){static const unsigned languages[]={0,2,1};p->lang=languages[row];}
     else if(w->step==1){if(row<7)p->theme=row;else if(row==7)p->dark^=1;else if(row==8)p->solid=(p->solid+(direction<0?2u:1u))%3u;else if(row==9)p->drawer^=1;
+        else if(row==SETUP_WALLPAPER_INTENSITY)p->wallpaper_intensity=decor_next(p->wallpaper_intensity);
+        else if(row==SETUP_PATTERN_INTENSITY)p->pattern_intensity=decor_next(p->pattern_intensity);
         else if(row>=SETUP_PATTERN_FIRST)p->pattern=row-SETUP_PATTERN_FIRST;
         else if(row>=SETUP_WALLPAPER_FIRST)p->wallpaper=row-SETUP_WALLPAPER_FIRST;
         else {p->display_staged=true;if(row==10)p->tv=(p->tv+(direction<0?2u:1u))%3u;else if(row==11)p->grid^=1;else p->clock=(p->clock+(direction<0?2u:1u))%3u;}}

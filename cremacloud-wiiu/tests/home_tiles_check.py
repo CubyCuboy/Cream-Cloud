@@ -17,6 +17,7 @@ base=r'''
 #include <string.h>
 #include <math.h>
 #include "appearance_theme.h"
+#include "wallpaper_render.h"
 enum{WIDTH=854,HEIGHT=480,CAPTURE_STRIDE=WIDTH*3};
 typedef struct{int x,y,w,h;}Rect;
 #include "material_clip.h"
@@ -24,7 +25,7 @@ static CcContentClip content_clip;
 #include "home_layout.h"
 static uint32_t canvas[WIDTH*HEIGHT],accent,background,beige,border;
 static bool sc_frame_only,dark_mode,material_shadow_skip,compact_drawer;
-static unsigned solid_style,current_pattern;static uint8_t *capture;
+static unsigned solid_style,current_pattern,current_pattern_intensity;static uint8_t *capture;
 static Rect sc_clip; static unsigned sc_paint=1;
 static int rounded_opaque_inset(int radius,int edge);
 static unsigned writes;
@@ -103,7 +104,24 @@ static void draw_native(unsigned theme,unsigned material,bool dark,bool wide,FIL
         }
     }
 }
+static void test_scaled_brand(void){
+    for(unsigned theme=0;theme<THEME_COUNT;theme++){
+        const Palette *p=appearance_material_palette(theme,false,MATERIAL_AERO);
+        for(int size=38;size<=110;size+=36){
+            sc_clip=(Rect){0,0,WIDTH,HEIGHT};paint(0x102233ff);
+            Rect r={24,24,size,size};draw_home_mark(r,p);
+            uint64_t first=hash(r);unsigned count=0;
+            for(int y=0;y<HEIGHT;y++)for(int x=0;x<WIDTH;x++){
+                if(x>=r.x&&x<r.x+r.w&&y>=r.y&&y<r.y+r.h)count+=canvas[y*WIDTH+x]!=0x102233ff;
+                else assert(canvas[y*WIDTH+x]==0x102233ff);
+            }
+            assert(count>(unsigned)(size*size/10));
+            paint(0x102233ff);draw_home_mark(r,p);assert(first==hash(r));
+        }
+    }
+}
 int main(int argc,char **argv){
+    test_scaled_brand();
     for(unsigned theme=0;theme<THEME_COUNT;theme++)
         for(unsigned m=0;m<MATERIAL_COUNT;m++)for(unsigned d=0;d<2;d++)for(unsigned w=0;w<2;w++)
             draw_native(theme,m,d!=0,w!=0,NULL,NULL);
