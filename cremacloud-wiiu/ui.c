@@ -4130,8 +4130,8 @@ static void surface_shadow_profile(Rect rect,int radius,bool firm,bool dark,unsi
         return;
     }
     static const unsigned soft_day[]={104,82,62,42,24,12,5},soft_night[]={146,114,84,56,32,16,7};
-    static const unsigned strong_day[]={188,151,118,88,63,42,26,15,8,3};
-    static const unsigned strong_night[]={220,178,139,105,78,55,36,23,13,7};
+    static const unsigned strong_day[]={152,122,95,71,50,34,21,12,6,2};
+    static const unsigned strong_night[]={180,145,113,85,63,44,29,18,10,6};
     const unsigned *alpha=firm?(dark?strong_night:strong_day):(dark?soft_night:soft_day);
     const int feather=firm?9:6,shift=firm?2:1;
     const int right_fade=feather+3;

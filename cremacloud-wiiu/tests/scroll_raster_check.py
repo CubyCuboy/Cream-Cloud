@@ -88,8 +88,8 @@ static void material_tests(void){
         for(int i=0;i<6;++i)assert(canvas[(large.y+large.h+i)*WIDTH+large.x+large.w/2]==c);
         assert(canvas[(large.y+large.h+6)*WIDTH+large.x+large.w/2]==background);
     }else{
-        static const unsigned strong_day[]={188,151,118,88,63,42,26,15,8,3,0};
-        static const unsigned strong_night[]={220,178,139,105,78,55,36,23,13,7,0};
+        static const unsigned strong_day[]={152,122,95,71,50,34,21,12,6,2,0};
+        static const unsigned strong_night[]={180,145,113,85,63,44,29,18,10,6,0};
         const unsigned *strong=dark_mode?strong_night:strong_day;
         for(unsigned i=0;i<11;++i)
             assert(canvas[(large.y+large.h+(int)i)*WIDTH+large.x+large.w/2]==shadow_over(background,cast,strong[i]));
