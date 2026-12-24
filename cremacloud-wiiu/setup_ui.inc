@@ -52,14 +52,14 @@ static void setup_copy(Rect r,int size,uint32_t color,const char *value,bool cen
     for(int j=0;j<t->count && top+j*(height+2)+height<=r.y+r.h;++j)cloud_top_label(r.x+(center?(r.w-t->px[j])/2:0),top+j*(height+2),r.w,size,color,t->line[j]);
 }
 static void setup_outline(Rect r,const Palette *p,bool focus,unsigned material){
+    const bool dark=(p->base>>24)<128;
     uint32_t surface=material==MATERIAL_AERO?icon_mix(p->surface,p->panel,42):p->surface;
-    pill(r,14,focus?p->primary:p->outline);
+    const uint32_t edge=focus?p->primary:p->outline;
+    surface_shadow_material(r,material,background,dark_mode);
+    pill(r,14,edge);
     int d=focus?3:1;
     pill((Rect){r.x+d,r.y+d,r.w-2*d,r.h-2*d},14-d,surface);
-    if(material==MATERIAL_ENAMEL && r.w>30 && r.h>14){
-        horizontal(r.x+14,r.y+d+1,r.w-28,icon_mix(surface,p->primary,42));
-        horizontal(r.x+14,r.y+r.h-d-2,r.w-28,icon_mix(surface,p->outline,100));
-    }
+    if(material==MATERIAL_ENAMEL)retro_lip(r,surface,edge,dark,focus);
 }
 /* These two components use exact physical rectangles, so the Settings
    pane and first-run wizard present identical cards without scaling glyphs. */
@@ -164,6 +164,7 @@ static void setup_footer(const SetupWizard *w,const Palette *p){
         unsigned id=primary?(w->step==SETUP_REVIEW?2033:2019):prev?2020:2032;
         Rect r=setup_box(w,i);
         if(primary){
+            surface_shadow_material(r,w->prefs.solid,p->base,(p->base>>24)<128);
             pill(r,16,focus?p->text:p->primary);
             if(focus)pill((Rect){r.x+4,r.y+4,r.w-8,r.h-8},12,p->primary);
             draw_pad_button_as(r.x+12,r.y+18,w->step==SETUP_REVIEW?PAD_A:PAD_RIGHT,(PadColors){p->panel,p->surface,p->text},render_wiimote?CONTROL_WIIU:(ControllerStyle)w->prefs.button_style);
@@ -176,7 +177,7 @@ static void setup_footer(const SetupWizard *w,const Palette *p){
     }
 }
 static void draw_setup(const UiView *v){
-    const SetupWizard *w=&v->setup;const SetupOptions *o=&w->prefs;const Palette *p=appearance_palette(o->theme,o->dark!=0);
+    const SetupWizard *w=&v->setup;const SetupOptions *o=&w->prefs;const Palette *p=appearance_material_palette(o->theme,o->dark!=0,o->solid);
     for(int y=0;y<HEIGHT;++y)horizontal(0,y,WIDTH,p->base);
     if(w->step==SETUP_WELCOME){
         unsigned t=w->welcome_frame>17?17:w->welcome_frame;int lift=(int)((17-t)*(17-t)/17);
@@ -185,7 +186,11 @@ static void draw_setup(const UiView *v){
         rest_center(269+lift,650,3,p->text,setup_text(w,2034));pill((Rect){265,321,324,5},3,p->outline);
         if(t)pill((Rect){265,321,(int)(324*t/17),5},3,p->primary);return;
     }
-    const unsigned saved_material=solid_style;solid_style=o->solid;
+    const unsigned saved_material=solid_style;const bool saved_dark=dark_mode;
+    const Palette *saved_palette=appearance_material_palette(current_theme,saved_dark,saved_material);
+    /* Live and staged panels use the same material tokens; temporarily stage
+       the draw colors without changing preferences, selection or revision. */
+    solid_style=o->solid;dark_mode=o->dark!=0;apply_palette_colors(p);
     unsigned page=w->step,n=setup_rows(page);char ordinal[20];
     static const Icon marks[]={ICON_LANGUAGE,ICON_PALETTE,ICON_EYE_OFF,ICON_GAMEPAD,ICON_CLOUD,ICON_CHECK};
     snprintf(ordinal,sizeof ordinal,"%u / %u",page+1,SETUP_PAGES);
@@ -203,7 +208,7 @@ static void draw_setup(const UiView *v){
         if(!page){
             shared_language_tile(r,p,focus,selected,i,(CcLanguageMode)o->lang,setup_text(w,2013),o->solid);
         }else if(page==1 && i<7){
-            shared_palette_tile(r,appearance_palette(i,o->dark!=0),o->theme==i,focus,(CcLanguageMode)o->lang);
+            shared_palette_tile(r,appearance_material_palette(i,o->dark!=0,o->solid),o->theme==i,focus,(CcLanguageMode)o->lang);
         }else if(page==SETUP_APPEARANCE){
             if(i<10)shared_appearance_choice(r,p,focus,i-7,o,(CcLanguageMode)o->lang);
             else shared_appearance_display(r,p,focus,i-10,o,(CcLanguageMode)o->lang);
@@ -266,5 +271,5 @@ static void draw_setup(const UiView *v){
     }
     if(w->error){pill((Rect){27,367,800,30},6,p->base);setup_copy((Rect){30,367,794,28},1,p->text,setup_text(w,w->error==3?2039:w->error==2?2038:2037),false);}
     setup_footer(w,p);
-    solid_style=saved_material;
+    solid_style=saved_material;dark_mode=saved_dark;apply_palette_colors(saved_palette);
 }

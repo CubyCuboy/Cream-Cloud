@@ -45,6 +45,38 @@ static inline const Palette *appearance_palette(unsigned index,bool dark)
     return dark?&themes_dark[index]:&themes[index];
 }
 
+/* Retro is a material, not another hue: muted ivory/graphite base, raised
+ * matte plastic surfaces and recessed panels. Preserve each palette's hue
+ * and semantic accent/success families. Light foreground shades are adjusted
+ * for >=4.5:1 on every resulting surface (see appearance_check.py). */
+static const Palette themes_retro[]={
+    {CC_TX_COFFEE_0243,0xD8D3C5FF,0x30231DFF,0x5F4D45FF,0x6E482EFF,0xECE9DEFF,0xD5CBBAFF,0xB3A997FF,0x2B5C40FF},
+    {CC_TX_GREEN_1054,0xD2D6C7FF,0x243427FF,0x445648FF,0x305943FF,0xEAEBDFFF,0xCAD4C2FF,0xA2AF9EFF,0x2F5F23FF},
+    {CC_TX_BLUE_0198,0xD2D5CFFF,0x243440FF,0x455967FF,0x305770FF,0xE9EAE2FF,0xCAD3D2FF,0xA4AFAEFF,0x07615FFF},
+    {CC_TX_NEON_0627,0xD5D2CFFF,0x312745FF,0x595067FF,0x563C77FF,0xECEAE2FF,0xD2CCD2FF,0xACA7AFFF,0x225B52FF},
+    {CC_TX_PASTEL_1289,0xD9D3CCFF,0x402934FF,0x654E59FF,0x71475BFF,0xECE9E1FF,0xD7CDCCFF,0xB5A8A7FF,0x2E5941FF},
+    {CC_TX_AMBER_1266,0xDAD4C5FF,0x362314FF,0x5A4738FF,0x7E451AFF,0xECE9DCFF,0xDACEB7FF,0xB1A38BFF,0x355F40FF},
+    {CC_TX_SLATE_1267,0xD2D3CCFF,0x262E36FF,0x45535DFF,0x395363FF,0xE9EAE1FF,0xCAD0CCFF,0x9CA6A5FF,0x285943FF}
+};
+static const Palette themes_retro_dark[]={
+    {CC_TX_COFFEE_0243,0x262928FF,0xF7EDE2FF,0xD0B7A8FF,0xE2A779FF,0x3A3D3AFF,0x33322FFF,0x747268FF,0xA0D3ACFF},
+    {CC_TX_GREEN_1054,0x242B29FF,0xECF5EAFF,0xB2CCB6FF,0x98C6A2FF,0x363F3BFF,0x2E3733FF,0x687A71FF,0xA4D394FF},
+    {CC_TX_BLUE_0198,0x232B2DFF,0xEAF5FCFF,0xB2CAD9FF,0x9BC9EAFF,0x364040FF,0x2E383BFF,0x697A7EFF,0x8DD9CCFF},
+    {CC_TX_NEON_0627,0x262A2FFF,0xF3EBFAFF,0xCCBCDAFF,0xD1AFE9FF,0x3A3E42FF,0x33333CFF,0x71747EFF,0x9ED9C3FF},
+    {CC_TX_PASTEL_1289,0x292A2DFF,0xFAEDF2FF,0xDFC0CFFF,0xE5ACC8FF,0x3D3E3FFF,0x363437FF,0x777579FF,0x9CDBB3FF},
+    {CC_TX_AMBER_1266,0x282A28FF,0xFFF1DEFF,0xDEC3A6FF,0xF4B778FF,0x3C3E39FF,0x36352FFF,0x797769FF,0xB0DAA8FF},
+    {CC_TX_SLATE_1267,0x252B2DFF,0xECF3F8FF,0xBBC8D2FF,0xA3BFD0FF,0x384141FF,0x31393BFF,0x6A797CFF,0xA1D3B7FF}
+};
+_Static_assert(sizeof(themes_retro)==sizeof(themes),"Retro retains every palette");
+_Static_assert(sizeof(themes_retro_dark)==sizeof(themes),"Retro retains dark palettes");
+
+static inline const Palette *appearance_material_palette(unsigned index,bool dark,unsigned material)
+{
+    if(index>=THEME_COUNT)index=0;
+    if(material==MATERIAL_ENAMEL)return dark?&themes_retro_dark[index]:&themes_retro[index];
+    return appearance_palette(index,dark);
+}
+
 /* Only append fields so older files still load. Missing values mean Claro and the original carousel. */
 static inline AppearancePrefs appearance_read(FILE *file)
 {

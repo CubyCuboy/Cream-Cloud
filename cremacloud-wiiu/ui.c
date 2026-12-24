@@ -345,13 +345,17 @@ static void load_rest_art(void)
 #endif
 }
 
+static void apply_palette_colors(const Palette *p)
+{
+    background=p->base; ink=p->text; muted=p->secondary; accent=p->primary;
+    cream=p->surface; beige=p->panel; border=p->outline; green=p->success;
+}
 static void apply_theme(unsigned index)
 {
     current_theme = index < THEME_COUNT ? index : 0;
-    const Palette *p=appearance_palette(current_theme,dark_mode);
+    const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
     ++appearance_rev;
-    background=p->base; ink=p->text; muted=p->secondary; accent=p->primary;
-    cream=p->surface; beige=p->panel; border=p->outline; green=p->success;
+    apply_palette_colors(p);
 }
 
 static bool preference_paths(const char *mount,const char *name,char path[320],char part[320],char previous[320])
@@ -445,7 +449,7 @@ bool ui_select_style(const char *mount,unsigned material)
 {
     if(material>=MATERIAL_COUNT)return false;
     solid_style=material;
-    ++appearance_rev;
+    apply_theme(current_theme);
     return write_appearance(mount);
 }
 
@@ -631,12 +635,14 @@ static int sc_card_slot(Rect b,size_t idx){
     return (int)(idx%SC_CARD_SLOTS);
 }
 static void card(Rect rect,uint32_t edge,uint32_t fill);
+static void surface_shadow(Rect r,uint32_t fill);
 static bool sc_card_copy(Rect b,size_t idx,uint32_t outline,uint32_t fill){
     int i=sc_card_slot(b,idx);if(i<0 || sc_cards[i].epoch!=sc_card_epoch ||
         sc_cards[i].kind!=sc_paint || sc_cards[i].idx!=idx || sc_cards[i].w!=b.w || sc_cards[i].h!=b.h)return false;
     /* Cached opaque interiors include the outline and horizontal highlights.
        Only four antialiased corners depend on the wallpaper. Do not fill a
        whole large card twice and immediately overwrite both fills with memcpy. */
+    surface_shadow(b,fill); /* cached interiors do not contain the external foot */
     const Rect old=sc_clip;
     for(int row=0;row<2;++row)for(int col=0;col<2;++col){
         int x=b.x+(col?b.w-12:0),y=b.y+(row?b.h-12:0),rr=x+12,bb=y+12;
@@ -3765,24 +3771,46 @@ static int ui_touch_at(int x,int y,const UiView *view)
     return UI_NONE;
 }
 
-/* Subtle contact shadow for every material, a firmer foot on Retro.
- * Draw only the exposed rows: no additional filled-card raster pass. */
-static void surface_shadow(Rect r, uint32_t fill)
+/* Opaque, palette-relative contact shadow: only 4 exposed rows in Aero/Solid
+ * and a six-pixel raised foot in Retro. No extra filled-card pass, alpha
+ * texture, per-pixel blur or new hit geometry. The existing clip is respected
+ * when list rows move or a modal is shown. */
+static void surface_shadow_material(Rect r,unsigned material,uint32_t backdrop,bool dark)
 {
     if(r.w<=24 || r.h<=12)return;
-    const uint32_t d=icon_mix(fill,0x000000FF,dark_mode?85:42);
-    const uint32_t near=icon_mix(background,d,dark_mode?166:110);
-    horizontal(r.x+9,r.y+r.h,r.w-18,near);
-    horizontal(r.x+13,r.y+r.h+1,r.w-26,icon_mix(background,near,132));
-    if(solid_style==MATERIAL_ENAMEL && r.w>30)
-        horizontal(r.x+16,r.y+r.h+2,r.w-32,icon_mix(background,near,74));
+    static const unsigned inset[]={3,4,5,6,8,12};
+    static const unsigned day[]={126,126,114,102,80,46};
+    static const unsigned night[]={226,226,216,192,156,108};
+    const int depth=material==MATERIAL_ENAMEL?6:4;
+    const unsigned *tones=dark?night:day;
+    const uint32_t cast=dark?0x020405FF:0x514C41FF;
+    for(int i=0;i<depth;++i){
+        unsigned t=material==MATERIAL_ENAMEL?tones[i]:tones[2+i];
+        int side=(int)inset[6-depth+i];
+        horizontal(r.x+side,r.y+r.h+i,r.w-2*side,icon_mix(backdrop,cast,t));
+    }
+}
+static void surface_shadow(Rect r, uint32_t fill)
+{
+    (void)fill;
+    surface_shadow_material(r,solid_style,background,dark_mode);
+}
+/* Two thin moulded edges, plus a precise LED-like border for selected cards.
+ * Leave typography/icons untouched; the accent marks the outer shell only. */
+static void retro_lip(Rect r,uint32_t fill,uint32_t edge,bool dark,bool selected)
+{
+    if(r.w<=28 || r.h<=12)return;
+    const uint32_t glint=icon_mix(fill,0xFFFFFFFF,dark?58:210);
+    const uint32_t foot=icon_mix(fill,0x000000FF,dark?116:74);
+    horizontal(r.x+13,r.y+2,r.w-26,selected?icon_mix(glint,edge,dark?80:55):glint);
+    horizontal(r.x+12,r.y+r.h-3,r.w-24,foot);
+    horizontal(r.x+15,r.y+r.h-2,r.w-30,icon_mix(foot,edge,78));
 }
 static void card(Rect rect, uint32_t edge, uint32_t fill)
 {
     surface_shadow(rect,fill);
     if(solid_style==MATERIAL_ENAMEL && rect.w>28 && rect.h>12){
-        if(edge==border)edge=icon_mix(fill,dark_mode?0x000000FF:0xBAAFA1FF,90);
-        if(fill==beige && edge!=accent)edge=icon_mix(edge,accent,118);
+        if(edge==border)edge=icon_mix(edge,0x000000FF,dark_mode?12:24);
     }
     /* A scrolled card's straight body is opaque. Only the outer pixel at
        each side survives the interior fill; retain both complete rounded
@@ -3800,15 +3828,9 @@ static void card(Rect rect, uint32_t edge, uint32_t fill)
         }
     }else pill(rect, 12, edge);
     pill((Rect){rect.x + 1, rect.y + 1, rect.w - 2, rect.h - 2}, 11, fill);
-    if(solid_style!=MATERIAL_SOLID && rect.w>28)
-        horizontal(rect.x+14,rect.y+2,rect.w-28,solid_style==MATERIAL_ENAMEL?
-            icon_mix(fill,0xFFFFFFFF,dark_mode?42:162):dark_mode?icon_mix(fill,accent,58):0xFFFFFFB0);
-    if(solid_style==MATERIAL_ENAMEL && rect.w>28 && rect.h>8){
-        /* Raised matte plastic lip and a precise light edge; palette
-           and light/dark preferences remain independent. */
-        horizontal(rect.x+13,rect.y+rect.h-3,rect.w-26,icon_mix(fill,0x000000FF,dark_mode?110:47));
-        horizontal(rect.x+16,rect.y+rect.h-2,rect.w-32,icon_mix(fill,edge,146));
-    }
+    if(solid_style==MATERIAL_AERO && rect.w>28)
+        horizontal(rect.x+14,rect.y+2,rect.w-28,dark_mode?icon_mix(fill,accent,58):0xFFFFFFB0);
+    if(solid_style==MATERIAL_ENAMEL)retro_lip(rect,fill,edge,dark_mode,edge==accent);
 }
 
 static void focus_line(Rect rect)
@@ -4248,11 +4270,10 @@ static void glossy_button_fill(Rect rect,uint32_t edge,uint32_t fill,uint32_t sh
     pill(rect,13,edge);
     pill((Rect){rect.x+2,rect.y+2,rect.w-4,rect.h-4},11,fill);
     if(solid_style==MATERIAL_SOLID)return;
-    if(solid_style==MATERIAL_AERO)
+    if(solid_style==MATERIAL_AERO){
         pill((Rect){rect.x+3,rect.y+3,rect.w-6,rect.h/2+3},10,shine);
-    if(rect.w>24)horizontal(rect.x+12,rect.y+4,rect.w-24,solid_style==MATERIAL_ENAMEL?icon_mix(fill,0xFFFFFFFF,dark_mode?46:174):0xFFFCF8FF);
-    if(solid_style==MATERIAL_ENAMEL && rect.w>26 && rect.h>9)
-        horizontal(rect.x+13,rect.y+rect.h-4,rect.w-26,icon_mix(fill,0x000000FF,dark_mode?125:56));
+        if(rect.w>24)horizontal(rect.x+12,rect.y+4,rect.w-24,0xFFFCF8FF);
+    }else if(solid_style==MATERIAL_ENAMEL)retro_lip(rect,fill,edge,dark_mode,edge==accent);
 }
 static void glossy_button_state(Rect rect, bool focused)
 {
@@ -4891,7 +4912,7 @@ static void draw_cache_settings(const UiView *v)
             if(!settings_document_visible(r,156,CACHE_DOC_H))continue;
             format_cache_size(size,sizeof(size),bytes[i]);
             snprintf(detail,sizeof(detail),cc_text(CC_TX_U_FILES_S_0023),(unsigned)count[i],size);
-            shared_setting_tile(pane_rect(pane_wide,r),appearance_palette(current_theme,dark_mode),v->settings_selected==i,icons[i],cc_text(names[i]),detail,solid_style);
+            shared_setting_tile(pane_rect(pane_wide,r),appearance_material_palette(current_theme,dark_mode,solid_style),v->settings_selected==i,icons[i],cc_text(names[i]),detail,solid_style);
         }
         sc_close();
         pill((Rect){829,156,9,CACHE_DOC_H},4,border);
@@ -5085,7 +5106,7 @@ static void draw_connections_settings(const UiView *view)
     for(unsigned i=0;i<CONNECTION_OPTIONS;++i){
         Rect r=settings_document_row(connection_options[i],connection_doc_pos);
         if(!settings_document_visible(r,212,CONNECTION_DOC_H))continue;
-        shared_setting_tile(pane_rect(pane_wide,r),appearance_palette(current_theme,dark_mode),view->settings_selected==i&&!view->workspace_nav,icons[i],titles[i],values[i],solid_style);
+        shared_setting_tile(pane_rect(pane_wide,r),appearance_material_palette(current_theme,dark_mode,solid_style),view->settings_selected==i&&!view->workspace_nav,icons[i],titles[i],values[i],solid_style);
     }
     sc_close();
     pill((Rect){829,212,9,CONNECTION_DOC_H},4,border);
@@ -5421,7 +5442,7 @@ static void draw_language_settings(const UiView *view)
              cc_source(cc_system_language()==CC_LANG_ENGLISH?CC_TX_ENGLISH_1226:CC_TX_ESPANOL_1227));
     for(unsigned i=0;i<3;++i){
         Rect r=pane_rect(pane_wide,language_choice(i));
-        shared_language_tile(r,appearance_palette(current_theme,dark_mode),view->settings_selected==i,
+        shared_language_tile(r,appearance_material_palette(current_theme,dark_mode,solid_style),view->settings_selected==i,
             cc_language_mode()==modes[i],i,cc_language_mode(),system,solid_style);
     }
     if(view->settings_notice[0])fit_label(170,412,661,1,muted,view->settings_notice);
@@ -5445,7 +5466,7 @@ static void draw_controller_settings(const UiView *view)
     Rect viewport={168,145,654,CONTROL_DOC_H};
     input_doc_pos=(int)sc_open(SC_INPUT_SETTINGS,viewport,1,1,CONTROL_DOC_H,0,CONTROL_DOC_H+CONTROL_DOC_RANGE,(size_t)input_doc_pos);
     if(!sc_paint)sc_clip=pane_rect(pane_wide,viewport);
-    const Palette *p=appearance_palette(current_theme,dark_mode);
+    const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
     shared_controls_headings(pane_x(pane_wide,168),145-input_doc_pos,pane_x(pane_wide,822)-pane_x(pane_wide,168),p,cc_language_mode(),145,425);
     for(unsigned i=0;i<CONTROL_OPTION_COUNT;++i){
         Rect r=settings_document_row(controller_option_rect(i),input_doc_pos);
@@ -5947,14 +5968,14 @@ static void draw_settings(const UiView *view)
             if(!sc_paint)sc_clip=pane_rect(pane_wide,viewport);
             appearance_heading(132-appearance_pos,CC_TX_STYLE_COLORS);
             for(unsigned i=0;i<THEME_COUNT;i++){
-                Rect r=app_display(theme_card(i),appearance_pos);const Palette *p=appearance_palette(i,dark_mode);
+                Rect r=app_display(theme_card(i),appearance_pos);const Palette *p=appearance_material_palette(i,dark_mode,solid_style);
                 if(r.y+r.h<=APP_DOC_TOP||r.y>=APP_DOC_TOP+APP_DOC_HEIGHT)continue;
                 shared_palette_tile(pane_rect(pane_wide,r),p,i==current_theme,view->settings_selected==i+1,cc_language_mode());
             }
             /* The final two unused cells become a live preview, not fake actions. */
             Rect sample=app_display(app_palette_sample(),appearance_pos);
             if(sample.y+sample.h>APP_DOC_TOP && sample.y<APP_DOC_TOP+APP_DOC_HEIGHT){
-                const Palette *p=appearance_palette(current_theme,dark_mode);
+                const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
                 card(sample,p->outline,p->base);
                 Rect mini={sample.x+11,sample.y+10,94,50};
                 card(mini,p->outline,p->surface);
@@ -5975,7 +5996,7 @@ static void draw_settings(const UiView *view)
                 const bool selected=solid_style==i;const unsigned saved=solid_style;
                 SetupOptions staged=ui_setup_current(false,false);staged.solid=i;
                 solid_style=i;
-                shared_appearance_choice(pane_rect(pane_wide,r),appearance_palette(current_theme,dark_mode),view->settings_selected==material_ids[i],1,&staged,cc_language_mode());
+                shared_appearance_choice(pane_rect(pane_wide,r),appearance_material_palette(current_theme,dark_mode,solid_style),view->settings_selected==material_ids[i],1,&staged,cc_language_mode());
                 solid_style=saved;
                 if(selected)action_icon(r.x+r.w-26,r.y+8,2,ICON_CHECK,accent);
             }
@@ -5983,7 +6004,7 @@ static void draw_settings(const UiView *view)
             for(unsigned mode=0;mode<2;mode++){
                 bool dark=mode!=0;Rect r=app_display(dark?appearance_dark:appearance_light,appearance_pos);
                 if(!settings_document_visible(r,APP_DOC_TOP,APP_DOC_HEIGHT))continue;
-                const Palette *p=appearance_palette(current_theme,dark);
+                const Palette *p=appearance_material_palette(current_theme,dark,solid_style);
                 SetupOptions staged=ui_setup_current(false,false);staged.dark=dark;
                 shared_appearance_choice(pane_rect(pane_wide,r),p,view->settings_selected==(dark?APPEARANCE_DARK:APPEARANCE_LIGHT),0,&staged,cc_language_mode());
                 if(dark==dark_mode)action_icon(r.x+r.w-24,r.y+8,2,ICON_CHECK,p->success);
@@ -5994,13 +6015,13 @@ static void draw_settings(const UiView *view)
             for(unsigned i=0;i<3;i++){
                 Rect opt=app_display(app_choice(options[i]),appearance_pos);
                 if(!settings_document_visible(opt,APP_DOC_TOP,APP_DOC_HEIGHT))continue;
-                shared_appearance_display(pane_rect(pane_wide,opt),appearance_palette(current_theme,dark_mode),view->settings_selected==options[i],i,&display,cc_language_mode());
+                shared_appearance_display(pane_rect(pane_wide,opt),appearance_material_palette(current_theme,dark_mode,solid_style),view->settings_selected==options[i],i,&display,cc_language_mode());
             }
             appearance_heading(810-appearance_pos,CC_TX_NAVIGATION_0625);
             const Rect r=app_display(appearance_menu,appearance_pos);
             SetupOptions staged=ui_setup_current(false,false);
             if(settings_document_visible(r,APP_DOC_TOP,APP_DOC_HEIGHT))
-                shared_appearance_choice(pane_rect(pane_wide,r),appearance_palette(current_theme,dark_mode),view->settings_selected==APPEARANCE_DRAWER,2,&staged,cc_language_mode());
+                shared_appearance_choice(pane_rect(pane_wide,r),appearance_material_palette(current_theme,dark_mode,solid_style),view->settings_selected==APPEARANCE_DRAWER,2,&staged,cc_language_mode());
             sc_close();
             const int thumb=APP_DOC_HEIGHT*APP_DOC_HEIGHT/(APP_DOC_HEIGHT+APP_DOC_RANGE);
             pill((Rect){842,APP_DOC_TOP,4,APP_DOC_HEIGHT},2,border);
@@ -6215,7 +6236,7 @@ static void draw_settings(const UiView *view)
 
 static void skeleton_block(Rect area)
 {
-    const Palette *palette=appearance_palette(current_theme,dark_mode);
+    const Palette *palette=appearance_material_palette(current_theme,dark_mode,solid_style);
     const uint32_t tone=appearance_skeleton(palette,0);
     if(notch_options&NOTCH_REDUCE_MOTION){pill(area,6,tone);return;}
 #ifndef CREAM_PERF_BASELINE
@@ -7100,8 +7121,11 @@ static uint32_t notch_under_pixel(int x,int y){
 static void draw_notch_surface(bool detailed,int extension)
 {
     Rect r=notch_surface(detailed,extension);
+    const bool retro=solid_style==MATERIAL_ENAMEL;
+    const uint32_t shell=retro?icon_mix(background,0x000000FF,dark_mode?76:8):cream;
+    if(retro)surface_shadow_material(r,solid_style,background,dark_mode);
     if(!extension){
-        pill(r,10,border);pill((Rect){r.x+1,0,r.w-2,r.h-1},9,cream);
+        pill(r,10,border);pill((Rect){r.x+1,0,r.w-2,r.h-1},9,shell);
     }else{
         static NotchCoverage edge[NOTCH_EDGE_HEIGHT][NOTCH_EDGE_WIDTH];
         static bool ready;
@@ -7112,18 +7136,18 @@ static void draw_notch_surface(bool detailed,int extension)
                 NotchCoverage c=edge[y][x];
                 if(y>0&&c.inner==16)break;
                 if(c.outer){
-                    uint32_t tone=icon_mix(border,cream,(c.inner*255u)/c.outer);
+                    uint32_t tone=icon_mix(border,shell,(c.inner*255u)/c.outer);
                     int l=NOTCH_EDGE_X+x,rr=WIDTH-1-l;
                     horizontal(l,y,1,c.outer==16?tone:icon_mix(notch_under_pixel(l,y),tone,c.outer*255u/16));
                     horizontal(rr,y,1,c.outer==16?tone:icon_mix(notch_under_pixel(rr,y),tone,c.outer*255u/16));
                 }
             }
-            int left=NOTCH_EDGE_X+x;horizontal(left,y,WIDTH-2*left,y?cream:border);
+            int left=NOTCH_EDGE_X+x;horizontal(left,y,WIDTH-2*left,y?shell:border);
         }
         pill((Rect){r.x,r.h-24,r.w,24},12,border);
-        pill((Rect){r.x+1,r.h-24,r.w-2,23},11,cream);
+        pill((Rect){r.x+1,r.h-24,r.w-2,23},11,shell);
         for(int y=NOTCH_EDGE_HEIGHT;y<r.h-12;y++){
-            horizontal(r.x,y,1,border);horizontal(r.x+1,y,r.w-2,cream);horizontal(r.x+r.w-1,y,1,border);
+            horizontal(r.x,y,1,border);horizontal(r.x+1,y,r.w-2,shell);horizontal(r.x+r.w-1,y,1,border);
         }
     }
     if(!solid_style)pill((Rect){85,2,WIDTH-170,6},3,icon_mix(cream,dark_mode?accent:0xFFFFFFFF,dark_mode?58:92));
@@ -7840,9 +7864,10 @@ static void draw_rail_ticket(const UiView *v,Rect r,bool open){
     const uint32_t edge=icon_mix(ink,accent,115);
     /* Same paper as the rail: blend the left shoulder into the card instead
        of layering a second tinted handle over it. A perforated seam remains. */
+    const uint32_t rail_fill=solid_style==MATERIAL_ENAMEL?beige:cream;
     pill((Rect){r.x-6,r.y,r.w+6,r.h},10,open?accent:border);
-    pill((Rect){r.x-6,r.y+1,r.w+5,r.h-2},9,cream);
-    if(open)horizontal(r.x-6,r.y+1,7,cream);
+    pill((Rect){r.x-6,r.y+1,r.w+5,r.h-2},9,rail_fill);
+    if(open)horizontal(r.x-6,r.y+1,7,rail_fill);
     for(int y=r.y+8;y<r.y+r.h-8;y+=7)
         pill((Rect){r.x+3,y,2,4},1,icon_mix(cream,muted,150));
     const int mid=r.x+r.w/2+1;
@@ -7883,14 +7908,16 @@ static void draw_workspace_rail(const UiView *view,unsigned active)
     OSTime now=OSGetSystemTime();
     if(nav_led_goal<0 || notch_options&NOTCH_REDUCE_MOTION){nav_led_goal=goal;nav_led_started=0;}
     else if(goal!=nav_led_goal){nav_led_from=nav_led_frame(now);nav_led_goal=goal;nav_led_started=now;}
-    card((Rect){slide-13,70,175,408},view->workspace_nav?accent:border,cream);
+    const bool retro=solid_style==MATERIAL_ENAMEL;
+    const uint32_t rail_fill=retro?beige:cream;
+    card((Rect){slide-13,70,175,408},view->workspace_nav?accent:border,rail_fill);
     const char *names[]={cc_text(CC_TX_HOME_0516),cc_text(CC_TX_LAN_1243),cc_text(CC_TX_CLOUD_0713),cc_text(CC_TX_SAVED_GAMES_0481),cc_text(CC_TX_STORAGE_0157),cc_text(CC_TX_GALLERY_0471),cc_text(CC_TX_ACTIVITY_0139),cc_text(CC_TX_SETTINGS_0154)};
     for(unsigned i=0;i<8;++i) {
         Rect rect=proto_nav_row(i);rect.x+=slide;
         const bool focused=view->workspace_nav && i==view->workspace_cursor;
-        uint32_t fill=i==active||focused?beige:cream;
+        uint32_t fill=i==active||focused?(retro?icon_mix(cream,accent,dark_mode?32:48):beige):rail_fill;
         if(i==active || focused) {
-            card(rect,focused?accent:border,fill);
+            card(rect,(focused||retro)?accent:border,fill);
             if(i==active && (!renderer||capture))pill((Rect){rect.x+3,rect.y+8,3,19},2,accent);
             if(focused && !(notch_options&NOTCH_REDUCE_MOTION))
                 add_motion((Rect){rect.x+37,rect.y+rect.h-6,68,2},ink,MOTION_FOCUS);
@@ -9838,7 +9865,7 @@ static void draw_launcher(const UiView *view)
 
 enum { STORAGE_REVEAL_MS=680 };
 static void sd_skeleton_block(Rect area){
-    const Palette *p=appearance_palette(current_theme,dark_mode);
+    const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
     unsigned phase=(notch_options&NOTCH_REDUCE_MOTION)?0:(unsigned)(OSTicksToMilliseconds(OSGetSystemTime())*3/5);
     pill(area,6,appearance_skeleton(p,phase));
 }
@@ -10829,11 +10856,12 @@ static void draw_page(const UiView *view)
     char text[144];
     static uint32_t *wallpaper;
     static uint32_t last_base,last_accent;
+    static unsigned last_material;
     if(!wallpaper)wallpaper=malloc(sizeof(canvas));
-    if(!wallpaper || last_base!=background || last_accent!=accent) {
+    if(!wallpaper || last_base!=background || last_accent!=accent || last_material!=solid_style) {
         for(int y=0;y<HEIGHT;++y)horizontal(0,y,WIDTH,background);
-        paint_theme_mask(MASK(pattern_app),0,0,background,accent,true);
-        if(wallpaper){memcpy(wallpaper,canvas,sizeof(canvas));last_base=background;last_accent=accent;}
+        if(solid_style!=MATERIAL_ENAMEL)paint_theme_mask(MASK(pattern_app),0,0,background,accent,true);
+        if(wallpaper){memcpy(wallpaper,canvas,sizeof(canvas));last_base=background;last_accent=accent;last_material=solid_style;}
     } else memcpy(canvas,wallpaper,sizeof(canvas));
     /* Direct route: the updater owns its header/notch. Avoid painting the
        notch twice and going through the generic settings frame on entry. */
@@ -13363,7 +13391,7 @@ static unsigned draw_motions(SDL_Renderer *renderer, OSTime now)
             continue;
         }
         if (m->kind == MOTION_SKELETON) {
-            const uint32_t tint=appearance_skeleton(appearance_palette(current_theme,dark_mode),ms);
+            const uint32_t tint=appearance_skeleton(appearance_material_palette(current_theme,dark_mode,solid_style),ms);
             SDL_SetRenderDrawColor(renderer,tint>>24,(tint>>16)&255u,(tint>>8)&255u,255);
             SDL_Rect body = {r.x + 3, r.y + 2, r.w - 6, r.h - 4};
             SDL_RenderFillRect(renderer, &body);

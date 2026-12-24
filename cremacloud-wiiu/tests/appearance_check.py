@@ -50,6 +50,17 @@ int main(void)
                 for(unsigned j=0;j<3;++j)
                     assert(contrast(tones[i],fills[j])>=4.5);
             assert(contrast(p->surface,p->primary)>=4.5);
+            assert(appearance_material_palette(theme,mode!=0,MATERIAL_AERO)==p);
+            assert(appearance_material_palette(theme,mode!=0,MATERIAL_SOLID)==p);
+            const Palette *retro=appearance_material_palette(theme,mode!=0,MATERIAL_ENAMEL);
+            assert(retro->name==p->name && retro->text==p->text);
+            /* A material affects actual large surfaces, not only outline pixels. */
+            assert(retro->base!=p->base && retro->panel!=p->panel && retro->surface!=p->surface);
+            assert(contrast(retro->surface,retro->base)>1.12);
+            const uint32_t rtones[]={retro->text,retro->secondary,retro->primary,retro->success};
+            const uint32_t rfills[]={retro->base,retro->surface,retro->panel};
+            for(unsigned i=0;i<4;++i)for(unsigned j=0;j<3;++j)
+                assert(contrast(rtones[i],rfills[j])>=4.5);
             const uint32_t quiet=appearance_skeleton(p,0),shimmer=appearance_skeleton(p,500);
             assert(quiet!=p->surface && shimmer!=quiet && quiet==appearance_skeleton(p,1000));
             assert(contrast(shimmer,p->surface)>contrast(quiet,p->surface));
@@ -83,7 +94,7 @@ int main(void)
     assert(!invalid.theme && invalid.solid && !invalid.notch && !invalid.dark);
     const AppearancePrefs malformed=parse("");
     assert(!malformed.theme && !malformed.solid && !malformed.notch && !malformed.dark);
-    puts("All 14 palette/mode pairs meet 4.5:1 on text tones, all 42 appearance combinations round-trip, and legacy preferences load.");
+    puts("All normal and Retro palette/mode pairs meet 4.5:1 on text tones, all 42 appearance combinations round-trip, and legacy preferences load.");
     return 0;
 }
 """
@@ -102,4 +113,4 @@ with tempfile.TemporaryDirectory(prefix="cream-appearance-") as path:
 ui=(root / "ui.c").read_text(encoding="utf-8")
 assert "if(contains(appearance_light,x,y))return APPEARANCE_LIGHT;" in ui
 assert "if(contains(appearance_dark,x,y))return APPEARANCE_DARK;" in ui
-assert "appearance_skeleton(palette,phase)" in ui and "appearance_skeleton(appearance_palette(current_theme,dark_mode),ms)" in ui
+assert "appearance_skeleton(palette,phase)" in ui and "appearance_skeleton(appearance_material_palette(current_theme,dark_mode,solid_style),ms)" in ui
