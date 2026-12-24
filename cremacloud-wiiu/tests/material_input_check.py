@@ -96,4 +96,3 @@ assert 'const unsigned panel_clip=material_content_begin(' in ui
 assert 'surface_shadow_profile(face,radius,false,dark_mode,solid_style)' in ui
 assert ui.index('surface_shadow_profile(face,radius,false,dark_mode,solid_style)') < ui.index('material_content_begin(face,solid_style,true,open,0)')
 print('Native appearance: complete named ES/EN picker captions with production layout, nested material clips, stepped focus, shared tab shadow, elastic retarget/reduced motion.')
-
