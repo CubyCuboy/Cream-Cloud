@@ -131,4 +131,3 @@ with tempfile.TemporaryDirectory(prefix='cream-spacing-') as tmp:
  d=Path(tmp);(d/'test.c').write_text(code,encoding='utf8');exe=d/('test.exe' if os.name=='nt' else 'test')
  cmd=['cl','/nologo','/std:c11','/utf-8','/I'+str(root),'test.c'] if shutil.which('cl') else ['cc','-std=c11','-I'+str(root),'test.c','-lm','-o',str(exe)]
  subprocess.run(cmd,cwd=d,check=True);subprocess.run([str(exe)],cwd=d,check=True)
-
