@@ -213,6 +213,9 @@ int main(void) {
     assert(audio_cycle_music_order(1)&&audio_music_order()==MUSIC_ORDER_SHUFFLE);
     music_finished=true;assert(audio_music_tick()&&!music_finished&&!music_same_system(previous,selected_track));
     select_music(NULL,true,false);
+    assert(audio_now_playing_enabled());assert(audio_set_now_playing_enabled(false));
+    now_playing_enabled=true;now_playing_load();assert(!audio_now_playing_enabled());
+    assert(audio_set_now_playing_enabled(true));now_playing_enabled=false;now_playing_load();assert(audio_now_playing_enabled());
     return 0;
 }
 """

@@ -47,6 +47,7 @@ static int fat_rename(const char *src,const char *dst){
     return rename(src,dst);
 }
 #define rename fat_rename
+static unsigned SDL_GetTicks(void){return 500;}
 #include "sound_bank_runtime.inc"
 #undef rename
 int main(void){

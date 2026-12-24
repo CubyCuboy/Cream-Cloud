@@ -65,7 +65,8 @@ second=r'''
 typedef struct{unsigned audio_slider_active,settings_selected,settings_page,rest_seek_preview;bool resting,settings_open;} UiView;
 enum{UI_EFFECTS_PAGE=21,SOUND_ACCEPT};
 static unsigned control_kind,level,persist_count,preview_count,seek_count;static bool valid=true;
-static unsigned applied_seek;
+static unsigned applied_seek;static bool preview_held;
+static void audio_remote_preview_hold(bool held){preview_held=held;}
 static bool ui_audio_slider_valid(const UiView *v,unsigned k){return valid&&k==control_kind;}
 static int ui_audio_slider_hit(const UiView *v,int x,int y,int *l,int *r){if(!valid||y!=40)return -1;*l=100;*r=200;return control_kind;}
 static bool audio_set_level(unsigned k,int v,bool persist){level=v;persist_count+=persist;return true;}
@@ -75,10 +76,10 @@ static bool audio_music_timeline(uint32_t *a,uint32_t *d){*d=10000;return true;}
 static bool audio_music_seek(uint32_t pos){++seek_count;applied_seek=pos;return true;}
 '''+contact+r'''
 int main(void){UiView v={0};v.settings_open=true;v.settings_page=2;bool dirty=false;control_kind=3;
- assert(audio_slider_contact(&v,0,true,true,false,120,40,100,&dirty)&&v.audio_slider_active==4&&level==20&&dirty&&v.settings_selected==10);
+ assert(audio_slider_contact(&v,0,true,true,false,120,40,100,&dirty)&&v.audio_slider_active==4&&level==20&&dirty&&v.settings_selected==10&&preview_held);
  assert(audio_slider_contact(&v,0,false,true,false,220,100,120,&dirty)&&level==100&&persist_count==0);
  assert(audio_slider_contact(&v,0,false,true,false,80,100,140,&dirty)&&level==0&&persist_count==0);
- assert(audio_slider_contact(&v,0,false,false,false,0,0,150,&dirty)&&persist_count==1&&v.audio_slider_active==0);
+ assert(audio_slider_contact(&v,0,false,false,false,0,0,150,&dirty)&&persist_count==1&&v.audio_slider_active==0&&!preview_held);
  control_kind=4;v.resting=true;assert(audio_slider_contact(&v,1,true,true,false,150,40,200,&dirty)&&v.rest_seek_preview==50&&seek_count==0);
  assert(audio_slider_contact(&v,1,false,true,false,190,70,220,&dirty)&&v.rest_seek_preview==90&&seek_count==0);
  assert(audio_slider_contact(&v,1,false,false,false,0,0,240,&dirty)&&seek_count==1&&applied_seek==9000);

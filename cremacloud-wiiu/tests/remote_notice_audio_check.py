@@ -35,10 +35,11 @@ typedef unsigned char Uint8;
 typedef int pthread_t;typedef int WPADChan;typedef int WENCParams;typedef int WPADError;typedef void (*WPADCallback)(WPADChan,WPADError);
 enum{WPAD_SPEAKER_CMD_ON=1,WPAD_SPEAKER_CMD_UNMUTE,WPAD_SPEAKER_CMD_OFF,WPAD_SPEAKER_CMD_PLAY,WPAD_ERROR_NONE=0,WPAD_ERROR_NOT_READY=-2,WPAD_ERROR_NO_CONTROLLER=-1,WENC_MODE_RESET=0,WENC_MODE_CONTINUE=1};
 static int speakerVol=3,packets,powerups,powerdowns,amps,plays,resets,reset_packets,rejections,decoder_state,encoded_state;
-static uint32_t now,until,ack_at,last_send,inject_time;
+static uint32_t now,until,ack_at,last_send,inject_time,hold_until,hold_gain_at;
+static bool hold_case;static int released_packets;static unsigned held_request;
 static bool inject_new,fail_send,encoded_fail,inject_disconnect,encoded_reset;
 static int inject_at;
-static void inject(void);
+static void inject(void);static void change_held_gain(void);
 static bool enabled,unmuted,requires_play,played;static WPADCallback ack;static int ack_cmd;
 static atomic_bool video_focus,os_audio_suspended,stop_remote;
 static char mount_path[192];static void audio_path(char p[440],const char *n){snprintf(p,440,"%s",n);}
@@ -88,12 +89,15 @@ static void SDL_Delay(unsigned d){
     WPADCallback fn=ack;ack=NULL;fn(1,WPAD_ERROR_NONE);
  }
  if(inject_new&&packets>=inject_at&&now>=inject_time){inject_new=false;inject();inject_time=0;}
+ if(hold_case){if(now>=hold_until){audio_remote_preview_hold(false);hold_case=false;released_packets=packets;}
+    else{audio_remote_preview_hold(true);if(hold_gain_at&&now>=hold_gain_at){hold_gain_at=0;change_held_gain();}}}
  if(now>=until)atomic_store(&stop_remote,true);
 }
 static int pthread_create(pthread_t *t,void *a,void*(*fn)(void*),void*b){return 0;}
 static int pthread_join(pthread_t t,void *arg){return 0;}
 #define __WIIU__ 1
 #include "sound_bank_runtime.inc"
+static void change_held_gain(void){held_request=atomic_load(&remote_request);assert(audio_set_remote_speaker_level(65,false));assert(atomic_load(&remote_request)==held_request);}
 static void inject(void){
  if(inject_disconnect)audio_remote_preview_channel(-1);
  else assert(audio_adjust_remote_speaker(1));
@@ -169,6 +173,16 @@ int main(void){
  // Disconnection after a real report stops safely, no TV fallback.
  assert(audio_adjust_remote_speaker(1));inject_disconnect=true;inject_at=packets+1;inject_new=true;turn(2100);
  assert(packets==base+1&&audio_remote_sample_status()==REMOTE_SAMPLE_NO_REMOTE);
+ // A full physical hold spans multiple actual cue lengths. The series
+ // stays on one powered speaker + predictive state; release stops packets.
+ inject_disconnect=false;audio_remote_preview_channel(1);atomic_store(&remote_gain,25);
+ base=packets;int start_on=powerups,start_reset=resets;audio_remote_preview_hold(true);
+ hold_case=true;hold_gain_at=now+1300;hold_until=now+3200;turn(4100);
+ assert(!atomic_load(&remote_preview_continuous)&&!atomic_load(&remote_request)&&packets==released_packets&&packets>base+35);
+ assert(powerups==start_on+1&&resets==start_reset+1&&audio_remote_speaker_level()==65&&held_request!=0);
+ // A zero level is silent even when the user keeps the physical contact down.
+ base=packets;assert(audio_set_remote_speaker_level(0,true));audio_remote_preview_hold(true);hold_case=true;hold_gain_at=0;hold_until=now+650;turn(1100);
+ assert(packets==base&&!atomic_load(&remote_request));
  assert(!local_sounds&&!local_notices); // No TV sound or fabricated notification.
  return 0;
 }

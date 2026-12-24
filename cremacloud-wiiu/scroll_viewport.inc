@@ -43,7 +43,8 @@ static Rect sc_track(int k,const Rect *r){
   case SC_SETTINGS_OTHER:if(sc_z[k].pitch==1)x=r->x+r->w+7;break;
   case SC_QUEUE:x=808;break;
   case SC_FILES:x=809;break;
-  case SC_ROCKOLA:x=743;break;
+  case SC_MUSIC_LIB:x=r->x+r->w+14;break;
+  case SC_ROCKOLA:x=r->x+r->w+20;break; /* exclusive rail; never cover favorite/exclude */
   case SC_NOTES_FULL:x=740;y=158;h=141;break; /* between the two real scroll buttons */
   case SC_DEBUG:x=r->x+r->w+10;break;
   case SC_SETUP:x=817;break;

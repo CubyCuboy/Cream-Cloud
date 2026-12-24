@@ -122,7 +122,8 @@ int main(void){
     }
     assert(sound_heading_tops[0]-sound_viewport.y==SETTINGS_PAD);
     gap(sound_heading_tops[0],player_card.y,player_controls[6].y+player_controls[6].h,sound_heading_tops[1]);
-    gap(sound_heading_tops[1],player_controls[11].y,player_controls[11].y+player_controls[11].h,sound_heading_tops[2]);
+    gap(sound_heading_tops[1],player_controls[11].y,player_controls[13].y+player_controls[13].h,sound_heading_tops[2]);
+    assert(player_controls[13].y-(player_controls[11].y+player_controls[11].h)==SETTINGS_PAD);
     gap(sound_heading_tops[2],player_controls[4].y,player_controls[9].y+player_controls[9].h,sound_heading_tops[3]);
     gap(sound_heading_tops[3],player_controls[10].y,player_controls[5].y+player_controls[5].h,SOUND_DOC_END);
     gap(connection_headings[0],connection_options[0].y,connection_options[2].y+connection_options[2].h,connection_headings[1]);

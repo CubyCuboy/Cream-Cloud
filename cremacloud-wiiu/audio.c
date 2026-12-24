@@ -5,6 +5,7 @@ static void audio_play_pitch(SoundCue cue,unsigned gain,unsigned pitch);
 #include "music_wav.h"
 #include "music_cycle.h"
 #include "music_art.h"
+#include "music_metadata.h"
 #include "album_raster.h"
 #include "rockola_rules.h"
 /* Artwork decoding is independent of the threaded gallery decoder's globals. */
@@ -186,12 +187,13 @@ bool audio_music_seek(uint32_t position_ms){
 #endif
 }
 
-typedef struct { uint32_t big[ALBUM_FULL*ALBUM_FULL],small[ALBUM_NORMAL*ALBUM_NORMAL]; } AlbumPlanes;
+typedef struct { uint32_t big[ALBUM_FULL*ALBUM_FULL],small[ALBUM_NORMAL*ALBUM_NORMAL],player[ALBUM_PLAYER_W*ALBUM_PLAYER_H]; } AlbumPlanes;
 static AlbumPlanes album_surfaces[3]; /* two live covers + one worker; <900 KiB, no frame-thread memcpy */
 typedef struct {
     AlbumPlanes *planes;bool preview;
-    char path[600];
-    unsigned width,height,small_w,small_h;
+    char path[880];
+    MusicTags tags;
+    unsigned width,height,small_w,small_h,player_w,player_h;
     bool loaded;
 #ifdef __WIIU__
     bool requested;
@@ -222,7 +224,8 @@ static void cover_set_path(CoverCache *cover,const char *path)
 #ifdef __WIIU__
         cover->requested=false;
 #endif
-        cover->width=cover->height=cover->small_w=cover->small_h=0;
+        cover->width=cover->height=cover->small_w=cover->small_h=cover->player_w=cover->player_h=0;
+        cover->tags=(MusicTags){0};
     }
 }
 
@@ -233,6 +236,8 @@ static void cover_decode(CoverCache *cover)
         FILE *file=cover->path[0]?fopen(cover->path,"rb"):NULL;
         if(file){
             unsigned char *storage;
+            if(!cover->preview)cover->tags=music_tags_file(file);
+            (void)fseek(file,0,SEEK_SET);
             MusicPicture picture=music_picture_file(file,&storage);
             fclose(file);
             int w=0,h=0,ch=0;
@@ -241,8 +246,9 @@ static void cover_decode(CoverCache *cover)
                 unsigned char *pixels=stbi_load_from_memory(picture.bytes,(int)picture.size,&w,&h,&ch,4);
                 if(pixels){
                     if(music_image_dimensions(w,h)){
-                        album_raster(pixels,w,h,cover->preview?ALBUM_FULL:ALBUM_PLAYER_W,cover->preview?ALBUM_FULL:ALBUM_PLAYER_H,
+                        album_raster(pixels,w,h,ALBUM_FULL,ALBUM_FULL,
                                      cover->planes->big,&cover->width,&cover->height);
+                        if(!cover->preview)album_raster(pixels,w,h,ALBUM_PLAYER_W,ALBUM_PLAYER_H,cover->planes->player,&cover->player_w,&cover->player_h);
                         album_raster(pixels,w,h,cover->preview?ALBUM_NORMAL:ALBUM_REST_W,cover->preview?ALBUM_NORMAL:ALBUM_REST_H,
                                      cover->planes->small,&cover->small_w,&cover->small_h);
                     }
@@ -275,6 +281,7 @@ bool audio_cover_tick(void)
             album_spare=target->planes;target->planes=cover_job.output.planes;
             target->small_w=cover_job.output.small_w;target->small_h=cover_job.output.small_h;
             target->width=cover_job.output.width;target->height=cover_job.output.height;
+            target->player_w=cover_job.output.player_w;target->player_h=cover_job.output.player_h;target->tags=cover_job.output.tags;
             target->loaded=true;target->requested=false;
             changed=true;
         }
@@ -316,7 +323,15 @@ static const uint32_t *cover_pixels(CoverCache *cover,bool small,unsigned *width
     if(width)*width=w;if(height)*height=h;
     return w && h ? (small?cover->planes->small:cover->planes->big) : NULL;
 }
-const uint32_t *audio_music_art(bool rest,unsigned *w,unsigned *h){return cover_pixels(&track_cover,rest,w,h);}
+const uint32_t *audio_music_art(bool rest,unsigned *w,unsigned *h){
+    if(rest)return cover_pixels(&track_cover,true,w,h);
+    (void)cover_pixels(&track_cover,false,NULL,NULL);
+    if(w)*w=track_cover.player_w;if(h)*h=track_cover.player_h;
+    return track_cover.player_w&&track_cover.player_h?track_cover.planes->player:NULL;
+}
+const uint32_t *audio_music_art_full(unsigned *w,unsigned *h){return cover_pixels(&track_cover,false,w,h);}
+const char *audio_music_title(void){(void)cover_pixels(&track_cover,false,NULL,NULL);return track_cover.tags.title[0]?track_cover.tags.title:audio_current();}
+const char *audio_music_artist(void){(void)cover_pixels(&track_cover,false,NULL,NULL);return track_cover.tags.artist;}
 const uint32_t *audio_preview_art(bool full,unsigned *w,unsigned *h){return cover_pixels(&preview_cover,!full,w,h);}
 void audio_update_preview_art(const char *path){cover_set_path(&preview_cover,path);}
 void audio_music_spectrum(unsigned levels[AUDIO_SPECTRUM_BARS])
@@ -373,7 +388,7 @@ typedef struct {
     Sint16 samples[2048],left,right;
     size_t cursor,bytes,index,count;
     unsigned phase,rate,timeline_frames,timeline_duration;
-    char library_cover[600];
+    char library_cover[880];
     char name[160],source[880],folder[640],entry[256],owned[440];
     uint64_t source_length;int64_t source_mtime;
 } MusicSessionState;
@@ -1575,6 +1590,14 @@ static bool rockola_current_id(char id[ROCKOLA_ID_MAX])
     if(rockola.builtin){snprintf(id,ROCKOLA_ID_MAX,"%s",rockola.entry[0]?rockola.entry:ROCKOLA_BUILTIN_ID);return true;}
     return music_picker_path(id,ROCKOLA_ID_MAX,rockola.folder,rockola.entry);
 }
+bool audio_rockola_current(size_t index){
+    if(!music&&!decoder)return false;char wanted[ROCKOLA_ID_MAX],current[ROCKOLA_ID_MAX];
+    if(!rockola_entry_id(index,wanted))return false;
+    if(rockola_current_id(current))return !strcmp(current,wanted);
+    /* The regular library can be playing a system song while Rockola opens. */
+    if(audio_rockola_is_builtin(index))return !strcmp(wanted,selected_track[0]?selected_track:ROCKOLA_BUILTIN_ID);
+    return false;
+}
 unsigned audio_rockola_flags(size_t index)
 {
     char id[ROCKOLA_ID_MAX];
@@ -1802,7 +1825,7 @@ static bool rockola_play_prepared(void)
             recent_conversion.length=old_length;recent_conversion.mtime=old_mtime;
         }else remove(old_owned);
     }
-    cover_set_path(&track_cover,*path?path:NULL);
+    cover_set_path(&track_cover,picker_import.source[0]?picker_import.source:*path?path:NULL);
     /* Persist a bundled song exactly as if it had been selected in Sonido.
      * A raw SD track has no library ID and never replaces the library preference. */
     if(rockola.builtin && !music_session)save_music_preference();
@@ -2253,6 +2276,21 @@ bool audio_music_tick(void)
 }
 
 MusicOrder audio_music_order(void){return play_order[music_session];}
+static bool now_playing_enabled=true;
+bool audio_now_playing_enabled(void){return now_playing_enabled;}
+static void now_playing_load(void){
+    if(!mount_path[0])return;char path[440],bak[450];audio_path(path,"now-playing.cfg");FILE *f=fopen(path,"r");
+    if(!f){snprintf(bak,sizeof(bak),"%s.bak",path);f=fopen(bak,"r");}
+    if(f){unsigned v;if(fscanf(f,"%u",&v)==1&&v<=1u)now_playing_enabled=v!=0;fclose(f);}
+}
+bool audio_set_now_playing_enabled(bool enabled){
+    now_playing_enabled=enabled;if(!mount_path[0])return false;
+    char path[440],tmp[450],bak[450];audio_path(path,"now-playing.cfg");snprintf(tmp,sizeof tmp,"%s.tmp",path);snprintf(bak,sizeof bak,"%s.bak",path);
+    FILE *f=fopen(tmp,"w");if(!f)return false;bool ok=fprintf(f,"%u\n",enabled?1u:0u)>0;
+    if(fclose(f)||!ok)return false;if(rename(tmp,path)==0)return true;
+    FILE *old=fopen(path,"rb");if(!old)return false;fclose(old);remove(bak);
+    if(rename(path,bak))return false;if(!rename(tmp,path)){remove(bak);return true;}(void)rename(bak,path);return false;
+}
 static void music_order_load(void)
 {
     if(!mount_path[0])return;
@@ -2355,7 +2393,7 @@ void audio_init(const char *sd_mount)
         }
     }
     sound_prefs_load();
-    music_order_load();
+    music_order_load();now_playing_load();
     if(!loaded && !choose_first_track(false))select_music(NULL,true,false);
     if(!output_ready)return;
     SDL_AudioSpec desired = { .freq = 48000, .format = AUDIO_S16SYS, .channels = 2,

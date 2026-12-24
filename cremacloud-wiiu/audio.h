@@ -37,6 +37,7 @@ void audio_next_effect_bank(void);
 void audio_next_remote_speaker(void);
 bool audio_adjust_remote_speaker(int direction);
 bool audio_set_remote_speaker_level(unsigned percent,bool persist);
+void audio_remote_preview_hold(bool held);
 void audio_remote_channel(int channel);
 /* Settings-only sample destination; distinct from normal notification routing. */
 void audio_remote_preview_channel(int channel);
@@ -101,6 +102,11 @@ void audio_toggle_music_silence(void);
 bool audio_skip_track(int direction);
 enum { AUDIO_SPECTRUM_BARS=8 };
 const uint32_t *audio_music_art(bool rest,unsigned *width,unsigned *height);
+const uint32_t *audio_music_art_full(unsigned *width,unsigned *height);
+const char *audio_music_title(void);
+const char *audio_music_artist(void);
+bool audio_now_playing_enabled(void);
+bool audio_set_now_playing_enabled(bool enabled);
 const uint32_t *audio_preview_art(bool full,unsigned *width,unsigned *height);
 void audio_update_preview_art(const char *path);
 /* Nonblocking completion of requested embedded-cover decoding. */
@@ -125,6 +131,7 @@ bool audio_rockola_active(void);
 bool audio_rockola_builtin_active(void);
 size_t audio_rockola_count(void);
 bool audio_rockola_is_builtin(size_t index);
+bool audio_rockola_current(size_t index);
 const char *audio_rockola_name(size_t index);
 MusicPickerKind audio_rockola_kind(size_t index);
 bool audio_rockola_enter(size_t index);

@@ -3,7 +3,7 @@
 #include <stdbool.h>
 
 enum { NP_TOAST_MS=3400, NP_ENTER_MS=180, NP_EXIT_MS=230, NP_OPEN_MS=180,
-       NP_W=320, NP_H=78, NP_LEFT=140, NP_RIGHT=714, NP_TOP=88, NP_BOTTOM=408 };
+       NP_W=356, NP_H=96, NP_LEFT=126, NP_RIGHT=728, NP_TOP=76, NP_BOTTOM=423, NP_TOAST_Y=74 };
 typedef struct { int x,y,w,h; } NpBox;
 typedef struct {
     unsigned revision;
@@ -37,7 +37,7 @@ static inline unsigned np_open_progress(const NowPlayingState *s,uint64_t now,bo
 }
 static inline NpBox np_modal_box(const NowPlayingState *s,uint64_t now,bool reduced){
     unsigned p=np_open_progress(s,now,reduced);
-    return (NpBox){s->origin_x+(NP_LEFT-s->origin_x)*(int)p/1000,74+(NP_TOP-74)*(int)p/1000,
+    return (NpBox){s->origin_x+(NP_LEFT-s->origin_x)*(int)p/1000,NP_TOAST_Y+(NP_TOP-NP_TOAST_Y)*(int)p/1000,
         NP_W+(NP_RIGHT-NP_LEFT-NP_W)*(int)p/1000,NP_H+(NP_BOTTOM-NP_TOP-NP_H)*(int)p/1000};
 }
 static inline bool np_contains(NpBox b,int x,int y){return b.w>0&&b.h>0&&x>=b.x&&x<b.x+b.w&&y>=b.y&&y<b.y+b.h;}
@@ -62,14 +62,14 @@ static inline bool np_observe(NowPlayingState *s,bool *open,unsigned revision,bo
     return redraw;
 }
 static inline void np_open(NowPlayingState *s,uint64_t now,bool reduced){
-    s->origin_x=np_toast_x(s,now,reduced);
+    s->origin_x=np_visible(s,now)?np_toast_x(s,now,reduced):NP_LEFT+(NP_RIGHT-NP_LEFT-NP_W)/2;
     s->since=0;s->opened=now;s->focus=1;s->drag=s->drag_source=0;
 }
 static inline void np_close(NowPlayingState *s){s->since=0;s->opened=0;s->drag=s->drag_source=0;}
 
-enum { NP_SLIDER_X=297,NP_SLIDER_W=322 };
+enum { NP_SLIDER_X=308,NP_SLIDER_W=330 };
 static inline NpBox np_control(unsigned i){
-    if(i<3)return (NpBox){291+(int)i*132,196,120,52};
-    return (NpBox){NP_SLIDER_X-12,i==3?259:310,NP_SLIDER_W+24,42};
+    if(i<3)return (NpBox){303+(int)i*132,204,122,48};
+    return (NpBox){NP_SLIDER_X-12,i==3?270:319,NP_SLIDER_W+24,42};
 }
-static inline NpBox np_close_box(void){return (NpBox){591,367,101,28};}
+static inline NpBox np_close_box(void){return (NpBox){NP_LEFT+20,NP_BOTTOM-44,124,32};}

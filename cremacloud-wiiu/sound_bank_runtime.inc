@@ -7,6 +7,8 @@ static atomic_uint effect_override[SOUND_REST_POUR];
 static void remote_audio_forget(void){atomic_store(&remote_request,0);}
 enum { REMOTE_PREVIEW_FLAG=1u<<9,REMOTE_SERIAL_SHIFT=10 };
 static atomic_int effect_remote_chan=-1,remote_preview_chan=-1;
+static atomic_bool remote_preview_continuous;
+static atomic_uint remote_preview_heartbeat;
 static void remote_audio_preview(void);
 static const uint8_t bank_role[SOUND_CUE_COUNT]={
  [SOUND_KEY]=0,[SOUND_MOVE]=1,[SOUND_ACCEPT]=2,[SOUND_BACK]=3,[SOUND_START]=4,
@@ -105,11 +107,35 @@ bool audio_set_remote_speaker_level(unsigned next,bool persist){
  const unsigned old=audio_remote_speaker_level();
  if(next==old){if(persist)sound_prefs_save();return false;}
  atomic_store(&remote_gain,next);
- if(next)remote_audio_preview();else {remote_audio_forget();atomic_store(&remote_sample_state,REMOTE_SAMPLE_MUTED);}
+ if(next){
+   /* Held slider edits change live gain only. The existing sample continues
+      with the same encoder state; the worker loops it until release. */
+   if(!atomic_load(&remote_preview_continuous)||!(atomic_load(&remote_request)&REMOTE_PREVIEW_FLAG))remote_audio_preview();
+ }else {remote_audio_forget();atomic_store(&remote_sample_state,REMOTE_SAMPLE_MUTED);}
  if(persist)sound_prefs_save();return true;
 }
 bool audio_adjust_remote_speaker(int direction){unsigned old=audio_remote_speaker_level(),next=remote_volume_step(old,direction);return next!=old&&audio_set_remote_speaker_level(next,true);}
 void audio_next_remote_speaker(void){(void)audio_adjust_remote_speaker(0);}
+void audio_remote_preview_hold(bool held){
+ const uint32_t now=SDL_GetTicks();
+ const bool before=atomic_exchange(&remote_preview_continuous,held);
+ if(held){
+    atomic_store(&remote_preview_heartbeat,now);
+    /* Resume after a real alert finishes / a mute is lifted. Do not spam
+       failing hardware, and never interrupt an in-flight true notice. */
+    static uint32_t retry_at;static bool retried;
+    if(!before||(!atomic_load(&remote_request)&&atomic_load(&remote_gain)&&(!retried||now-retry_at>=500u))){
+        retry_at=now;retried=true;
+        if(atomic_load(&remote_gain)&&!atomic_load(&remote_request))remote_audio_preview();
+    }
+ }else if(before){
+    unsigned request=atomic_load(&remote_request);
+    if(request&REMOTE_PREVIEW_FLAG){
+      if(atomic_compare_exchange_strong(&remote_request,&request,0)&&audio_remote_sample_status()==REMOTE_SAMPLE_PENDING)
+         atomic_store(&remote_sample_state,REMOTE_SAMPLE_IDLE);
+    }
+ }
+}
 void audio_remote_channel(int channel){int c=channel>=0&&channel<4?channel:-1;
  if(atomic_exchange(&effect_remote_chan,c)!=c&&!(atomic_load(&remote_request)&REMOTE_PREVIEW_FLAG))
     remote_audio_forget();
@@ -162,7 +188,13 @@ static void *remote_audio_worker(void *arg){
    const unsigned r=atomic_load_explicit(&remote_request,memory_order_acquire);
    const int channel=atomic_load((r&REMOTE_PREVIEW_FLAG)?&remote_preview_chan:&effect_remote_chan);
    const bool allowed=gain&&!atomic_load(&os_audio_suspended)&&!atomic_load(&video_focus)&&WPADGetSpeakerVolume()>0;
-   const bool live=r&&remote_notice_live(now,atomic_load(&remote_born),(r>>7)&3u,channel,allowed);
+   const bool held_preview=(r&REMOTE_PREVIEW_FLAG)&&atomic_load(&remote_preview_continuous);
+   const bool continuous=held_preview&&
+       now-atomic_load(&remote_preview_heartbeat)<=400u;
+   /* Heartbeat bounds a lost UI/input context; ordinary alerts retain the
+      original age/priority limits. */
+   const bool live=r&&(held_preview?continuous&&allowed&&channel>=0&&channel<4&&(int)((r>>7)&3u)==channel:
+       remote_notice_live(now,atomic_load(&remote_born),(r>>7)&3u,channel,allowed));
    /* Keep an initialized speaker for short runs of slider edits. No new ON
       while OFF is still pending: WPAD queues control reports asynchronously. */
    const int desired=live?channel:(owned>=0&&warm&&allowed&&(now-warm_at<700u)&&
@@ -247,7 +279,7 @@ static void *remote_audio_worker(void *arg){
    }
    uint64_t ticks=SDL_GetPerformanceCounter(),us=freq?
        (ticks/freq)*1000000+(ticks%freq)*1000000/freq:(uint64_t)now*1000;
-   if(live && ready && (at<frames||tail) && us>=due_us && WPADCanSendStreamData((WPADChan)owned)){
+   if(live && atomic_load(&remote_request)==r && (!continuous||atomic_load(&remote_preview_continuous)) && ready && (at<frames||tail) && us>=due_us && WPADCanSendStreamData((WPADChan)owned)){
       _Alignas(32) int16_t mono[REMOTE_REPORT_SAMPLES]={0};
       _Alignas(32) uint8_t packet[32]={0};unsigned next=at,remaining_tail=tail;
       for(unsigned i=0;i<REMOTE_REPORT_SAMPLES;++i){
@@ -274,7 +306,14 @@ static void *remote_audio_worker(void *arg){
          due_us=us+2000u;
       }
    }
-   if(live && at>=frames && !tail && sent && us>=due_us+60000u && seen==r){
+   if(live && continuous && frames && at>=frames && !tail && seen==r){
+      /* Existing authorized cue repeats as long as the physical contact is
+       * alive. Each cycle keeps packet pacing and predictive ADPCM history.
+       * The source's tapered edge plus its two zero tail packets avoid clicks. */
+      at=0;tail=REMOTE_REPORT_SAMPLES*2u;
+      if(sent)atomic_store(&remote_sample_state,REMOTE_SAMPLE_SENT);
+   }
+   if(live && !continuous && at>=frames && !tail && sent && us>=due_us+60000u && seen==r){
       warm=(r&REMOTE_PREVIEW_FLAG)!=0;warm_at=now;
       remote_finish_request(r,REMOTE_SAMPLE_SENT);sent=false;
    }
