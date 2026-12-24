@@ -59,6 +59,14 @@ typedef struct {
 bool media_take_sent_notice(MediaSendEvent *out);
 bool media_sent_snapshot(MediaSendEvent events[MEDIA_SEND_HISTORY], size_t *count, unsigned *revision);
 bool media_open_received(const MediaItem *item);
+/* Ownership of a validated browser snapshot transfers on success. The
+ * ordinary gallery catalogue and deletion permissions remain independent. */
+bool media_open_folder(MediaItem *items,size_t count,size_t index);
+void media_close_folder(void);
+bool media_folder_view(void);
+/* Slot-level loading distinguishes a missing album cover or failed decode
+ * from an actively requested thumbnail. */
+bool media_thumbnail_pending(size_t index);
 bool media_clear_movement_archive(void);
 void media_record_received_backup(const char *name,const char *origin,const char *channel,uint64_t bytes,uint64_t elapsed);
 void media_record_send(const char *path,const char *name,const char *channel,const char *destination,bool offered);

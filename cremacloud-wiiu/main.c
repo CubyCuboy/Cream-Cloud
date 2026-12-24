@@ -1430,7 +1430,7 @@ static void open_section(int section)
     save_parent=(SaveParent){0};
     if(cc_debug_verbose())cc_runtime_event(CC_LOG_NAVIGATION,section<0?-section:section);
     view.issue_actions=false;
-    if(viewing_browser_file){file_browser_close();viewing_browser_file=false;}
+    if(viewing_browser_file){media_close_folder();file_browser_close();viewing_browser_file=false;view.gallery=false;}
     viewing_received_file = false;
     view.received_images = section == UI_RECEIVED_MEDIA;
     view.connections_open = section == UI_LOCAL;
@@ -4401,14 +4401,11 @@ int main(int argc, char **argv)
                     if (buttons & VPAD_BUTTON_DOWN) {
                         if (view.files_selected + 1 < files->count) ++view.files_selected;
                     }
-                    if (hit == UI_FILES_REFRESH || (buttons & VPAD_BUTTON_L)) {
-                        file_browser_refresh();
-                        view.file_notice[0] = 0;
-                    } else if (!view.file_storage_focus && files->count && view.files_selected < files->count) {
+                    if (!view.file_storage_focus && files->count && view.files_selected < files->count) {
                         const BrowserEntry *entry = &files->entries[view.files_selected];
                         if ((hit == UI_FILES_DELETE || (buttons & VPAD_BUTTON_X)) && entry->removable) {
                             view.file_delete = true;
-                        } else if (file_browser_entry_openable(entry)&&(confirm || (hit >= 0 && entry->folder))) {
+                        } else if (file_browser_entry_openable(entry)&&(confirm || (hit >= 0 && (size_t)hit<files->count))) {
                             if (file_browser_enter(view.files_selected)) {
                                 view.files_selected = 0;
                                 view.file_notice[0] = 0;
@@ -4420,15 +4417,17 @@ int main(int argc, char **argv)
                                     dirty=true;
                                 }
                             } else if (media_playable(entry->name)||!strncmp(media_mime(entry->name),"image/",6)) {
-                                MediaItem preview = {0};
-                                snprintf(preview.name,sizeof(preview.name),"%s",entry->name);
-                                if (file_browser_get_path(view.files_selected,preview.path,sizeof(preview.path))&&media_open_received(&preview)){
+                                if (file_browser_open_media(view.files_selected)){
+                                    ui_files_bookmark(&view);
                                     viewing_browser_file=true;
                                     view.files_origin=true;view.files_open=false;
                                     view.gallery=view.received_images=view.media_detail=true;
                                     view.media_info=view.media_multi=view.gallery_full=view.gallery_photo_zoom=false;
                                     view.media_delete[0]=0;
                                     audio_play(SOUND_OPEN);
+                                }else {
+                                    snprintf(view.file_notice,sizeof(view.file_notice),"%s",cc_text(CC_TX_GALLERY_FILE_OPEN_FAILED));
+                                    audio_play(SOUND_ERROR);
                                 }
                             }
                         }
@@ -4546,16 +4545,16 @@ int main(int argc, char **argv)
                 }
             } else view.gallery_filter_nav=false;
             bool mark = hit == UI_MEDIA_MARK && !view.media_detail;
-            bool erase = hit == UI_MEDIA_TRASH || (buttons & VPAD_BUTTON_ZR);
+            bool erase = !media_folder_view() && (hit == UI_MEDIA_TRASH || (buttons & VPAD_BUTTON_ZR));
             const bool selection_ready=count && (!view.media_multi || media_mark_count());
             if (hit == UI_BACK || (buttons & VPAD_BUTTON_B)) {
                 if (view.media_delete[0]) view.media_delete[0] = 0;
                 else if (view.media_info) view.media_info = false;
                 else if (viewing_browser_file){
-                    viewing_browser_file=false;
+                    viewing_browser_file=false;media_close_folder();
                     view.gallery=view.received_images=view.media_detail=view.gallery_full=view.gallery_photo_zoom=false;
                     view.files_open=true;view.files_origin=false;
-                    view.file_storage=false;view.file_preview=false;
+                    view.file_storage=false;view.file_preview=false;ui_files_return(&view);
                 }
                 else if (viewing_received_file) open_section(UI_RECEIVED);
                 else if (view.media_detail) {view.media_detail = false;ui_gallery_return(&view);}
@@ -4626,6 +4625,11 @@ int main(int argc, char **argv)
                     if (selected >= 3) media_select(selected - 3);
                 } else if (!view.media_detail && (buttons & VPAD_BUTTON_DOWN)) {
                     if (selected + 3 < count) media_select(selected + 3);
+                } else if(view.media_detail) {
+                    const bool previous=hit==UI_PREVIOUS||(buttons&(VPAD_BUTTON_LEFT|VPAD_BUTTON_L));
+                    /* Match visible arrows and swipe bounds at both ends. */
+                    if(previous&&selected)media_select(selected-1);
+                    else if(!previous&&selected+1<count)media_select(selected+1);
                 } else media_select((selected + count + ((hit == UI_PREVIOUS || (buttons & (VPAD_BUTTON_LEFT | VPAD_BUTTON_L))) ? count - 1 : 1)) % count);
                 view.media_delete[0] = 0;
                 audio_play(SOUND_MOVE);

@@ -51,7 +51,8 @@ static MediaItem received_events[RECEIVED_EVENTS];
 static unsigned received_event_count;
 static pthread_mutex_t received_event_lock=PTHREAD_MUTEX_INITIALIZER;
 
-static MediaItem entries[MEDIA_LIMIT], scanned[MEDIA_LIMIT];
+static MediaItem gallery_entries[MEDIA_LIMIT], scanned[MEDIA_LIMIT];
+static MediaItem *entries=gallery_entries,*folder_entries;
 static size_t entry_count, scan_count, selected, requested;
 static size_t viewport_first=SIZE_MAX, loaded_first=SIZE_MAX;
 void media_hint_grid(size_t first){viewport_first=first;}
@@ -653,7 +654,7 @@ bool media_cache_slice(CcCacheSweep *s,int group)
     cc_cache_sweep_step(s,thumb_disk,group,thumb_group,8);
     if(group==4 && s->done && s->removed){
         memset(thumb_cache,0,sizeof(thumb_cache));memset(thumbnail,0,sizeof(thumbnail));
-        memset(cache_stamp,0,sizeof(cache_stamp));cache_age=0;requested=MEDIA_LIMIT;++revision;
+        memset(cache_stamp,0,sizeof(cache_stamp));cache_age=0;requested=SIZE_MAX;++revision;
     }
     return true;
 }
@@ -679,7 +680,7 @@ bool media_cache_clear(void)
     memset(thumb_cache,0,sizeof(thumb_cache));
     memset(thumbnail,0,sizeof(thumbnail));
     memset(cache_stamp,0,sizeof(cache_stamp));
-    cache_age=0;requested=MEDIA_LIMIT;++revision;
+    cache_age=0;requested=SIZE_MAX;++revision;
     return ok;
 }
 
@@ -824,12 +825,13 @@ static bool next(void)
     media_launch_result(active,ms);
     if(active)home_menu_protect();
     else if(scanning)scan_again=true;
-    else requested=MEDIA_LIMIT;
+    else requested=SIZE_MAX;
     return true;
 }
 
 static void list_media(MediaSource selected_source,unsigned filter)
 {
+    media_close_folder();
     viewport_first=SIZE_MAX;
     atomic_store(&stop_preview,true);
     reset_media_worker_retry();
@@ -840,7 +842,7 @@ static void list_media(MediaSource selected_source,unsigned filter)
     media_clear_marks();
     scan_again = true;
     entry_count = selected = width = height = width_drc = height_drc = 0;
-    requested = MEDIA_LIMIT;
+    requested = SIZE_MAX;
 }
 
 void media_list(bool list_captures) {list_media(list_captures?MEDIA_SOURCE_CAPTURES:MEDIA_SOURCE_ALL,MEDIA_ANY);}
@@ -856,11 +858,43 @@ bool media_open_received(const MediaItem *item)
         (strncmp(media_mime(item->name),"image/",6) && !media_playable(item->name))) return false;
     atomic_store(&stop_preview,true);
     reset_media_worker_retry();
+    /* Copy before retiring the old folder list, even if the input aliases it. */
     received_item = *item;
+    media_close_folder();
     received_item.bytes=info.st_size>0?(uint64_t)info.st_size:0;
     received_item.date=info.st_mtime;
     entry_count = selected = width = height = width_drc = height_drc = 0;
     open_received = single_received = true;
+    return true;
+}
+
+bool media_folder_view(void){return folder_entries!=NULL;}
+void media_close_folder(void)
+{
+    if(!folder_entries)return;
+    /* Workers read the job's independent path/neighbor snapshots, never this
+       array; discard their publication before releasing the browser list. */
+    atomic_store(&stop_preview,true);
+    free(folder_entries);
+    folder_entries=NULL;entries=gallery_entries;
+    entry_count=selected=width=height=width_drc=height_drc=0;
+    requested=SIZE_MAX;scan_again=open_received=single_received=false;
+    media_clear_marks();++revision;
+}
+bool media_open_folder(MediaItem *items,size_t count,size_t index)
+{
+    if(!items||!count||index>=count)return false;
+    media_close_folder();
+    atomic_store(&stop_preview,true);
+    reset_media_worker_retry();
+    media_clear_marks();
+    folder_entries=entries=items;
+    entry_count=count;selected=index;
+    width=height=width_drc=height_drc=0;
+    requested=loaded_first=viewport_first=SIZE_MAX;
+    open_received=scan_again=false;single_received=true;
+    source=MEDIA_SOURCE_RECEIVED;current_filter=MEDIA_ANY;
+    ++revision;
     return true;
 }
 
@@ -871,7 +905,7 @@ void media_set_visible(bool visible)
     if(visible)reset_media_worker_retry();
     else if(active) {
         if(scanning)scan_again=true;
-        else requested=MEDIA_LIMIT;
+        else requested=SIZE_MAX;
         atomic_store(&stop_preview,true);
     }
 }
@@ -881,7 +915,7 @@ void media_set_detail(bool detail)
     if(preview_wants_detail==detail)return;
     preview_wants_detail=detail;viewport_first=SIZE_MAX;
     width=height=0;
-    requested=MEDIA_LIMIT;
+    requested=SIZE_MAX;
     reset_media_worker_retry();
     if(active && !scanning)atomic_store(&stop_preview,true);
 }
@@ -892,7 +926,7 @@ void media_defer_preview(bool deferred)
     preview_deferred=deferred;
     if(deferred && active) {
         if(scanning)scan_again=true;
-        else requested=MEDIA_LIMIT;
+        else requested=SIZE_MAX;
         atomic_store(&stop_preview,true);
     }
 }
@@ -939,7 +973,7 @@ bool media_tick(void)
                 entry_count = scan_count;
                 selected = keep;
                 ++revision;
-                requested = MEDIA_LIMIT;
+                requested = SIZE_MAX;
                 width = height = width_drc = height_drc = 0;
             } else if (!scanning && selected == requested && !atomic_load(&stop_preview)) {
                 width = decoded_width;
@@ -953,7 +987,7 @@ bool media_tick(void)
                     if(neighbor_entries[i].path[0] && !thumbnail[i].w &&
                        !(thumbnail[i].duration && !strncmp(media_mime(neighbor_entries[i].name),"audio/",6)) &&
                        thumbnail_matches(&thumbnail[i],&neighbor_entries[i]) && thumbnail[i].attempts==1) {
-                        requested=MEDIA_LIMIT;break;
+                        requested=SIZE_MAX;break;
                     }
                 }
                 /* Published dimensions belong to this selection. */
@@ -970,7 +1004,7 @@ bool media_tick(void)
         entries[0] = received_item;
         entry_count = 1;
         selected = width = height = width_drc = height_drc = 0;
-        requested = MEDIA_LIMIT;
+        requested = SIZE_MAX;
         ++revision;
         changed = true;
     }
@@ -1026,7 +1060,7 @@ void media_select(size_t index)
     if(same_page && requested==selected)requested=index;
     else if(active && !scanning) {
         atomic_store(&stop_preview,true);
-        requested=MEDIA_LIMIT;
+        requested=SIZE_MAX;
     }
     selected = index;
     ++revision;
@@ -1045,6 +1079,20 @@ const uint32_t *media_drc_preview(unsigned *w,unsigned *h)
     *w=width_drc;*h=height_drc;
     return width_drc && height_drc?preview_drc:NULL;
 }
+bool media_thumbnail_pending(size_t index)
+{
+    if(index>=entry_count || worker_failed || preview_deferred)return false;
+    const MediaItem *entry=&entries[index];
+    for(size_t i=0;i<THUMB_SLOTS;++i)if(thumbnail_matches(&thumbnail[i],entry)){
+        return !thumbnail[i].w && thumbnail[i].attempts<2 &&
+            !(thumbnail[i].duration && !strncmp(media_mime(entry->name),"audio/",6)) && media_loading();
+    }
+    const Thumbnail *cached=cached_thumbnail(entry);
+    if(cached && (cached->w || cached->attempts>=2 ||
+        (cached->duration && !strncmp(media_mime(entry->name),"audio/",6))))return false;
+    return media_loading();
+}
+
 const uint32_t *media_thumbnail(size_t index, unsigned *w, unsigned *h)
 {
     *w = *h = 0;
@@ -1149,11 +1197,12 @@ void media_shutdown(void)
     atomic_store(&stop_preview,true);
     if (active) pthread_join(worker, NULL);
     active = false;
+    media_close_folder();
 }
 
 bool media_toggle(size_t index)
 {
-    if (index >= entry_count) return false;
+    if (folder_entries || index >= entry_count) return false;
     ++revision;
     marks[index] = !marks[index];
     if (marks[index]) ++marked;
@@ -1161,7 +1210,7 @@ bool media_toggle(size_t index)
     return marks[index];
 }
 
-bool media_marked(size_t index) { return index < entry_count && marks[index]; }
+bool media_marked(size_t index) { return !folder_entries && index < entry_count && marks[index]; }
 size_t media_mark_count(void) { return marked; }
 unsigned media_revision(void) { return revision; }
 
@@ -1174,6 +1223,8 @@ void media_clear_marks(void)
 
 size_t media_delete_selection(bool visible_drc)
 {
+    /* Browser-origin files are deleted only by its existing removable policy. */
+    if(folder_entries)return 0;
     size_t removed = 0;
     for (size_t i = 0; i < entry_count; ++i) {
         if(!(marked ? marks[i] : i==selected))continue;

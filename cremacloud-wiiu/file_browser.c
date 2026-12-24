@@ -349,11 +349,12 @@ static void scan_folder(void)
             const bool folder=S_ISDIR(info.st_mode);
             if(!folder && !S_ISREG(info.st_mode))continue;
             const unsigned kind=file_kind(relative);
-            const uint64_t bytes=folder?0:(uint64_t)info.st_size;
+            const uint64_t bytes=folder||info.st_size<0?0:(uint64_t)info.st_size;
             if(!append(&items,&pending.count,&capacity,item->d_name,kind,folder,false,bytes)) {
                 snprintf(pending.notice,sizeof(pending.notice),"No hay memoria para listar todos los archivos.");
                 break;
             }
+            items[pending.count-1].date=(int64_t)info.st_mtime;
         }
         closedir(dir);
     }
@@ -601,6 +602,48 @@ void file_browser_size(char *out, size_t capacity, uint64_t bytes)
 
 /* A local Online identity backup is private; never hand its ZIP or contents
  * to Gallery or drive restore/upload targets. Ordinary media uses Gallery. */
+bool file_browser_open_media(size_t index)
+{
+    if(active||index>=view.count)return false;
+    const BrowserEntry *picked=&view.entries[index];
+    if(picked->folder||picked->kind==FILE_ONLINE||
+       (!media_playable(picked->name)&&strncmp(media_mime(picked->name),"image/",6)))return false;
+    /* Snapshot the already enumerated folder in its displayed order. No
+       recursive traversal, private Online files, or repeated per-item stat. */
+    size_t candidates=0;
+    for(size_t i=0;i<view.count;++i){
+        const BrowserEntry *entry=&view.entries[i];
+        if(!entry->folder&&entry->kind!=FILE_ONLINE&&
+           (media_playable(entry->name)||!strncmp(media_mime(entry->name),"image/",6)))++candidates;
+    }
+    if(!candidates||candidates>SIZE_MAX/sizeof(MediaItem))return false;
+    MediaItem *items=calloc(candidates,sizeof(*items));
+    if(!items)return false;
+    size_t count=0,selected=SIZE_MAX;
+    for(size_t i=0;i<view.count;++i){
+        const BrowserEntry *entry=&view.entries[i];
+        if(entry->folder||entry->kind==FILE_ONLINE||
+           (!media_playable(entry->name)&&strncmp(media_mime(entry->name),"image/",6)))continue;
+        MediaItem *item=&items[count];
+        if(strlen(entry->name)>=sizeof(item->name)||!file_browser_get_path(i,item->path,sizeof(item->path)))continue;
+        snprintf(item->name,sizeof(item->name),"%s",entry->name);
+        item->bytes=entry->size;item->date=entry->date;
+        snprintf(item->origin,sizeof(item->origin),"%s","SD");
+        if(i==index)selected=count;
+        ++count;
+    }
+    /* Confirm the selected file still exists without following a changed
+       symlink/shortcut. A stale listing is not authorization to open it. */
+    struct stat actual;
+    if(selected==SIZE_MAX||read_stat(items[selected].path,&actual)!=0||!S_ISREG(actual.st_mode)){
+        free(items);return false;
+    }
+    items[selected].bytes=actual.st_size>0?(uint64_t)actual.st_size:0;
+    items[selected].date=actual.st_mtime;
+    if(media_open_folder(items,count,selected))return true;
+    free(items);return false;
+}
+
 bool file_browser_entry_openable(const BrowserEntry *entry)
 {
     if(!entry)return false;

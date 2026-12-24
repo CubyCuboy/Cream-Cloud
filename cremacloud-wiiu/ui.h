@@ -250,6 +250,8 @@ size_t ui_history_count(const UiView *view);
 size_t ui_activity_count(const UiView *view);
 void ui_gallery_bookmark(const UiView *view);
 void ui_gallery_return(const UiView *view);
+void ui_files_bookmark(const UiView *view);
+void ui_files_return(const UiView *view);
 size_t ui_activity_ordinal(const UiView *view,size_t filtered);
 void ui_activity_cycle_filter(UiView *view,bool state);
 bool ui_activity_continue_available(const UiView *view,size_t raw);
