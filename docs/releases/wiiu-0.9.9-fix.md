@@ -5,6 +5,8 @@
 - Catálogo de versiones del actualizador: las revisiones Fix son versiones independientes, con sus propias notas y comprobación del paquete.
 - Elección explícita de incluir o no los archivos online al enviar o respaldar una cuenta.
 
+- Perfil favorito persistente, destacado en selectores con su retrato Mii; no omite confirmación ni selecciona todas las cuentas automáticamente.
+
 ## Errores y correcciones
 - Selección de menú y foco de navegación independientes.
 - En Controles, recorte al área visible de los iconos y muestras durante el desplazamiento.
@@ -14,7 +16,10 @@
 
 - La eliminación de Nube muestra un resultado real animado; identifica rechazos HTTP 403 sin presentar la operación como completada ni ampliar permisos.
 
+- Al retroceder desde un submenú de juego, vuelve al contexto del mismo juego sin repetir la acción.
+
 ## Retoques
+- Respaldos SD con icono de tarjeta y flecha de descarga, distinguidos de envío LAN/Drive.
 - Notch más rápido, mejor contraste en sus controles y salida animada de Cerrar LAN.
 - Tarjetas de Inicio, cabeceras de categorías, padding, scrolls redondeados y sombras cromáticas con distinta intensidad por tamaño.
 - Símbolos de mandos suavizados, taza de Bienvenida con sus dos trazos de vapor animados, anillo de pulsación fluido y sonido tras mantener 150 ms.
