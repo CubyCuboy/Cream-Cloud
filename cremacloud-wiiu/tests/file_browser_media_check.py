@@ -9,7 +9,10 @@ assert 'file_browser_entry_openable(entry)&&(confirm' in main
 assert 'view.gallery=view.received_images=view.media_detail=true;' in main
 assert 'view.files_open=true;view.files_origin=false;' in main
 assert 'file_browser_entry_openable(item)' in ui
-assert 'Rect back={saved_button.x,saved_button.y,70,saved_button.h}' in ui
+assert 'const Rect back=files_back_rect()' in ui
+assert 'contains(files_row_rect(i),x,y)' in ui and 'Rect row = sc_box(files_row_rect(i));' in ui
+assert 'if(compact_drawer)r.x=48;r.w=70' in ui
+assert 'const int left_x=compact_drawer?48:36' in ui
 assert 'if(files->loading)return UI_NONE;' in ui
 assert 'cc_text(CC_TX_FILES_EMPTY)' in ui
 assert 'view.file_storage_focus && confirm' not in main

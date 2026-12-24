@@ -796,7 +796,7 @@ static bool renderer_vsync;
 static unsigned tv_height = HEIGHT;
 static int tv_output_width,tv_output_height;
 static char renderer_name[64] = "OSScreen";
-typedef enum { MOTION_BAR, MOTION_PACKET_OUT, MOTION_PACKET_BACK, MOTION_SKELETON, MOTION_FOCUS, MOTION_PULSE, MOTION_STORAGE, MOTION_UPDATE_ICON, MOTION_SIGNAL_SCAN, MOTION_VERTICAL_PAD, MOTION_HANDSHAKE, MOTION_CLOUD_UP, MOTION_CLOUD_DOWN, MOTION_RESTORE_ARC, MOTION_SD_DOWN } MotionKind;
+typedef enum { MOTION_BAR, MOTION_PACKET_OUT, MOTION_PACKET_BACK, MOTION_SKELETON, MOTION_FOCUS, MOTION_PULSE, MOTION_STORAGE, MOTION_UPDATE_ICON, MOTION_SIGNAL_SCAN, MOTION_VERTICAL_PAD, MOTION_HANDSHAKE, MOTION_CLOUD_UP, MOTION_CLOUD_DOWN, MOTION_RESTORE_ARC, MOTION_SD_DOWN, MOTION_SD_SKELETON, MOTION_SD_DOT } MotionKind;
 #ifndef CREAM_PERF_BASELINE
 typedef struct { Rect area; uint32_t color; MotionKind kind; } Motion;
 static Motion motion[16];
@@ -1074,6 +1074,7 @@ static void draw_sim_lock(const UiView *view);
 static void dim_zone(Rect,uint32_t,unsigned);
 static void draw_rest_controls_layer(SDL_Renderer *,const UiView *,OSTime);
 static void draw_clock_layer(SDL_Renderer *,const UiView *,OSTime);
+static struct {int scope;unsigned from,to;uint64_t began;bool active;} save_rail_glow;
 static unsigned draw_shared_scroll(SDL_Renderer *,const UiView *);
 static unsigned pour_overlay(const UiView *,SDL_Renderer *,OSTime);
 
@@ -3140,14 +3141,16 @@ static Rect gallery_film(size_t slot) {
 }
 static Rect gallery_full_film(size_t slot) {
     Rect r=gallery_film(slot);
-    r.y=slot==1?419:428;
-    r.h=slot==1?60:51;
+    r.y=slot==1?416:425;
+    r.h=slot==1?55:46;
     return r;
 }
 static const Rect viewer_header={22,56,810,48};
 static const Rect viewer_info={32,63,42,34},viewer_delete={548,442,44,31};
 static const Rect viewer_send={229,442,145,31},viewer_upload={382,442,148,31};
 static const Rect viewer_back={24,442,100,31},viewer_pair={640,442,188,31};
+static Rect files_row_rect(size_t row){const int x=compact_drawer?48:36;return (Rect){x,223+(int)row*42,801-x,38};}
+static Rect files_back_rect(void){Rect r=saved_button;if(compact_drawer)r.x=48;r.w=70;return r;}
 static const Rect viewer_picture={12,109,830,257},viewer_data={95,125,664,270};
 static Rect gallery_back_rect(void){Rect r=gallery_back;r.x=compact_drawer?48:168;r.w=70;return r;}
 static Rect gallery_received_back(void){Rect r=gallery_back_rect();if(!compact_drawer)r.x=94;return r;}
@@ -3176,10 +3179,12 @@ static Rect gallery_photo_area(const UiView *view,bool paired)
 {
     (void)paired;
     if(view->gallery_full)
-        return gallery_capture_chrome(view)?(Rect){0,97,WIDTH,318}:
+        return gallery_capture_chrome(view)?(Rect){6,97,WIDTH-12,311}:
             (Rect){0,DOCK_TOP,WIDTH,HEIGHT-DOCK_TOP};
     Rect r=viewer_picture;
     if(compact_drawer){r.w-=48-r.x;r.x=48;}
+    /* Frame/shadow space is independent of the fitted image. */
+    r.x+=8;r.w-=16;r.y+=4;r.h-=16;
     return r;
 }
 static bool gallery_pair_ready(void)
@@ -3808,7 +3813,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
             if(contains(back,x,y))return UI_BACK;
             return UI_NONE;
         }
-        const Rect back={saved_button.x,saved_button.y,70,saved_button.h};
+        const Rect back=files_back_rect();
         if (contains(view->file_delete?saved_button:back,x,y)) return UI_BACK;
         if (view->file_preview) return UI_NONE;
         const size_t selected=view->files_selected<files->count?view->files_selected:files->count?files->count-1:0;
@@ -3824,7 +3829,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
         if(files->loading)return UI_NONE;
         size_t first = sc_index(visible_start(view->files_selected));
         for (size_t i = 0; i < ROWS_SHOWN && first+i < files->count; ++i)
-            if (contains((Rect){36,223+(int)i*42,765,38},x,y)) return (int)(first+i);
+            if (contains(files_row_rect(i),x,y)) return (int)(first+i);
         return UI_NONE;
     }
     if (view->sent_open && !view->queue_open && !view->settings_open) {
@@ -12212,6 +12217,9 @@ static void sd_skeleton_block(Rect area){
     const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
     unsigned phase=(notch_options&NOTCH_REDUCE_MOTION)?0:(unsigned)(OSTicksToMilliseconds(OSGetSystemTime())*3/5);
     pill(area,6,appearance_skeleton(p,phase));
+#ifndef CREAM_PERF_BASELINE
+    if(!(notch_options&NOTCH_REDUCE_MOTION))add_motion(area,0,MOTION_SD_SKELETON);
+#endif
 }
 static void draw_sd_scan_progress(const BrowserView *files)
 {
@@ -12237,7 +12245,11 @@ static void draw_sd_scan_progress(const BrowserView *files)
     const unsigned pulse=(notch_options&NOTCH_REDUCE_MOTION)?0:(unsigned)(OSTicksToMilliseconds(OSGetSystemTime())%1800u);
     for(unsigned i=0;i<3;++i){
         unsigned t=(pulse+i*600)%1800,weight=t<=900?t:1800-t;
-        pill((Rect){meter.x+64+(int)i*16,205,9,9},4,icon_mix(beige,accent,65+weight*190/900));
+        Rect d={meter.x+64+(int)i*16,205,9,9};
+        pill(d,4,icon_mix(beige,accent,65+weight*190/900));
+#ifndef CREAM_PERF_BASELINE
+        if(!(notch_options&NOTCH_REDUCE_MOTION))add_motion(d,i,MOTION_SD_DOT);
+#endif
     }
 }
 
@@ -12368,36 +12380,37 @@ static void draw_files(const UiView *view)
 {
     const BrowserView *files = file_browser_view();
     if(view->file_storage){draw_sd_overview(view,files);return;}
+    const int left_x=compact_drawer?48:36,delta=left_x-36;
     if (view->file_preview) {
         unsigned width, height;
         const uint32_t *pixels = media_preview(&width,&height);
-        label(36,86,782,3,ink,cc_text(CC_TX_PREVIEW_1083));
+        label(left_x,86,782,3,ink,cc_text(CC_TX_PREVIEW_1083));
         if (pixels && width && height) {
             // Full-size previews may exceed this 854x480 canvas.
-            const Rect bounds={36,118,782,270};
+            const Rect bounds={left_x,118,782-delta,270};
             card(bounds,border,cream);
             gallery_picture((Rect){bounds.x+8,bounds.y+8,bounds.w-16,bounds.h-16},pixels,width,height);
-        } else label(36,147,782,2,muted,media_loading() ? cc_text(CC_TX_LOADING_IMAGE_0269) : cc_text(CC_TX_COULD_NOT_OPEN_IMAGE_0656));
-        shortcut_id(saved_button,CC_TX_B_BACK_0206);
+        } else label(left_x,147,782,2,muted,media_loading() ? cc_text(CC_TX_LOADING_IMAGE_0269) : cc_text(CC_TX_COULD_NOT_OPEN_IMAGE_0656));
+        shortcut_id(files_back_rect(),CC_TX_B_BACK_0206);
         return;
     }
     static const uint32_t colors[] = {0x9B9690FF,0x377E7AFF,0x5879B1FF,0xB4793FFF,0x8466A0FF,0x57814CFF,0xA1574CFF};
     char text[180], left[22], right[22];
-    label(36,85,570,3,ink,view->file_storage ? cc_text(CC_TX_SD_CARD_STORAGE_0158) : cc_text(CC_TX_SD_CARD_FILES_0187));
+    label(left_x,85,570,3,ink,view->file_storage ? cc_text(CC_TX_SD_CARD_STORAGE_0158) : cc_text(CC_TX_SD_CARD_FILES_0187));
     fit_label(557,91,260,2,muted,files->path[0] ? files->path : cc_text(CC_TX_SYMBOL_1253));
-    card((Rect){36,115,782,101},accent,cream);
+    card((Rect){left_x,115,782-delta,101},accent,cream);
     uint64_t used = files->free <= files->total ? files->total-files->free : 0;
     uint64_t counted = 0;
     for (unsigned i = FILE_MULTIMEDIA; i < FILE_KIND_COUNT; ++i) counted += files->used[i];
     if (files->total && files->free <= files->total) {
         file_browser_size(left,sizeof(left),files->free);
-        label(55,126,320,3,ink,left);
-        label(55,155,310,2,muted,cc_text(CC_TX_AVAILABLE_SPACE_0433));
+        label(55+delta,126,320,3,ink,left);
+        label(55+delta,155,310,2,muted,cc_text(CC_TX_AVAILABLE_SPACE_0433));
         file_browser_size(left,sizeof(left),used);
         file_browser_size(right,sizeof(right),files->total);
         snprintf(text,sizeof(text),cc_text(CC_TX_S_USED_OF_S_0013),left,right);
         fit_label(416,130,380,2,ink,text);
-        Rect bar = {55,183,744,18};
+        Rect bar = {55+delta,183,744-delta,18};
         const uint32_t free_color=theme_fill(0xE8DCC9FF,border);
         pill(bar,8,free_color);
         uint64_t cumulative = 0;
@@ -12419,8 +12432,8 @@ static void draw_files(const UiView *view)
         }
 #endif
     } else {
-        label(55,130,710,2,muted,files->loading ? cc_text(CC_TX_READING_SD_CARD_0312) : cc_text(CC_TX_OPEN_THE_BREAKDOWN_TO_VIEW_SD_CARD_CAP_0112));
-        if (files->loading) activity_line(55,190,744);
+        label(55+delta,130,710,2,muted,files->loading ? cc_text(CC_TX_READING_SD_CARD_0312) : cc_text(CC_TX_OPEN_THE_BREAKDOWN_TO_VIEW_SD_CARD_CAP_0112));
+        if (files->loading) activity_line(55+delta,190,744-delta);
     }
     size_t selected = files->count && view->files_selected >= files->count ? files->count-1 : view->files_selected;
     if(files_bookmark.restore){
@@ -12432,21 +12445,21 @@ static void draw_files(const UiView *view)
             sc_output_px=sc_pos();
         }
     }
-    size_t first = sc_open(SC_FILES,(Rect){36,223,765,164},42,1,4,0,files->count,visible_start(selected));
+    size_t first = sc_open(SC_FILES,(Rect){left_x,223,765-delta,164},42,1,4,0,files->count,visible_start(selected));
     for (size_t i = 0; i < (ROWS_SHOWN+sc_extra) && first+i < files->count; ++i) {
         const BrowserEntry *item = &files->entries[first+i];
-        Rect row = sc_box((Rect){36,223+(int)i*42,765,38});
+        Rect row = sc_box(files_row_rect(i));
         bool focus = !view->file_storage_focus && first+i == selected;
         uint32_t tone = colors[item->kind];
         card(row,focus ? tone : border,item->kind == FILE_EXTERNAL ? theme_fill(0xE6E3DEFF,border) : cream);
         if (focus) focus_line(row);
-        action_icon(49,row.y+7,3,file_type_icon(item),item->kind==FILE_EXTERNAL?muted:tone);
+        action_icon(49+delta,row.y+7,3,file_type_icon(item),item->kind==FILE_EXTERNAL?muted:tone);
         const char *name = item->name;
         if (item->kind == FILE_MULTIMEDIA) {
             size_t digest = strspn(name,"0123456789abcdef");
             if ((digest == 64 || digest == 16) && name[digest] == '_') name += digest+1;
         }
-        label(88,row.y+10,555,2,ink,name);
+        label(88+delta,row.y+10,555-delta,2,ink,name);
         const uint64_t entry_size=file_browser_entry_size(item);
         if (item->folder && !entry_size) snprintf(left,sizeof(left),cc_text(CC_TX_FOLDER_0274));
         else file_browser_size(left,sizeof(left),entry_size);
@@ -12454,18 +12467,18 @@ static void draw_files(const UiView *view)
     }
     sc_close();
     if (files->loading && !files->scanning) {
-        label(36,227,782,2,muted,cc_text(CC_TX_READING_FILES_0570));
-        activity_line(36,254,781);
+        label(left_x,227,782,2,muted,cc_text(CC_TX_READING_FILES_0570));
+        activity_line(left_x,254,781-delta);
     } else if (!files->count && !files->notice[0] && !files->scanning){
-        card((Rect){36,223,782,164},border,cream);
+        card((Rect){left_x,223,782-delta,164},border,cream);
         pill((Rect){403,246,48,48},14,icon_mix(cream,accent,35));
         action_icon(415,258,3,ICON_FOLDER,accent);
         centered_notch_label(427,64,790,311,2,muted,cc_text(CC_TX_FILES_EMPTY));
     }
     const char *notice=files->scanning?cc_text(CC_TX_ANALYZING_SD_OPEN_THE_BREAKDOWN_TO_CHE_0163):
         view->file_notice[0]?view->file_notice:files->notice;
-    if (*notice) fit_label(36,390,782,2,muted,notice);
-    shortcut_id(saved_button,CC_TX_B_BACK_0206);
+    if (*notice) fit_label(left_x,390,782,2,muted,notice);
+    shortcut_id(files_back_rect(),CC_TX_B_BACK_0206);
     if (!files->loading && files->count) {
         const BrowserEntry *item = &files->entries[selected];
         if(file_browser_entry_openable(item)) shortcut_id(host_button,CC_TX_A_OPEN_0051);
@@ -14468,7 +14481,7 @@ static bool workspace_body_hit_blocked(int x,int y)
         for(unsigned i=0;i<4;++i){Rect r=pane_rect(compact_drawer,proto_action_row(i));if(contains(r,x,y))return true;}
         return false;
     }
-    return (transition_local==3||transition_local==4||transition_local==CLOUD_ENTRANCE_TRANSITION)&&
+    return (transition_local==3||transition_local==4||transition_local==15||transition_local==CLOUD_ENTRANCE_TRANSITION)&&
         x>=workspace_transition_zone.x&&x<workspace_transition_zone.x+workspace_transition_zone.w&&
         y>=workspace_transition_zone.y&&y<workspace_transition_zone.y+workspace_transition_zone.h;
 #else
@@ -15676,6 +15689,7 @@ static bool sd_reveal_due(const UiView *view,OSTime now){
 
 bool ui_animating(const UiView *view)
 {
+    if(save_rail_glow.active&&sc_scope(view)==SC_SAVES)return true;
     if(concentration_motion(view,OSTicksToMilliseconds(OSGetSystemTime())))return true;
     /* Do not spend the next VSync presenting the OLD list position with
        a freshly moved cursor while the scroll frame is due a few ms later. */
@@ -15707,7 +15721,7 @@ bool ui_animating(const UiView *view)
        !view->queue_open && !view->alerts_modal && !view->offer_open &&
        (unsigned)OSTicksToMilliseconds(now)/180u!=settings_axis_painted)return true;
     if(switch_paint_due(view,now) && now-last_present>=OSMillisecondsToTicks(renderer?26:40))return true;
-    if(sd_scan_animating(view) && now-last_present>=OSMillisecondsToTicks(65))return true;
+    if(sd_scan_animating(view) && now-last_present>=OSMillisecondsToTicks(renderer?32:65))return true;
     if(sd_reveal_due(view,now))return true;
     const WiiPointerCursor ir=view->controller_pointer;
     const uint64_t pointer_ms=OSTicksToMilliseconds(now);
@@ -16150,6 +16164,7 @@ static unsigned draw_cloud_skeletons(SDL_Renderer *out,const UiView *v,OSTime no
     SDL_RenderFillRects(out,boxes,(int)count);
     return 1;
 }
+static void capture_fill_gpu(void *,Rect,int,uint32_t);
 static unsigned draw_motions(SDL_Renderer *renderer, OSTime now)
 {
     unsigned ms = (unsigned)OSTicksToMilliseconds(now);
@@ -16305,6 +16320,13 @@ static unsigned draw_motions(SDL_Renderer *renderer, OSTime now)
             }
             continue;
         }
+        if(m->kind==MOTION_SD_SKELETON||m->kind==MOTION_SD_DOT){
+            unsigned phase=ms%1800u;uint32_t tint;
+            if(m->kind==MOTION_SD_DOT){unsigned t=(phase+m->color*600u)%1800u,weight=t<=900?t:1800-t;
+                tint=icon_mix(beige,accent,65+weight*190/900);}
+            else tint=appearance_skeleton(appearance_material_palette(current_theme,dark_mode,solid_style),ms*3u/5u);
+            capture_fill_gpu(renderer,m->area,m->kind==MOTION_SD_DOT?4:6,tint);++draws;continue;
+        }
         if (m->kind == MOTION_SKELETON) {
             const uint32_t tint=appearance_skeleton(appearance_material_palette(current_theme,dark_mode,solid_style),ms);
             SDL_SetRenderDrawColor(renderer,tint>>24,(tint>>16)&255u,(tint>>8)&255u,255);
@@ -16430,16 +16452,31 @@ static void shared_scroll_capsule(SDL_Renderer *out,Rect r,uint32_t color)
     const int radius=(r.w<r.h?r.w:r.h)/2;
     if(out)capture_fill_gpu(out,r,radius,color);else pill(r,radius,color);
 }
+static unsigned save_rail_width(unsigned target,uint64_t ms,int scope){
+    if(save_rail_glow.scope!=scope){save_rail_glow.scope=scope;save_rail_glow.active=false;save_rail_glow.from=save_rail_glow.to=0;}
+    uint64_t elapsed=ms>=save_rail_glow.began?ms-save_rail_glow.began:120;
+    unsigned value=save_rail_glow.to;
+    if(save_rail_glow.active&&elapsed<120){
+        unsigned t=(unsigned)elapsed;value=(unsigned)((int)save_rail_glow.from+((int)save_rail_glow.to-(int)save_rail_glow.from)*(int)(t*t*(360-2*t))/1728000);
+    }else save_rail_glow.active=false;
+    if(target!=save_rail_glow.to){save_rail_glow.from=value;save_rail_glow.to=target;save_rail_glow.began=ms;save_rail_glow.active=true;}
+    return value;
+}
 static unsigned draw_shared_scroll(SDL_Renderer *out,const UiView *v)
 {
-    int k=sc_scope(v);if(!sc_gesture_type(k)||k==SC_LAN_MAP)return 0;
-    if(!sc_scrollable(k))return 0;
+    int k=sc_scope(v);if(!sc_gesture_type(k)||k==SC_LAN_MAP||!sc_scrollable(k)){save_rail_glow.scope=0;save_rail_glow.active=false;return 0;}
     const ScZone *z=&sc_z[k];
     const Rect track=sc_track(k,&z->r);
     const bool hot=(sc_owner==k&&sc_rail&&sc_pointer) ||
         (v->controller_pointer.visible&&sc_is_rail(k,&z->r,v->controller_pointer.x,v->controller_pointer.y)) ||
         (v->touch_fx.accepted&&sc_is_rail(k,&z->r,v->touch_fx.x,v->touch_fx.y));
-    Rect thumb=sc_rail_thumb(k,hot);
+    const bool shelf=out&&k==SC_SAVES&&z->horiz&&!(notch_options&NOTCH_REDUCE_MOTION);
+    Rect thumb=sc_rail_thumb(k,shelf?false:hot);
+    unsigned glow=0;
+    if(shelf){
+        glow=save_rail_width(hot?4u:0u,OSTicksToMilliseconds(OSGetSystemTime()),k);
+        thumb.y-=(int)glow;thumb.h+=(int)(2*glow);
+    }else {save_rail_glow.scope=0;save_rail_glow.active=false;}
     if(!hot && sc_owner!=k && (k==SC_GALLERY||k==SC_RECEIVED) && gallery_scroll_visible(v))
         thumb.y=gallery_scroll_interpolated(OSGetSystemTime());
     /* Same rounded rail and grip in the GPU and software paths, for both
@@ -16447,12 +16484,25 @@ static unsigned draw_shared_scroll(SDL_Renderer *out,const UiView *v)
     const Palette *staged=v->setup.active?appearance_material_palette(v->setup.prefs.theme,v->setup.prefs.dark!=0,v->setup.prefs.solid):NULL;
     const uint32_t track_tone=staged?icon_mix(staged->surface,staged->outline,146):icon_mix(cream,border,146);
     const uint32_t handle=staged?staged->primary:accent,grip=staged?staged->text:ink;
+    /* The light under the growing grip softens only the neighboring bottom
+       shadow. Small translucent rounded bands taper out into the document. */
+    if(shelf&&glow){
+        SDL_BlendMode old;SDL_GetRenderDrawBlendMode(out,&old);SDL_SetRenderDrawBlendMode(out,SDL_BLENDMODE_BLEND);
+        for(int feather=6;feather>=2;feather-=2){
+            Rect halo={thumb.x-feather,track.y-feather,thumb.w+2*feather,feather+4};
+            if(halo.x<track.x){halo.w-=track.x-halo.x;halo.x=track.x;}
+            if(halo.x+halo.w>track.x+track.w)halo.w=track.x+track.w-halo.x;
+            const unsigned alpha=glow*(unsigned)(8-feather)*2;
+            shared_scroll_capsule(out,halo,(cream&0xffffff00u)|alpha);
+        }
+        SDL_SetRenderDrawBlendMode(out,old);
+    }
     shared_scroll_capsule(out,track,track_tone);shared_scroll_capsule(out,thumb,handle);
-    if(hot){
+    if(hot&&(!shelf||glow>=3)){
         if(z->horiz)shared_scroll_capsule(out,(Rect){thumb.x+thumb.w/2-1,thumb.y+3,2,thumb.h-6},grip);
         else shared_scroll_capsule(out,(Rect){thumb.x+3,thumb.y+thumb.h/2-1,thumb.w-6,2},grip);
     }
-    return hot?3:2;
+    return 2u+(hot&&(!shelf||glow>=3))+(shelf&&glow?3u:0u);
 }
 static unsigned draw_rest_wave(SDL_Renderer *output,const UiView *view)
 {
@@ -16543,8 +16593,8 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
     }
     unsigned elapsed = (unsigned)OSTicksToMilliseconds(now - transition_start);
     unsigned duration = transition_local==CLOUD_ENTRANCE_TRANSITION?CLOUD_ENTRANCE_MS:
-        transition_local==3 || transition_local==4 ? WS_SLIDE_MS :
-        (transition_local==6||transition_local==2) ? GS_SLIDE_MS : transition_local==12 ? GS_REVEAL_MS :
+        transition_local==3 || transition_local==4 || transition_local==15 ? WS_SLIDE_MS :
+        (transition_local==6||transition_local==2) ? GS_SLIDE_MS : (transition_local==12||transition_local==14) ? GS_REVEAL_MS :
         transition_local==10 || transition_local==11 ? 180u : transition_cards || transition_panel ? 165u : 240u;
     if (elapsed >= duration) {
         transition_start = 0;
@@ -16553,7 +16603,7 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
     }
     float t = (float)(duration - elapsed) / duration;
     int shift = (int)((transition_cards ? 86 : 34) * t * t * t);
-    if (!shift && transition_local!=2 && transition_local!=3 && transition_local!=4 && transition_local!=10 && transition_local!=5 && transition_local!=6 && transition_local!=7 && transition_local!=8 && transition_local!=9 && transition_local!=11 && transition_local!=12 && transition_local!=CLOUD_ENTRANCE_TRANSITION) { SDL_RenderCopy(renderer, texture, NULL, NULL); return 1; }
+    if (!shift && transition_local!=2 && transition_local!=3 && transition_local!=4 && transition_local!=10 && transition_local!=5 && transition_local!=6 && transition_local!=7 && transition_local!=8 && transition_local!=9 && transition_local!=11 && transition_local!=12 && transition_local!=14 && transition_local!=15 && transition_local!=CLOUD_ENTRANCE_TRANSITION) { SDL_RenderCopy(renderer, texture, NULL, NULL); return 1; }
     SDL_Rect zone = {transition_cards ? 94 : 0, transition_cards ? CAROUSEL_Y : transition_panel ? 115 : 84,
                      transition_cards ? 664 : WIDTH, transition_cards ? CAROUSEL_H : transition_panel ? 283 : HEIGHT - 84};
     if(transition_local==10)zone=(SDL_Rect){0,70,WIDTH,HEIGHT-70};
@@ -16569,20 +16619,23 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
     if(compact_drawer && transition_local!=10 && (transition_local==1||transition_local==3||transition_local==5||transition_local==8||transition_local==9)){
         int end=zone.x+zone.w;zone.x=34;zone.w=end-34;
     }
-    if(transition_local==3 || transition_local==4 || transition_local==CLOUD_ENTRANCE_TRANSITION){
+    if(transition_local==3 || transition_local==4 || transition_local==15 || transition_local==CLOUD_ENTRANCE_TRANSITION){
         /* One disjoint pair, fixed at the geometry of both retained
            endpoints. The rail/grip and its selection are drawn only once. */
-        WsSlideFrame f=ws_slide_frame(workspace_transition_zone,transition_direction,elapsed);
-        SDL_RenderCopy(renderer,texture,NULL,NULL);
-        if(f.old_dst.h>0){
+        WsSlideFrame f=transition_local==15?gs_slide_frame(workspace_transition_zone,transition_direction,elapsed):
+            ws_slide_frame(workspace_transition_zone,transition_direction,elapsed);
+        /* The rail and left edge are the last scan-out until both endpoints
+           settle; never expose a stripe of the incoming page first. */
+        SDL_RenderCopy(renderer,previous_texture,NULL,NULL);
+        if(f.old_dst.h>0&&f.old_dst.w>0){
             SDL_Rect src={f.old_src.x,f.old_src.y,f.old_src.w,f.old_src.h},dst={f.old_dst.x,f.old_dst.y,f.old_dst.w,f.old_dst.h};
             SDL_RenderCopy(renderer,previous_texture,&src,&dst);
         }
-        if(f.new_dst.h>0){
+        if(f.new_dst.h>0&&f.new_dst.w>0){
             SDL_Rect src={f.new_src.x,f.new_src.y,f.new_src.w,f.new_src.h},dst={f.new_dst.x,f.new_dst.y,f.new_dst.w,f.new_dst.h};
             SDL_RenderCopy(renderer,texture,&src,&dst);
         }
-        return 1+(f.old_dst.h>0)+(f.new_dst.h>0);
+        return 1+(f.old_dst.h>0&&f.old_dst.w>0)+(f.new_dst.h>0&&f.new_dst.w>0);
     }
     if(transition_local==10){
         /* Move only the disappearing/appearing classic rail and crossfade
@@ -16620,7 +16673,7 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
         }
         return 1+(f.old_dst.w>0)+(f.new_dst.w>0);
     }
-    if(transition_local==12){
+    if(transition_local==12||transition_local==14){
         /* Genuine decoded image replaces its placeholder; never blend a live
            video frame or redraw controls over moving endpoints. */
         SDL_RenderCopy(renderer,texture,NULL,NULL);
@@ -16713,9 +16766,11 @@ static bool workspace_transition_source(WsRect zone,bool interrupted)
     if(!workspace_previous)workspace_previous=malloc(sizeof(canvas));
     if(!workspace_previous){workspace_snapshot_valid=false;workspace_transition_zone=zone;return !interrupted;}
     if(interrupted && workspace_snapshot_valid && ws_same_zone(zone,workspace_transition_zone)){
-        ws_freeze_slide(workspace_previous,canvas,WIDTH,zone,transition_direction,workspace_presented_elapsed);
-        SDL_Rect body={zone.x,zone.y,zone.w,zone.h};
-        bool ok=upload_scene_part(&body,workspace_previous+(size_t)zone.y*WIDTH+zone.x);
+        if(transition_local==15)gs_freeze_slide(workspace_previous,canvas,WIDTH,zone,transition_direction,workspace_presented_elapsed);
+        else ws_freeze_slide(workspace_previous,canvas,WIDTH,zone,transition_direction,workspace_presented_elapsed);
+        /* Source includes fixed chrome too; a rapid reversal must retain the
+           exact scan-out rather than the latest logical endpoint's strip. */
+        bool ok=upload_scene_part(NULL,workspace_previous);
         for(unsigned i=0;i<2;++i)if(shelf_scene[i].tv==texture)shelf_scene[i].valid=false;
         if(!ok){workspace_snapshot_valid=false;return false;}
     }else memcpy(workspace_previous,canvas,sizeof(canvas));
@@ -16731,11 +16786,18 @@ static bool gallery_transition_source(WsRect zone,bool interrupted)
     if(!workspace_previous)workspace_previous=malloc(sizeof(canvas));
     if(!workspace_previous){gallery_snapshot_valid=false;return false;}
     if(interrupted){
-        if(!gallery_snapshot_valid||!ws_same_zone(zone,gallery_transition_zone))return false;
-        if(transition_local==12)ws_freeze_dissolve(workspace_previous,canvas,WIDTH,zone,gs_reveal_alpha(gallery_presented_elapsed));
-        else gs_freeze_slide(workspace_previous,canvas,WIDTH,zone,transition_direction,gallery_presented_elapsed);
-        SDL_Rect body={zone.x,zone.y,zone.w,zone.h};
-        bool ok=upload_scene_part(&body,workspace_previous+(size_t)zone.y*WIDTH+zone.x);
+        if(!gallery_snapshot_valid)return false;
+        const WsRect from=gallery_transition_zone;
+        if(transition_local==12||transition_local==14)ws_freeze_dissolve(workspace_previous,canvas,WIDTH,from,gs_reveal_alpha(gallery_presented_elapsed));
+        else gs_freeze_slide(workspace_previous,canvas,WIDTH,from,transition_direction,gallery_presented_elapsed);
+        /* Fixed regions always used the latest endpoint. Restore them before
+           freezing across two different context zones. */
+        for(int y=0;y<HEIGHT;y++){
+            uint32_t *dst=workspace_previous+(size_t)y*WIDTH;const uint32_t *src=canvas+(size_t)y*WIDTH;
+            if(y<from.y||y>=from.y+from.h)memcpy(dst,src,WIDTH*4u);
+            else {memcpy(dst,src,(size_t)from.x*4u);memcpy(dst+from.x+from.w,src+from.x+from.w,(size_t)(WIDTH-from.x-from.w)*4u);}
+        }
+        bool ok=upload_scene_part(NULL,workspace_previous);
         for(unsigned i=0;i<2;++i)if(shelf_scene[i].tv==texture)shelf_scene[i].valid=false;
         if(!ok){gallery_snapshot_valid=false;return false;}
     }else memcpy(workspace_previous,canvas,sizeof(canvas));
@@ -17434,8 +17496,9 @@ static void gpu_frame(const UiView *view, bool redraw)
     unsigned gallery_pw=0,gallery_ph=0;
     const bool gallery_ready=ordinary_photo&&
         (media_preview(&gallery_pw,&gallery_ph)||media_drc_preview(&gallery_pw,&gallery_ph));
-    const WsRect gallery_zone=view->gallery_full?(WsRect){0,DOCK_TOP,WIDTH,HEIGHT-DOCK_TOP}:
-        (WsRect){compact_drawer?48:viewer_picture.x,viewer_picture.y,viewer_picture.x+viewer_picture.w-(compact_drawer?48:viewer_picture.x),327};
+    const WsRect gallery_zone=view->gallery_full&&!controls_now?(WsRect){0,DOCK_TOP,WIDTH,HEIGHT-DOCK_TOP}:
+        view->gallery_full?(WsRect){0,96,WIDTH,316}:
+        (WsRect){compact_drawer?48:viewer_picture.x-6,105,848-(compact_drawer?48:viewer_picture.x-6),265};
     const bool gallery_safe=ordinary_photo&&!dual_photo&&have_frame&&previous_texture&&
         !view->media_info&&!view->workspace_nav&&!drawer_now&&!view->queue_open&&!view->settings_open&&!view->resting&&
         !view->offer_open&&!view->alerts_modal&&!view->drop_plan&&!view->delete_dialog&&view->transfer.page==TRANSFER_NONE&&
@@ -17443,24 +17506,31 @@ static void gpu_frame(const UiView *view, bool redraw)
         !clip_now&&!was_clip_playing&&!layout_change&&!reset_output&&!(notch_options&NOTCH_REDUCE_MOTION);
     const bool gallery_same=gallery_safe&&gallery_painted_safe&&ws_same_zone(gallery_zone,gallery_painted_zone)&&
         gallery_painted_mode==view->gallery_pair_mode;
-    const bool gallery_inflight=transition_start&&(transition_local==6||transition_local==12);
+    const bool gallery_inflight=transition_start&&(transition_local==6||transition_local==12||transition_local==14);
     const unsigned gallery_ms=transition_start?
         (unsigned)OSTicksToMilliseconds(start>=transition_start?start-transition_start:0):GS_SLIDE_MS;
-    const unsigned gallery_duration=transition_local==12?GS_REVEAL_MS:GS_SLIDE_MS;
-    const bool gallery_interrupt=gallery_inflight&&gallery_same&&last_focus!=media_now&&redraw;
+    const unsigned gallery_duration=(transition_local==12||transition_local==14)?GS_REVEAL_MS:GS_SLIDE_MS;
+    const bool chrome_change=gallery_safe&&gallery_painted_safe&&view->gallery_full&&was_full&&
+        controls_now!=was_controls&&last_focus==media_now;
+    if(chrome_change)redraw=true;
+    const bool gallery_interrupt=gallery_inflight&&((gallery_same&&last_focus!=media_now)||chrome_change)&&redraw;
     const bool gallery_settled=gallery_inflight&&!gallery_interrupt&&
         (!gallery_same||gallery_ms>=gallery_duration);
     redraw=ws_repaint(gallery_inflight,gallery_same&&last_focus==media_now,gallery_same,
         gallery_ms,gallery_duration,redraw,&gallery_slide_pending);
     if(gallery_settled){transition_start=0;gallery_snapshot_valid=false;redraw=true;}
-    const Rect cp=pane_rect(compact_drawer,proto_save_modal);
-    const WsRect context_zone={cp.x,cp.y,cp.w,HEIGHT-cp.y};
+    const Rect cp=pane_rect(compact_drawer,proto_save_feature);
+    const Rect cr=pane_rect(compact_drawer,proto_action_row(0));
+    const WsRect context_game_zone={cp.x+6,cp.y+8,cp.w-12,200};
+    const WsRect context_actions_zone={cr.x-4,cr.y-5,cr.w+8,3*48+2};
+    const bool context_game_changed=context_painted_game!=view->game_selected;
+    const WsRect context_zone=context_game_changed?context_game_zone:context_actions_zone;
     const bool context_safe=view->save_panel&&have_frame&&previous_texture&&
         !view->queue_open&&!view->alerts_modal&&!view->offer_open&&!view->drop_plan&&!view->delete_dialog&&
         !view->settings_open&&!view->workspace_nav&&!rail_motion.px&&!warning_open&&!notch_changed&&
         !gpu_notch_started&&!gpu_dock_tab_started&&!gpu_dock_exit_started&&!layout_change&&!reset_output&&
         !(notch_options&NOTCH_REDUCE_MOTION);
-    const bool context_same=context_safe&&context_painted_ready&&ws_same_zone(context_zone,context_painted_zone);
+    const bool context_same=context_safe&&context_painted_ready;
     const bool context_changed=context_same&&(context_painted_game!=view->game_selected||context_painted_layer!=view->save_panel_layer);
     const bool context_inflight=transition_start&&transition_local==2;
     const unsigned context_ms=transition_start?(unsigned)OSTicksToMilliseconds(start>=transition_start?start-transition_start:0):GS_SLIDE_MS;
@@ -17481,7 +17551,7 @@ static void gpu_frame(const UiView *view, bool redraw)
         workspace_painted_drawer==drawer_now&&workspace_painted_rail==rail_motion.px&&ws_same_zone(zone,workspace_painted_zone);
     bool same_route=route==workspace_painted_route&&route_page==workspace_painted_page;
     const bool cloud_inflight=transition_start&&transition_local==CLOUD_ENTRANCE_TRANSITION;
-    const bool workspace_inflight=transition_start&&(transition_local==3||transition_local==4);
+    const bool workspace_inflight=transition_start&&(transition_local==3||transition_local==4||transition_local==15);
     const bool cloud_safe=workspace_safe&&cloud_entrance_safe(view);
     const unsigned visual_elapsed=transition_start?
         (unsigned)OSTicksToMilliseconds(start>=transition_start?start-transition_start:0):WS_SLIDE_MS;
@@ -17529,19 +17599,20 @@ static void gpu_frame(const UiView *view, bool redraw)
         const bool cards=page==last_page && (page==3 || page==4 || page==11 || page==12) && focus!=last_focus &&
             !view->save_panel && rail_stable && !saves_filter_busy() && (page!=3 || !ui_saved_grid_active(view));
         const bool film_move=page==46&&page==last_page&&gallery_same&&focus!=last_focus;
+        const bool film_chrome=chrome_change&&page==46&&page==last_page;
         const bool film_reveal=page==46&&page==last_page&&gallery_same&&focus==last_focus&&gallery_ready&&!gallery_painted_ready;
         const bool folder=page==53 && page==last_page && view->file_content_revision!=last_file_content;
         const bool can_transition=!warning_open && !view->alerts_modal && !gpu_notch_started && !gpu_dock_tab_started &&
             !gpu_dock_exit_started && !notch && have_frame && previous_texture && !context_edge &&
             !(notch_options&NOTCH_REDUCE_MOTION) && !layout_change && !workspace_settled;
-        bool wanted=can_transition && (context_move||filter_slide||regular_slide||cards||folder||film_move||film_reveal||saved_preview_change||media_page_move||saved_grid_move||credit_move);
+        bool wanted=can_transition && (context_move||filter_slide||regular_slide||cards||folder||film_move||film_reveal||film_chrome||saved_preview_change||media_page_move||saved_grid_move||credit_move);
         /* Section change outranks any local page/focus rule. */
-        unsigned kind=cloud_entry?CLOUD_ENTRANCE_TRANSITION:section_changed&&regular_slide?3:credit_sections||credit_move?11:saved_preview_change?7:media_page_move?9:saved_grid_move?8:film_move?6:film_reveal?12:filter_slide?1:context_move?2:settings_slide?4:cards&&page==3?5:regular_slide?3:0;
-        const bool body_motion=kind==3||kind==4||kind==CLOUD_ENTRANCE_TRANSITION;
+        unsigned kind=cloud_entry?CLOUD_ENTRANCE_TRANSITION:section_changed&&regular_slide?3:credit_sections||credit_move?11:saved_preview_change?7:media_page_move?9:saved_grid_move?8:film_chrome?14:film_move?6:film_reveal?12:filter_slide?15:context_move?2:settings_slide?4:folder?15:cards&&page==3?5:regular_slide?3:0;
+        const bool body_motion=kind==3||kind==4||kind==15||kind==CLOUD_ENTRANCE_TRANSITION;
         if((body_motion&&(!workspace_safe||!workspace_same))||(interrupt&&!body_motion))wanted=false;
         if(wanted&&body_motion&&!workspace_transition_source(zone,interrupt))wanted=false;
-        const bool gallery_motion=kind==6||kind==12||kind==2;
-        if(wanted&&gallery_motion&&!gallery_transition_source(kind==2?context_zone:gallery_zone,
+        const bool gallery_motion=kind==6||kind==12||kind==14||kind==2;
+        if(wanted&&gallery_motion&&!gallery_transition_source(kind==2?context_zone:kind==14?(WsRect){0,DOCK_TOP,WIDTH,HEIGHT-DOCK_TOP}:gallery_zone,
             kind==2?context_interrupt:gallery_interrupt))wanted=false;
         if(!wanted&&gallery_inflight&&(gallery_interrupt||!gallery_same)){transition_start=0;gallery_snapshot_valid=false;}
         if(!wanted&&context_inflight&&(context_interrupt||!context_same)){transition_start=0;gallery_snapshot_valid=false;}
@@ -17551,8 +17622,8 @@ static void gpu_frame(const UiView *view, bool redraw)
             transition_local=kind;
             if(!body_motion)workspace_snapshot_valid=false;
             if(!gallery_motion)gallery_snapshot_valid=false;
-            cloud_entry_started=kind==CLOUD_ENTRANCE_TRANSITION;workspace_entry_started=transition_local==3||transition_local==4||gallery_motion;
-            const bool forward=body_motion?ws_direction(workspace_painted_route,route,last_page,page)>0:
+            cloud_entry_started=kind==CLOUD_ENTRANCE_TRANSITION;workspace_entry_started=transition_local==3||transition_local==4||transition_local==15||gallery_motion;
+            const bool forward=body_motion?(folder||ws_direction(workspace_painted_route,route,last_page,page)>0):
                 context_move?(context_painted_game!=view->game_selected?view->game_selected>context_painted_game:
                   (view->save_panel_layer+SAVE_CONTEXT_LAYERS-context_painted_layer)%SAVE_CONTEXT_LAYERS==1):
                 (cards||media_page_move||saved_grid_move||film_move||saved_preview_change||credit_move?focus>last_focus:page>last_page);
@@ -17601,7 +17672,7 @@ static void gpu_frame(const UiView *view, bool redraw)
             Rect r=scroll_tile.r;SDL_Rect band={0,r.y,WIDTH,r.h};
             if(!upload_scene_part(&band,canvas+(size_t)r.y*WIDTH))(void)upload_scene_part(NULL,canvas);
             for(unsigned i=0;i<2;++i)if(shelf_scene[i].tv==texture)shelf_scene[i].valid=false;
-        }else update_scene_saved(page==3 || page==4 || page==11 || page==12 || sc_frame_only);
+        }else update_scene_saved(!workspace_entry_started&&(page==3 || page==4 || page==11 || page==12 || sc_frame_only));
         scroll_upload_us=(unsigned)OSTicksToMicroseconds(OSGetSystemTime()-upload_begin);
         if(cloud_entry_started||workspace_entry_started)transition_start=OSGetSystemTime();
         if(ui_live_target(view))video_note_scene();
@@ -17620,8 +17691,8 @@ static void gpu_frame(const UiView *view, bool redraw)
     if(close_depart&&gpu_lan_close_exit_started)gpu_lan_close_exit_started=notch_present;
     const OSTime scene_now=(cloud_entry_started||workspace_entry_started)?transition_start:start;
     const bool cloud_dissolving=transition_start&&transition_local==CLOUD_ENTRANCE_TRANSITION;
-    const bool body_sliding=transition_start&&(transition_local==3||transition_local==4);
-    const bool gallery_moving=transition_start&&(transition_local==6||transition_local==12||transition_local==2);
+    const bool body_sliding=transition_start&&(transition_local==3||transition_local==4||transition_local==15);
+    const bool gallery_moving=transition_start&&(transition_local==6||transition_local==12||transition_local==14||transition_local==2);
     const bool body_moving=cloud_dissolving||body_sliding||gallery_moving;
     if(gallery_moving)gallery_presented_elapsed=(unsigned)OSTicksToMilliseconds(scene_now>=transition_start?scene_now-transition_start:0);
     if(body_moving)workspace_presented_elapsed=(unsigned)OSTicksToMilliseconds(scene_now>=transition_start?scene_now-transition_start:0);
@@ -17710,9 +17781,15 @@ void ui_draw(const UiView *view)
 {
     if(!sc_frame_only)scroll_tile.valid=sc_under_ready=sc_rail_ready=sc_plane.valid=false;
     sc_nav_validate(view,OSTicksToMilliseconds(OSGetSystemTime()));
+    /* D-pad retarget starts with a genuine full repaint, but registers its
+       clean tile and opaque rows on this very first frame, not one frame later.
+       Invalidate old model/focus pixels before permitting caching. */
+    const bool capture_nav=renderer&&!sc_frame_only&&sc_nav.active;
+    if(capture_nav){sc_card_clear(false);sc_frame_only=true;}
     view=notch_preview_view(view);
     if (renderer) gpu_frame(view, true);
     else {sc_pacing.fast=false;video_present_picture();draw_frame(view,true);}
+    if(capture_nav)sc_frame_only=false;
     sc_nav.active=false;
 }
 
@@ -17726,7 +17803,9 @@ void ui_animate(const UiView *view)
         bool demo_due=view->notch_demo && !gpu_notch_started && !gpu_dock_tab_started && now-demo_refresh>=OSMillisecondsToTicks(250);
         if(demo_due)demo_refresh=now;
         bool header_motion=(notch_header_changed && now-notch_header_changed<OSMillisecondsToTicks(330)) || (notch_cells_changed && now-notch_cells_changed<OSMillisecondsToTicks(330));
-        bool storage_due=(sd_scan_animating(view)&&now-last_present>=OSMillisecondsToTicks(65))||sd_reveal_due(view,now);
+        /* Real phase/count changes arrive through file_browser_progress_tick.
+           Skeleton/dot breathing needs no full CPU raster or texture upload. */
+        bool storage_due=sd_reveal_due(view,now);
         gpu_frame(view,concentration_motion(view,OSTicksToMilliseconds(now)) || header_motion || demo_due || lan_probe_scene_changed || notch_motion_repaint || rest_repaint || storage_due || switch_paint_due(view,now));
     }
     else {video_present_picture();draw_frame(view,update_motion_mode(view)==UP_MOTION_NONE);}
@@ -17908,7 +17987,8 @@ bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
          case SC_SETTINGS_OTHER:if(v->settings_page==2)sound_pos=target;else if(v->settings_page==11)notch_doc_pos=target;break;
          default:break;
         }
-        sc_reset();
+        const CcScrollPacing measured=sc_pacing;
+        sc_reset();sc_pacing=measured;
         if(!(notch_options&NOTCH_REDUCE_MOTION))sc_nav_capture(v,ms,shown);
         return true;
     }
@@ -17993,7 +18073,8 @@ bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
    }
 #undef SC_SYNC
   }
-  sc_reset();
+  const CcScrollPacing measured=sc_pacing;
+  sc_reset();sc_pacing=measured;
   if(!(notch_options&NOTCH_REDUCE_MOTION))sc_nav_capture(v,ms,shown);
   return true;
  }

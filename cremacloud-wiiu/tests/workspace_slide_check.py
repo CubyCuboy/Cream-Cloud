@@ -7,7 +7,7 @@ def cut(s,a,b):
     i=s.index(a);return s[i:s.index(b,i+len(a))]
 route=cut(u,'static int workspace_scene_route(', 'static bool cloud_entrance_safe(')
 handler=cut(m,'        int rail=ui_workspace_section(&view);','        if (!view.resting && !view.music_remove')
-composite=cut(u,'    if(transition_local==3 || transition_local==4 || transition_local==CLOUD_ENTRANCE_TRANSITION){','    if(transition_local==10){')
+composite=cut(u,'    if(transition_local==3 || transition_local==4 || transition_local==15 || transition_local==CLOUD_ENTRANCE_TRANSITION){','    if(transition_local==10){')
 assert 'if(view->workspace_nav)return 10000u+' not in u
 assert 'saves_filter_busy()) return 13' not in u
 assert 'workspace_painted_drawer==drawer_now&&workspace_painted_rail==rail_motion.px' in u
@@ -15,7 +15,7 @@ assert 'const bool retain=workspace_safe&&workspace_same&&same_route;' in u
 assert 'workspace_entry_pending=cloud_entry_pending=false' in u
 assert 'const bool interrupt=(workspace_inflight||cloud_inflight)&&redraw&&!same_route&&workspace_safe&&workspace_same;' in u
 assert 'ws_freeze_slide(workspace_previous,canvas,WIDTH,zone,transition_direction,workspace_presented_elapsed)' in u
-assert 'if(transition_local==3 || transition_local==4 || transition_local==CLOUD_ENTRANCE_TRANSITION)' in u
+assert 'if(transition_local==3 || transition_local==4 || transition_local==15 || transition_local==CLOUD_ENTRANCE_TRANSITION)' in u
 assert '&& !workspace_settled;' in u
 assert 'if(cloud_entry_started||workspace_entry_started)transition_start=OSGetSystemTime();' in u
 assert 'body_moving?0:draw_motions(renderer,start)' in u
@@ -27,7 +27,7 @@ source=r"""
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include "workspace_slide.h"
+#include "gallery_slide.h"
 #include "cloud_entrance.h"
 typedef struct {
  bool settings_open,home,connections_open,history,sent_open,issues_open,files_open,gallery,saved,cloud_workspace,cloud;
@@ -102,7 +102,7 @@ int main(void){
    for(int open=0;open<=layout;open++){
      WsRect z=ws_zone(layout,open?162:0,46,W,H);
      workspace_transition_zone=z;
-     assert(z.x==(layout?(open?208:48):167)&&z.y==70&&z.x+z.w==W&&z.y+z.h==H);
+     assert(z.x==(layout?(open?208:48):162)&&z.y==49&&z.x+z.w==W&&z.y+z.h==H);
      for(int direction=-1;direction<=1;direction+=2){
        transition_direction=direction;int prev=-1;
        for(unsigned elapsed=0;elapsed<=WS_SLIDE_MS;elapsed++){
@@ -114,7 +114,7 @@ int main(void){
          assert(f.new_src.y>=z.y&&f.new_src.y+f.new_src.h<=H);
          assert((direction>0?f.old_dst.y+f.old_dst.h==f.new_dst.y:f.new_dst.y+f.new_dst.h==f.old_dst.y));
          assert(compose(elapsed)==(unsigned)(1+(f.old_dst.h>0)+(f.new_dst.h>0)));
-         assert(layer[0]==new_tex);
+         assert(layer[0]==old_tex);
          if(f.old_dst.h){assert(layer[1]==old_tex&&memcmp(&src[1],&f.old_src,sizeof(WsRect))==0&&memcmp(&dst[1],&f.old_dst,sizeof(WsRect))==0);}
          if(f.new_dst.h){int i=1+(f.old_dst.h>0);assert(layer[i]==new_tex&&memcmp(&src[i],&f.new_src,sizeof(WsRect))==0&&memcmp(&dst[i],&f.new_dst,sizeof(WsRect))==0);}
        }
@@ -130,6 +130,21 @@ int main(void){
        f=ws_slide_frame(z,-direction,89);
        expect_copy(base,third,f,z);ws_freeze_slide(old,third,W,z,-direction,89);
        assert(!memcmp(old,expected,sizeof(old)));
+     }
+     /* Horizontal full-workspace routing uses the same frozen chrome and
+        exact contiguous native-scale partitions on both screens. */
+     transition_local=15;
+     for(int dir=-1;dir<=1;dir+=2){
+       transition_direction=dir;
+       for(unsigned m=0;m<=GS_SLIDE_MS;m++){
+         WsSlideFrame f=gs_slide_frame(z,dir,m);
+         assert(compose(m)==(unsigned)(1+(f.old_src.w>0)+(f.new_src.w>0)));
+         assert(layer[0]==old_tex);
+         assert(f.old_src.w+f.new_src.w==z.w);
+         if(f.old_src.w)assert(layer[1]==old_tex&&!memcmp(&dst[1],&f.old_dst,sizeof(WsRect)));
+         if(f.new_src.w){unsigned i=1+(f.old_src.w>0);assert(layer[i]==new_tex&&!memcmp(&dst[i],&f.new_dst,sizeof(WsRect)));}
+       }
+       transition_local=15;
      }
      /* Cloud entry uses the very same slices and the distinct transition
         ID. Cover every endpoint without a second dissolve/placeholder. */

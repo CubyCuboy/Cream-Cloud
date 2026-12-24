@@ -4,17 +4,22 @@ import os, shutil, subprocess, tempfile
 root=Path(__file__).resolve().parents[1]
 u=(root/'ui.c').read_text('utf8')
 start=u.index('    if(transition_local==6 || transition_local==2){',u.index('static unsigned copy_scene('))
-copy=u[start:u.index('    if(transition_local==12)',start)]
-assert 'gallery_interrupt=gallery_inflight&&gallery_same&&last_focus!=media_now&&redraw' in u
+copy=u[start:u.index('    if(transition_local==12||transition_local==14)',start)]
+assert 'gallery_interrupt=gallery_inflight&&((gallery_same&&last_focus!=media_now)||chrome_change)&&redraw' in u
 assert 'redraw=ws_repaint(gallery_inflight,gallery_same&&last_focus==media_now,gallery_same,' in u
-assert 'gs_freeze_slide(workspace_previous,canvas,WIDTH,zone,transition_direction,gallery_presented_elapsed)' in u
+assert 'gs_freeze_slide(workspace_previous,canvas,WIDTH,from,transition_direction,gallery_presented_elapsed)' in u
 assert 'gallery_motion' in u and 'body_moving=cloud_dissolving||body_sliding||gallery_moving' in u
 assert 'gallery_painted_mode==view->gallery_pair_mode' in u
 assert 'ordinary_photo&&!dual_photo' in u and '!clip_now&&!was_clip_playing' in u
-assert 'transition_local==12?GS_REVEAL_MS:GS_SLIDE_MS' in u
+assert '(transition_local==12||transition_local==14)?GS_REVEAL_MS:GS_SLIDE_MS' in u
 assert 'gallery_ready&&!gallery_painted_ready' in u
 assert 'context_interrupt=context_inflight&&context_changed&&redraw' in u
-assert 'kind==2?context_zone:gallery_zone' in u
+assert 'kind==2?context_zone:kind==14?(WsRect){0,DOCK_TOP,WIDTH,HEIGHT-DOCK_TOP}:gallery_zone' in u
+assert 'context_zone=context_game_changed?context_game_zone:context_actions_zone' in u
+assert 'context_game_zone={cp.x+6,cp.y+8,cp.w-12,200}' in u
+assert 'context_actions_zone={cr.x-4,cr.y-5,cr.w+8,3*48+2}' in u
+assert '(WsRect){compact_drawer?48:viewer_picture.x-6,105,848-(compact_drawer?48:viewer_picture.x-6),265}' in u
+assert 'film_chrome?14:film_move?6' in u
 assert 'gallery_mini_placeholder(mini,item,media_thumbnail_pending(index))' in u
 assert 'pending?gallery_loading_label(item)' in u
 source=r"""
@@ -52,8 +57,8 @@ static void synth(const uint32_t *a,const uint32_t *b,WsSlideFrame f,WsRect z){
     }
 }
 int main(void){
-    WsRect zones[]={{12,109,830,327},{48,109,794,327},{0,49,854,431}};
-    for(unsigned k=0;k<3;++k){
+    WsRect zones[]={{12,109,830,257},{48,109,794,257},{0,93,854,319},{248,118,235,237},{509,179,261,146}};
+    for(unsigned k=0;k<sizeof(zones)/sizeof(zones[0]);++k){
         const WsRect z=zones[k];gallery_transition_zone=z;
         for(int dir=-1;dir<=1;dir+=2){
             transition_direction=dir;int prev=-1;

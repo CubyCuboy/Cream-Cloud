@@ -12,7 +12,7 @@ def fn(s,a):
 workspace=fn(ui,'static bool cloud_current_workspace(')+fn(ui,'static bool cloud_waiting_workspace(')
 paint=fn(ui,'static void cloud_skeleton_block(')
 batch=fn(ui,'static unsigned draw_cloud_skeletons(')
-blend=cut(ui,'    if(transition_local==3 || transition_local==4 || transition_local==CLOUD_ENTRANCE_TRANSITION){','    if(transition_local==10){')
+blend=cut(ui,'    if(transition_local==3 || transition_local==4 || transition_local==15 || transition_local==CLOUD_ENTRANCE_TRANSITION){','    if(transition_local==10){')
 library=cut(ui,'static void draw_cloud_library(','\nstatic ')
 page=fn(ui,'static int page_id(')
 assert 'if(cloud_current_workspace(view,drive))return CLOUD_WORKSPACE_SCENE;' in page
@@ -36,7 +36,7 @@ fixture=r"""
 #include <stdio.h>
 #include <string.h>
 #include "cloud_entrance.h"
-#include "workspace_slide.h"
+#include "gallery_slide.h"
 static WsRect workspace_transition_zone;
 typedef struct{int x,y,w,h;} Rect;
 typedef Rect SDL_Rect;
@@ -107,7 +107,7 @@ int main(void){
  assert(cloud_entrance_old_alpha(0)==255&&cloud_entrance_old_alpha(CLOUD_ENTRANCE_MS)==0);
  workspace_transition_zone=ws_zone(false,0,46,854,480);
  assert(CLOUD_ENTRANCE_TRANSITION!=12);
- copies=0;assert(composite(100)==3&&copies==3&&copied[0]==&a&&copied[1]==&b&&copied[2]==&a);
+ copies=0;assert(composite(100)==3&&copies==3&&copied[0]==&b&&copied[1]==&b&&copied[2]==&a);
  WsSlideFrame frame=ws_slide_frame(workspace_transition_zone,transition_direction,100);
  assert(copied_dst[1].y==frame.old_dst.y&&copied_dst[2].y==frame.new_dst.y);
  assert(copied_src[1].h+copied_src[2].h==workspace_transition_zone.h);

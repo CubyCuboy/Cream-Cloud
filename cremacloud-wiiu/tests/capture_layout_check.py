@@ -9,7 +9,7 @@ assert "viewer_info={32,63,42,34}" in ui
 assert "viewer_zoom" not in ui and "capture_frame_art" not in ui
 assert "gallery_capture_film(false,0),x,y" in ui and "gallery_capture_film(true,0),x,y" in ui
 assert "gallery_capture_arrow(previous_button,false)" in ui
-assert "gallery_capture_chrome(view)?(Rect){0,97,WIDTH,318}" in ui
+assert "gallery_capture_chrome(view)?(Rect){6,97,WIDTH-12,311}" in ui
 assert "if(show_icons)gallery_capture_badge(pane,drc)" in ui
 assert "if(icons)capture_drc_gpu_badge(out,area)" in ui
 assert "capture_gpu_pixels(out,2,drc,dw,dh,true,df)" in ui
@@ -34,7 +34,7 @@ static bool aspect(Rect r,unsigned w,unsigned h) {
     return llabs(error)<=((int64_t)(w>h?w:h)+1);
 }
 int main(void){
-    const Rect settings[]={ {12,109,830,257},{0,97,854,318},{0,49,854,431} };
+    const Rect settings[]={ {20,113,814,241},{6,97,842,311},{0,49,854,431} };
     const unsigned input[][2]={{1920,1080},{854,480},{720,1280},{1080,1080},{2560,640},{100,1000}};
     for(unsigned i=0;i<3;++i){
         Rect view=settings[i];

@@ -102,7 +102,9 @@ with tempfile.TemporaryDirectory(prefix="cream-sd-scan-") as path:
         cmd=[os.environ.get("CC","cc"),"-std=c11","-Wall","-Wextra","-Werror","-I",str(root),str(test),"-o",str(exe)]
     subprocess.run(cmd,cwd=tmp,check=True)
     subprocess.run([str(exe)],cwd=tmp,check=True)
-assert "if(measure)scan_storage();" in browser
+assert "if(measure){" in browser and "OSSleepTicks(OSMillisecondsToTicks(20));\n        scan_storage();" in browser
+assert "bool storage_due=sd_reveal_due(view,now);" in ui
+assert "MOTION_SD_SKELETON" in ui and "MOTION_SD_DOT" in ui
 assert "restore_snapshot(&pending)" in browser and "restore_snapshot()" not in browser
 assert "if(!active || !atomic_load_explicit(&done,memory_order_acquire))return false;" in browser
 assert "OSSetThreadPriority(self,25)" in browser and "OSSleepTicks(OSMillisecondsToTicks(1))" in browser

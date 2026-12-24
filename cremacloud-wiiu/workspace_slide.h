@@ -5,7 +5,7 @@
 
 /* Section order is the order of the eight menu entries, never the numeric
  * media/backend page ID. Positive means the old page travels upwards. */
-enum { WS_SLIDE_MS = 220, WS_TOP = 70 };
+enum { WS_SLIDE_MS = 220, WS_TOP = 49 };
 typedef struct { int x,y,w,h; } WsRect;
 typedef struct { WsRect old_src,old_dst,new_src,new_dst; } WsSlideFrame;
 static inline int ws_direction(int from,int to,int old_page,int page)
@@ -14,7 +14,7 @@ static inline int ws_direction(int from,int to,int old_page,int page)
 }
 static inline WsRect ws_zone(bool compact,int rail,int grip,int width,int height)
 {
-    int left=compact?(rail?rail+grip:48):167;
+    int left=compact?(rail?rail+grip:48):162;
     return (WsRect){left,WS_TOP,width-left,height-WS_TOP};
 }
 static inline bool ws_same_zone(WsRect a,WsRect b)

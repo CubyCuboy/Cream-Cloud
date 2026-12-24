@@ -84,7 +84,7 @@ static void scan_visit(bool report)
     if(report && (worker_entries&7u)==0)
         atomic_store_explicit(&work_entries,worker_entries,memory_order_relaxed);
     if(cc_runtime_pressure()) { if((worker_entries&7u)==0)OSSleepTicks(OSMillisecondsToTicks(4)); }
-    else if((worker_entries&31u)==0)OSSleepTicks(OSMillisecondsToTicks(1));
+    else if((worker_entries&7u)==0)OSSleepTicks(OSMillisecondsToTicks(1));
 }
 
 static const char *shortcut_path(unsigned kind)
@@ -369,7 +369,12 @@ static void *scan(void *unused)
     OSSetThreadAffinity(self,OS_THREAD_ATTRIB_AFFINITY_ANY);
     if(OSGetThreadPriority(self)<25)OSSetThreadPriority(self,25);
     worker_entries=0;
-    if(measure)scan_storage();
+    if(measure){
+        /* Give the newly published scanning state a presentation interval
+           before the first synchronous FSA request. The scan is still real. */
+        OSSleepTicks(OSMillisecondsToTicks(20));
+        scan_storage();
+    }
     else scan_folder();
     atomic_store_explicit(&done,true,memory_order_release);
     return NULL;
