@@ -57,6 +57,7 @@ static const int proto_settings_order[]={0};
 static size_t privacy_count(const UiView *v){(void)v;return 0;}
 static size_t audio_picker_count(void){return 0;}
 '''
+source+=line(ui,'enum { SOUND_OPTION_COUNT=')+'\n'
 source+=cut(ui,'size_t ui_settings_count(', '\n}\n')+'\n}\n'
 source+=line(ui,'static const Rect proto_settings_back')+'\n'+cut(ui,'static Rect language_choice(', 'static Rect touch_pref_card')
 setup=(root/'setup_ui.inc').read_text('utf8')
