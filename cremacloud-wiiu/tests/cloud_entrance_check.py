@@ -23,7 +23,7 @@ assert library.count('cloud_skeleton_block(')==7 # count 1, 3 per row ×4, detai
 assert 'if(!loading && view->cloud_inspect' in library
 assert 'const char *folder=!loading&&d->page==DRIVE_CLOUD' in library
 assert 'cloud_entry_pending' in ui and 'gpu_notch_pending_redraw|=cloud_entry_pending' in ui
-assert 'if(cloud_entry_started)transition_start=OSGetSystemTime()' in ui
+assert 'if(cloud_entry_started||workspace_entry_started)transition_start=OSGetSystemTime()' in ui
 assert 'copy_scene(renderer,texture,previous_texture,scene_now)' in ui
 assert 'copy_scene(pad_renderer,pad_texture,pad_previous,scene_now)' in ui
 assert 'draw_cloud_skeletons(renderer,view,scene_now)' in ui and 'draw_cloud_skeletons(pad_renderer,view,scene_now)' in ui
