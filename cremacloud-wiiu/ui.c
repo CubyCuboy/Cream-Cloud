@@ -1911,6 +1911,7 @@ static Rect app_choice(size_t id){
 }
 unsigned ui_appearance_open(void){appearance_last=(size_t)-1;appearance_pos=0;return current_theme+1;}
 static const Rect proto_settings_back={168,442,101,32};
+#include "online_export_layout.h"
 static const Rect about_back={168,442,101,32},about_next={533,442,305,32};
 static const Rect about_qr={683,187,143,143},about_link={182,370,486,40};
 static const Rect credit_prev={182,342,156,38},credit_next={348,342,156,38},credit_qr={685,174,138,138};
@@ -2834,7 +2835,7 @@ static const Rect proto_media_prev={265,442,46,31},proto_media_next={318,442,46,
 static bool proto_media_grid(const UiView *view){return view->gallery && !view->media_detail && !view->media_info && !view->received_images;}
 int ui_workspace_section(const UiView *view)
 {
-    if(ui_update_sheet(view))return -1;
+    if(ui_update_sheet(view)||view->online_exporting)return -1;
     if(view->resting || (view->queue_open&&(!compact_drawer||view->queue_detail||view->dock_close_confirm||view->dock_stop_confirm)) ||
        view->offer_open || view->delete_dialog || view->target ||
        view->lan_ip_open || view->drive_rename_open || view->upload_prompt_step ||
@@ -2846,7 +2847,7 @@ int ui_workspace_section(const UiView *view)
     if(view->settings_open)return !view->cache_page && !view->update_confirm &&
         (!view->settings_page || view->settings_page==1 || view->settings_page==11 ||
          view->settings_page==UI_INPUT_SETTINGS_PAGE || view->settings_page==UI_DEBUG_PAGE || view->settings_page==UI_LANGUAGE_PAGE || view->settings_page==UI_SAVE_LAYOUT_PAGE ||
-         view->settings_page==UI_UPDATE_PAGE || view->settings_page==5 || view->settings_page==13 ||
+         view->settings_page==UI_UPDATE_PAGE || view->settings_page==5 || view->settings_page==6 || view->settings_page==13 ||
          (view->settings_page==12 && !connection_speed_testing()))?7:-1;
     if(view->home)return 0;
     /* Interior documents use the same left gutter as the eight landing pages.
@@ -2877,9 +2878,9 @@ int ui_workspace_section(const UiView *view)
 
 static bool legacy_pane(const UiView *v){
     if(!compact_drawer || !v->settings_open || v->resting || v->setup.active || v->update_layer || v->alerts_modal ||
-       v->drop_plan || v->offer_open)return false; /* backdrop keeps its existing workspace geometry */
+       v->drop_plan || v->offer_open || v->online_exporting)return false; /* backdrop keeps its existing workspace geometry */
     unsigned p=v->settings_page;
-    return v->cache_page || p==1 || p==5 || p==11 || p==12 || p==13 || p==UI_LANGUAGE_PAGE ||
+    return v->cache_page || p==1 || p==5 || p==6 || p==11 || p==12 || p==13 || p==UI_LANGUAGE_PAGE ||
        p==UI_INPUT_SETTINGS_PAGE || p==UI_MOVEMENT_PAGE || p==UI_DEBUG_PAGE ||
        p==UI_NOTCH_PREVIEW_PAGE || p==UI_UPDATE_PAGE || (p>=7 && p<=10);
 }
@@ -2994,7 +2995,9 @@ static int up_layer_hit(unsigned layer,int x,int y){
 static const Rect drop_no_box={97,386,311,43},drop_yes_box={446,386,311,43},drop_prev_box={645,148,54,32},drop_next_box={704,148,54,32};
 int ui_touch(int x, int y, const UiView *view)
 {
-    if(view->online_exporting)return (view->online_export_phase<ONLINE_PUBLISH||view->online_export_phase>=ONLINE_OK)&&contains(restore_leave,x,y)?UI_BACK:UI_NONE;
+    if(view->online_exporting)return (online_terminal(view->online_export_phase) ||
+        online_cancel_allowed(view->online_export_phase,view->online_export_cancel_requested)) &&
+        contains(online_export_action_box,x,y)?UI_BACK:UI_NONE;
     if(view->setup.active)return setup_hit(view,x,y);
     if(update_view()->phase==UPDATE_READY)return update_page_touch(view,x,y);
     if(view->update_layer)return up_layer_hit(view->update_layer,x,y);
@@ -3423,6 +3426,12 @@ static int ui_touch_at(int x,int y,const UiView *view)
         }
         if(!view->cache_page && (view->settings_page==5 || view->settings_page==12 || view->settings_page==13))
             return connection_settings_touch(view,x,y);
+        if(!view->cache_page && view->settings_page==6){
+            if(contains(proto_settings_back,x,y))return UI_BACK;
+            if(contains(online_settings_export,x,y))return 0;
+            if(contains(online_settings_cache,x,y))return 1;
+            return UI_NONE; /* destination and status are read-only */
+        }
         if (!view->cache_page && (!view->settings_page || view->settings_page==1 || view->settings_page==11) &&
             contains(!view->settings_page?saved_display(proto_settings_back):proto_settings_back,x,y))return UI_BACK;
         if (!view->cache_page && view->settings_page==3) {
@@ -5905,6 +5914,8 @@ static void appearance_heading(int y,CcTextId caption)
     fit_label(168,y,670,2,ink,cc_text(caption));
     horizontal(168,y+20,670,border);
 }
+#include "online_export_settings.inc"
+
 static void draw_settings(const UiView *view)
 {
 #include "workspace_begin.inc"
@@ -5913,6 +5924,7 @@ static void draw_settings(const UiView *view)
     unsigned page=view->settings_page;
     if(page==UI_NOTCH_PREVIEW_PAGE){draw_notch_preview(view);return;}
     if(page==5){draw_connections_settings(view);return;}
+    if(page==6){draw_online_settings(view);return;}
     if(page==12){draw_speed_settings(view);return;}
     if(page==13){draw_privacy_settings(view);return;}
     if(page==UI_DEBUG_PAGE){draw_debug(view);return;}
@@ -6099,8 +6111,7 @@ static void draw_settings(const UiView *view)
         fit_label(about_next.x+37,about_next.y+8,about_next.w-49,1,ink,cc_text(next[page-7]));
         return;
     }
-    label(page==6?54:36,85,page==6&&drive_view()->linked?379:page==6?740:782,3,ink,titles[page]);
-    if(page==6&&drive_view()->linked)draw_drive_account_card((Rect){448,72,369,51},drive_view()->list_error,false);
+    label(36,85,782,3,ink,titles[page]);
     if (page==2) {
         if(sound_last!=view->settings_selected && view->settings_selected<12){
             Rect selected=player_controls[view->settings_selected];
@@ -6209,7 +6220,7 @@ static void draw_settings(const UiView *view)
         draw_direction_caption(244,423,565,PAD_LEFT,PAD_RIGHT,cc_text(CC_TX_MOVE_APPLY_WITH_A_0613),muted);
         return;
     }
-    label(page==6?54:36,132,page==6?740:782,2,muted,page==6 ? cc_text(CC_TX_AN_ENCRYPTED_CACHE_IS_SAVED_TO_SD_WHEN_0155) : cc_text(CC_TX_CREAM_CLOUD_PREFERENCES_0776));
+    label(36,132,782,2,muted,cc_text(CC_TX_CREAM_CLOUD_PREFERENCES_0776));
     size_t first=sc_open(SC_SETTINGS_OTHER,(Rect){36,188,782,180},46,1,4,0,ui_settings_count(view),visible_start(view->settings_selected));
     for (size_t row=0; row<(ROWS_SHOWN+sc_extra) && first+row<ui_settings_count(view); ++row) {
         size_t i=first+row;
@@ -6218,15 +6229,10 @@ static void draw_settings(const UiView *view)
         card(r,focus ? accent : border,focus ? beige : cream);
         if (focus) focus_line(r);
         const char *root[]={cc_text(CC_TX_APPEARANCE_0170),cc_text(CC_TX_SD_CARD_CACHE_0240),cc_text(CC_TX_SOUND_AND_VIBRATION_0992),cc_text(CC_TX_LAN_CONSENT_0308),cc_text(CC_TX_ONLINE_FILES_0189),cc_text(CC_TX_ABOUT_THE_PROJECT_0135)};
-        const char *name=page==6 ? (i ? cc_text(CC_TX_CLEAR_CREAM_CLOUD_ONLINE_CACHE_0218) : cc_text(CC_TX_ONLINE_EXPORT_ACTION)) :
-            !page ? root[i] : page==3 ? audio_track(i) : i ? audio_track(i-1) : audio_track_label("");
+        const char *name=!page ? root[i] : page==3 ? audio_track(i) : i ? audio_track(i-1) : audio_track_label("");
         label(54,r.y+13,740,2,ink,name);
     }
     sc_close();
-    if (page==6) {
-        cloud_wrap(54,286,740,1,muted,cc_text(CC_TX_ONLINE_EXPORT_EXPLAIN),2);
-        label(54,334,740,2,muted,cc_text(CC_TX_CLEARING_THE_CACHE_PRESERVES_BACKUPS_A_0219));
-    }
     if (page==3 && !view->music_count) label(54,204,742,2,muted,cc_text(CC_TX_NO_MP3_OR_PCM_WAV_FILES_IN_THE_IMPORT_0630));
     label(36,376,782,2,muted,cc_tr(view->settings_notice));
     shortcut_id(saved_button,CC_TX_B_BACK_0206);
@@ -12627,40 +12633,7 @@ static void draw_restore_feedback(const UiView *view,const DriveView *d)
     }
 }
 
-static void draw_online_export(const UiView *view)
-{
-    for(int y=0;y<HEIGHT;++y)horizontal(0,y,WIDTH,background);
-    card((Rect){48,52,758,394},border,cream);
-    pill((Rect){74,79,50,50},12,beige);action_icon(88,92,3,ICON_SAVE,accent);
-    unsigned stage=view->online_export_phase;
-    const bool finished=stage>=ONLINE_OK;
-    const CcTextId stages[]={CC_TX_ONLINE_PREPARING,CC_TX_ONLINE_EXPORT_COPYING,CC_TX_ONLINE_VERIFYING,CC_TX_ONLINE_PUBLISHING,
-                             CC_TX_ONLINE_OK,CC_TX_ONLINE_FAILED,CC_TX_ONLINE_EXPORT_CANCELLED};
-    fit_label(143,77,633,3,ink,cc_text(stages[stage>=1&&stage<=ONLINE_CANCELED?stage-1:0]));
-    fit_label(143,113,633,2,muted,cc_text(CC_TX_ONLINE_EXPORT_PRIVATE));
-    cloud_wrap(76,155,696,2,ink,cc_text(CC_TX_ONLINE_SENSITIVE),3);
-    const uint32_t status=stage==ONLINE_OK?green:stage==ONLINE_FAILED?theme_error():accent;
-    if(finished){
-        pill((Rect){386,214,82,82},27,icon_mix(cream,status,55));
-        action_icon(407,235,5,stage==ONLINE_OK?ICON_CHECK:ICON_INFO,status);
-        cloud_wrap(76,319,696,2,ink,view->settings_notice,3);
-        shortcut_id(restore_leave,CC_TX_B_BACK_0208);
-    }else{
-        const CcTextId labels[]={CC_TX_ONLINE_PREPARING,CC_TX_ONLINE_EXPORT_COPYING,CC_TX_ONLINE_VERIFYING,CC_TX_ONLINE_PUBLISHING};
-        for(unsigned i=0;i<4;++i){
-            int cx=138+i*193;
-            uint32_t tint=stage>i+1?green:stage==i+1?accent:muted;
-            pill((Rect){cx-17,234,34,34},17,icon_mix(cream,tint,65));
-            action_icon(cx-8,243,2,stage>i+1?ICON_CHECK:ICON_SAVE,tint);
-            centered_notch_label(cx,cx-94,cx+94,279,1,tint,cc_text(labels[i]));
-        }
-        activity_line(76,310,696);
-        char size[32],label[100];file_browser_size(size,sizeof(size),view->online_export_bytes);
-        snprintf(label,sizeof(label),cc_text(CC_TX_ONLINE_EXPORT_BYTES),size);
-        fit_label(76,337,696,2,ink,label);
-        if(stage<ONLINE_PUBLISH)shortcut_id(restore_leave,CC_TX_B_CANCEL_0202);
-    }
-}
+#include "online_export_modal.inc"
 static void draw_screen(const UiView *view)
 {
 #ifdef CC_HOVER_SHAPES
@@ -14551,7 +14524,7 @@ bool ui_save_capture(const char *path, const UiView *view)
 
 
 static int sc_scope(const UiView *v){
-    if(update_view()->phase==UPDATE_READY)return SC_NONE;
+    if(v->online_exporting||update_view()->phase==UPDATE_READY)return SC_NONE;
     if(ui_update_sheet(v))return v->update_notes_full?SC_NOTES_FULL:SC_NONE;
     if(v->drop_plan || (compact_drawer && (v->workspace_nav||rail_motion.px)))return 0;
  if(v->offer_open||v->delete_dialog||v->issue_actions||v->dock_close_confirm||v->dock_stop_confirm||
@@ -14571,7 +14544,7 @@ static int sc_scope(const UiView *v){
    if(v->music_remove||v->update_confirm)return SC_NONE;
   switch(v->settings_page){
    case 0:return SC_SETTINGS;case 3:return SC_MUSIC_PICK;case 4:return SC_MUSIC_LIB;
-   case 13:return SC_PRIVACY;case UI_UPDATE_PAGE:return v->update_notes_full?SC_NOTES_FULL:SC_NONE;
+   case 6:return SC_NONE;case 13:return SC_PRIVACY;case UI_UPDATE_PAGE:return v->update_notes_full?SC_NOTES_FULL:SC_NONE;
    case 1:return SC_APPEARANCE;case 5:return SC_CONNECTION_SETTINGS;
    case UI_INPUT_SETTINGS_PAGE:return SC_INPUT_SETTINGS;
    case UI_DEBUG_PAGE:return !v->debug.detail&&!v->debug.state?SC_DEBUG:SC_NONE;

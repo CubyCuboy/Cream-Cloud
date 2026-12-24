@@ -1,6 +1,7 @@
 #pragma once
 #include "debug_view.h"
 #include "setup_wizard.h"
+#include "online_export_state.h"
 #include "transfer_preview.h"
 #define UI_TOAST_MS 3600u
 
@@ -188,6 +189,9 @@ typedef struct {
     uint64_t cache_reclaimed,cache_feedback_until;
     bool cache_failed,cache_from_storage,cache_measuring_storage,online_exporting;
     unsigned online_export_bytes,online_export_phase;
+    bool online_export_cancel_requested;
+    OnlineExportReceipt online_export_receipt;
+    char online_export_message[256];
     uint8_t marked_games[SAVE_GAME_LIMIT], marked_profiles[SAVE_PROFILE_LIMIT];
     char query[41], rename[241], settings_notice[120], queue_notice[100];
     UiTransfer transfer;
@@ -344,5 +348,3 @@ bool ui_toggle_tv_hd(const char *mount);
 
 int ui_received_tab(const UiView *view);
 size_t ui_settings_count(const UiView *view);
-
-enum { ONLINE_PREPARE=1,ONLINE_COPY,ONLINE_VERIFY,ONLINE_PUBLISH,ONLINE_OK,ONLINE_FAILED,ONLINE_CANCELED };

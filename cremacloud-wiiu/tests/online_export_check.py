@@ -88,8 +88,9 @@ int main(int argc,char**argv){
 """
 assert 'online_export_start(mount)' in main and 'online_export_shutdown();' in main
 assert 'rename(part,final)==0' in main and 'online_clear_stage(part,0)' in main
-assert 'audio_play(online_job.ok?SOUND_SUCCESS' in main
-assert 'if(view->online_exporting)return (' in ui and 'view->online_export_bytes' in ui
+assert 'audio_play(view.online_export_phase==ONLINE_OK?SOUND_SUCCESS' in main
+modal=(root/'online_export_modal.inc').read_text('utf8')
+assert 'if(view->online_exporting)return (' in ui and 'view->online_export_bytes' in modal
 with tempfile.TemporaryDirectory() as td:
  p=Path(td);(p/'check.cpp').write_text(cpp,'utf8')
  cmd=['cl','/nologo','/std:c++17','/EHsc','/utf-8','check.cpp'] if shutil.which('cl') else ['c++','-std=c++17','check.cpp','-o','check']

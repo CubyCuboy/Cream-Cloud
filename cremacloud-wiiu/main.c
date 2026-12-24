@@ -129,11 +129,11 @@ static void prepare_sd_layout(const char *mount)
  * Dumpling files. No account identity is installed, no network involved. */
 static atomic_bool online_stop,online_done;
 static atomic_uint online_bytes,online_phase;
-static uint64_t online_show_until;
 static struct {
     pthread_t thread;
     bool active,ok;
-    char mount[192],notice[180];
+    char mount[192],notice[256];
+    OnlineExportReceipt receipt;
 } online_job;
 
 /* Some SD FAT devoptab versions have no lstat implementation. */
@@ -302,8 +302,9 @@ static bool prepare_active_account_export(const char *mount,const char *part)
     if(!ok)remove(file);
     return ok&&online_running();
 }
-static bool prepare_online_export(const char *mount,char *notice,size_t capacity)
+static bool prepare_online_export(const char *mount,char *notice,size_t capacity,OnlineExportReceipt *receipt)
 {
+    *receipt=(OnlineExportReceipt){0};
     if(!mount){
         snprintf(notice,capacity,"%s",cc_text(CC_TX_COULD_NOT_MOUNT_THE_SD_CARD_0693));return false;
     }
@@ -311,6 +312,8 @@ static bool prepare_online_export(const char *mount,char *notice,size_t capacity
     const bool dumpling=online_find_dump(mount,source,sizeof(source));
     char root[400],part[450],final[450];struct stat existing;
     unsigned long long id=(unsigned long long)OSGetTime();
+    OnlineExportReceipt candidate;
+    if(!online_receipt_prepare(&candidate,id,dumpling))goto failed;
     snprintf(root,sizeof(root),"%s" CREAM_CONFIG_DIR "/Online",mount);
     mkdir(root,0777);
     if(online_stat(root,&existing)!=0 || !S_ISDIR(existing.st_mode))goto failed;
@@ -338,13 +341,18 @@ static bool prepare_online_export(const char *mount,char *notice,size_t capacity
         ok=a>0&&b>0&&a<(int)sizeof(from)&&b<(int)sizeof(to)&&copy_online_entry(from,to,1,&remaining,&entries);
     }
     if(dir)closedir(dir);
-    atomic_store(&online_phase,ONLINE_VERIFY);
-    ok=ok&&online_verify_tree(source,part,0);
+    if(ok&&!atomic_load(&online_stop)){
+        atomic_store(&online_phase,ONLINE_VERIFY);
+        ok=online_verify_tree(source,part,0);
+    }else ok=false;
     }
-    atomic_store(&online_phase,ONLINE_PUBLISH);
-    ok=ok && !atomic_load(&online_stop) && online_stat(final,&existing)!=0 && errno==ENOENT && rename(part,final)==0;
+    if(ok&&!atomic_load(&online_stop)){
+        atomic_store(&online_phase,ONLINE_PUBLISH);
+        ok=!atomic_load(&online_stop) && online_stat(final,&existing)!=0 && errno==ENOENT && rename(part,final)==0;
+    }else ok=false;
     if(ok){
-        snprintf(notice,capacity,cc_text(dumpling?CC_TX_ONLINE_EXPORT_COMPLETE:CC_TX_ONLINE_ACTIVE_COMPLETE),id);return true;
+        candidate.valid=true;*receipt=candidate;
+        snprintf(notice,capacity,"%s",cc_text(CC_TX_ONLINE_RESULT_SAVED));return true;
     }
     online_clear_stage(part,0);
 failed:
@@ -358,7 +366,7 @@ static void *online_export_run(void *unused)
     OSThread *worker=OSGetCurrentThread();
     OSSetThreadAffinity(worker,OS_THREAD_ATTRIB_AFFINITY_ANY);
     if(OSGetThreadPriority(worker)<23)OSSetThreadPriority(worker,23);
-    online_job.ok=prepare_online_export(online_job.mount,online_job.notice,sizeof(online_job.notice));
+    online_job.ok=prepare_online_export(online_job.mount,online_job.notice,sizeof(online_job.notice),&online_job.receipt);
     atomic_store_explicit(&online_done,true,memory_order_release);
     return NULL;
 }
@@ -367,6 +375,7 @@ static bool online_export_start(const char *mount)
 {
     if(online_job.active || !mount || !*mount || strlen(mount)>=sizeof(online_job.mount))return false;
     snprintf(online_job.mount,sizeof(online_job.mount),"%s",mount);
+    online_job.ok=false;online_job.receipt=(OnlineExportReceipt){0};online_job.notice[0]=0;
     atomic_store(&online_stop,false);atomic_store(&online_done,false);atomic_store(&online_bytes,0);atomic_store(&online_phase,ONLINE_PREPARE);
     online_job.active=pthread_create(&online_job.thread,NULL,online_export_run,NULL)==0;
     return online_job.active;
@@ -2192,11 +2201,13 @@ int main(int argc, char **argv)
             if(bytes!=view.online_export_bytes){view.online_export_bytes=bytes;dirty=true;}
             unsigned phase=atomic_load(&online_phase);
             if(phase!=view.online_export_phase){view.online_export_phase=phase;dirty=true;}
-            if(atomic_load_explicit(&online_done,memory_order_acquire)&&OSGetSystemTime()>=online_show_until){
+            if(atomic_load_explicit(&online_done,memory_order_acquire)){
                 pthread_join(online_job.thread,NULL);online_job.active=false;
-                view.online_export_phase=online_job.ok?ONLINE_OK:atomic_load(&online_stop)?ONLINE_CANCELED:ONLINE_FAILED;
-                snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",online_job.notice);
-                audio_play(online_job.ok?SOUND_SUCCESS:atomic_load(&online_stop)?SOUND_BACK:SOUND_ERROR);
+                view.online_export_receipt=online_job.receipt;
+                view.online_export_phase=online_result_phase(online_job.ok&&online_job.receipt.valid,atomic_load(&online_stop));
+                view.online_export_cancel_requested=false;
+                snprintf(view.online_export_message,sizeof(view.online_export_message),"%s",online_job.notice);
+                audio_play(view.online_export_phase==ONLINE_OK?SOUND_SUCCESS:view.online_export_phase==ONLINE_CANCELED?SOUND_BACK:SOUND_ERROR);
                 dirty=true;
             }
         }
@@ -3170,10 +3181,16 @@ int main(int argc, char **argv)
         ir.grabbing=ir_drawer_grip || ir_rail_grip || (ir_scroll && ir.grabbing && !gamepad_action);
         view.controller_pointer=ir;
         if(view.online_exporting){
-            if(hit==UI_BACK || (buttons&(VPAD_BUTTON_A|VPAD_BUTTON_B))){
-                if(online_job.active){if(!atomic_load_explicit(&online_done,memory_order_acquire)&&atomic_load(&online_phase)<ONLINE_PUBLISH)atomic_store(&online_stop,true);}
-                else{view.online_exporting=false;view.online_export_phase=0;}
-                dirty=true;
+            const unsigned phase=online_job.active?atomic_load(&online_phase):view.online_export_phase;
+            const OnlineExportAction action=online_export_action(phase,online_job.active,
+                atomic_load_explicit(&online_done,memory_order_acquire),view.online_export_cancel_requested,
+                hit==UI_BACK,!!(buttons&VPAD_BUTTON_A),!!(buttons&VPAD_BUTTON_B));
+            if(action==ONLINE_ACTION_CANCEL){
+                atomic_store(&online_stop,true);view.online_export_cancel_requested=true;dirty=true;
+            }else if(action==ONLINE_ACTION_DISMISS){
+                /* Keep the last terminal receipt on the Online Files settings
+                   page until a new attempt, with no implicit retry or cancel. */
+                view.online_exporting=false;dirty=true;
             }
             hit=UI_NONE;buttons=0;goto update_input_finished;
         }
@@ -4730,8 +4747,9 @@ int main(int argc, char **argv)
                     } else {
                         ok=online_export_start(mount);
                         view.online_exporting=true;view.online_export_bytes=0;view.online_export_phase=ok?ONLINE_PREPARE:ONLINE_FAILED;
-                        online_show_until=(uint64_t)(OSGetSystemTime()+OSMillisecondsToTicks(1000));
-                        snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(ok?CC_TX_ONLINE_EXPORT_COPYING:CC_TX_RESTORE_OPEN_SD_FAILED));
+                        view.online_export_cancel_requested=false;view.online_export_receipt=(OnlineExportReceipt){0};
+                        view.online_export_message[0]=0;view.settings_notice[0]=0;
+                        if(!ok)snprintf(view.online_export_message,sizeof(view.online_export_message),"%s",cc_text(mount?CC_TX_ONLINE_START_FAILED:CC_TX_COULD_NOT_MOUNT_THE_SD_CARD_0693));
                     }
                     audio_play(ok ? SOUND_ACCEPT : SOUND_ERROR);
                 } else if (view.settings_page==5) {
