@@ -17,7 +17,9 @@ assert 'notch_ticket_palette(view->queue_open)' in u and 'notch_ticket_palette(d
 assert 'const uint32_t glyph=ticket.legend' in u
 assert 'hud_ring_fraction(out,rest_hold_button.x+rest_hold_button.w/2,rest_hold_button.y+17,17,view->rest_arc_progress' in u
 assert 'rest_gpu_arc!=view->rest_arc_progress' in u
-assert 'WPAD_BUTTON_1) buttons |= VPAD_BUTTON_X' in m and 'WPAD_BUTTON_2) buttons |= VPAD_BUTTON_Y' in m
+assert 'const bool update_keys=ui_update_sheet(layout)' in m
+assert 'WPAD_BUTTON_1) buttons |= update_keys?VPAD_BUTTON_L:VPAD_BUTTON_X' in m
+assert 'WPAD_BUTTON_2) buttons |= ((update_keys' in m and 'layout->update_layer==UPDATE_LAYER_OFFER)?VPAD_BUTTON_R:VPAD_BUTTON_Y' in m
 handler=cut(m,'if (view.connections_open && !view.lan_ip_open && !view.target && !view.queue_open && !view.settings_open &&','lan_detail_done: ;')
 assert 'lan_screen_command(hit,(buttons&VPAD_BUTTON_X)!=0,' in handler
 assert 'remote_current&&(buttons&VPAD_BUTTON_Y)' in handler
