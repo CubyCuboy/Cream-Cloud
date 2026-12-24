@@ -1,6 +1,7 @@
 # CreamCloud Wii U 0.9.8 Fix 3
 
 ## Nuevos contenidos
+- Consola Debug reconstruida: sesiones Actual/Anterior, filtros por categoría, seguimiento en vivo, selección de registros, orden y desplazamiento continuo; exportación revisada antes de enviar.
 - La simulación del notch permite cerrar todas las conexiones LAN simuladas con el mismo flujo de confirmación de la consola, sin tocar conexiones reales.
 
 ## Errores y correcciones
