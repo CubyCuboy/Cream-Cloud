@@ -31,7 +31,8 @@ static unsigned ui_dock_tabs(const UiView*v,unsigned tabs[3]){(void)v;(void)tabs
 static const UiView *notch_preview_view(const UiView*v){return &mock;}
 static bool ui_dock_allows_expansion(void){return expand;}
 static int dock_summary_height(const UiView*v){return 150;}
-"""+geom+cut('static Rect dock_summary_footer(', 'static int dock_detail_extent(')+r"""
+static int notch_visible_extent(void){return -1;}
+"""+cut("enum { DOCK_TOP =",";")+";"+geom+cut('static Rect dock_summary_footer(', 'static int dock_detail_extent(')+r"""
 static Rect dock_detail_footer(const UiView *v){return dock_details_large;}
 static int notch_hit(const UiView*view,int x,int y){
 """+hit+r"""
