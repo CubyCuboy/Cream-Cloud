@@ -2406,6 +2406,9 @@ static const Rect account_offline_card={36,180,382,174},account_online_card={432
 static const Rect scope_prev={56,319,52,39},scope_next={358,319,52,39};
 static const Rect scope_confirm={470,342,348,48};
 static const Rect cloud_progress_panel={168,144,672,284};
+/* Keep the same lower edge; the trash receipt needs room for the diagnosed
+ * request stage and sanitized reason even in the compact workspace. */
+static const Rect cloud_trash_panel={168,126,672,302};
 static const Rect cloud_progress_cancel={554,438,284,33};
 static const Rect transfer_button = {469, 408, 204, 44};
 static const Rect send_button = {641, 408, 177, 44};
@@ -11717,10 +11720,10 @@ static void draw_cloud_progress(const UiView *view,const DriveView *d)
 {
     draw_proto_shell(view,2);
     draw_notch(view);
-    Rect panel=pane_rect(compact_drawer,cloud_progress_panel);
+    bool trash=view->cloud_progress==2;
+    Rect panel=pane_rect(compact_drawer,trash?cloud_trash_panel:cloud_progress_panel);
     card(panel,border,cream);
     int center=panel.x+panel.w/2;
-    bool trash=view->cloud_progress==2;
     bool active=trash?d->trash_state==CLOUD_TRASH_RUNNING:d->transfer;
     bool success=trash?d->trash_state==CLOUD_TRASH_OK:!active&&d->transfer_outcome==2;
     const char *caption=trash?cc_text(active?(d->trash_checking?CC_TX_TRASH_CHECKING:CC_TX_CLOUD_TRASH_ACTIVE):success?CC_TX_CLOUD_TRASH_OK:CC_TX_CLOUD_TRASH_ERROR):
@@ -11738,14 +11741,16 @@ static void draw_cloud_progress(const UiView *view,const DriveView *d)
         trash?d->trash_name:(d->item_name[0]?d->item_name:d->transfer_label));
     if(trash){
         if(!active){
-            if(d->trash_http>=400){
-                char stat[100];
-                if(*d->trash_reason)snprintf(stat,sizeof(stat),"HTTP %ld / %s",d->trash_http,d->trash_reason);
-                else snprintf(stat,sizeof(stat),"HTTP %ld",d->trash_http);
+            if(!success){
+                char stat[100];const char *phase=drive_trash_phase_label();
+                if(d->trash_http>0)snprintf(stat,sizeof(stat),"%s / HTTP %ld",phase,d->trash_http);
+                else if(d->trash_transport)snprintf(stat,sizeof(stat),"%s / CURL %d",phase,d->trash_transport);
+                else snprintf(stat,sizeof(stat),"%s / %s",phase,cc_text(CC_TX_TRASH_NO_HTTP));
                 centered_notch_label(center,panel.x+18,panel.x+panel.w-18,panel.y+193,1,theme_error(),stat);
-            }
-            cloud_wrap(panel.x+24,panel.y+(d->trash_http>=400?211:195),panel.w-48,1,
-                success?muted:ink,drive_trash_result_message(),2);
+                const char *reply=drive_trash_reply_label();
+                if(*reply)centered_notch_label(center,panel.x+18,panel.x+panel.w-18,panel.y+214,1,muted,reply);
+                cloud_wrap(panel.x+24,panel.y+(*reply?232:215),panel.w-48,1,ink,drive_trash_result_message(),2);
+            }else cloud_wrap(panel.x+24,panel.y+195,panel.w-48,1,muted,drive_trash_result_message(),2);
         }else centered_notch_label(center,panel.x+18,panel.x+panel.w-18,panel.y+199,1,muted,
             cc_text(d->trash_checking?CC_TX_TRASH_CHECKING:CC_TX_TRASH_WAIT_CONFIRM));
     }
@@ -11757,7 +11762,7 @@ static void draw_cloud_progress(const UiView *view,const DriveView *d)
             centered_notch_label(center,panel.x+24,panel.x+panel.w-24,panel.y+192,1,muted,stat);
         }else skeleton_block((Rect){panel.x+66,panel.y+179,panel.w-132,10});
     }else if(!trash && !active)centered_notch_label(center,panel.x+18,panel.x+panel.w-18,panel.y+183,2,success?green:muted,cc_tr(d->transfer_result));
-    centered_notch_label(center,panel.x+18,panel.x+panel.w-18,panel.y+238,1,muted,
+    centered_notch_label(center,panel.x+18,panel.x+panel.w-18,panel.y+(trash&&!active&&!success?283:238),1,muted,
         cc_text(trash?(active?CC_TX_TRASH_KEEP_RUNNING:CC_TX_TRASH_DONE_HINT):
                 active?CC_TX_CLOUD_KEEP_RUNNING:CC_TX_CLOUD_PROGRESS_EXIT));
     cloud_action(pane_rect(compact_drawer,cloud_back),cc_text(trash&&!active?CC_TX_ONLINE_DONE_ACTION:CC_TX_B_BACK_0208));
@@ -14649,7 +14654,7 @@ static void draw_cloud_trash_motion(SDL_Renderer *out,const UiView *view,uint64_
     const unsigned phase=drive_view()->trash_state;
     const bool reduce=(notch_options&NOTCH_REDUCE_MOTION)!=0;
     cloud_trash_visual_begin(&cloud_trash_visual,phase,now);
-    const Rect panel=pane_rect(compact_drawer,cloud_progress_panel);
+    const Rect panel=pane_rect(compact_drawer,cloud_trash_panel);
     Rect track={panel.x+panel.w/2-120,panel.y+178,240,4};
     const uint32_t tone=phase==CLOUD_TRASH_RUNNING?accent:phase==CLOUD_TRASH_OK?green:theme_error();
     online_motion_rect(out,track,icon_mix(cream,tone,28));

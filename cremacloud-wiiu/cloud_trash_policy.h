@@ -44,7 +44,7 @@ static inline bool cloud_trash_receipt(const cJSON *item,const char *id)
 /* Preserve only documented reason codes, not arbitrary server messages,
  * file identifiers, account data or credentials. Parse structured JSON to
  * avoid accidentally reporting a reason quoted within a message. */
-static inline const char *cloud_trash_safe_reason(const cJSON *error)
+static inline const char *cloud_trash_known_reason(const char *value)
 {
     static const char *const codes[]={
         "appNotAuthorizedToFile","insufficientFilePermissions","insufficientPermissions",
@@ -52,19 +52,136 @@ static inline const char *cloud_trash_safe_reason(const cJSON *error)
         "cannotModifyInheritedTeamDrivePermission","cannotTrashRoot","forbidden","PERMISSION_DENIED",
         "rateLimitExceeded","userRateLimitExceeded","dailyLimitExceeded","quotaExceeded",
         "notFound","NOT_FOUND","authError","UNAUTHENTICATED","RESOURCE_EXHAUSTED","backendError",
-        "invalid","badRequest","INVALID_ARGUMENT","SERVICE_DISABLED","accessNotConfigured"};
+        "invalid","badRequest","INVALID_ARGUMENT","SERVICE_DISABLED","accessNotConfigured",
+        "storageQuotaExceeded","teamDriveFileLimitExceeded","activeItemCreationLimitExceeded",
+        "invalid_grant","invalid_client","unauthorized_client","invalid_scope","invalid_request",
+        "invalid_token","insufficient_scope","access_denied","admin_policy_enforced"};
+    if(value)for(unsigned i=0;i<sizeof(codes)/sizeof(*codes);i++)if(!strcmp(value,codes[i]))return codes[i];
+    return "";
+}
+static inline const char *cloud_trash_safe_reason(const cJSON *error)
+{
+    /* OAuth errors have a top-level string, unlike the Drive error object. */
+    if(cJSON_IsString(error))return cloud_trash_known_reason(error->valuestring);
     const cJSON *groups[]={cJSON_GetObjectItemCaseSensitive(error,"details"),cJSON_GetObjectItemCaseSensitive(error,"errors")};
     for(unsigned group=0;group<2;group++){
         const cJSON *entry=NULL;
         if(!cJSON_IsArray(groups[group]))continue;
         cJSON_ArrayForEach(entry,groups[group]){
             const cJSON *reason=cJSON_GetObjectItemCaseSensitive(entry,"reason");
-            if(cJSON_IsString(reason)&&reason->valuestring)
-                for(unsigned i=0;i<sizeof(codes)/sizeof(*codes);i++)if(!strcmp(reason->valuestring,codes[i]))return codes[i];
+            if(cJSON_IsString(reason)){
+                const char *safe=cloud_trash_known_reason(reason->valuestring);
+                if(*safe)return safe;
+            }
         }
     }
+    const cJSON *direct=cJSON_GetObjectItemCaseSensitive(error,"reason");
+    if(cJSON_IsString(direct)){
+        const char *safe=cloud_trash_known_reason(direct->valuestring);
+        if(*safe)return safe;
+    }
     const cJSON *status=cJSON_GetObjectItemCaseSensitive(error,"status");
-    if(cJSON_IsString(status)&&status->valuestring)
-        for(unsigned i=0;i<sizeof(codes)/sizeof(*codes);i++)if(!strcmp(status->valuestring,codes[i]))return codes[i];
+    if(cJSON_IsString(status))return cloud_trash_known_reason(status->valuestring);
     return "";
+}
+
+/* Parse the exact Bearer error parameter in WWW-Authenticate, not an
+ * error_description, embedded quotation or arbitrary header text. No header
+ * content is retained. Values are the three RFC 6750 fixed error tokens. */
+static inline bool cloud_trash_ascii_ci(const char *a,const char *b,size_t n)
+{
+    for(size_t i=0;i<n;i++){
+        unsigned char x=(unsigned char)a[i],y=(unsigned char)b[i];
+        if(x>='A'&&x<='Z')x=(unsigned char)(x+'a'-'A');
+        if(y>='A'&&y<='Z')y=(unsigned char)(y+'a'-'A');
+        if(x!=y)return false;
+    }
+    return true;
+}
+static inline const char *cloud_trash_auth_reason(const char *header,size_t n)
+{
+    while(n&&(*header==' '||*header=='\t')){header++;n--;}
+    if(n<7||!cloud_trash_ascii_ci(header,"Bearer ",7))return "";
+    size_t i=7;
+    while(i<n){
+        while(i<n&&(header[i]==' '||header[i]=='\t'||header[i]==','))i++;
+        size_t begin=i;
+        while(i<n&&((header[i]>='a'&&header[i]<='z')||(header[i]>='A'&&header[i]<='Z')||
+                     header[i]=='_'||header[i]=='-'))i++;
+        bool key=i-begin==5&&cloud_trash_ascii_ci(header+begin,"error",5);
+        while(i<n&&(header[i]==' '||header[i]=='\t'))i++;
+        if(i==n||header[i++]!='=')return "";
+        while(i<n&&(header[i]==' '||header[i]=='\t'))i++;
+        bool quoted=i<n&&header[i]=='"';
+        if(quoted)i++;
+        size_t start=i;
+        while(i<n&&(quoted?header[i]!='"':header[i]!=','&&header[i]!=' '&&header[i]!='\r'&&header[i]!='\n')){
+            if(quoted&&header[i]=='\\'&&i+1<n)i++;
+            i++;
+        }
+        if(quoted&&(i==n||header[i]!='"'))return "";
+        if(key){
+            static const char *const auth[]={"invalid_token","insufficient_scope","invalid_request"};
+            for(unsigned a=0;a<sizeof(auth)/sizeof(*auth);a++)
+                if(i-start==strlen(auth[a])&&!memcmp(header+start,auth[a],i-start))return auth[a];
+        }
+        if(quoted)i++;
+        while(i<n&&(header[i]==' '||header[i]=='\t'))i++;
+        if(i==n||header[i]=='\r'||header[i]=='\n')return "";
+        if(header[i++]!=',')return "";
+    }
+    return "";
+}
+
+/* Snapshot only this request's bounded response, before any other Drive
+ * call resets the transport buffer. A JSON error may not have a recognized
+ * reason; distinguish that case from HTML, no body or truncation. */
+static inline CloudTrashDiagnostic cloud_trash_diagnostic(CloudTrashStage stage,long http,
+    const char *body,size_t bytes,bool truncated,const char *auth_reason)
+{
+    CloudTrashDiagnostic d={.stage=stage,.http=http};
+    const char *reason="";
+    if(truncated)d.reply=CLOUD_TRASH_REPLY_TRUNCATED;
+    else if(!body||!bytes)d.reply=CLOUD_TRASH_REPLY_EMPTY;
+    else {
+        cJSON *doc=memchr(body,0,bytes)?NULL:cJSON_ParseWithLengthOpts(body,bytes+1,NULL,1);
+        if(cJSON_IsObject(doc)){
+            d.reply=CLOUD_TRASH_REPLY_JSON_UNKNOWN;
+            reason=cloud_trash_safe_reason(cJSON_GetObjectItemCaseSensitive(doc,"error"));
+        }else d.reply=CLOUD_TRASH_REPLY_NON_JSON;
+        cJSON_Delete(doc);
+    }
+    /* An explicit Bearer challenge can be more specific than a generic
+     * PERMISSION_DENIED status. It may also accompany an empty/HTML reply. */
+    const char *header=cloud_trash_known_reason(auth_reason);
+    if((!*reason||!strcmp(reason,"PERMISSION_DENIED")||!strcmp(reason,"forbidden"))&&
+       (!strcmp(header,"invalid_token")||!strcmp(header,"insufficient_scope")||!strcmp(header,"invalid_request")))
+        reason=header;
+    if(*reason){
+        d.reply=CLOUD_TRASH_REPLY_REASON;
+        size_t n=strlen(reason);
+        if(n<sizeof(d.reason))memcpy(d.reason,reason,n+1);
+    }
+    return d;
+}
+
+/* Scope is optional on a refresh response. If Google explicitly supplies its
+ * granted scopes, use exact tokens; do not mistake drive.readonly for write or
+ * require a new/broader grant. A previously granted drive scope is only read
+ * here; this code requests no scope other than drive.file elsewhere. */
+static inline bool cloud_trash_granted_scope(const cJSON *token)
+{
+    const cJSON *scope=cJSON_GetObjectItemCaseSensitive(token,"scope");
+    if(!scope)return true;
+    if(!cJSON_IsString(scope)||!scope->valuestring)return false;
+    const char *p=scope->valuestring;
+    while(*p){
+        while(*p==' '||*p=='\t'||*p=='\n'||*p=='\r')p++;
+        size_t n=strcspn(p," \t\n\r");
+        static const char *const allowed[]={"https://www.googleapis.com/auth/drive.file","https://www.googleapis.com/auth/drive"};
+        for(unsigned i=0;i<sizeof(allowed)/sizeof(*allowed);i++)
+            if(n==strlen(allowed[i])&&!memcmp(p,allowed[i],n))return true;
+        p+=n;
+    }
+    return false;
 }

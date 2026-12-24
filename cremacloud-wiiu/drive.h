@@ -52,7 +52,10 @@ typedef struct {
     unsigned trash_state; /* CLOUD_TRASH_* : actual worker result */
     unsigned trash_serial;
     long trash_http;
+    int trash_transport;
     CloudTrashError trash_error;
+    CloudTrashStage trash_stage;
+    CloudTrashReply trash_reply;
     bool trash_checking,trash_already;
     char trash_name[160],trash_reason[64];
     bool transfer_cancelling;
@@ -120,6 +123,9 @@ bool drive_name_available(void);
 void drive_rename(const char *name);
 bool drive_trash(void);
 const char *drive_trash_result_message(void);
+const char *drive_trash_phase_label(void);
+const char *drive_trash_reply_label(void);
+void drive_trash_diagnostic_label(char *out,size_t capacity);
 void drive_back(void);
 void drive_target(int direction);
 bool drive_set_target(uint32_t id, const char *name);

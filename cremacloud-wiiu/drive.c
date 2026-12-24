@@ -103,6 +103,7 @@ static unsigned remote_kind;
 static bool remote_account_online;
 static bool trash_confirmed,trash_already,trash_expected_folder; /* Worker result, observed only after join. */
 static CloudTrashError trash_preflight_error;
+static CloudTrashDiagnostic trash_diagnostic;
 static atomic_bool trash_patching;
 static bool media_upload, media_ready;
 static char completed_receipt[65];
@@ -213,7 +214,13 @@ static atomic_bool new_receipt;
 static pthread_mutex_t receipt_lock = PTHREAD_MUTEX_INITIALIZER;
 static size_t downloaded;
 static char mount_path[192], client[180], secret[180], device[500], access_token[2200], filename[160];
-static struct {char body[65536], location[2048]; size_t size;} response;
+static struct {
+    char body[65536], location[2048];
+    size_t size;
+    bool truncated;
+    /* Pointer to an allowlisted constant, not a captured header. */
+    const char *auth_reason;
+} response;
 static CURLcode result;
 
 const DriveView *drive_view(void) { return &view; }
@@ -246,7 +253,7 @@ static size_t body(char *data,size_t size,size_t count,void *unused)
 {
     (void)unused;
     size_t bytes=size*count;
-    if (bytes >= sizeof(response.body)-response.size) return 0;
+    if (bytes >= sizeof(response.body)-response.size) {response.truncated=true;return 0;}
     memcpy(response.body+response.size,data,bytes);
     response.size+=bytes;
     response.body[response.size]=0;
@@ -257,6 +264,14 @@ static size_t headers(char *data,size_t size,size_t count,void *unused)
 {
     (void)unused;
     size_t n=size*count;
+    if(action==TRASH){
+        /* Reset intermediate challenges on a fresh HTTP status line. */
+        if(n>=5&&!strncasecmp(data,"HTTP/",5))response.auth_reason=NULL;
+        else if(n>17&&!strncasecmp(data,"WWW-Authenticate:",17)){
+            const char *reason=cloud_trash_auth_reason(data+17,n-17);
+            if(*reason)response.auth_reason=reason;
+        }
+    }
     if (n>10 && !strncasecmp(data,"Location:",9)) {
         size_t a=9,b=n;
         while(a<b && data[a]==' ') ++a;
@@ -301,6 +316,12 @@ static CURL *connection(const char *url)
     curl_easy_setopt(curl,CURLOPT_NOSIGNAL,1L);
     curl_easy_setopt(curl,CURLOPT_WRITEFUNCTION,body);
     curl_easy_setopt(curl,CURLOPT_HEADERFUNCTION,headers);
+    if(action==TRASH){
+        /* Ask libcurl to decode only supported encodings and preserve Drive's
+           error body; no HTTP error should be converted into an empty reply. */
+        curl_easy_setopt(curl,CURLOPT_ACCEPT_ENCODING,"");
+        curl_easy_setopt(curl,CURLOPT_FAILONERROR,0L);
+    }
     curl_easy_setopt(curl,CURLOPT_CONNECTTIMEOUT,12L);
     curl_easy_setopt(curl,CURLOPT_LOW_SPEED_LIMIT,64L);
     curl_easy_setopt(curl,CURLOPT_LOW_SPEED_TIME,30L);
@@ -379,9 +400,19 @@ static bool request_method(const char *url, const char *data, const char *method
     CURL *curl = connection(url);
     if (!curl) { result = CURLE_FAILED_INIT; return false; }
     struct curl_slist *list = authorization();
+    if(action==TRASH){
+        struct curl_slist *json=curl_slist_append(list,"Accept: application/json");
+        if(!list||!json){curl_slist_free_all(json?json:list);curl_easy_cleanup(curl);result=CURLE_OUT_OF_MEMORY;return false;}
+        list=json;
+    }
     if (data) {
-        list = curl_slist_append(list, "Content-Type: application/json");
+        struct curl_slist *json=curl_slist_append(list,"Content-Type: application/json");
+        if(!json){curl_slist_free_all(list);curl_easy_cleanup(curl);result=CURLE_OUT_OF_MEMORY;return false;}
+        list=json;
         curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE,(long)strlen(data));
+    } else if(action==TRASH) {
+        curl_easy_setopt(curl,CURLOPT_HTTPGET,1L);
     }
     if (method) curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, list);
@@ -667,31 +698,63 @@ static bool default_slot(const char *parent, char name[160])
 /* Read only the selected item in its verified parent, after explicit confirmation.
  * Never escalate OAuth scopes or change sharing. A blocked capability means
  * no PATCH is sent, and an ambiguous PATCH is never retried. */
+static void trash_capture(CloudTrashStage stage)
+{
+    trash_diagnostic=cloud_trash_diagnostic(stage,http,response.body,response.size,
+                                            response.truncated,response.auth_reason);
+}
+
+static cJSON *trash_parse_response(void)
+{
+    if(response.truncated||memchr(response.body,0,response.size))return NULL;
+    return cJSON_ParseWithLengthOpts(response.body,response.size+1,NULL,1);
+}
+
 static void trash_file(void)
 {
+    trash_diagnostic=(CloudTrashDiagnostic){.stage=CLOUD_TRASH_STAGE_METADATA};
     if(!safe_id(selected_id)||!safe_id(selected_parent)){
         result=CURLE_BAD_FUNCTION_ARGUMENT;http=0;trash_preflight_error=CLOUD_TRASH_ERROR_CHANGED;return;
     }
     char url[560];
     snprintf(url,sizeof(url),"https://www.googleapis.com/drive/v3/files/%s"
-        "?supportsAllDrives=true&fields=id,parents,mimeType,trashed,ownedByMe,driveId,isAppAuthorized,capabilities(canTrash)",selected_id);
+        "?supportsAllDrives=true&fields=id%%2Cparents%%2CmimeType%%2Ctrashed%%2CownedByMe%%2CdriveId%%2CisAppAuthorized%%2Ccapabilities%%28canTrash%%29",selected_id);
     http=0; /* A failed curl initialization must not inherit token-refresh status. */
-    if(!request_method(url,NULL,NULL))return;
-    cJSON *item=cJSON_Parse(response.body);
+    const bool checked=request_method(url,NULL,NULL);
+    trash_capture(CLOUD_TRASH_STAGE_METADATA);
+    if(!checked)return;
+    cJSON *item=trash_parse_response();
     trash_preflight_error=cloud_trash_preflight(item,selected_id,selected_parent,trash_expected_folder,&trash_already);
     cJSON_Delete(item);
     if(trash_preflight_error!=CLOUD_TRASH_ERROR_NONE)return;
     if(trash_already){trash_confirmed=true;return;}
     if(atomic_load(&cancel)){result=CURLE_ABORTED_BY_CALLBACK;return;}
     snprintf(url,sizeof(url),"https://www.googleapis.com/drive/v3/files/%s"
-        "?supportsAllDrives=true&fields=id,trashed",selected_id);
+        "?supportsAllDrives=true&fields=id%%2Ctrashed",selected_id);
     atomic_store(&trash_patching,true);
     http=0; /* Do not mistake the GET receipt for a PATCH response. */
-    if(!request_method(url,"{\"trashed\":true}","PATCH"))return;
-    item=cJSON_Parse(response.body);
-    trash_confirmed=cloud_trash_receipt(item,selected_id);
-    cJSON_Delete(item);
-    if(!trash_confirmed)trash_preflight_error=CLOUD_TRASH_ERROR_UNCONFIRMED;
+    const bool accepted=request_method(url,"{\"trashed\":true}","PATCH");
+    trash_capture(CLOUD_TRASH_STAGE_PATCH);
+    if(accepted){
+        item=trash_parse_response();
+        trash_confirmed=cloud_trash_receipt(item,selected_id);
+        cJSON_Delete(item);
+    }
+    if(trash_confirmed)return;
+    if(http<200||http>=300)return; /* Includes 403: never retry/override a refusal. */
+    /* A 2xx with an incomplete/absent receipt may have changed the state.
+     * Re-read precisely this ID once; this is not a second mutation. */
+    trash_preflight_error=CLOUD_TRASH_ERROR_UNCONFIRMED;
+    if(atomic_load(&cancel))return;
+    http=0;
+    const bool verified=request_method(url,NULL,NULL);
+    trash_capture(CLOUD_TRASH_STAGE_RECEIPT);
+    if(verified){
+        item=trash_parse_response();
+        trash_confirmed=cloud_trash_receipt(item,selected_id);
+        cJSON_Delete(item);
+        if(trash_confirmed)trash_preflight_error=CLOUD_TRASH_ERROR_NONE;
+    }
 }
 
 static void mutate_file(void)
@@ -1821,27 +1884,65 @@ static bool restore_session(void)
 
 static bool refresh_access_token(void)
 {
-    if (!token_expires || OSGetSystemTime() < token_expires) return true;
+    if (*access_token && (!token_expires || OSGetSystemTime() < token_expires)) return true;
     if (!*refresh_token) { http = 401; result = CURLE_OK; return false; }
     CURL *curl = connection("https://oauth2.googleapis.com/token");
     if (!curl) return false;
     char *escaped = curl_easy_escape(curl,refresh_token,0);
-    char form[7200];
-    if (!escaped) { curl_easy_cleanup(curl); result = CURLE_OUT_OF_MEMORY; return false; }
+    char *escaped_client=curl_easy_escape(curl,client,0),*escaped_secret=curl_easy_escape(curl,secret,0);
+    char form[8192];
+    if (!escaped||!escaped_client||!escaped_secret) {
+        curl_free(escaped);curl_free(escaped_client);curl_free(escaped_secret);
+        curl_easy_cleanup(curl); result = CURLE_OUT_OF_MEMORY; return false;
+    }
     int n = snprintf(form,sizeof(form),"client_id=%s&client_secret=%s&refresh_token=%s&grant_type=refresh_token",
-                     client,secret,escaped);
-    curl_free(escaped);
+                     escaped_client,escaped_secret,escaped);
+    curl_free(escaped);curl_free(escaped_client);curl_free(escaped_secret);
     if (n < 0 || (size_t)n >= sizeof(form)) { curl_easy_cleanup(curl); return false; }
+    struct curl_slist *list=NULL;
+    if(action==TRASH){
+        list=curl_slist_append(NULL,"Accept: application/json");
+        struct curl_slist *form_header=list?curl_slist_append(list,"Content-Type: application/x-www-form-urlencoded"):NULL;
+        if(!form_header){curl_slist_free_all(list);curl_easy_cleanup(curl);result=CURLE_OUT_OF_MEMORY;return false;}
+        list=form_header;curl_easy_setopt(curl,CURLOPT_HTTPHEADER,list);
+    }
     curl_easy_setopt(curl,CURLOPT_POSTFIELDS,form);
+    curl_easy_setopt(curl,CURLOPT_POSTFIELDSIZE,(long)n);
     perform(curl);
+    curl_slist_free_all(list);
     curl_easy_cleanup(curl);
     if (!ok() || !field(response.body,"access_token",access_token,sizeof(access_token))) {
         token_expires = OSGetSystemTime();
         if (ok()) result = CURLE_WEIRD_SERVER_REPLY;
         return false;
     }
+    if(action==TRASH){
+        cJSON *token=trash_parse_response();
+        const bool valid=cJSON_IsObject(token);
+        const bool granted=valid&&cloud_trash_granted_scope(token);
+        cJSON_Delete(token);
+        if(!valid||!granted){
+            /* Never dispatch a mutation with an explicitly read-only grant,
+               or reuse a malformed token receipt. No scope is broadened. */
+            *access_token=0;
+            token_expires=OSGetSystemTime();
+            result=valid?CURLE_LOGIN_DENIED:CURLE_WEIRD_SERVER_REPLY;
+            trash_preflight_error=valid?CLOUD_TRASH_ERROR_APP:CLOUD_TRASH_ERROR_UNCONFIRMED;
+            return false;
+        }
+    }
     long seconds = number("\"expires_in\"",3600);
     token_expires = OSGetSystemTime()+OSSecondsToTicks(seconds > 15 ? seconds-10 : seconds);
+    return true;
+}
+
+static bool trash_prepare_session(void)
+{
+    /* The refresh path may fail locally without opening curl. Do not report
+       a preceding operation's receipt as this trash attempt. */
+    memset(&response,0,sizeof(response));
+    trash_diagnostic=(CloudTrashDiagnostic){.stage=CLOUD_TRASH_STAGE_SESSION};
+    if(!refresh_access_token()){trash_capture(CLOUD_TRASH_STAGE_SESSION);return false;}
     return true;
 }
 
@@ -1921,7 +2022,8 @@ static void *run(void *unused)
     result=CURLE_FAILED_INIT;
     http=0;
     prepare_error[0] = 0;
-    if (((action >= UPLOAD && action <= TRASH)||action==MII_LOOKUP) && !refresh_access_token()) {
+    if (action==TRASH?!trash_prepare_session():
+        (((action >= UPLOAD && action < TRASH)||action==MII_LOOKUP) && !refresh_access_token())) {
         atomic_store(&done,true);
         return NULL;
     }
@@ -1995,8 +2097,9 @@ static bool start(int job)
     home_menu_protect();
     action=job;
     if(job==TRASH){trash_confirmed=false;trash_already=false;trash_preflight_error=CLOUD_TRASH_ERROR_NONE;
+        trash_diagnostic=(CloudTrashDiagnostic){0};view.trash_stage=CLOUD_TRASH_STAGE_NONE;view.trash_reply=CLOUD_TRASH_REPLY_NONE;
         atomic_store(&trash_patching,false);view.trash_checking=true;view.trash_already=false;
-        view.trash_reason[0]=0;view.trash_error=CLOUD_TRASH_ERROR_NONE;view.trash_http=0;++view.trash_serial;}
+        view.trash_reason[0]=0;view.trash_error=CLOUD_TRASH_ERROR_NONE;view.trash_http=0;view.trash_transport=0;++view.trash_serial;}
     if(job==APPLY)view.restore_title_id=view.backup.title_id;
     else if(job==RETRY){
         view.restore_title_id=restore_result.title_id;view.usb=restore_result.usb;
@@ -2776,13 +2879,12 @@ bool drive_tick(void)
         }
         if(action==TRASH){
             view.trash_state=trash_confirmed&&ok()?CLOUD_TRASH_OK:CLOUD_TRASH_FAILED;
-            view.trash_http=http;
+            view.trash_http=trash_diagnostic.http;
+            view.trash_transport=(int)result;
+            view.trash_stage=trash_diagnostic.stage;view.trash_reply=trash_diagnostic.reply;
             view.trash_checking=false;view.trash_already=trash_already&&view.trash_state==CLOUD_TRASH_OK;
             if(view.trash_state==CLOUD_TRASH_FAILED){
-                cJSON *doc=cJSON_Parse(response.body);
-                const char *reason=cloud_trash_safe_reason(cJSON_GetObjectItemCaseSensitive(doc,"error"));
-                snprintf(view.trash_reason,sizeof(view.trash_reason),"%s",reason);
-                cJSON_Delete(doc);
+                snprintf(view.trash_reason,sizeof(view.trash_reason),"%s",trash_diagnostic.reason);
                 view.trash_error=trash_preflight_error!=CLOUD_TRASH_ERROR_NONE?trash_preflight_error:
                     cloud_trash_error(http,result==CURLE_OK,atomic_load(&cancel)||
                     result==CURLE_ABORTED_BY_CALLBACK,view.trash_reason);
@@ -2986,6 +3088,7 @@ bool drive_tick(void)
                 *folder_id = *access_token = *refresh_token = 0;
                 token_expires = 0;
             }
+            if(action!=TRASH){
             char reason[96];
             if (result != CURLE_OK || (!field(response.body,"error",reason,sizeof(reason)) &&
                                        !field(response.body,"message",reason,sizeof(reason)))) {
@@ -3004,9 +3107,11 @@ bool drive_tick(void)
                 snprintf(view.status,sizeof(view.status),"Ya existe un slot con ese nombre o una carpeta duplicada.");
             if (action == REPLACE_SLOT && result == CURLE_BAD_FUNCTION_ARGUMENT)
                 snprintf(view.status,sizeof(view.status),"El respaldo y el slot deben pertenecer al mismo juego.");
+            }
             if(action==TRASH){
-                if(*view.trash_reason)snprintf(view.status,sizeof(view.status),"HTTP %ld / %s: %.76s",view.trash_http,view.trash_reason,drive_trash_result_message());
-                else snprintf(view.status,sizeof(view.status),"%s",drive_trash_result_message());
+                char diagnostic[125];
+                drive_trash_diagnostic_label(diagnostic,sizeof(diagnostic));
+                snprintf(view.status,sizeof(view.status),"%.100s: %.46s",diagnostic,drive_trash_result_message());
             }
             if (action == UPLOAD || action == REPLACE_SLOT || action == DOWNLOAD || action == LIST || action == RENAME || action == TRASH) {
                 if ((action == UPLOAD || action == REPLACE_SLOT || action == DOWNLOAD) &&
@@ -3396,12 +3501,47 @@ const char *drive_trash_result_message(void)
         case CLOUD_TRASH_ERROR_POLICY:return cc_text(CC_TX_TRASH_POLICY);
         case CLOUD_TRASH_ERROR_CHANGED:return cc_text(CC_TX_TRASH_CHANGED);
         case CLOUD_TRASH_ERROR_METADATA:return cc_text(CC_TX_TRASH_METADATA);
+        case CLOUD_TRASH_ERROR_FORBIDDEN_UNKNOWN:return cc_text(CC_TX_TRASH_FORBIDDEN_UNKNOWN);
         case CLOUD_TRASH_ERROR_LIMIT:return cc_text(CC_TX_TRASH_LIMIT);
         case CLOUD_TRASH_ERROR_AUTH:return cc_text(CC_TX_TRASH_AUTH);
         case CLOUD_TRASH_ERROR_NOT_FOUND:return cc_text(CC_TX_TRASH_NOT_FOUND);
         case CLOUD_TRASH_ERROR_UNCONFIRMED:return cc_text(CC_TX_TRASH_UNCONFIRMED);
         default:return cc_text(CC_TX_TRASH_OTHER);
     }
+}
+
+const char *drive_trash_phase_label(void)
+{
+    switch(view.trash_stage){
+        case CLOUD_TRASH_STAGE_SESSION:return cc_text(CC_TX_TRASH_STAGE_SESSION);
+        case CLOUD_TRASH_STAGE_METADATA:return cc_text(CC_TX_TRASH_STAGE_METADATA);
+        case CLOUD_TRASH_STAGE_PATCH:return cc_text(CC_TX_TRASH_STAGE_PATCH);
+        case CLOUD_TRASH_STAGE_RECEIPT:return cc_text(CC_TX_TRASH_STAGE_RECEIPT);
+        default:return cc_text(CC_TX_TRASH_START_ERROR);
+    }
+}
+
+const char *drive_trash_reply_label(void)
+{
+    if(*view.trash_reason)return view.trash_reason;
+    if(view.trash_http<400&&view.trash_error!=CLOUD_TRASH_ERROR_UNCONFIRMED)return "";
+    switch(view.trash_reply){
+        case CLOUD_TRASH_REPLY_EMPTY:return cc_text(CC_TX_TRASH_REPLY_EMPTY);
+        case CLOUD_TRASH_REPLY_NON_JSON:return cc_text(CC_TX_TRASH_REPLY_NON_JSON);
+        case CLOUD_TRASH_REPLY_JSON_UNKNOWN:return cc_text(CC_TX_TRASH_REPLY_UNKNOWN);
+        case CLOUD_TRASH_REPLY_TRUNCATED:return cc_text(CC_TX_TRASH_REPLY_TRUNCATED);
+        default:return "";
+    }
+}
+
+void drive_trash_diagnostic_label(char *out,size_t capacity)
+{
+    if(!capacity)return;
+    char status[30]="";
+    if(view.trash_http>0)snprintf(status,sizeof(status)," / HTTP %ld",view.trash_http);
+    else if(view.trash_transport)snprintf(status,sizeof(status)," / CURL %d",view.trash_transport);
+    const char *reply=drive_trash_reply_label();
+    snprintf(out,capacity,"%s%s%s%s",drive_trash_phase_label(),status,*reply?" / ":"",reply);
 }
 
 void drive_pick_slot_source(void)

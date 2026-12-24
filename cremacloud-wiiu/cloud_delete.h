@@ -8,21 +8,39 @@ typedef enum { CLOUD_TRASH_ERROR_NONE,CLOUD_TRASH_ERROR_START,CLOUD_TRASH_ERROR_
     CLOUD_TRASH_ERROR_LIMIT,CLOUD_TRASH_ERROR_AUTH,CLOUD_TRASH_ERROR_NOT_FOUND,
     CLOUD_TRASH_ERROR_UNCONFIRMED,CLOUD_TRASH_ERROR_OTHER,CLOUD_TRASH_ERROR_APP,
     CLOUD_TRASH_ERROR_OWNER,CLOUD_TRASH_ERROR_CAPABILITY,CLOUD_TRASH_ERROR_POLICY,
-    CLOUD_TRASH_ERROR_CHANGED,CLOUD_TRASH_ERROR_METADATA } CloudTrashError;
+    CLOUD_TRASH_ERROR_CHANGED,CLOUD_TRASH_ERROR_METADATA,
+    CLOUD_TRASH_ERROR_FORBIDDEN_UNKNOWN } CloudTrashError;
+typedef enum { CLOUD_TRASH_STAGE_NONE,CLOUD_TRASH_STAGE_SESSION,
+    CLOUD_TRASH_STAGE_METADATA,CLOUD_TRASH_STAGE_PATCH,
+    CLOUD_TRASH_STAGE_RECEIPT } CloudTrashStage;
+typedef enum { CLOUD_TRASH_REPLY_NONE,CLOUD_TRASH_REPLY_EMPTY,
+    CLOUD_TRASH_REPLY_NON_JSON,CLOUD_TRASH_REPLY_JSON_UNKNOWN,
+    CLOUD_TRASH_REPLY_REASON,CLOUD_TRASH_REPLY_TRUNCATED } CloudTrashReply;
+typedef struct {
+    CloudTrashStage stage;
+    CloudTrashReply reply;
+    long http;
+    char reason[64]; /* Fixed allowlist only; never response text, tokens or identifiers. */
+} CloudTrashDiagnostic;
 static inline CloudTrashError cloud_trash_error(long http,bool transport_ok,bool cancelled,const char *reason)
 {
     if(cancelled)return CLOUD_TRASH_ERROR_UNCONFIRMED;
+    if(http==401||(reason&&(!strcmp(reason,"invalid_grant")||!strcmp(reason,"invalid_token")||
+                            !strcmp(reason,"invalid_client")||!strcmp(reason,"unauthorized_client"))))return CLOUD_TRASH_ERROR_AUTH;
+    if(reason&&(!strcmp(reason,"invalid_scope")||!strcmp(reason,"insufficient_scope")||
+                 !strcmp(reason,"ACCESS_TOKEN_SCOPE_INSUFFICIENT")))return CLOUD_TRASH_ERROR_APP;
     if(http==403){
         if(reason&&(!strcmp(reason,"rateLimitExceeded")||!strcmp(reason,"userRateLimitExceeded")||
-                    !strcmp(reason,"dailyLimitExceeded")||!strcmp(reason,"quotaExceeded")||!strcmp(reason,"RESOURCE_EXHAUSTED")))
+                    !strcmp(reason,"dailyLimitExceeded")||!strcmp(reason,"quotaExceeded")||!strcmp(reason,"RESOURCE_EXHAUSTED")||
+                    !strcmp(reason,"storageQuotaExceeded")||!strcmp(reason,"teamDriveFileLimitExceeded")))
             return CLOUD_TRASH_ERROR_LIMIT;
-        if(reason&&(!strcmp(reason,"appNotAuthorizedToFile")||!strcmp(reason,"insufficientPermissions")||
-                    !strcmp(reason,"ACCESS_TOKEN_SCOPE_INSUFFICIENT")))return CLOUD_TRASH_ERROR_APP;
-        if(reason&&!strcmp(reason,"domainPolicy"))return CLOUD_TRASH_ERROR_POLICY;
-        return CLOUD_TRASH_ERROR_PERMISSION;
+        if(reason&&(!strcmp(reason,"appNotAuthorizedToFile")||!strcmp(reason,"insufficientPermissions")))return CLOUD_TRASH_ERROR_APP;
+        if(reason&&(!strcmp(reason,"domainPolicy")||!strcmp(reason,"admin_policy_enforced")||
+                    !strcmp(reason,"teamDriveMembershipRequired")||!strcmp(reason,"cannotModifyInheritedTeamDrivePermission")))return CLOUD_TRASH_ERROR_POLICY;
+        if(reason&&(!strcmp(reason,"insufficientFilePermissions")||!strcmp(reason,"cannotTrashRoot")))return CLOUD_TRASH_ERROR_PERMISSION;
+        return CLOUD_TRASH_ERROR_FORBIDDEN_UNKNOWN;
     }
     if(http==429)return CLOUD_TRASH_ERROR_LIMIT;
-    if(http==401)return CLOUD_TRASH_ERROR_AUTH;
     if(http==404)return CLOUD_TRASH_ERROR_NOT_FOUND;
     if(!transport_ok||http==0||http>=500)return CLOUD_TRASH_ERROR_UNCONFIRMED;
     return CLOUD_TRASH_ERROR_OTHER;
