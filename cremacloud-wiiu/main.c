@@ -5947,10 +5947,12 @@ int main(int argc, char **argv)
             if(view.cloud_progress==1 && drive->transfer && !drive->transfer_cancelling &&
                (hit==UI_CLOUD_CANCEL_PROGRESS || (buttons&VPAD_BUTTON_X))){
                 if(drive_transfer_control(TRANSFER_CANCEL))audio_play(SOUND_BACK);
-            }else if(hit==UI_BACK || (buttons&VPAD_BUTTON_B)){
-                if(view.cloud_progress==1)open_section(UI_SAVED);
-                else view.cloud_progress=0;
-                audio_play(SOUND_BACK);
+            }else if(view.cloud_progress==2 &&
+                      cloud_trash_dismiss(drive->trash_state,hit==UI_BACK||(buttons&VPAD_BUTTON_B),
+                                         (buttons&VPAD_BUTTON_A)!=0)){
+                view.cloud_progress=0;audio_play(SOUND_BACK);
+            }else if(view.cloud_progress==1 && (hit==UI_BACK || (buttons&VPAD_BUTTON_B))){
+                open_section(UI_SAVED);audio_play(SOUND_BACK);
             }
             if(buttons||hit!=UI_NONE)dirty=true;
             buttons=0;hit=UI_NONE;
@@ -6171,6 +6173,19 @@ int main(int argc, char **argv)
             dirty=true; /* Activity journal supplies the rows, no duplicate success alert. */
         }
         if (drive_tick()) dirty = true;
+        static unsigned heard_trash;
+        const DriveView *trash_feedback=drive_view();
+        if(cloud_trash_terminal(trash_feedback->trash_state)&&trash_feedback->trash_serial!=heard_trash){
+            heard_trash=trash_feedback->trash_serial;
+            const bool removed=trash_feedback->trash_state==CLOUD_TRASH_OK;
+            if(!view.cloud_progress || view.cloud_progress!=2){
+                transfer_toast(removed?ISSUE_SENT:ISSUE_GENERAL,cc_text(removed?CC_TX_CLOUD_TRASH_OK:CC_TX_CLOUD_TRASH_ERROR));
+                snprintf(view.toast_message,sizeof(view.toast_message),"%s",drive_trash_result_message());
+            }
+            if(removed||trash_feedback->trash_error==CLOUD_TRASH_ERROR_START)
+                transfer_feedback(removed?SOUND_SUCCESS:SOUND_ERROR);
+            dirty=true;
+        }
         static bool heard_restore_result;
         static int heard_restore_stage=-1;
         static unsigned heard_restore_progress;

@@ -744,6 +744,8 @@ static bool settings_axis_software;
 static unsigned settings_axis_painted;
 static size_t motion_count;
 static OnlineExportVisual online_visual;
+static CloudTrashVisual cloud_trash_visual;
+enum { CLOUD_TRASH_SCENE=58 };
 static bool add_motion(Rect area, uint32_t color, MotionKind kind);
 static bool tv_initialized[2];
 static bool have_frame, transition_cards, transition_panel;
@@ -10933,6 +10935,14 @@ static void cloud_empty_state(Rect box,Icon icon,const char *title,const char *d
     centered_notch_label(center,box.x+8,box.x+box.w-8,y+76,1,muted,detail);
 }
 
+/* The deletion receipt owns its progress pixels, never the global motion
+ * array (which also paints the notch and underlying library). */
+static bool cloud_trash_visible(const UiView *view)
+{
+    return view->cloud&&view->cloud_progress==2&&!view->queue_open&&!view->settings_open&&
+        !view->alerts_modal&&!view->offer_open&&!view->drop_plan&&!view->delete_dialog&&
+        !view->resting&&!view->workspace_nav&&!view->drive_rename_open&&!view->upload_prompt_step;
+}
 static void draw_cloud_progress(const UiView *view,const DriveView *d)
 {
     draw_proto_shell(view,2);
@@ -10941,18 +10951,32 @@ static void draw_cloud_progress(const UiView *view,const DriveView *d)
     card(panel,border,cream);
     int center=panel.x+panel.w/2;
     bool trash=view->cloud_progress==2;
-    bool active=trash?d->trash_state==1:d->transfer;
-    bool success=trash?d->trash_state==2:!active&&d->transfer_outcome==2;
+    bool active=trash?d->trash_state==CLOUD_TRASH_RUNNING:d->transfer;
+    bool success=trash?d->trash_state==CLOUD_TRASH_OK:!active&&d->transfer_outcome==2;
     const char *caption=trash?cc_text(active?CC_TX_CLOUD_TRASH_ACTIVE:success?CC_TX_CLOUD_TRASH_OK:CC_TX_CLOUD_TRASH_ERROR):
         cc_text(active?d->transfer_cancelling?CC_TX_CLOUD_CANCEL_ACTIVE:d->transfer_bytes?CC_TX_CLOUD_UPLOADING:CC_TX_CLOUD_PREPARING:
         success?CC_TX_CLOUD_DONE:CC_TX_CLOUD_RESULT);
     if(trash) {
-        action_icon(center-20,panel.y+30,5,ICON_TRASH,active?accent:success?green:theme_warning());
-        if(active)add_motion((Rect){center-24,panel.y+27,48,48},accent,MOTION_PULSE);
+        const uint32_t tone=active?accent:success?green:theme_error();
+        pill((Rect){center-36,panel.y+15,72,72},28,icon_mix(cream,tone,53));
+        action_icon(center-20,panel.y+31,5,active?ICON_TRASH:success?ICON_CHECK:ICON_INFO,tone);
+        /* Empty track: motion is composited after the actual scene is ready. */
+        pill((Rect){center-124,panel.y+176,248,8},4,icon_mix(cream,tone,28));
     }else cloud_cue((Rect){center-20,panel.y+27,40,57},false,active&&!d->transfer_cancelling,accent);
     centered_notch_label(center,panel.x+18,panel.x+panel.w-18,panel.y+97,3,ink,caption);
     centered_notch_label(center,panel.x+18,panel.x+panel.w-18,panel.y+138,2,muted,
         trash?d->trash_name:(d->item_name[0]?d->item_name:d->transfer_label));
+    if(trash){
+        if(!active){
+            if(d->trash_http>=400){
+                char stat[32];snprintf(stat,sizeof(stat),"HTTP %ld",d->trash_http);
+                centered_notch_label(center,panel.x+18,panel.x+panel.w-18,panel.y+193,1,theme_error(),stat);
+            }
+            cloud_wrap(panel.x+24,panel.y+(d->trash_http>=400?211:195),panel.w-48,1,
+                success?muted:ink,drive_trash_result_message(),2);
+        }else centered_notch_label(center,panel.x+18,panel.x+panel.w-18,panel.y+199,1,muted,
+            cc_text(CC_TX_TRASH_WAIT_CONFIRM));
+    }
     if(!trash && active && !d->transfer_cancelling){
         if(d->transfer_bytes){
             char size[48],stat[96];file_browser_size(size,sizeof(size),d->transfer_bytes);
@@ -10962,8 +10986,9 @@ static void draw_cloud_progress(const UiView *view,const DriveView *d)
         }else skeleton_block((Rect){panel.x+66,panel.y+179,panel.w-132,10});
     }else if(!trash && !active)centered_notch_label(center,panel.x+18,panel.x+panel.w-18,panel.y+183,2,success?green:muted,cc_tr(d->transfer_result));
     centered_notch_label(center,panel.x+18,panel.x+panel.w-18,panel.y+238,1,muted,
-        cc_text(active&&!trash?CC_TX_CLOUD_KEEP_RUNNING:CC_TX_CLOUD_PROGRESS_EXIT));
-    cloud_action(pane_rect(compact_drawer,cloud_back),cc_text(CC_TX_B_BACK_0208));
+        cc_text(trash?(active?CC_TX_TRASH_KEEP_RUNNING:CC_TX_TRASH_DONE_HINT):
+                active?CC_TX_CLOUD_KEEP_RUNNING:CC_TX_CLOUD_PROGRESS_EXIT));
+    cloud_action(pane_rect(compact_drawer,cloud_back),cc_text(trash&&!active?CC_TX_ONLINE_DONE_ACTION:CC_TX_B_BACK_0208));
     if(!trash&&active&&!d->transfer_cancelling)cloud_action(pane_rect(compact_drawer,cloud_progress_cancel),cc_text(CC_TX_CLOUD_CANCEL_BUTTON));
 }
 
@@ -13368,7 +13393,7 @@ static void draw_screen(const UiView *view)
         return;
     }
     if(compact_drawer && !view->queue_open)draw_closed_tab(view);
-    if (view->toast_started && !view->queue_open && !view->offer_open && !view->delete_dialog && (!view->gallery_full || view->resting)) {
+    if (view->toast_started && view->cloud_progress!=2 && !view->queue_open && !view->offer_open && !view->delete_dialog && (!view->gallery_full || view->resting)) {
         unsigned elapsed=(unsigned)OSTicksToMilliseconds(OSGetSystemTime()-view->toast_started);
         if (elapsed<UI_TOAST_MS) {
             unsigned in=elapsed<240?240-elapsed:0,out=elapsed>UI_TOAST_MS-270?elapsed-(UI_TOAST_MS-270):0;
@@ -13453,6 +13478,7 @@ static int page_id(const UiView *view)
     if (view->cloud) {
         const DriveView *drive = drive_view();
         if (view->drive_rename_open) return 28;
+        if(view->cloud_progress==2)return CLOUD_TRASH_SCENE;
         if(cloud_current_workspace(view,drive))return CLOUD_WORKSPACE_SCENE;
         return drive->detail ? 29 : drive->pending ? 30 : 31 + (int)drive->page;
     }
@@ -13606,6 +13632,8 @@ bool ui_animating(const UiView *view)
                        ir.grabbing!=pointer_presented.grabbing || ir.held!=pointer_presented.held || ir.pressed_ms!=pointer_presented.pressed_ms)) ||
         pointer_motion_due || pointer_motion_due!=pointer_fx_live_presented) &&
        now-last_present>=OSMillisecondsToTicks(renderer?17:40))return true;
+    if(cloud_trash_visible(view)&&cloud_trash_visual_due(&cloud_trash_visual,true,drive_view()->trash_state,reduce_hud)&&
+       now-last_present>=OSMillisecondsToTicks(renderer?32:48))return true;
     if(view->online_exporting)
         return online_visual_due(&online_visual,view->online_export_phase,reduce_hud)&&
             now-last_present>=OSMillisecondsToTicks(renderer?32:48);
@@ -13787,6 +13815,54 @@ static void draw_online_motion(SDL_Renderer *out,const UiView *view,uint64_t now
         r.w=(int)span;online_motion_rect(out,r,tone);
     }
 }
+/* Native TV/DRC share the same visual clock. The busy segment never
+ * covers the icon; success fills from the left, error opens from the center.
+ * Both settle into a static receipt using the confirmed worker phase. */
+static void draw_cloud_trash_motion(SDL_Renderer *out,const UiView *view,uint64_t now)
+{
+    if(!cloud_trash_visible(view)){cloud_trash_visual=(CloudTrashVisual){0};return;}
+    const unsigned phase=drive_view()->trash_state;
+    const bool reduce=(notch_options&NOTCH_REDUCE_MOTION)!=0;
+    cloud_trash_visual_begin(&cloud_trash_visual,phase,now);
+    const Rect panel=pane_rect(compact_drawer,cloud_progress_panel);
+    Rect track={panel.x+panel.w/2-120,panel.y+178,240,4};
+    const uint32_t tone=phase==CLOUD_TRASH_RUNNING?accent:phase==CLOUD_TRASH_OK?green:theme_error();
+    online_motion_rect(out,track,icon_mix(cream,tone,28));
+    if(phase==CLOUD_TRASH_RUNNING){
+        const unsigned span=52;
+        track.x+=(int)cloud_trash_busy_offset(&cloud_trash_visual,now,reduce,(unsigned)track.w-span);
+        track.w=(int)span;
+    }else{
+        const int full=track.w;
+        track.w=(int)cloud_trash_result_span(&cloud_trash_visual,now,reduce,(unsigned)full);
+        if(phase==CLOUD_TRASH_FAILED)track.x+=(full-track.w)/2;
+    }
+    online_motion_rect(out,track,tone);
+    const int center=panel.x+panel.w/2;
+    const unsigned elapsed=cloud_trash_elapsed(&cloud_trash_visual,now);
+    if(phase==CLOUD_TRASH_RUNNING&&!reduce){
+        /* Two small paper fragments fall toward the bin, staying above its
+           lid. Draw over the tinted badge only, not over the trash icon. */
+        for(unsigned i=0;i<2;++i){
+            unsigned t=(elapsed+310u*i)%CLOUD_TRASH_BUSY_MS;
+            if(t>=640)continue;
+            int x=center+(i?15:-21),y=panel.y+17+(int)(t*10u/640u);
+            online_motion_rect(out,(Rect){x,y,6,3},tone);
+        }
+    }else if(phase==CLOUD_TRASH_FAILED&&!reduce&&elapsed<CLOUD_TRASH_ERROR_MS){
+        /* A short two-beat warning pulse outside the badge, not a permanent
+           busy state and not a shake of the text or its hitboxes. */
+        const unsigned pulse=elapsed%195u;
+        const unsigned strength=pulse<=97?pulse:194u-pulse;
+        const int mark=(int)(strength*12u/97u);
+        const uint32_t edge=icon_mix(cream,tone,(unsigned)(60u+strength*165u/97u));
+        if(mark){
+            online_motion_rect(out,(Rect){center-45-mark/2,panel.y+42,mark,3},edge);
+            online_motion_rect(out,(Rect){center+45-mark/2,panel.y+42,mark,3},edge);
+        }
+    }
+    cloud_trash_visual_presented(&cloud_trash_visual,now,reduce);
+}
 static bool present_online_modal(const UiView *view,bool redraw)
 {
     if(!view->online_exporting){
@@ -13863,8 +13939,9 @@ static void draw_frame(const UiView *view, bool redraw)
     const bool cloud_entrance=page==CLOUD_WORKSPACE_SCENE&&page!=last_page;
     /* Software fallback presents the complete new canvas once; no split
        page fragments or CPU blend over hundreds of thousands of pixels. */
-    if(cloud_entrance)transition_start=0;
-    bool change = !cloud_entrance && !rest_change && !(page>=74&&page<=77&&last_page>=74&&last_page<=77) && (page != last_page || cards || folder_ready);
+    const bool trash_edge=page!=last_page&&(page==CLOUD_TRASH_SCENE||last_page==CLOUD_TRASH_SCENE);
+    if(cloud_entrance||trash_edge)transition_start=0;
+    bool change = !trash_edge && !cloud_entrance && !rest_change && !(page>=74&&page<=77&&last_page>=74&&last_page<=77) && (page != last_page || cards || folder_ready);
     if (have_frame && change && !(notch_options&NOTCH_REDUCE_MOTION)) {
         if (!previous_canvas) previous_canvas = malloc(sizeof(canvas));
         if (!base_canvas) base_canvas = malloc(sizeof(canvas));
@@ -13896,6 +13973,7 @@ static void draw_frame(const UiView *view, bool redraw)
     bool settling = transition_start && elapsed >= 180;
     if (settling) transition_start = 0;
     slide(elapsed);
+    if(!transition_start)draw_cloud_trash_motion(NULL,view,OSTicksToMilliseconds(OSGetSystemTime()));
     if(!renderer && !transition_start)draw_shared_scroll(NULL,view);
     if(!renderer)draw_clock_layer(NULL,view,now);
     if(!renderer)draw_rest_controls_layer(NULL,view,now);
@@ -13925,7 +14003,7 @@ static void draw_frame(const UiView *view, bool redraw)
 bool ui_ready(void) {return true;}
 void ui_draw(const UiView *view) { video_present_picture();draw_frame(notch_preview_view(view), true); }
 void ui_animate(const UiView *view) { video_present_picture();draw_frame(notch_preview_view(view),!renderer || (view->settings_open&&view->settings_page==UI_NOTCH_PREVIEW_PAGE) || lan_probe_repaint ||
-    notch_motion_repaint || rest_repaint || sd_scan_animating(view) || sd_reveal_due(view,OSGetSystemTime())); }
+    notch_motion_repaint || rest_repaint || cloud_trash_visible(view) || sd_scan_animating(view) || sd_reveal_due(view,OSGetSystemTime())); }
 
 void ui_idle(const UiView *view)
 {
@@ -15215,7 +15293,9 @@ static void gpu_frame(const UiView *view, bool redraw)
             ui_saved_grid_active(view) && focus/SAVE_GRID_SLOTS!=last_focus/SAVE_GRID_SLOTS;
         const bool rest_change=page!=last_page && (page==80 || last_page==80);
         const bool cloud_entry=page==CLOUD_WORKSPACE_SCENE&&last_page!=CLOUD_WORKSPACE_SCENE&&cloud_safe;
-        const bool regular_slide=(page!=last_page || section_changed) && !rest_change && page!=13 && last_page!=13 && !notch && !view->save_panel;
+        const bool trash_edge=page!=last_page&&(page==CLOUD_TRASH_SCENE||last_page==CLOUD_TRASH_SCENE);
+        if(trash_edge)transition_start=0;
+        const bool regular_slide=(page!=last_page || section_changed) && !trash_edge && !rest_change && page!=13 && last_page!=13 && !notch && !view->save_panel;
         const bool cards=page==last_page && (page==3 || page==4 || page==11 || page==12) && focus!=last_focus &&
             !view->save_panel && rail_stable && (page!=3 || !ui_saved_grid_active(view));
         const bool film_move=page==46 && page==last_page && rail_stable && focus!=last_focus && view->media_detail && !view->media_info;
@@ -15284,7 +15364,10 @@ static void gpu_frame(const UiView *view, bool redraw)
     unsigned draws = gpu_notch_started ? composite_notch(renderer,texture,previous_texture,notch_present) :
                     gpu_dock_tab_started ? composite_dock_tab(renderer,texture,previous_texture,start):
                                   copy_scene(renderer,texture,previous_texture,scene_now) + (cloud_dissolving?0:draw_motions(renderer,start));
-    if(!gpu_notch_started&&!gpu_dock_tab_started)draws+=draw_cloud_skeletons(renderer,view,scene_now);
+    if(!gpu_notch_started&&!gpu_dock_tab_started){
+        draws+=draw_cloud_skeletons(renderer,view,scene_now);
+        if(!transition_start)draw_cloud_trash_motion(renderer,view,OSTicksToMilliseconds(notch_present));
+    }
     draws += dock_exit_layer(renderer,texture,previous_texture,gpu_notch_started?notch_present:start);
     draws += draw_lan_close_exit(renderer,previous_texture,notch_present);
     if(!view->alerts_modal && !(compact_drawer&&view->workspace_nav)){
@@ -15310,7 +15393,10 @@ static void gpu_frame(const UiView *view, bool redraw)
         draws += gpu_notch_started ? composite_notch(pad_renderer,pad_texture,pad_previous,notch_present) :
             gpu_dock_tab_started ? composite_dock_tab(pad_renderer,pad_texture,pad_previous,start):
                               copy_scene(pad_renderer,pad_texture,pad_previous,scene_now) + (cloud_dissolving?0:draw_motions(pad_renderer,start));
-        if(!gpu_notch_started&&!gpu_dock_tab_started)draws+=draw_cloud_skeletons(pad_renderer,view,scene_now);
+        if(!gpu_notch_started&&!gpu_dock_tab_started){
+            draws+=draw_cloud_skeletons(pad_renderer,view,scene_now);
+            if(!transition_start)draw_cloud_trash_motion(pad_renderer,view,OSTicksToMilliseconds(notch_present));
+        }
         draws += dock_exit_layer(pad_renderer,pad_texture,pad_previous,gpu_notch_started?notch_present:start);
         draws += draw_lan_close_exit(pad_renderer,pad_previous,notch_present);
         if(!view->alerts_modal && !(compact_drawer&&view->workspace_nav)){

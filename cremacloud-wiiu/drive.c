@@ -100,6 +100,7 @@ static char opened_path[600], upload_path[600], slot_source_path[600];
 static bool replace_slot_all;
 static unsigned remote_kind;
 static bool remote_account_online;
+static bool trash_confirmed; /* Worker result, observed only after join. */
 static bool media_upload, media_ready;
 static char completed_receipt[65];
 static MediaItem media_batch[64];
@@ -671,13 +672,15 @@ static void mutate_file(void)
         if (duplicate) { result = CURLE_REMOTE_FILE_EXISTS; return; }
     }
     cJSON *data = cJSON_CreateObject();
-    if (action == RENAME) cJSON_AddStringToObject(data,"name",new_name);
-    else cJSON_AddBoolToObject(data,"trashed",true);
-    char *body = cJSON_PrintUnformatted(data);
+    bool built=data&&(action==RENAME?cJSON_AddStringToObject(data,"name",new_name)!=NULL:
+                                      cJSON_AddBoolToObject(data,"trashed",true)!=NULL);
+    char *body=built?cJSON_PrintUnformatted(data):NULL;
     cJSON_Delete(data);
+    if(!body){result=CURLE_OUT_OF_MEMORY;http=0;return;}
     char url[330];
-    snprintf(url, sizeof(url), "https://www.googleapis.com/drive/v3/files/%s?fields=id", selected_id);
-    if (body) request_method(url,body,"PATCH");
+    snprintf(url,sizeof(url),"https://www.googleapis.com/drive/v3/files/%s?fields=id",selected_id);
+    bool sent=request_method(url,body,"PATCH");
+    if(action==TRASH)trash_confirmed=sent; /* Token refresh alone is not a trash receipt. */
     cJSON_free(body);
 }
 
@@ -1959,6 +1962,7 @@ static bool start(int job)
     if(active) return false;
     home_menu_protect();
     action=job;
+    if(job==TRASH){trash_confirmed=false;view.trash_error=CLOUD_TRASH_ERROR_NONE;view.trash_http=0;++view.trash_serial;}
     if(job==APPLY)view.restore_title_id=view.backup.title_id;
     else if(job==RETRY){
         view.restore_title_id=restore_result.title_id;view.usb=restore_result.usb;
@@ -1994,7 +1998,11 @@ static bool start(int job)
         snprintf(view.transfer_label,sizeof(view.transfer_label),"%s · %.100s",
         job == DOWNLOAD ? "Descargando" : job == UPLOAD ? "Subiendo" : "Actualizando slot", filename);
     }
-    if(job==TRASH)view.trash_state=active?1:3;
+    if(job==TRASH){
+        view.trash_state=active?CLOUD_TRASH_RUNNING:CLOUD_TRASH_FAILED;
+        if(!active)view.trash_error=CLOUD_TRASH_ERROR_START;
+        else snprintf(view.status,sizeof(view.status),"%s",cc_text(CC_TX_CLOUD_TRASH_ACTIVE));
+    }
     if(!active) snprintf(view.status,sizeof(view.status),"No se pudo iniciar el trabajo de Drive.");
     return active;
 }
@@ -2732,7 +2740,15 @@ bool drive_tick(void)
                      (result == CURLE_COULDNT_CONNECT || result == CURLE_RECV_ERROR || result == CURLE_SEND_ERROR ||
                       result == CURLE_OPERATION_TIMEDOUT) ? "Se perdió la conexión con Drive" : "Error de transferencia");
         }
-        if(action==TRASH)view.trash_state=ok()&&!atomic_load(&cancel)?2:3;
+        if(action==TRASH){
+            view.trash_state=trash_confirmed&&ok()?CLOUD_TRASH_OK:CLOUD_TRASH_FAILED;
+            view.trash_http=http;
+            if(view.trash_state==CLOUD_TRASH_FAILED){
+                char reason[96]={0};field(response.body,"reason",reason,sizeof(reason));
+                view.trash_error=cloud_trash_error(http,result==CURLE_OK,atomic_load(&cancel)||
+                    result==CURLE_ABORTED_BY_CALLBACK,reason);
+            }
+        }
         view.transfer_cancelling=false;
         active=view.busy=view.transfer=view.restoring=false;
         view.transfer_paused=view.transfer_pause_requested=view.transfer_can_pause=false;
@@ -2878,9 +2894,13 @@ bool drive_tick(void)
                 clear_console_upload(&failed_request.console);
             }
             if (view.page == DRIVE_CLOUD || from_console) drive_refresh();
-        } else if((action==RENAME || action==TRASH) && ok()) {
-            snprintf(view.status,sizeof(view.status), action == RENAME ? "Nombre actualizado." : "Elemento enviado a la papelera de Drive.");
+        } else if((action==RENAME&&ok()) || (action==TRASH&&view.trash_state==CLOUD_TRASH_OK)) {
+            const bool trashed=action==TRASH;
+            snprintf(view.status,sizeof(view.status),action==RENAME?"Nombre actualizado.":"Elemento enviado a la papelera de Drive.");
             drive_refresh();
+            /* A failed launch of the refreshed listing cannot expose the old
+             * selected row as a fresh, user-actionable deletion target. */
+            if(trashed&&!active)view.list_error=true;
         } else if(action==LIST && ok()) {
             view.list_error = false;
             update_list();
@@ -2945,6 +2965,7 @@ bool drive_tick(void)
                 snprintf(view.status,sizeof(view.status),"Ya existe un slot con ese nombre o una carpeta duplicada.");
             if (action == REPLACE_SLOT && result == CURLE_BAD_FUNCTION_ARGUMENT)
                 snprintf(view.status,sizeof(view.status),"El respaldo y el slot deben pertenecer al mismo juego.");
+            if(action==TRASH)snprintf(view.status,sizeof(view.status),"%s",drive_trash_result_message());
             if (action == UPLOAD || action == REPLACE_SLOT || action == DOWNLOAD || action == LIST || action == RENAME || action == TRASH) {
                 if ((action == UPLOAD || action == REPLACE_SLOT || action == DOWNLOAD) &&
                     !atomic_load(&cancel) && result != CURLE_ABORTED_BY_CALLBACK)
@@ -3234,6 +3255,12 @@ bool drive_retry_snapshot(unsigned ticket){
 static bool retry_saved_request(void){
     if (!view.linked || active || failed < 0) return false;
     int job = failed;
+    if(job==TRASH){
+        /* An ambiguous reply or refusal is not permission to repeat a mutation.
+           Refresh, select the exact item again and confirm in the normal flow. */
+        snprintf(view.status,sizeof(view.status),"%s",cc_text(CC_TX_TRASH_REVIEW_RETRY));
+        return false;
+    }
     strcpy(filename,failed_request.name);
     strcpy(selected_id,failed_request.id);
     strcpy(selected_parent,failed_request.parent);
@@ -3292,6 +3319,7 @@ void drive_rename(const char *name)
 
 bool drive_trash_available(void)
 {
+    if(view.list_error||view.auth_error)return false;
     return drive_name_available() ||
         (view.linked && view.page == DRIVE_CLOUD && !view.pending && !view.slot_source && !active &&
          view.selected < view.count && (view.kinds[view.selected] == DRIVE_FOLDER || view.kinds[view.selected] == DRIVE_FILE));
@@ -3302,9 +3330,26 @@ bool drive_trash(void)
     if (!drive_trash_available()) return false;
     const char *id = file_ids[view.selected];
     strcpy(selected_id,id);
-    snprintf(view.trash_name,sizeof(view.trash_name),"%s",view.files[view.selected]);
+    strcpy(selected_parent,file_parents[view.selected]);
+    snprintf(filename,sizeof(filename),"%s",view.files[view.selected]);
+    snprintf(view.trash_name,sizeof(view.trash_name),"%s",filename);
     start(TRASH);
     return true;
+}
+
+const char *drive_trash_result_message(void)
+{
+    if(view.trash_state==CLOUD_TRASH_OK)return cc_text(CC_TX_TRASH_CONFIRMED);
+    if(view.trash_state==CLOUD_TRASH_RUNNING)return cc_text(CC_TX_CLOUD_TRASH_ACTIVE);
+    switch(view.trash_error){
+        case CLOUD_TRASH_ERROR_START:return cc_text(CC_TX_TRASH_START_ERROR);
+        case CLOUD_TRASH_ERROR_PERMISSION:return cc_text(CC_TX_TRASH_PERMISSION);
+        case CLOUD_TRASH_ERROR_LIMIT:return cc_text(CC_TX_TRASH_LIMIT);
+        case CLOUD_TRASH_ERROR_AUTH:return cc_text(CC_TX_TRASH_AUTH);
+        case CLOUD_TRASH_ERROR_NOT_FOUND:return cc_text(CC_TX_TRASH_NOT_FOUND);
+        case CLOUD_TRASH_ERROR_UNCONFIRMED:return cc_text(CC_TX_TRASH_UNCONFIRMED);
+        default:return cc_text(CC_TX_TRASH_OTHER);
+    }
 }
 
 void drive_pick_slot_source(void)

@@ -15,7 +15,7 @@ assert 't->action=1;t->page=TRANSFER_CONFIRM;' in main
 assert 'if(!chosen){free(catalog);' in queue
 assert 'drive_confirm_upload("","");' in main
 assert 'drive_transfer_control(TRANSFER_CANCEL)' in main and 'view.transfer_cancelling=true' in drive
-assert 'view.trash_state=ok()&&!atomic_load(&cancel)?2:3;' in drive
+assert 'view.trash_state=trash_confirmed&&ok()?CLOUD_TRASH_OK:CLOUD_TRASH_FAILED;' in drive
 assert 'proto_save_date' not in ui
 assert '{UI_SAVE_REVIEW,UI_SAVE_VERSION_HISTORY,UI_SAVE_FAVORITE,UI_NONE}' in ui
 source=r'''

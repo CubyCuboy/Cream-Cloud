@@ -5,6 +5,7 @@
 #include "media.h"
 #include "lan.h"
 #include "account_export_choice.h"
+#include "cloud_delete.h"
 enum { DRIVE_LOCAL, DRIVE_CLOUD, DRIVE_RECEIVED, DRIVE_INCIDENTS, DRIVE_HISTORY };
 enum { DRIVE_ENTRIES = 256 };
 enum { DRIVE_FILE, DRIVE_FOLDER, DRIVE_ZIP, DRIVE_SAVE_FOLDER, DRIVE_MEDIA };
@@ -48,7 +49,10 @@ typedef struct {
     unsigned item_percent, item_index, item_count;
     char item_name[104];
     bool auth_error, list_error;
-    unsigned trash_state; /* 1 running, 2 success, 3 error */
+    unsigned trash_state; /* CLOUD_TRASH_* : actual worker result */
+    unsigned trash_serial;
+    long trash_http;
+    CloudTrashError trash_error;
     char trash_name[160];
     bool transfer_cancelling;
     unsigned transfer_outcome; /* 1 active, 2 success, 3 error, 4 cancelled */
@@ -114,6 +118,7 @@ bool drive_get_selection(BackupInfo *selection);
 bool drive_name_available(void);
 void drive_rename(const char *name);
 bool drive_trash(void);
+const char *drive_trash_result_message(void);
 void drive_back(void);
 void drive_target(int direction);
 bool drive_set_target(uint32_t id, const char *name);
