@@ -17,14 +17,35 @@ static void sc_reset(void);
 /* The track and thumb derive from exactly the same virtual viewport
  * as the rows. A 24 px hit strip stays friendly to IR at any distance.
  * Direct rail drags never fling or react to the orthogonal axis. */
-static int sc_rail_offset;
+static float sc_rail_offset;
+/* Canonical visible rail and hit strip; reserve each viewport's actual gutter.
+ * This used to paint a second rail alongside page-specific rails and could
+ * grab a position the user was not pointing at (notably Notes and Rockola). */
 static Rect sc_track(int k,const Rect *r){
- if(k==SC_DOCK_SUM||k==SC_DOCK_PEER||k==SC_DOCK_TX)return (Rect){815,104,5,r->h};
  if(sc_z[k].horiz){int y=r->y+r->h+2;if(y>HEIGHT-8)y=HEIGHT-8;return(Rect){r->x,y,r->w,5};}
- int x=r->x+r->w-4;if(k==SC_GALLERY)x=841;
- if(k==SC_ALERTS)x=810;
- if(k==SC_RECEIVED)x=r->x==48?841:769;
- if(x>WIDTH-8)x=WIDTH-8;return(Rect){x,r->y,5,r->h};
+ int x=r->x+r->w+2,y=r->y,h=r->h;
+ switch(k){
+  case SC_DOCK_SUM:case SC_DOCK_PEER:case SC_DOCK_TX:x=815;break;
+  case SC_GALLERY:x=841;break;
+  case SC_RECEIVED:x=r->x==48?841:769;break;
+  case SC_ALERTS:x=810;break;
+  case SC_SETTINGS:x=843;break;
+  case SC_APPEARANCE:x=842;break;
+  case SC_INPUT_SETTINGS:case SC_CONNECTION_SETTINGS:case SC_CACHE_SETTINGS:x=r->x+r->w+7;break;
+  case SC_SETTINGS_OTHER:if(sc_z[k].pitch==1)x=r->x+r->w+7;break;
+  case SC_QUEUE:x=808;break;
+  case SC_FILES:x=809;break;
+  case SC_ROCKOLA:x=743;break;
+  case SC_NOTES_FULL:x=740;y=158;h=167;break; /* between the two real scroll buttons */
+  case SC_DEBUG:x=r->x+r->w+10;break;
+  default:break;
+ }
+ if(x>WIDTH-9)x=WIDTH-9;return(Rect){x,y,5,h};
+}
+static bool sc_scrollable(int k){
+ if(k<=SC_NONE||k>=SC_TOTAL)return false;
+ const ScZone *z=&sc_z[k];return z->pitch>0&&z->per>0&&z->visible>0&&z->r.w>0&&z->r.h>0&&
+    (z->count+(size_t)z->per-1)/(size_t)z->per>(size_t)z->visible;
 }
 static bool sc_is_rail(int k,const Rect *r,int x,int y){
  Rect t=sc_track(k,r);bool h=sc_z[k].horiz;
@@ -32,9 +53,9 @@ static bool sc_is_rail(int k,const Rect *r,int x,int y){
  return h?(x>=t.x&&x<t.x+t.w&&y>=t.y-10&&y<t.y+t.h+10):
     (x>=t.x-8&&x<t.x+t.w+12&&y>=t.y&&y<t.y+t.h);
 }
-static int sc_rail_length(const ScZone *z){
+static int sc_rail_length(int k,const ScZone *z){
  size_t rows=(z->count+(size_t)z->per-1)/(size_t)z->per;
- int length=z->horiz?z->r.w:z->r.h;
+ Rect track=sc_track(k,&z->r);int length=z->horiz?track.w:track.h;
  int thumb=rows?(int)((float)length*(float)z->visible/(float)rows):length;
  return thumb<18?(length<18?length:18):thumb;
 }
@@ -43,7 +64,7 @@ static Rect sc_rail_thumb(int k,bool wide){
  size_t rows=(z->count+(size_t)z->per-1)/(size_t)z->per;
  float limit=rows>(size_t)z->visible?(float)(rows-z->visible)*z->pitch:0;
  float p=sc_owner==k?sc_pan.p:(float)(z->base/z->per)*z->pitch;
- int len=sc_rail_length(z),along=(z->horiz?track.w:track.h)-len;
+ int len=sc_rail_length(k,z),along=(z->horiz?track.w:track.h)-len;
  int off=limit>0?(int)(ks_clamp(p,limit)*along/limit):0;
  if(z->horiz){thumb.x+=off;thumb.w=len;if(wide){thumb.y-=4;thumb.h+=8;}}
  else{thumb.y+=off;thumb.h=len;if(wide){thumb.x-=4;thumb.w+=8;}}
@@ -52,7 +73,7 @@ static Rect sc_rail_thumb(int k,bool wide){
 bool ui_scroll_handle_at(const UiView *v,int x,int y);
 static void sc_rail_position(const ScZone *z,int along){
  Rect r=sc_track(sc_owner,&z->r);
- int length=(z->horiz?r.w:r.h)-sc_rail_length(z),start=z->horiz?r.x:r.y;
+ int length=(z->horiz?r.w:r.h)-sc_rail_length(sc_owner,z),start=z->horiz?r.x:r.y;
  sc_pan.p=length>0?ks_clamp((along-start-sc_rail_offset)*sc_pan.limit/length,sc_pan.limit):0;
  sc_pan.v=0;sc_pan.drag=true;
 }
@@ -105,21 +126,29 @@ static bool sc_point(int x,int y){return x>=sc_clip.x && y>=sc_clip.y && x<sc_cl
 static void sc_reset(void){if(sc_pointer&&sc_pan.down)sc_revoked|=sc_bit(sc_pointer);sc_rail=false;sc_owner=0;sc_pointer=0;sc_deadline30=0;sc_pan=(KineticScroll){0};}
 static int sc_gesture_type(int kind){return kind>0 && kind<SC_TOTAL;}
 bool ui_scroll_at(const UiView *v,int x,int y){
- int k=sc_scope(v);if(!sc_gesture_type(k))return false;
- const ScZone *z=&sc_z[k];const Rect r=z->r;
- return ((x>=r.x&&y>=r.y&&x<r.x+r.w&&y<r.y+r.h)||sc_is_rail(k,&r,x,y))&&z->pitch>0&&z->per>0&&
-        (z->count+z->per-1)/(size_t)z->per>(size_t)z->visible;
+ int k=sc_scope(v);if(!sc_scrollable(k))return false;
+ const Rect r=sc_z[k].r;
+ return (x>=r.x&&y>=r.y&&x<r.x+r.w&&y<r.y+r.h)||sc_is_rail(k,&r,x,y);
 }
 bool ui_scroll_handle_at(const UiView *v,int x,int y){
- int k=sc_scope(v);if(!sc_gesture_type(k))return false;
- const ScZone *z=&sc_z[k];
- return z->pitch>0&&z->per>0&&(z->count+z->per-1)/(size_t)z->per>(size_t)z->visible&&sc_is_rail(k,&z->r,x,y);
+ int k=sc_scope(v);return sc_scrollable(k)&&sc_is_rail(k,&sc_z[k].r,x,y);
 }
 /* Clamp the rendered pointer and the sampled drag to the same orthogonal
  * anchor, without changing raw IR tracking. Releasing restores both axes. */
 bool ui_scroll_lock_pointer(int pointer,int *x,int *y){
  if(!sc_owner||sc_pointer!=pointer||!sc_pan.down)return false;
- if(sc_z[sc_owner].horiz)*y=sc_pan.across;else *x=sc_pan.across;return true;
+ if(!sc_scrollable(sc_owner)){sc_reset();return false;}
+ const ScZone *z=&sc_z[sc_owner];
+ if(sc_rail){
+  Rect t=sc_track(sc_owner,&z->r);
+  int *along=z->horiz?x:y,*across=z->horiz?y:x;
+  float grip=(z->horiz?t.x:t.y)+sc_rail_offset;
+  int begin=(int)floorf(grip);
+  int end=(int)ceilf(grip+(z->horiz?t.w:t.h)-sc_rail_length(sc_owner,z));
+  if(*along<begin)*along=begin;if(*along>end)*along=end;
+  *across=z->horiz?t.y+t.h/2:t.x+t.w/2; /* hand stays ON its visible grip */
+ }else if(z->horiz)*y=sc_pan.across;else *x=sc_pan.across;
+ return true;
 }
 static bool sc_press(const UiView *v,int pointer,int x,int y,uint64_t ms){
  int k=sc_scope(v);unsigned bit=sc_bit(pointer);
@@ -143,13 +172,21 @@ static bool sc_press(const UiView *v,int pointer,int x,int y,uint64_t ms){
  if(sc_rail){const int before=sc_pos()/z->pitch;
   Rect thumb=sc_rail_thumb(k,false);int along=z->horiz?x:y;
   int start=z->horiz?thumb.x:thumb.y,len=z->horiz?thumb.w:thumb.h;
-  sc_rail_offset=along>=start&&along<start+len?along-start:len/2;
-  sc_rail_position(z,along);
+  Rect track=sc_track(k,&r);
+  int origin=z->horiz?track.x:track.y,travel=(z->horiz?track.w:track.h)-len;
+  if(along>=start&&along<start+len){
+   /* Use the precise fractional location, not the painted pixel's floor:
+    * pressing a thumb at rest never jumps rows in a long virtual list. */
+   sc_rail_offset=(float)(along-origin)-sc_pan.p*travel/sc_pan.limit;
+   sc_pan.v=0;sc_pan.drag=true;
+  }else{
+   sc_rail_offset=len*.5f;sc_rail_position(z,along);
+  }
   const int delta=sc_pos()/z->pitch-before;if(delta)audio_scroll_step(z->horiz,delta);}
  return true;
 }
 static bool sc_map(const UiView *v,int *x,int *y){
- int k=sc_owner;if(!k||k==SC_LAN_MAP||k==SC_APPEARANCE||k==SC_INPUT_SETTINGS||k==SC_CACHE_SETTINGS||k==SC_CONNECTION_SETTINGS||k==SC_DEBUG||sc_scope(v)!=k||sc_context(v)!=sc_key)return false; /* appearance uses continuous document-space targets */
+ int k=sc_owner;if(!sc_scrollable(k)||k==SC_LAN_MAP||k==SC_APPEARANCE||k==SC_INPUT_SETTINGS||k==SC_CACHE_SETTINGS||k==SC_CONNECTION_SETTINGS||k==SC_DEBUG||(k==SC_SETTINGS_OTHER&&sc_z[k].pitch==1)||sc_scope(v)!=k||sc_context(v)!=sc_key)return false; /* appearance uses continuous document-space targets */
  ScZone *z=&sc_z[k];Rect r=z->r;
  if(*x<r.x||*x>=r.x+r.w||*y<r.y||*y>=r.y+r.h)return false;
  int *along=z->horiz?x:y,start=z->horiz?r.x:r.y;
@@ -162,6 +199,7 @@ bool ui_scroll_begin(const UiView *v,int id,int x,int y,uint64_t ms){return sc_p
 bool ui_scroll_drag(int id,int x,int y,uint64_t ms){
  if(sc_revoked&sc_bit(id))return true; /* consumed until that physical contact is lifted */
  if(sc_pointer!=id || !sc_owner)return false;
+ if(!sc_scrollable(sc_owner)){sc_reset();return true;}
  const ScZone *z=&sc_z[sc_owner];
  const int stride=z->pitch>0?z->pitch:1;
  const int before=sc_pos()/stride;
@@ -173,7 +211,9 @@ bool ui_scroll_drag(int id,int x,int y,uint64_t ms){
 }
 bool ui_scroll_release(int id,uint64_t ms,bool reduce){
  if(sc_revoked&sc_bit(id)){sc_revoked&=~sc_bit(id);return true;}
- if(sc_pointer!=id)return false;sc_pointer=0;sc_rail=false;
+ if(sc_pointer!=id)return false;
+ if(!sc_scrollable(sc_owner)){sc_reset();sc_revoked&=~sc_bit(id);return true;}
+ sc_pointer=0;sc_rail=false;
  bool used=ks_release(&sc_pan,ms,reduce);return used;
 }
 void ui_scroll_abort(int id){if(sc_pointer==id){sc_revoked|=sc_bit(id);sc_pointer=0;sc_rail=false;sc_pan.down=false;sc_pan.v=0;}}

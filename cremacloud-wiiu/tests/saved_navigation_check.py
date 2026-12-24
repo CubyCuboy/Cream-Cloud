@@ -30,22 +30,28 @@ assert 'if ((hit == UI_NEXT || (buttons & VPAD_BUTTON_R)) && next + 1 < games) +
 assert 'UI_ACCOUNT_ONLINE' in main and 'UI_DRIVE_UPLOAD' in main
 def slice_ui(a,b):
     start=ui.index(a);return ui[start:ui.index(b,start)]
-rail=slice_ui('    Rect track={742,149,8,','    if(!count)fit_label(114,185,613')
+assert 'sc_open(SC_ROCKOLA,' in ui and 'Rect track={742,149,8,' not in ui
 shelf=slice_ui('static Rect profile_shelf(', 'static size_t first_save_card(')
 oldrects='\n'.join(l for l in ui.splitlines() if l.startswith(('static const Rect previous_button =','static const Rect next_button =','static const Rect transfer_button =')))
 extras=r'''
 #include "workspace_width.h"
 #include "drawer_motion.h"
-enum {UI_ROCKOLA_ROWS=5,SC_ROCKOLA=1,CAROUSEL_Y=169,CAROUSEL_H=179};
-static int sc_owner,pixels;
-static int sc_pos(void){return pixels;}
-static void pill(Rect r,int radius,uint32_t color){(void)radius;(void)color;last=r;}
-static uint32_t icon_mix(uint32_t a,uint32_t b,int p){return a;}
-static void thumb(size_t count,size_t first){
-'''+rail+'}\n'+oldrects+function('static Rect save_card(size_t slot)')+shelf
+enum {UI_ROCKOLA_ROWS=5,CAROUSEL_Y=169,CAROUSEL_H=179,WIDTH=854,HEIGHT=480};
+typedef struct{int list;}UiView;
+static void audio_scroll_step(bool horizontal,int direction){(void)horizontal;(void)direction;}
+#include "scroll_viewport.inc"
+static int sc_scope(const UiView *v){return v->list;}
+static int sc_context(const UiView *v){return v->list;}
+static bool thumb(size_t count,size_t first){
+    sc_open(SC_ROCKOLA,(Rect){102,149,634,UI_ROCKOLA_ROWS*48-6},48,1,UI_ROCKOLA_ROWS,0,count,first);
+    sc_close();if(!sc_scrollable(SC_ROCKOLA))return false;
+    last=sc_rail_thumb(SC_ROCKOLA,false);return true;
+}
+'''+oldrects+function('static Rect save_card(size_t slot)')+shelf
 source=r"""
 #include <stdbool.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <assert.h>
 #include <stdio.h>
 #include "input_preferences.h"
@@ -69,10 +75,15 @@ static void draw_touch_chevron(int x,int y,bool forward,uint32_t c){
 }
 """+function('static void direction_button(')+"\n"+function('static void save_game_shoulder(')+extras+r"""
 int main(void){
-    thumb(0,0);assert(last.h==234&&last.y==149);
-    thumb(10,0);assert(last.h==117&&last.y==149);
-    thumb(10,5);assert(last.y+last.h==383);
-    sc_owner=SC_ROCKOLA;pixels=120;thumb(10,0);assert(last.y==149+58);
+    assert(!thumb(0,0)&&!thumb(5,0)); /* no phantom rail when everything fits */
+    assert(thumb(10,0)&&last.h==117&&last.y==149&&last.x==743);
+    assert(thumb(10,5)&&last.y+last.h==383);
+    assert(thumb(10,0));
+    UiView v={SC_ROCKOLA};
+    assert(ui_scroll_begin(&v,1,300,300,1));
+    assert(ui_scroll_drag(1,300,180,35));
+    assert(thumb(10,0)&&last.y==149+58);
+    assert(ui_scroll_release(1,40,true));sc_reset();
     for(int mode=0;mode<2;mode++){
         Rect first=profile_shelf(mode,0),end=profile_shelf(mode,2);
         assert(first.x==(mode?48:94)&&end.x+end.w<=840);
@@ -110,5 +121,5 @@ int main(void){
 with tempfile.TemporaryDirectory() as tmp:
     p=Path(tmp);(p/'check.c').write_text(source,encoding='utf-8')
     exe='check.exe' if os.name=='nt' else 'check'
-    cmd=['cl','/nologo','/std:c11','/utf-8','/I'+str(root),'check.c','/Fe:'+exe] if shutil.which('cl') else ['cc','-std=c11','-I',str(root),'check.c','-o',exe]
+    cmd=['cl','/nologo','/std:c11','/utf-8','/I'+str(root),'check.c','/Fe:'+exe] if shutil.which('cl') else ['cc','-std=c11','-I',str(root),'check.c','-lm','-o',exe]
     subprocess.run(cmd,cwd=p,check=True);subprocess.run([str(p/exe)],cwd=p,check=True)

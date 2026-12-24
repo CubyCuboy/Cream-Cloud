@@ -3062,7 +3062,7 @@ int main(int argc, char **argv)
         static int ir_gallery_x,ir_gallery_y;
         static bool ir_scroll,ir_defer,ir_grip,ir_rail_grip;
         static int ir_start_x,ir_start_y,ir_start_target;static uint64_t ir_notice_id;static bool ir_notice;
-        const bool ir_drawer=ui_drawer_pointer(&view,2,ir.grabbing&&!ir_grip,ir.grabbing,
+        const bool ir_drawer=ui_drawer_pointer(&view,2,ir.grabbing&&!ir_grip&&!ir_rail_grip,ir.grabbing,
             gamepad_action||!ir.visible,ir.x,ir.y,controller_now);
         const bool ir_drawer_grip=ir_drawer&&ir.grabbing&&ir.visible&&!gamepad_action;
         if(ir_drawer){if(!ir.grabbing)dirty=true;buttons&=~(VPAD_BUTTON_A|VPAD_BUTTON_B);ir.clicked=ir.held=ir.grabbing=false;ir.grab_block=true;}
@@ -3090,13 +3090,17 @@ int main(int argc, char **argv)
         }
         if(ir_rail_grip){
             buttons&=~(VPAD_BUTTON_A|VPAD_BUTTON_B);ir.clicked=false;ir_defer=false;
-            if(ir.held){
-                if(!ui_scroll_lock_pointer(2,&ir.x,&ir.y))ir_rail_grip=false;
-                else (void)ui_scroll_drag(2,ir.x,ir.y,controller_now);
+            ir_hold_target=UI_NONE;ir_issue_serial=0;ir_gallery.path[0]=0;
+            /* A-first then B transfers into the physical A+B chord without
+             * creating a second capture or release. A retired owner still
+             * consumes this contact until the buttons are actually lifted. */
+            if(ir.held || ir.grabbing){
+                if(ui_scroll_lock_pointer(2,&ir.x,&ir.y))
+                    (void)ui_scroll_drag(2,ir.x,ir.y,controller_now);
             }
             else {(void)ui_scroll_release(2,controller_now,ui_notice_reduced_motion());ir_rail_grip=false;}
         }
-        const int remote_target=graphics && ir.visible && !gamepad_action && !ir.grab_block &&
+        const int remote_target=graphics && ir.visible && !gamepad_action && !ir.grab_block && !ir_rail_grip &&
             (ir.clicked || ir.held || ir_hold_target>=0 || ir_issue_serial || ir_gallery.path[0])?
             ui_touch(ir.x,ir.y,&view):UI_NONE;
         if(!gamepad_action && ir.clicked && remote_target!=UI_NONE && remote_current){

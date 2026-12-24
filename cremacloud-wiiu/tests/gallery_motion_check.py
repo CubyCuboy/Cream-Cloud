@@ -6,8 +6,9 @@ ui=(root/'ui.c').read_text(encoding='utf-8')
 a=ui.index('typedef struct {\n    int from,to,height,count,key;')
 b=ui.index('static bool gallery_scroll_visible',a)
 helpers=ui[a:b]
-assert 'draw_gallery_scroll(renderer,view,start)' in ui
-assert 'draw_gallery_scroll(pad_renderer,view,start)' in ui
+assert 'draw_shared_scroll(renderer,view)' in ui and 'draw_shared_scroll(pad_renderer,view)' in ui
+assert 'draw_gallery_scroll(' not in ui and 'gallery_scroll_rail(' not in ui
+assert 'thumb.y=gallery_scroll_interpolated(OSGetSystemTime())' in ui
 assert 'gallery_scroll_running(view,now)' in ui
 assert 'case ICON_SUN:' in ui and 'case ICON_MOON:' in ui
 assert 'audio_music_spectrum(levels)' in ui[ui.index('static unsigned draw_rest_wave'):ui.index('static unsigned draw_settings_music_meter')]
@@ -29,27 +30,31 @@ static OSTime OSGetSystemTime(void){return clock;}
 static OSTime OSTicksToMilliseconds(OSTime t){return t;}
 static unsigned notch_options;
 enum { NOTCH_REDUCE_MOTION=1, MEDIA_GRID_PAGE=6 };
-static uint32_t border=1,accent=2;
-static void *renderer=(void*)1,*capture=0;
-static void pill(Rect r,int rad,uint32_t color){assert(r.h>0&&r.w>0);(void)rad;(void)color;}
+
+
+
 '''
 test=r'''
+static void page(size_t count,size_t base,int key){
+    sc_open(SC_GALLERY,(Rect){167,164,673,234},120,3,2,0,count,base);
+    sc_close();gallery_scroll_sync(SC_GALLERY,key);
+}
 int main(void) {
-    gallery_scroll_rail(841,164,234,60,0,1);
+    page(60,0,1);
     assert(gallery_scroll.to==164 && gallery_scroll.height==23);
-    gallery_scroll_rail(841,164,234,60,59,1);
+    page(60,54,1);
     assert(gallery_scroll.to==375 && gallery_scroll_interpolated(clock)==164);
     clock+=105;int mid=gallery_scroll_interpolated(clock);
     assert(mid>164 && mid<375);
-    gallery_scroll_rail(841,164,234,60,0,1);
+    page(60,0,1);
     assert(gallery_scroll_interpolated(clock)==mid);
     clock+=210;assert(gallery_scroll_interpolated(clock)==164);
-    gallery_scroll_rail(841,164,234,60,59,1);
+    page(60,54,1);
     notch_options=NOTCH_REDUCE_MOTION;
     assert(gallery_scroll_interpolated(clock)==375);
-    gallery_scroll_rail(841,164,234,1000,999,2);
+    page(1000,996,2);
     assert(gallery_scroll.height==18 && gallery_scroll.to==380);
-    gallery_scroll_rail(841,164,234,6,5,2);
+    page(6,0,2);
     assert(!gallery_scroll.count && !gallery_scroll.started);
     /* Continuous pointer progress, not the focused row, owns the rail during a fling. */
     for(int i=0;i<2;++i){
@@ -58,7 +63,7 @@ int main(void) {
         assert(ui_scroll_begin(&v,1,200,260,3000));
         assert(ui_scroll_drag(1,200,200,3030));
         assert(sc_pan.p==60 && sc_pan.limit==2160);
-        gallery_scroll_rail(841,164,234,60,59,1);
+        gallery_scroll_sync(v.list,1);
         assert(gallery_scroll.to==169 && gallery_scroll.started==0);
         assert(ui_scroll_release(1,3050,true));sc_reset();
     }

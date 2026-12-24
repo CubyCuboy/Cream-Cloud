@@ -3001,6 +3001,7 @@ int ui_touch(int x, int y, const UiView *view)
     if(view->setup.active)return setup_hit(view,x,y);
     if(update_view()->phase==UPDATE_READY)return update_page_touch(view,x,y);
     if(view->update_layer)return up_layer_hit(view->update_layer,x,y);
+    if(ui_scroll_handle_at(view,x,y))return UI_NONE; /* the visible rail owns its complete hit strip */
     if(ui_update_sheet(view))return update_page_touch(view,x,y); /* before drawer, notch, pan remap or another dialog */
     if(view->cloud && (drive_view()->restoring || drive_view()->restore_finished)){
         const DriveView *restore=drive_view();
@@ -4924,9 +4925,6 @@ static void draw_cache_settings(const UiView *v)
             shared_setting_tile(pane_rect(pane_wide,r),appearance_material_palette(current_theme,dark_mode,solid_style),v->settings_selected==i,icons[i],cc_text(names[i]),detail,solid_style);
         }
         sc_close();
-        pill((Rect){829,156,9,CACHE_DOC_H},4,border);
-        const int h=CACHE_DOC_H*CACHE_DOC_H/(CACHE_DOC_H+CACHE_DOC_RANGE);
-        pill((Rect){829,156+(CACHE_DOC_H-h)*cache_doc_pos/CACHE_DOC_RANGE,9,h},4,accent);
         if(v->settings_notice[0]){
             format_cache_size(size,sizeof(size),v->cache_reclaimed);
             snprintf(detail,sizeof(detail),cc_text(CC_TX_CACHE_RECLAIMED),size);
@@ -5118,9 +5116,6 @@ static void draw_connections_settings(const UiView *view)
         shared_setting_tile(pane_rect(pane_wide,r),appearance_material_palette(current_theme,dark_mode,solid_style),view->settings_selected==i&&!view->workspace_nav,icons[i],titles[i],values[i],solid_style);
     }
     sc_close();
-    pill((Rect){829,212,9,CONNECTION_DOC_H},4,border);
-    const int h=CONNECTION_DOC_H*CONNECTION_DOC_H/(CONNECTION_DOC_H+CONNECTION_DOC_RANGE);
-    pill((Rect){829,212+(CONNECTION_DOC_H-h)*connection_doc_pos/CONNECTION_DOC_RANGE,9,h},4,accent);
     shortcut_id(proto_settings_back,CC_TX_B_BACK_0208);
     fit_label(249,451,585,1,muted,view->settings_notice[0]?view->settings_notice:cc_text(CC_TX_PRESS_A_OR_TAP_AN_OPTION_0809));
 #include "workspace_end.inc"
@@ -5750,18 +5745,12 @@ static void draw_update_sheet(const UiView *view)
             cloud_line(line,update_notes_cache.text+update_notes_cache.offset[first+i],UPDATE_NOTES_WIDTH,1);
             cloud_top_label(body.x,body.y+(int)i*step-sc_diff,body.w,1,ink,line);
         }
-        int offset=(int)first*step+sc_diff;
         sc_close();
         if(max){
             glossy_button_state(update_reader_up,first>0);
             glossy_button_state(update_reader_down,first<max);
             draw_pad_button(update_reader_up.x+10,update_reader_up.y+8,PAD_UP,pad_colors(false));
             draw_pad_button(update_reader_down.x+10,update_reader_down.y+8,PAD_DOWN,pad_colors(false));
-            const Rect rail={740,158,6,167};
-            const int h=rail.h*(int)rows/(int)update_notes_cache.count;
-            const int thumb=h<18?18:h;
-            const int top=rail.y+(int)((int64_t)offset*(rail.h-thumb)/(max*step));
-            pill(rail,3,border);pill((Rect){rail.x,top,rail.w,thumb},3,accent);
         }
         pill((Rect){89,383,671,2},1,border);
         shortcut_id(update_reader_back,CC_TX_B_BACK_0206);
@@ -5962,8 +5951,6 @@ static void draw_settings(const UiView *view)
                 if(!focus)sc_card_store(physical,id);
             }
     sc_close();
-            pill((Rect){843,144,4,275},2,border);
-            pill((Rect){843,144+(sc_owner==SC_SETTINGS&&sc_pan.limit>0?(int)(55*sc_pan.p/sc_pan.limit):(int)top*55/SETTINGS_MAX_TOP),4,220},2,accent);
             if(sc_partial_rows)return;
             card(settings_scroll_axis,border,cream);
             draw_vertical_pad(settings_scroll_axis.x+(settings_scroll_axis.w-DPAD_SIDE)/2,
@@ -6035,9 +6022,6 @@ static void draw_settings(const UiView *view)
             if(settings_document_visible(r,APP_DOC_TOP,APP_DOC_HEIGHT))
                 shared_appearance_choice(pane_rect(pane_wide,r),appearance_material_palette(current_theme,dark_mode,solid_style),view->settings_selected==APPEARANCE_DRAWER,2,&staged,cc_language_mode());
             sc_close();
-            const int thumb=APP_DOC_HEIGHT*APP_DOC_HEIGHT/(APP_DOC_HEIGHT+APP_DOC_RANGE);
-            pill((Rect){842,APP_DOC_TOP,4,APP_DOC_HEIGHT},2,border);
-            pill((Rect){842,APP_DOC_TOP+appearance_pos*(APP_DOC_HEIGHT-thumb)/APP_DOC_RANGE,4,thumb},2,accent);
         } else {
             const char *labels[]={cc_text(CC_TX_SHOW_NOTCH_0611),cc_text(CC_TX_ALLOW_EXPANSION_0764),cc_text(CC_TX_HIGHLIGHT_ALERTS_0891),cc_text(CC_TX_SHOW_DEVICES_0610),
                 cc_text(CC_TX_COUNT_UPLOADS_AND_DOWNLOADS_0313),cc_text(CC_TX_SHOW_PINNED_TRANSFER_0612),cc_text(CC_TX_REDUCE_MOTION_0866),cc_text(CC_TX_RESET_NOTCH_0900)};
@@ -7512,13 +7496,6 @@ static void draw_issues(const UiView *view, bool dock)
                     cc_text(CC_TX_TRANSFER_ALERTS_AND_RESULTS_WILL_APPEA_0579));
         add_motion((Rect){214,300,130,4},accent,MOTION_FOCUS);
     }
-    if (count > ROWS_SHOWN) {
-        int height = 203, thumb = height*ROWS_SHOWN/(int)count;
-        if (thumb < 13) thumb = 13;
-        int top = 144+(height-thumb)*(int)first/(int)(count-ROWS_SHOWN);
-        pill((Rect){811,144,6,height},3,border);
-        pill((Rect){811,top,6,thumb},3,accent);
-    }
     if(!dock)shortcut_id(saved_button,CC_TX_B_BACK_0206);
     if (!dock) shortcut_id(search_button,CC_TX_DRIVE_DETAILS_0366);
     draw_issue_actions_popup(view);
@@ -7584,14 +7561,6 @@ static void draw_queue(const UiView *view)
         }
     }
     sc_close();
-    if (count > TRANSFER_ROWS) {
-        const int top = 150, height = 4*59-4;
-        int slider = height * TRANSFER_ROWS / (int)count;
-        if (slider < 15) slider = 15;
-        int y = top + (height-slider) * (int)first / (int)(count-TRANSFER_ROWS);
-        pill((Rect){808,top,7,height},3,border);
-        pill((Rect){808,y,7,slider},3,accent);
-    }
     if (count && selected >= live) {
         const SendRow *item = &q->rows[selected-live];
         shortcut_id(host_button,CC_TX_A_VIEW_DETAILS_0087);
@@ -8556,23 +8525,24 @@ static int gallery_scroll_interpolated(OSTime now)
     const int left=210-(int)elapsed;
     return gallery_scroll.to+(gallery_scroll.from-gallery_scroll.to)*left*left/(210*210);
 }
-static void gallery_scroll_rail(int x,int top,int height,size_t count,size_t selected,int key)
+static void gallery_scroll_sync(int kind,int key)
 {
-    if(count<=MEDIA_GRID_PAGE){gallery_scroll.count=0;gallery_scroll.started=0;return;}
-    int thumb=height*MEDIA_GRID_PAGE/(int)count;
-    if(thumb<18)thumb=18;
-    int target=top+(height-thumb)*(int)selected/(int)(count-1);
-    if((sc_owner==SC_GALLERY||sc_owner==SC_RECEIVED)&&sc_pan.limit>0){target=top+(int)((height-thumb)*sc_pan.p/sc_pan.limit);gallery_scroll=(GalleryScroll){target,target,thumb,(int)count,key,0};}
+    const ScZone *z=&sc_z[kind];
+    if(!sc_scrollable(kind)){gallery_scroll.count=0;gallery_scroll.started=0;return;}
+    const Rect thumb=sc_rail_thumb(kind,false);
+    const int target=thumb.y,count=(int)z->count;
+    if(sc_owner==kind){
+        gallery_scroll=(GalleryScroll){target,target,thumb.h,count,key,0};
+        return;
+    }
     OSTime now=OSGetSystemTime();
-    if(gallery_scroll.key!=key || gallery_scroll.count!=(int)count || gallery_scroll.height!=thumb) {
-        gallery_scroll=(GalleryScroll){target,target,thumb,(int)count,key,0};
+    if(gallery_scroll.key!=key || gallery_scroll.count!=count || gallery_scroll.height!=thumb.h) {
+        gallery_scroll=(GalleryScroll){target,target,thumb.h,count,key,0};
     } else if(target!=gallery_scroll.to) {
         gallery_scroll.from=gallery_scroll_interpolated(now);
         gallery_scroll.to=target;
         gallery_scroll.started=now;
     }
-    pill((Rect){x,top,5,height},2,border);
-    if(!renderer || capture || (notch_options&NOTCH_REDUCE_MOTION)||sc_owner==SC_GALLERY||sc_owner==SC_RECEIVED)pill((Rect){x,target,5,thumb},2,accent);
 }
 static bool gallery_scroll_visible(const UiView *view)
 {
@@ -8783,7 +8753,7 @@ static void draw_proto_gallery(const UiView *view)
             add_motion((Rect){box.x+18,box.y+box.h-4,box.w-36,2},accent,MOTION_FOCUS);
     }
     sc_close();
-    gallery_scroll_rail(841,164,234,count,current,10+(int)media_source()*MEDIA_FILTER_COUNT+(int)media_filter());
+    gallery_scroll_sync(SC_GALLERY,10+(int)media_source()*MEDIA_FILTER_COUNT+(int)media_filter());
     if(sc_partial_rows)return;
     if(!count) {
         const bool clips=media_filter()==MEDIA_VIDEOS,photos=media_filter()==MEDIA_PHOTOS;
@@ -8944,7 +8914,7 @@ static void draw_gallery(const UiView *view)
                 add_motion((Rect){r.x+18,r.y+r.h-4,r.w-36,2},accent,MOTION_FOCUS);
         }
         sc_close();
-        gallery_scroll_rail(compact_drawer?841:769,158,223,count,selected,1);
+        gallery_scroll_sync(SC_RECEIVED,1);
         if(selected)shortcut_id(gallery_arrow(previous_button,false),CC_TX_SYMBOL_1249);
         if(selected+1<count)shortcut_id(gallery_arrow(next_button,false),CC_TX_SYMBOL_1236);
         if(!view->media_multi || media_mark_count()) {
@@ -10085,13 +10055,6 @@ static void draw_files(const UiView *view)
         label(664,row.y+10,130,2,muted,left);
     }
     sc_close();
-    if (files->count > ROWS_SHOWN) {
-        int height = 164, thumb = height*ROWS_SHOWN/(int)files->count;
-        if (thumb < 12) thumb = 12;
-        int top = 223 + (height-thumb)*(int)first/(int)(files->count-ROWS_SHOWN);
-        pill((Rect){809,223,7,height},3,border);
-        pill((Rect){809,top,7,thumb},3,accent);
-    }
     if (files->loading && !files->scanning) {
         label(36,227,782,2,muted,cc_text(CC_TX_READING_FILES_0570));
         activity_line(36,254,781);
@@ -10686,16 +10649,6 @@ static void draw_rockola(const UiView *view)
         }
     }
     sc_close();
-    /* Outside the cached rows: follows both cursor paging and fractional drag. */
-    Rect track={742,149,8,UI_ROCKOLA_ROWS*48-6};
-    pill(track,4,border);
-    const size_t visible=UI_ROCKOLA_ROWS;
-    const int height=count>visible?(int)(track.h*visible/count):track.h;
-    const int thumb=height<18?18:height;
-    const int offset=count>visible?(sc_owner==SC_ROCKOLA?sc_pos():(int)first*48):0;
-    const int max=count>visible?(int)(count-visible)*48:0;
-    const int dy=max?(int)((int64_t)(track.h-thumb)*(offset>max?max:offset)/max):0;
-    pill((Rect){track.x+1,track.y+dy,6,thumb},3,max?accent:icon_mix(border,muted,92));
     if(!count)fit_label(114,185,613,2,muted,cc_text(CC_TX_NO_COMPATIBLE_TRACKS_0638));
     if(audio_picker_busy()){
         if(audio_picker_scanning())fit_label(106,388,640,1,muted,cc_text(CC_TX_READING_SD_FOLDER_0568));
@@ -11518,12 +11471,6 @@ static void draw_dock_more(Rect r,bool detailed)
         pill((Rect){cx+i,cy-3+(detailed?-1:1)*(3-abs(i)),2,2},1,glyph);
     /* No grip bars: the paired chevron and paper seam carry the affordance. */
 }
-static void dock_rail(int y,int h,size_t visible,size_t count,size_t first){
-    if(count<=visible||!visible)return;
-    int thumb=(int)(h*visible/count);if(thumb<14)thumb=14;
-    int dy=sc_owner>=SC_DOCK_SUM&&sc_owner<=SC_DOCK_TX&&sc_pan.limit>0?(int)((h-thumb)*sc_pan.p/sc_pan.limit):(int)((h-thumb)*first/(count-visible));
-    pill((Rect){815,y,5,h},2,border);pill((Rect){815,y+dy,5,thumb},2,accent);
-}
 static void dock_footer(const UiView *view,unsigned n,Rect more,bool detailed){
     int y=more.y+3;
     horizontal(43,more.y-4,765,border);
@@ -11642,8 +11589,6 @@ static void draw_dock_summary(const UiView *view)
         }
         sc_close();
     }
-    const size_t count=dock_count_for(view,view->dock_tab);
-    dock_rail(104,3*52-5,DOCK_SUMMARY_ROWS,count,dock_summary_first(view->dock_tab==DOCK_LINKS?view->dock_peer:view->dock_transfer));
     dock_footer(view,n,dock_summary_footer(dock_summary_height(view)),false);
 }
 
@@ -11970,7 +11915,6 @@ static void draw_dock_transfers(const UiView *view){
     }
     sc_close();
     if(!count)empty_panel((Rect){36,155,782,174},MASK(pattern_lan),MASK(empty_queue),cc_text(CC_TX_NO_ACTIVE_TRANSFERS_0978),cc_text(CC_TX_FILES_WILL_APPEAR_HERE_0578));
-    else dock_rail(104,300,DOCK_TRANSFER_ROWS,count,first);
 }
 static void draw_dock_panel(const UiView *view)
 {
@@ -12039,7 +11983,6 @@ static void draw_dock_panel(const UiView *view)
             if(ui_dock_link_action(view,DOCK_PEER_DROP)!=UI_NONE)shortcut_state_id(dock_card_action(rect,DOCK_PEER_DROP),CC_TX_X_DISCONNECT_DEVICE_1105,focus&&view->dock_link_focus==DOCK_PEER_DROP);
         }
     sc_close();
-        dock_rail(106,257,DOCK_DETAIL_PEERS,count,first);
         if(sc_partial_rows)return;
         if(!count)empty_panel((Rect){36,129,782,155},MASK(pattern_lan),MASK(empty_lan),cc_text(CC_TX_NO_CONNECTED_DEVICES_0948),cc_text(CC_TX_DEVICES_IN_THIS_SESSION_APPEAR_HERE_0580));
         if(!view->notch_demo && count)shortcut_state_id(dock_link_button(DOCK_SESSION_CLOSE),CC_TX_LAN_CLOSE_SHORT_3050,view->dock_link_focus==DOCK_SESSION_CLOSE);
@@ -12400,7 +12343,6 @@ static void draw_alerts_modal(const UiView *view){
     }
     char count[100];snprintf(count,sizeof(count),cc_text(CC_TX_NC_COUNTS),unread,selected);fit_label(508,60,280,2,muted,count);
     const size_t first=sc_open(SC_ALERTS,alerts_clip,ALERT_PITCH,1,ALERT_VIEWS,0,n,alerts_first(at));
-    const int scroll_pixels=sc_paint==SC_ALERTS?sc_pos():(int)first*ALERT_PITCH;
     for(unsigned i=0;i<(ALERT_VIEWS+sc_extra)&&first+i<n;++i){
         const unsigned k=(unsigned)first+i;NoticeRow row=ui_inbox_row(view,k);
         const bool offer=view->offer_pending&&k==0;
@@ -12448,10 +12390,6 @@ static void draw_alerts_modal(const UiView *view){
         }
     }
     sc_close();
-    if(n>ALERT_VIEWS){
-        Rect bar={810,alerts_clip.y,4,alerts_clip.h};int thumb=bar.h*ALERT_VIEWS/(int)n;if(thumb<22)thumb=22;
-        pill(bar,2,border);pill((Rect){bar.x,bar.y+(int)((int64_t)scroll_pixels*(bar.h-thumb)/((n-ALERT_VIEWS)*ALERT_PITCH)),4,thumb},2,accent);
-    }
     if(!n)cloud_wrap(136,201,578,2,muted,cc_text(CC_TX_NO_NOTIFICATIONS_0957),2);
     if(view->inbox.feedback)fit_label(61,371,730,1,muted,cc_text((CcTextId)view->inbox.feedback));
     const CcTextId foot[]={CC_TX_B_CLOSE_0204,n&&selected==n?CC_TX_NC_NONE:CC_TX_NC_ALL,CC_TX_NC_BULK_READ,CC_TX_NC_BULK_DELETE};
@@ -13475,14 +13413,15 @@ static unsigned draw_nav_led(SDL_Renderer *out,const UiView *v,OSTime now)
 static unsigned draw_shared_scroll(SDL_Renderer *out,const UiView *v)
 {
     int k=sc_scope(v);if(!sc_gesture_type(k)||k==SC_LAN_MAP)return 0;
-    const ScZone *z=&sc_z[k];if(z->per<=0 || z->pitch<=0 || !z->r.w || !z->r.h ||
-       (z->count+z->per-1)/(size_t)z->per<=(size_t)z->visible)return 0;
+    if(!sc_scrollable(k))return 0;
+    const ScZone *z=&sc_z[k];
     const Rect track=sc_track(k,&z->r);
     const bool hot=(sc_owner==k&&sc_rail&&sc_pointer) ||
         (v->controller_pointer.visible&&sc_is_rail(k,&z->r,v->controller_pointer.x,v->controller_pointer.y)) ||
         (v->touch_fx.accepted&&sc_is_rail(k,&z->r,v->touch_fx.x,v->touch_fx.y));
-    if(!hot && (k==SC_GALLERY||k==SC_RECEIVED||k==SC_DOCK_SUM||k==SC_DOCK_PEER||k==SC_DOCK_TX||k==SC_ALERTS))return 0;
     Rect thumb=sc_rail_thumb(k,hot);
+    if(!hot && sc_owner!=k && (k==SC_GALLERY||k==SC_RECEIVED) && gallery_scroll_visible(v))
+        thumb.y=gallery_scroll_interpolated(OSGetSystemTime());
     if(out) {
         lan_render_fill(out,track,border);lan_render_fill(out,thumb,accent);
         if(hot){
@@ -13491,16 +13430,12 @@ static unsigned draw_shared_scroll(SDL_Renderer *out,const UiView *v)
         }
     }else{
         pill(track,2,border);pill(thumb,hot?6:2,accent);
+        if(hot){
+            if(z->horiz)pill((Rect){thumb.x+thumb.w/2-1,thumb.y+3,2,thumb.h-6},1,ink);
+            else pill((Rect){thumb.x+3,thumb.y+thumb.h/2-1,thumb.w-6,2},1,ink);
+        }
     }
     return hot?3:2;
-}
-static unsigned draw_gallery_scroll(SDL_Renderer *output,const UiView *view,OSTime now)
-{
-    if(!gallery_scroll_visible(view) || (notch_options&NOTCH_REDUCE_MOTION))return 0;
-    const int x=proto_media_grid(view)?841:769,y=gallery_scroll_interpolated(now);
-    lan_render_fill(output,(Rect){x+1,y,3,gallery_scroll.height},accent);
-    lan_render_fill(output,(Rect){x,y+2,5,gallery_scroll.height-4},accent);
-    return 2;
 }
 static unsigned draw_rest_wave(SDL_Renderer *output,const UiView *view)
 {
@@ -14394,7 +14329,7 @@ static void gpu_frame(const UiView *view, bool redraw)
     if(!selected_early && gpu_clip_picture.w)video_present_picture();
     unsigned visible_clip=draw_gpu_clip(renderer);
     draws += visible_clip + draw_gpu_clip_progress(renderer,view,start);
-    if(!view->alerts_modal && !(compact_drawer&&view->workspace_nav))draws += draw_settings_music_meter(renderer,view) + draw_gallery_scroll(renderer,view,start) + draw_rest_wave(renderer,view);
+    if(!view->alerts_modal && !(compact_drawer&&view->workspace_nav))draws += draw_settings_music_meter(renderer,view) + draw_rest_wave(renderer,view);
     draws+=draw_nav_led(renderer,view,start);
     if(!transition_start&&!gpu_notch_started&&!gpu_dock_tab_started)draws+=draw_shared_scroll(renderer,view);
     draw_clock_layer(renderer,view,start);
@@ -14415,7 +14350,7 @@ static void gpu_frame(const UiView *view, bool redraw)
         const unsigned pad_clip=draw_gpu_clip(pad_renderer);
         visible_clip|=pad_clip;
         draws += pad_clip + draw_gpu_clip_progress(pad_renderer,view,start);
-        if(!view->alerts_modal && !(compact_drawer&&view->workspace_nav))draws += draw_settings_music_meter(pad_renderer,view) + draw_gallery_scroll(pad_renderer,view,start) + draw_rest_wave(pad_renderer,view);
+        if(!view->alerts_modal && !(compact_drawer&&view->workspace_nav))draws += draw_settings_music_meter(pad_renderer,view) + draw_rest_wave(pad_renderer,view);
         draws+=draw_nav_led(pad_renderer,view,start);
         if(!transition_start&&!gpu_notch_started&&!gpu_dock_tab_started)draws+=draw_shared_scroll(pad_renderer,view);
         draw_clock_layer(pad_renderer,view,start);
@@ -14524,7 +14459,7 @@ bool ui_save_capture(const char *path, const UiView *view)
 
 
 static int sc_scope(const UiView *v){
-    if(v->online_exporting||update_view()->phase==UPDATE_READY)return SC_NONE;
+    if(update_view()->phase==UPDATE_READY||v->setup.active||v->online_exporting||v->update_layer==UPDATE_LAYER_DIAGNOSTICS||v->update_layer==UPDATE_LAYER_RECOVERY)return SC_NONE;
     if(ui_update_sheet(v))return v->update_notes_full?SC_NOTES_FULL:SC_NONE;
     if(v->drop_plan || (compact_drawer && (v->workspace_nav||rail_motion.px)))return 0;
  if(v->offer_open||v->delete_dialog||v->issue_actions||v->dock_close_confirm||v->dock_stop_confirm||
@@ -14602,6 +14537,7 @@ bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
    const int old=sc_key;gallery_capture_bookmark(v,sc_owner);gallery_bookmark.key=old;
   }
   sc_reset();return true;}
+ if(!sc_scrollable(sc_owner)){sc_reset();return true;}
 
  if(controller){
   if(sc_owner==SC_GALLERY||sc_owner==SC_RECEIVED)gallery_capture_bookmark(v,sc_owner);

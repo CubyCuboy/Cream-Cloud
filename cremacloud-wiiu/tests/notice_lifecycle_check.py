@@ -45,7 +45,7 @@ int main(void){
 assert 'drive_take_resolved_ticket()' in main and 'view.issues[j].drive_ticket==healed' in main
 assert 'retrying_ticket=failure_ticket' in drive and 'resolved_ticket=retrying_ticket' in drive
 assert 'if(d->state==SENT)view->confirmed' in (root/'send_queue.c').read_text('utf8')
-assert 'if(!(mask&(1u<<c)))continue' in ui and 'painted_row_buttons[first+i]&(1u<<c)' in ui and 'scroll_pixels*(bar.h-thumb)' in ui
+assert 'if(!(mask&(1u<<c)))continue' in ui and 'painted_row_buttons[first+i]&(1u<<c)' in ui and 'sc_open(SC_ALERTS,alerts_clip,ALERT_PITCH,1,ALERT_VIEWS,0,n,alerts_first(at))' in ui and 'Rect bar={810,alerts_clip.y' not in ui
 with tempfile.TemporaryDirectory() as d:
  p=Path(d);(p/'c.c').write_text(code,encoding='utf8');win=bool(shutil.which('cl'));exe='c.exe' if os.name=='nt' else 'c'
  subprocess.run(['cl','/nologo','/utf-8','/std:c11','/I'+str(root),'c.c'] if win else ['cc','-std=c11','-I'+str(root),'c.c','-o',exe],cwd=p,check=True)

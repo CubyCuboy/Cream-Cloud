@@ -5,16 +5,12 @@ static Rect debug_control(const CcDebugView *d,unsigned i){
     return d->preview?review[i]:plain[i];
 }
 static unsigned dbg_controls(const CcDebugView *d){return d->preview?5:7;}
-static const Rect debug_console={168,164,671,224},debug_rail={814,189,19,195};
+static const Rect debug_console={168,164,671,224};
 static Rect debug_event_row(unsigned i){return (Rect){176,189+(int)i*32,630,31};}
 static int debug_hit(const UiView *v,int x,int y){
     if(contains(proto_settings_back,x,y))return UI_BACK;
     if(v->debug.detail||v->debug.state)return UI_NONE;
     for(unsigned i=0;i<dbg_controls(&v->debug);i++)if(contains(debug_control(&v->debug,i),x,y))return (int)i;
-    if(v->debug.window.total>CC_DBG_ROWS&&contains(debug_rail,x,y)){
-        unsigned max=v->debug.window.total-CC_DBG_ROWS;
-        return DBG_SCROLL_BASE+(int)((unsigned)(y-debug_rail.y)*max/(unsigned)(debug_rail.h-1));
-    }
     for(unsigned i=0;i<v->debug.window.count;i++)if(contains(debug_event_row(i),x,y))return 20+(int)i;
     return UI_NONE;
 }
@@ -63,7 +59,7 @@ static void draw_debug(const UiView *v){
     fit_label(180,169,360,1,accent,cc_text(CC_TX_DEBUG_EVENT_COL));
     fit_label(650,169,138,1,accent,cc_text(CC_TX_DEBUG_TIME_COL));
     horizontal(pane_x(pane_wide,177),185,pane_x(pane_wide,833)-pane_x(pane_wide,177),border);
-    sc_open(SC_DEBUG,(Rect){176,189,657,195},32,1,CC_DBG_ROWS,0,d->window.total,d->offset);
+    sc_open(SC_DEBUG,(Rect){176,189,630,195},32,1,CC_DBG_ROWS,0,d->window.total,d->offset);
     if(!d->window.count)fit_label(183,248,638,2,muted,cc_text(1821));
     for(unsigned i=0;i<d->window.count;i++){
         const CcDbgEvent *e=&d->window.rows[i];Rect r=debug_event_row(i);
@@ -76,12 +72,6 @@ static void draw_debug(const UiView *v){
         fit_label(r.x+14,r.y+16,r.w-24,1,muted,e->detail);
     }
     sc_close();
-    if(d->window.total>CC_DBG_ROWS){
-        const unsigned max=d->window.total-CC_DBG_ROWS;
-        int thumb=debug_rail.h*CC_DBG_ROWS/(int)d->window.total;if(thumb<24)thumb=24;
-        int top=debug_rail.y+(debug_rail.h-thumb)*(int)d->offset/(int)max;
-        pill(debug_rail,5,border);pill((Rect){debug_rail.x+2,top,debug_rail.w-4,thumb},4,accent);
-    }
     if(v->settings_notice[0])fit_label(289,448,549,1,ink,v->settings_notice);
     else{
         char range[120];unsigned first=d->window.count?d->offset+1:0;

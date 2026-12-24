@@ -80,8 +80,8 @@ int main(void){
  // The visible rail and both input sources share the same viewport, including
  // IR-first/touch takeover, touch-first/IR suppression, D-pad then a new drag.
  sc_reset();v=(UiView){SC_DOCK_PEER,9};Rect pr={37,106,775,257};
- sc_open(v.k,pr,132,1,2,0,5,0);sc_close();assert(ui_scroll_at(&v,827,250));
- assert(ui_scroll_begin(&v,2,827,104,10));assert(ui_scroll_drag(2,827,360,20));assert(sc_pos()==396);
+ sc_open(v.k,pr,132,1,2,0,5,0);sc_close();assert(ui_scroll_at(&v,826,250));
+ assert(ui_scroll_begin(&v,2,826,106,10));assert(ui_scroll_drag(2,826,362,20));assert(sc_pos()==396);
  assert(ui_scroll_begin(&v,1,600,280,25));assert(ui_scroll_drag(1,600,340,31));assert(sc_pos()==336);
  assert(ui_scroll_release(2,32,0) && sc_pointer==1); /* stale IR cannot activate device */
  assert(ui_scroll_begin(&v,2,620,245,34));assert(ui_scroll_drag(2,620,120,35) && sc_pos()==336);
@@ -90,13 +90,13 @@ int main(void){
  assert(ui_scroll_begin(&v,1,826,300,39));assert(ui_scroll_release(2,40,0) && sc_pointer==1);
  // Device departure while grabbed: remaining rows fit; no latent offset or click.
  sc_open(v.k,pr,132,1,2,0,2,0);sc_close();assert(!sc_owner && ui_scroll_release(1,42,0));
- sc_open(v.k,pr,132,1,2,0,3,0);sc_close();assert(ui_scroll_begin(&v,2,827,360,43));
+ sc_open(v.k,pr,132,1,2,0,3,0);sc_close();assert(ui_scroll_begin(&v,2,826,362,43));
  assert(sc_pos()==132 && ui_scroll_release(2,44,1));sc_reset();
  // Every registered viewport exposes a common rail whose thumb uses scroll extent.
  v=(UiView){SC_GALLERY,1};sc_open(v.k,(Rect){48,164,797,234},120,3,2,0,30,0);sc_close();
  assert(ui_scroll_handle_at(&v,841,181));
  assert(ui_scroll_begin(&v,2,841,181,200));
- int xx=300,yy=395;assert(ui_scroll_lock_pointer(2,&xx,&yy)&&xx==841);
+ int xx=300,yy=395;assert(ui_scroll_lock_pointer(2,&xx,&yy)&&xx==843);
  assert(ui_scroll_drag(2,xx,yy,230)&&sc_pos()==960);
  assert(ui_scroll_release(2,240,0)&&sc_pan.v==0);sc_reset();
  v=(UiView){SC_ACCOUNTS,1};sc_open(v.k,(Rect){169,140,669,251},169,1,4,1,12,0);sc_close();
@@ -104,7 +104,7 @@ int main(void){
  assert(ui_scroll_handle_at(&v,horizontal.x+25,horizontal.y+2));
  assert(ui_scroll_begin(&v,1,horizontal.x+25,horizontal.y+2,250));
  xx=horizontal.x+horizontal.w-1;yy=120;
- assert(ui_scroll_lock_pointer(1,&xx,&yy)&&yy==horizontal.y+2);
+ assert(ui_scroll_lock_pointer(1,&xx,&yy)&&yy==horizontal.y+horizontal.h/2);
  assert(ui_scroll_drag(1,xx,yy,270)&&sc_pos()==1352);
  assert(ui_scroll_release(1,280,0)&&sc_pan.v==0);sc_reset();
  // Two pages of LAN devices; map remains hit-testable in its original coordinates.

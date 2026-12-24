@@ -15,7 +15,7 @@ assert "if(click!=UI_REST_HOLD && click!=UI_REST_RESUME && click!=UI_REST_SLEEP"
 assert "click==CONTROL_TOUCH_OPTION" in main
 assert "track->seen=false" in main and "pad.trigger&arrows" in main
 remote_input=main[main.index("static bool ir_scroll,ir_defer,ir_grip,ir_rail_grip;"):main.index("view.controller_pointer=ir;",main.index("static bool ir_scroll,ir_defer,ir_grip,ir_rail_grip;"))]
-assert "ui_drawer_pointer(&view,2,ir.grabbing&&!ir_grip,ir.grabbing" in remote_input
+assert "ui_drawer_pointer(&view,2,ir.grabbing&&!ir_grip&&!ir_rail_grip,ir.grabbing" in remote_input
 # Existing A+B region drag must remain distinct from direct A-only thumb.
 chord,rail=remote_input.split("if(gamepad_action || !ir.visible || ir_drawer) {",1)
 assert chord.count("ui_scroll_drag(2,") == 1
@@ -24,6 +24,8 @@ assert "if(ir.grabbing && ir_scroll)" in chord
 assert rail.count("ui_scroll_drag(2,") == 1
 assert "ir.clicked && ir.held && ui_scroll_handle_at(&view,ir.x,ir.y)" in rail
 assert "ui_scroll_lock_pointer(2,&ir.x,&ir.y)" in rail and "ui_scroll_release(2,controller_now" in rail
+assert "if(ir.held || ir.grabbing)" in rail and "!ir.grab_block && !ir_rail_grip" in rail
+assert "if(!ui_scroll_lock_pointer(2,&ir.x,&ir.y))ir_rail_grip=false" not in rail
 assert "if(ir_defer&&!ir.held)" in remote_input
 assert "draw_controller_pointer(renderer,view)" in ui and "draw_controller_pointer(pad_renderer,view)" in ui
 assert "draw_pointer_os(screen,view" in ui
