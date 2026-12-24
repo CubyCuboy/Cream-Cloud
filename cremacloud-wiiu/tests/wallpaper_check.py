@@ -18,7 +18,7 @@ code=r'''
 typedef struct {int x,y,w,h;} Rect;
 #include "appearance_document.h"
 #include "setup_layout.h"
-static unsigned current_wallpaper,current_theme,notch_options,appearance_rev,clock_mode,solid_style;
+static unsigned current_wallpaper,current_pattern,current_theme,notch_options,appearance_rev,clock_mode,solid_style;
 static bool compact_drawer,dark_mode;
 static unsigned writes;
 static bool write_appearance(const char *mount){(void)mount;writes++;return true;}
@@ -91,6 +91,20 @@ int main(void){
         assert(!setup_valid(w.prefs));
     }
     assert(writes==WALLPAPER_COUNT&&!ui_select_appearance_choice(NULL,APPEARANCE_END));
+    for(unsigned i=0;i<PANEL_PATTERN_COUNT;++i){
+        const unsigned id=APPEARANCE_PATTERN_FIRST+i;
+        assert(ui_select_appearance_choice(NULL,id)&&current_pattern==i);
+        assert(current_wallpaper==WALLPAPER_COUNT-1);
+        assert(move(1,id,0,-1)<APPEARANCE_END && move(1,id,0,1)<APPEARANCE_END);
+        Rect r=app_pattern_card(i);int pos=app_reveal(0,r);
+        assert(app_display(r,pos).y>=APP_DOC_TOP && app_display(r,pos).y+r.h<=APP_DOC_TOP+APP_DOC_HEIGHT);
+        SetupWizard w={.step=SETUP_APPEARANCE,.focus=SETUP_PATTERN_FIRST+i};
+        setup_reveal_appearance(&w);assert(setup_option_visible(&w,w.focus));
+        assert(setup_edit(&w,w.focus,1)&&w.prefs.pattern==i);
+        assert(setup_valid(w.prefs));w.prefs.pattern=PANEL_PATTERN_COUNT;assert(!setup_valid(w.prefs));
+    }
+    assert(parse("2 1 3 0 0 0 0 1 4\n").pattern==4);
+    assert(parse("2 1 3 0 0 0 0 1\n").pattern==PANEL_PATTERN_NONE);
     puts("All wallpaper pigments safe for text, secondary/accent/success; 420 distinct palette/material/mode rasters, native dimensions, append-only preferences, real DPAD/selection and setup hit geometry passed.");
     return 0;
 }

@@ -22,7 +22,7 @@ typedef struct{int x,y,w,h;}Rect;
 #include "home_layout.h"
 static uint32_t canvas[WIDTH*HEIGHT],accent,background,beige,border;
 static bool sc_frame_only,dark_mode,material_shadow_skip,compact_drawer;
-static unsigned solid_style;static uint8_t *capture;
+static unsigned solid_style,current_pattern;static uint8_t *capture;
 static Rect sc_clip; static unsigned sc_paint=1;
 static int rounded_opaque_inset(int radius,int edge);
 static unsigned writes;
@@ -53,7 +53,7 @@ static bool encloses(Rect parent,Rect r){
 }
 static void draw_native(unsigned theme,unsigned material,bool dark,bool wide,FILE *raster,FILE *meta){
     const Palette *p=appearance_material_palette(theme,dark,material);
-    compact_drawer=wide;solid_style=material;dark_mode=dark;
+    compact_drawer=wide;solid_style=material;dark_mode=dark;current_pattern=raster?PANEL_PATTERN_WAVES:PANEL_PATTERN_NONE;
     accent=p->primary;background=p->base;border=p->outline;beige=p->panel;
     sc_clip=(Rect){0,0,WIDTH,HEIGHT};
     paint(background);

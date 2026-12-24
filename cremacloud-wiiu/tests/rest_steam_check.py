@@ -1,4 +1,4 @@
-"""Steam plume shares cup geometry and disappears proportionally as it empties."""
+"""Steam shape stays tied to the filled Rest cup; idle workspace has no vapor."""
 from pathlib import Path
 from locale_fixture import tx, spanish_c, EN
 import os
@@ -11,7 +11,8 @@ ui=(root/"ui.c").read_text(encoding="utf-8")
 main=(root/"main.c").read_text(encoding="utf-8")
 assert "edge=y<10?0:rest_cup_outline[i]" in ui
 idx=ui.index("rest_cup_draw(out,rest_hold_button")
-assert ui.index("rest_steam(out,rest_hold_button,fill?fill:78u,ms)",idx)>idx
+assert ui.index("if(view->resting && fill==100u)rest_steam(out,rest_hold_button,100u,ms)",idx)>idx
+assert "const bool steam_due=view->resting && !view->rest_progress" in ui
 assert "if(notch_options&NOTCH_REDUCE_MOTION)ms=0;" in ui
 assert "SDL_DestroyTexture(rest_steam_layers[output])" in ui
 panel=ui[ui.index("static void draw_rest_lcd_control("):ui.index("static void rest_hint_button(")]

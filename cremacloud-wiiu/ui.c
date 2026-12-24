@@ -323,7 +323,7 @@ static const Rect drive_remove = { 645, 133, 159, 38 };
 static const Rect drive_storage_button = { 470, 133, 166, 38 };
 enum { NOTCH_HIDE=1u, NOTCH_COLLAPSED=2u, NOTCH_QUIET_BELL=4u, NOTCH_NO_DEVICES=8u,
     NOTCH_NO_COUNTS=16u, NOTCH_NO_PIN=32u, NOTCH_REDUCE_MOTION=64u };
-static unsigned current_theme,notch_options,appearance_rev,clock_mode=CLOCK_24H,current_wallpaper=WALLPAPER_ORIGINAL;
+static unsigned current_theme,notch_options,appearance_rev,clock_mode=CLOCK_24H,current_wallpaper=WALLPAPER_ORIGINAL,current_pattern=PANEL_PATTERN_NONE;
 static unsigned solid_style;
 static bool dark_mode,save_grid_mode,material_shadow_skip;
 static InputPrefs control_prefs=INPUT_PREFS_DEFAULT;
@@ -419,7 +419,7 @@ static bool write_appearance(const char *mount)
     FILE *file=fopen(part,"w");
     if(!file)return false;
     const bool ok=appearance_write(file,(AppearancePrefs){.theme=current_theme,.notch=notch_options,
-        .solid=solid_style,.dark=dark_mode,.save_grid=save_grid_mode,.clock=clock_mode,.drawer=compact_drawer,.wallpaper=current_wallpaper});
+        .solid=solid_style,.dark=dark_mode,.save_grid=save_grid_mode,.clock=clock_mode,.drawer=compact_drawer,.wallpaper=current_wallpaper,.pattern=current_pattern});
     return commit_preferences(file,path,part,previous,ok);
 }
 
@@ -471,7 +471,11 @@ bool ui_select_style(const char *mount,unsigned material)
 
 bool ui_select_appearance_choice(const char *mount,size_t choice)
 {
-    if(choice>=APPEARANCE_WALLPAPER_FIRST && choice<APPEARANCE_END){
+    if(choice>=APPEARANCE_PATTERN_FIRST && choice<APPEARANCE_END){
+        current_pattern=(unsigned)(choice-APPEARANCE_PATTERN_FIRST);++appearance_rev;
+        return write_appearance(mount);
+    }
+    if(choice>=APPEARANCE_WALLPAPER_FIRST && choice<APPEARANCE_PATTERN_FIRST){
         current_wallpaper=(unsigned)(choice-APPEARANCE_WALLPAPER_FIRST);++appearance_rev;
         return write_appearance(mount);
     }
@@ -494,11 +498,11 @@ bool ui_select_appearance_choice(const char *mount,size_t choice)
 
 static bool ui_set_tv_resolution(const char *mount,unsigned next);
 SetupOptions ui_setup_current(bool privacy,bool live){
-    return (SetupOptions){(unsigned)cc_language_mode(),current_theme,dark_mode,compact_drawer,solid_style,privacy,live,control_prefs.hover,(notch_options&NOTCH_REDUCE_MOTION)!=0,(unsigned)control_prefs.style,(notch_options&NOTCH_QUIET_BELL)!=0,control_prefs,true,save_grid_mode,clock_mode,ui_tv_height()<=480?0:ui_tv_height()<=720?1:2,true,current_wallpaper};
+    return (SetupOptions){(unsigned)cc_language_mode(),current_theme,dark_mode,compact_drawer,solid_style,privacy,live,control_prefs.hover,(notch_options&NOTCH_REDUCE_MOTION)!=0,(unsigned)control_prefs.style,(notch_options&NOTCH_QUIET_BELL)!=0,control_prefs,true,save_grid_mode,clock_mode,ui_tv_height()<=480?0:ui_tv_height()<=720?1:2,true,current_wallpaper,current_pattern};
 }
 bool ui_setup_apply(const char *mount,SetupOptions o){
     if(!setup_valid(o))return false;
-    dark_mode=o.dark!=0;compact_drawer=o.drawer!=0;solid_style=o.solid;current_wallpaper=o.wallpaper;
+    dark_mode=o.dark!=0;compact_drawer=o.drawer!=0;solid_style=o.solid;current_wallpaper=o.wallpaper;current_pattern=o.pattern;
     if(o.reduce)notch_options|=NOTCH_REDUCE_MOTION;else notch_options&=~NOTCH_REDUCE_MOTION;
     if(o.quiet_notifications)notch_options|=NOTCH_QUIET_BELL;else notch_options&=~NOTCH_QUIET_BELL;
     if(o.display_staged){
@@ -659,6 +663,7 @@ static void card(Rect rect,uint32_t edge,uint32_t fill);
 static void surface_shadow(Rect r,uint32_t fill);
 static int material_radius(Rect r,unsigned material,bool control);
 static int rounded_opaque_inset(int radius,int edge);
+static int material_opaque_inset(int radius,int edge,unsigned material);
 static bool sc_card_copy(Rect b,size_t idx,uint32_t outline,uint32_t fill){
     int i=sc_card_slot(b,idx);if(i<0 || sc_cards[i].epoch!=sc_card_epoch ||
         sc_cards[i].kind!=sc_paint || sc_cards[i].idx!=idx || sc_cards[i].w!=b.w || sc_cards[i].h!=b.h)return false;
@@ -679,7 +684,7 @@ static bool sc_card_copy(Rect b,size_t idx,uint32_t outline,uint32_t fill){
     int y0=b.y>sc_clip.y?b.y:sc_clip.y,y1=b.y+b.h<sc_clip.y+sc_clip.h?b.y+b.h:sc_clip.y+sc_clip.h;
     /* The radius differs by material (glass, flat solid, molded Retro).
        Copy only fully opaque pixels; recompose the real AA corners above. */
-    for(int y=y0;y<y1;++y){int yy=y-b.y,edge=yy<b.h-1-yy?yy:b.h-1-yy,inset=rounded_opaque_inset(radius,edge);
+    for(int y=y0;y<y1;++y){int yy=y-b.y,edge=yy<b.h-1-yy?yy:b.h-1-yy,inset=material_opaque_inset(radius,edge,solid_style);
         int a=b.x+inset,c=b.x+b.w-inset;
         if(a<sc_clip.x)a=sc_clip.x;if(c>sc_clip.x+sc_clip.w)c=sc_clip.x+sc_clip.w;
         if(c>a)memcpy(canvas+y*WIDTH+a,sc_cards[i].pixels+yy*b.w+(a-b.x),(size_t)(c-a)*4);
@@ -1466,7 +1471,7 @@ bool ui_init(const char *sd_mount)
     dark_mode=appearance.dark;
     save_grid_mode=appearance.save_grid;
     clock_mode=appearance.clock;compact_drawer=appearance.drawer;
-    notch_options=appearance.notch;current_wallpaper=appearance.wallpaper;
+    notch_options=appearance.notch;current_wallpaper=appearance.wallpaper;current_pattern=appearance.pattern;
     apply_theme(appearance.theme);
     char path[256], choice[8];
     FILE *prefs = video_path(path, sd_mount) ? fopen(path, "r") : NULL;
@@ -1980,7 +1985,8 @@ static const Rect saved_layout_apply={613,440,226,34};
 static const Rect appearance_light={180,APP_MODE_TOP,320,APP_MODE_H},appearance_dark={508,APP_MODE_TOP,320,APP_MODE_H};
 static Rect app_choice(size_t id){
     if(id>=1&&id<=THEME_COUNT)return theme_card((unsigned)id-1);
-    if(id>=APPEARANCE_WALLPAPER_FIRST&&id<APPEARANCE_END)return app_wallpaper_card((unsigned)(id-APPEARANCE_WALLPAPER_FIRST));
+    if(id>=APPEARANCE_PATTERN_FIRST&&id<APPEARANCE_END)return app_pattern_card((unsigned)(id-APPEARANCE_PATTERN_FIRST));
+    if(id>=APPEARANCE_WALLPAPER_FIRST&&id<APPEARANCE_PATTERN_FIRST)return app_wallpaper_card((unsigned)(id-APPEARANCE_WALLPAPER_FIRST));
     switch(id){case APPEARANCE_AERO:return appearance_aero;case APPEARANCE_SOLID:return appearance_style;case APPEARANCE_ENAMEL:return appearance_enamel;
     case APPEARANCE_LIGHT:return appearance_light;case APPEARANCE_DARK:return appearance_dark;
     case APPEARANCE_SAVE_GRID:return appearance_save_grid;case APPEARANCE_CLOCK:return appearance_clock;
@@ -2286,13 +2292,22 @@ size_t ui_settings_move(unsigned page,size_t current,int dx,int dy)
     }else if(current==APPEARANCE_DRAWER){
         if(dy<0)return APPEARANCE_CLOCK;
         if(dy>0)return APPEARANCE_WALLPAPER_FIRST;
-    }else if(current>=APPEARANCE_WALLPAPER_FIRST && current<APPEARANCE_END){
+    }else if(current>=APPEARANCE_WALLPAPER_FIRST && current<APPEARANCE_PATTERN_FIRST){
         unsigned i=(unsigned)(current-APPEARANCE_WALLPAPER_FIRST);
         if(dy<0)return i<3?APPEARANCE_DRAWER:current-3;
         if(dy>0){unsigned target=i+3;if(target<WALLPAPER_COUNT)return APPEARANCE_WALLPAPER_FIRST+target;
-            if(i/3<(WALLPAPER_COUNT-1)/3)return APPEARANCE_END-1;}
+            if(i/3<(WALLPAPER_COUNT-1)/3)return APPEARANCE_PATTERN_FIRST-1;
+            return APPEARANCE_PATTERN_FIRST+i%3;}
         if(dx<0 && i%3)return current-1;
         if(dx>0 && i%3!=2 && i+1<WALLPAPER_COUNT)return current+1;
+    }else if(current>=APPEARANCE_PATTERN_FIRST && current<APPEARANCE_END){
+        unsigned i=(unsigned)(current-APPEARANCE_PATTERN_FIRST);
+        if(dy<0){if(i>=3)return current-3;
+            unsigned wall=((WALLPAPER_COUNT-1)/3)*3+i;
+            return APPEARANCE_WALLPAPER_FIRST+(wall<WALLPAPER_COUNT?wall:WALLPAPER_COUNT-1);}
+        if(dy>0 && i+3<PANEL_PATTERN_COUNT)return current+3;
+        if(dx<0 && i%3)return current-1;
+        if(dx>0 && i%3!=2 && i+1<PANEL_PATTERN_COUNT)return current+1;
     }
     return current;
 }
@@ -3605,7 +3620,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
             return saved_layout_hit(view->saved_preview_grid,view->saved_preview_cursor,x,y);
         if(!view->cache_page && view->settings_page==UI_INPUT_SETTINGS_PAGE) {
             if(contains(proto_settings_back,x,y))return UI_BACK;
-            if(contains((Rect){168,145,654,CONTROL_DOC_H},x,y))for(unsigned i=0;i<CONTROL_OPTION_COUNT;++i)
+            if(contains((Rect){173,150,644,CONTROL_DOC_H-10},x,y))for(unsigned i=0;i<CONTROL_OPTION_COUNT;++i)
                 if(contains(settings_document_row(controller_option_rect(i),input_doc_pos),x,y))return (int)i;
             return UI_NONE;
         }
@@ -3669,6 +3684,8 @@ static int ui_touch_at(int x,int y,const UiView *view)
             if(contains(appearance_menu,x,y))return APPEARANCE_DRAWER;
             for(unsigned i=0;i<WALLPAPER_COUNT;++i)
                 if(contains(app_wallpaper_card(i),x,y))return APPEARANCE_WALLPAPER_FIRST+(int)i;
+            for(unsigned i=0;i<PANEL_PATTERN_COUNT;++i)
+                if(contains(app_pattern_card(i),x,y))return APPEARANCE_PATTERN_FIRST+(int)i;
             return contains(appearance_resolution,x,y) ? 0 : UI_NONE;
         }
         if (contains(saved_button,x,y))return UI_BACK;
@@ -3974,7 +3991,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
  * pixels the cached list face can reuse. */
 static int material_radius(Rect r,unsigned material,bool control)
 {
-    int radius=material==MATERIAL_AERO?(control?16:20):material==MATERIAL_SOLID?5:(control?8:10);
+    int radius=material==MATERIAL_AERO?(control?16:20):material==MATERIAL_SOLID?5:(control?6:9);
     if(radius>r.w/2)radius=r.w/2;if(radius>r.h/2)radius=r.h/2;
     return radius<0?0:radius;
 }
@@ -3984,21 +4001,32 @@ static int rounded_opaque_inset(int radius,int edge)
     for(int i=0;i<radius;++i)if(pill_coverage(radius,i,edge)==16)return i;
     return radius;
 }
-/* Discrete rounded-rectangle distance profiles give a real soft cast without
- * a framebuffer blur. Each pixel is composited at most once, using <=9
- * feather rings on the exterior. The opaque face is skipped entirely. */
-static bool shadow_bounds(Rect box,int radius,int y,int *lo,int *hi)
+/* The Retro bezel deliberately uses square three-pixel steps. It never
+ * changes the global glyph, text, pointer or anti-aliasing renderer. */
+static int retro_inset(int radius,int edge)
 {
-    if(y<box.y||y>=box.y+box.h||box.w<=0||box.h<=0)return false;
-    if(radius>box.w/2)radius=box.w/2;if(radius>box.h/2)radius=box.h/2;
-    const int row=y-box.y,edge=row<box.h-1-row?row:box.h-1-row;
-    int inset=0;
-    if(edge<radius){
-        const int rr=radius*2,cy=rr-2*edge-1,limit=rr*rr-cy*cy;
-        while(inset<radius && (rr-2*inset-1)*(rr-2*inset-1)>limit)++inset;
+    if(edge<0||edge>=radius)return 0;
+    return radius-(edge/3)*3;
+}
+static int material_opaque_inset(int radius,int edge,unsigned material)
+{
+    return material==MATERIAL_ENAMEL?retro_inset(radius,edge):rounded_opaque_inset(radius,edge);
+}
+static bool retro_bounds(Rect r,int radius,int y,int *lo,int *hi)
+{
+    if(y<r.y||y>=r.y+r.h||r.w<=0||r.h<=0)return false;
+    if(radius>r.w/2)radius=r.w/2;if(radius>r.h/2)radius=r.h/2;
+    const int dy=y-r.y,edge=dy<r.h-1-dy?dy:r.h-1-dy;
+    int inset=retro_inset(radius,edge);
+    *lo=r.x+inset;*hi=r.x+r.w-inset;
+    return *lo<*hi;
+}
+static void retro_fill(Rect r,int radius,uint32_t fill)
+{
+    int y0=r.y>sc_clip.y?r.y:sc_clip.y,y1=r.y+r.h<sc_clip.y+sc_clip.h?r.y+r.h:sc_clip.y+sc_clip.h;
+    for(int y=y0;y<y1;++y){int lo,hi;
+        if(retro_bounds(r,radius,y,&lo,&hi))horizontal(lo,y,hi-lo,fill);
     }
-    *lo=box.x+inset;*hi=box.x+box.w-inset;
-    return *hi>*lo;
 }
 static uint32_t shadow_over(uint32_t dst,uint32_t cast,unsigned a)
 {
@@ -4024,51 +4052,68 @@ static void shadow_blend_span(int lo,int hi,int y,uint32_t cast,unsigned alpha)
         for(int x=lo;x<hi;++x,++q)*q=shadow_over(*q,cast,alpha);
     }
 }
-static void shadow_outside(int lo,int hi,int y,int opaque_lo,int opaque_hi,uint32_t cast,unsigned alpha)
-{
-    if(opaque_lo>=opaque_hi){shadow_blend_span(lo,hi,y,cast,alpha);return;}
-    if(lo<opaque_lo)shadow_blend_span(lo,hi<opaque_lo?hi:opaque_lo,y,cast,alpha);
-    if(hi>opaque_hi)shadow_blend_span(lo>opaque_hi?lo:opaque_hi,hi,y,cast,alpha);
-}
-static void surface_shadow_profile(Rect rect,int radius,bool firm,bool dark)
+/* Cast is directional, not a halo. The side shadow climbs only the
+ * left edge, growing denser lower down; the bottom is smoothly feathered
+ * in Aero/Solid. Each destination sample is blended once over its underlay. */
+static void surface_shadow_profile(Rect rect,int radius,bool firm,bool dark,unsigned material)
 {
     if(material_shadow_skip||rect.w<16||rect.h<12)return;
-    /* Normal controls keep their low-opacity six-pixel softness. Large
-       panels retain the denser complementary contact shadow, but now fade
-       through nine feather rings rather than a hard three-pixel edge.
-       The smaller offset eliminates the old five-pixel solid-looking band. */
-    static const unsigned soft_day[]={5,12,24,42,62,82,104},soft_night[]={7,16,32,56,84,114,146};
-    static const unsigned strong_day[]={3,8,15,26,42,63,88,118,151,188};
-    static const unsigned strong_night[]={7,13,23,36,55,78,105,139,178,220};
-    const unsigned *alpha=firm?(dark?strong_night:strong_day):(dark?soft_night:soft_day);
-    const int feather=firm?9:6,offset=firm?1:2;
     const uint32_t cast=appearance_shadow_cast(accent,dark);
-    Rect shifted={rect.x,rect.y+offset,rect.w,rect.h};
-    int first=shifted.y-feather,last=shifted.y+shifted.h+feather;
-    if(first<sc_clip.y)first=sc_clip.y;if(last>sc_clip.y+sc_clip.h)last=sc_clip.y+sc_clip.h;
-    for(int y=first;y<last;++y){
-        int opaque_lo=0,opaque_hi=0;
-        if(y>=rect.y && y<rect.y+rect.h){
-            const int row=y-rect.y,edge=row<rect.h-1-row?row:rect.h-1-row;
-            const int inset=rounded_opaque_inset(radius,edge);
-            opaque_lo=rect.x+inset;opaque_hi=rect.x+rect.w-inset;
-        }
-        int lo,hi;
-        Rect outer={shifted.x-feather,shifted.y-feather,shifted.w+2*feather,shifted.h+2*feather};
-        if(!shadow_bounds(outer,radius+feather,y,&lo,&hi))continue;
-        for(int spread=feather;spread>=0;--spread){
-            unsigned a=alpha[feather-spread];
-            int next_lo,next_hi;
-            if(spread>0){
-                const int next=spread-1;
-                Rect inner={shifted.x-next,shifted.y-next,shifted.w+2*next,shifted.h+2*next};
-                if(shadow_bounds(inner,radius+next,y,&next_lo,&next_hi)){
-                    shadow_outside(lo,next_lo,y,opaque_lo,opaque_hi,cast,a);
-                    shadow_outside(next_hi,hi,y,opaque_lo,opaque_hi,cast,a);
-                    lo=next_lo;hi=next_hi;continue;
-                }
+    const int bottom=rect.y+rect.h,right=rect.x+rect.w;
+    if(material==MATERIAL_ENAMEL){
+        /* Hard retro relief: pixel-stepped cast translated bottom-left.
+         * Restrict to the left and bottom rather than outlining all edges. */
+        const int depth=firm?6:3;
+        const uint32_t block=icon_mix(cast,accent,dark?112:18);
+        const Rect shifted={rect.x-depth,rect.y+depth,rect.w,rect.h};
+        const int y0=shifted.y>sc_clip.y?shifted.y:sc_clip.y,
+            y1=shifted.y+shifted.h<sc_clip.y+sc_clip.h?shifted.y+shifted.h:sc_clip.y+sc_clip.h;
+        for(int y=y0;y<y1;++y){int lo,hi;
+            if(!retro_bounds(shifted,radius,y,&lo,&hi))continue;
+            if(y<bottom){int left,right_face;
+                if(retro_bounds(rect,radius,y,&left,&right_face)&&hi>left)hi=left;
+                else if(hi>rect.x)hi=rect.x;
             }
-            shadow_outside(lo,hi,y,opaque_lo,opaque_hi,cast,a);break;
+            if(hi>right)hi=right;
+            if(lo<hi)horizontal(lo,y,hi-lo,block);
+        }
+        return;
+    }
+    static const unsigned soft_day[]={104,82,62,42,24,12,5},soft_night[]={146,114,84,56,32,16,7};
+    static const unsigned strong_day[]={188,151,118,88,63,42,26,15,8,3};
+    static const unsigned strong_night[]={220,178,139,105,78,55,36,23,13,7};
+    const unsigned *alpha=firm?(dark?strong_night:strong_day):(dark?soft_night:soft_day);
+    const int depth=firm?10:7;
+    int first=rect.y>sc_clip.y?rect.y:sc_clip.y,last=bottom+depth<sc_clip.y+sc_clip.h?bottom+depth:sc_clip.y+sc_clip.h;
+    for(int y=first;y<last;++y){
+        if(y<bottom){
+            /* Fade the left side toward the top, also for low-elevation
+             * controls. No shadow is allowed above the card. */
+            const unsigned rise=(unsigned)(y-rect.y)*256u/(unsigned)rect.h;
+            const unsigned gain=rise*rise/256u;
+            const int dy=y-rect.y,edge=dy<rect.h-1-dy?dy:rect.h-1-dy;
+            const int left=rect.x+rounded_opaque_inset(radius,edge);
+            for(int d=0;d<depth-1;++d){
+                const unsigned a=alpha[d+1]*gain/256u;
+                if(a)shadow_blend_span(left-1-d,left-d,y,cast,a);
+            }
+        }else{
+            int d=y-bottom;
+            /* Chamfer the bottom cast horizontally by distance from the
+             * corners. The right edge cannot project beyond the face. */
+            const unsigned a=alpha[d];
+            const int taper=radius/2+d/2;
+            const int x0=rect.x+taper,x1=right-taper;
+            if(x1>x0)shadow_blend_span(x0,x1,y,cast,a);
+            for(int x=0;x<taper;++x){
+                const unsigned fall=a*(unsigned)(x+1)/(unsigned)(taper+1);
+                shadow_blend_span(rect.x+x,rect.x+x+1,y,cast,fall);
+                shadow_blend_span(right-x-1,right-x,y,cast,fall);
+            }
+            for(int x=1;x<depth-d;++x){
+                unsigned side=alpha[x+d]*3u/4u;
+                shadow_blend_span(rect.x-x,rect.x-x+1,y,cast,side);
+            }
         }
     }
 }
@@ -4076,7 +4121,7 @@ static bool large_surface(Rect r){return r.h>=100 && r.w>=145;}
 static void surface_shadow_material(Rect r,unsigned material,uint32_t backdrop,bool dark)
 {
     (void)backdrop; /* shadow is composited over the actual canvas/underlay */
-    surface_shadow_profile(r,material_radius(r,material,false),large_surface(r),dark);
+    surface_shadow_profile(r,material_radius(r,material,false),large_surface(r),dark,material);
 }
 static void surface_shadow(Rect r,uint32_t fill)
 {
@@ -4088,14 +4133,27 @@ static void material_face(Rect rect,uint32_t edge,uint32_t fill,uint32_t shine,u
 {
     const int radius=material_radius(rect,material,control);
     const int rim=(material==MATERIAL_AERO?2:material==MATERIAL_ENAMEL?3:1)+(focused?1:0);
-    if(rect.w<=2*rim||rect.h<=2*rim){pill(rect,radius,fill);return;}
+    if(rect.w<=2*rim||rect.h<=2*rim){if(material==MATERIAL_ENAMEL)retro_fill(rect,radius,fill);else pill(rect,radius,fill);return;}
     uint32_t shell=edge;
-    if(material==MATERIAL_ENAMEL&&!focused)shell=icon_mix(edge,0x141817FF,dark?36:56);
+    if(material==MATERIAL_ENAMEL&&!focused)shell=icon_mix(edge,dark?accent:0x141817FF,dark?170:142);
     Rect body={rect.x+rim,rect.y+rim,rect.w-2*rim,rect.h-2*rim};
     const int inner=radius>rim?radius-rim:0;
     /* Never paint a frame pixel that the guaranteed opaque inner face will
      * overwrite. Preserve outer and inner AA samples exactly and keep the
      * one-pass frame cheap even for the larger Aero radius. */
+    if(material==MATERIAL_ENAMEL){
+        /* Sharp stepped outline and flat opaque interior. Paint each row
+         * just once where possible so the scroll-plane path stays cheap. */
+        int y0=rect.y>sc_clip.y?rect.y:sc_clip.y,y1=rect.y+rect.h<sc_clip.y+sc_clip.h?rect.y+rect.h:sc_clip.y+sc_clip.h;
+        for(int y=y0;y<y1;++y){
+            int a,b,c,d;if(!retro_bounds(rect,radius,y,&a,&b))continue;
+            if(retro_bounds(body,inner,y,&c,&d)){
+                if(c<a)c=a;if(d>b)d=b;
+                horizontal(a,y,c-a,shell);horizontal(c,y,d-c,fill);horizontal(d,y,b-d,shell);
+            }else horizontal(a,y,b-a,shell);
+        }
+        return;
+    }
     if(sc_frame_only && !capture)pill_shaded_mask(rect,radius,shell,shell,shell,body,inner);
     else pill(rect,radius,shell);
     if(material==MATERIAL_AERO){
@@ -4111,24 +4169,65 @@ static void material_face(Rect rect,uint32_t edge,uint32_t fill,uint32_t shine,u
         }
     }else{
         pill(body,inner,fill);
-        if(material==MATERIAL_ENAMEL && rect.w>2*radius+8 && rect.h>14){
-            const uint32_t highlight=icon_mix(fill,0xFFFFFFFF,dark?72:200),foot=icon_mix(fill,0x000000FF,dark?140:86);
-            horizontal(rect.x+radius,rect.y+1,rect.w-2*radius,focused?icon_mix(edge,highlight,76):highlight);
-            horizontal(rect.x+radius,rect.y+rim,rect.w-2*radius,highlight);
-            horizontal(rect.x+radius,rect.y+rect.h-rim-1,rect.w-2*radius,foot);
-            horizontal(rect.x+radius+1,rect.y+rect.h-2,rect.w-2*radius-2,icon_mix(shell,foot,168));
-        }
+
     }
 }
 static void material_control(Rect rect,uint32_t edge,uint32_t fill,uint32_t shine,unsigned material,bool dark,bool focused)
 {
-    surface_shadow_profile(rect,material_radius(rect,material,true),false,dark);
+    surface_shadow_profile(rect,material_radius(rect,material,true),false,dark,material);
     material_face(rect,edge,fill,shine,material,dark,true,focused);
+}
+/* Decorative footer: max 16% of the panel height, inset from the rim,
+ * anchored to the panel (scroll cache can reuse the same opaque interior).
+ * Paint tiny translucent spans on top of the existing surface gradient. */
+static void material_footer_pattern(Rect rect,unsigned pattern,uint32_t tone)
+{
+    if(pattern==PANEL_PATTERN_NONE||pattern>=PANEL_PATTERN_COUNT||!large_surface(rect))return;
+    const int h=rect.h*16/100,base=rect.y+rect.h-h;
+    const int left=rect.x+12,right=rect.x+rect.w-12,finish=rect.y+rect.h-5;
+    for(int y=base;y<finish;++y){
+        if(y<sc_clip.y||y>=sc_clip.y+sc_clip.h)continue;
+        const int py=y-base;
+        const unsigned strength=5u+(unsigned)py*13u/(unsigned)h;
+        if(pattern==PANEL_PATTERN_SCANLINES){
+            if(py%5==3)shadow_blend_span(left,right,y,tone,strength);
+            continue;
+        }
+        const int shift=(py/12)%2*13;
+        for(int x=left;x<right;){
+            const int px=x-left;
+            unsigned n=1;
+            bool draw=false;
+            switch(pattern){
+            case PANEL_PATTERN_BEANS:{
+                int dx=(px+shift)%26-13,dy=py%12-6;
+                draw=dx*dx+3*dy*dy<=28 && dx!=dy-1;break;
+            }
+            case PANEL_PATTERN_WAVES:{
+                const int phase=px%32;
+                const int wave=phase<16?phase/4:(31-phase)/4;
+                draw=(py+wave)%9==5;break;
+            }
+            case PANEL_PATTERN_DOTS:draw=((px+shift)%21==4 && py%10==5)||((px+shift)%21==5 && py%10==6);break;
+            case PANEL_PATTERN_CIRCUIT:draw=(py%10==7 && px%26<18)||(px%26==17 && py%10>=3)||(px%26==18 && py%10==3);break;
+            default:break;
+            }
+            if(draw){
+                /* Coalesce contiguous sections without allocating a raster or
+                 * touching pixels outside the decoration. */
+                if(pattern==PANEL_PATTERN_CIRCUIT && py%10==7 && px%26<18)n=(unsigned)(18-px%26);
+                if(x+(int)n>right)n=(unsigned)(right-x);
+                shadow_blend_span(x,x+(int)n,y,tone,strength);
+            }
+            x+=(int)n;
+        }
+    }
 }
 static void card(Rect rect, uint32_t edge, uint32_t fill)
 {
     surface_shadow(rect,fill);
     material_face(rect,edge,fill,beige,solid_style,dark_mode,false,edge==accent);
+    material_footer_pattern(rect,current_pattern,accent);
 }
 /* A category band is part of its parent face. Each material retains its
  * glass/flat/molded finish, but no extra drop-shadow or hit target is added. */
@@ -4139,9 +4238,8 @@ static uint32_t material_header_band(Rect r,const Palette *p,uint32_t body,unsig
     if(material==MATERIAL_AERO){
         pill_shaded(r,radius,icon_mix(tone,body,38),tone,icon_mix(tone,body,12));
     }else if(material==MATERIAL_ENAMEL && r.w>2*radius+2 && r.h>4){
-        pill(r,radius,icon_mix(tone,p->outline,95));
-        pill((Rect){r.x+1,r.y+1,r.w-2,r.h-2},radius>0?radius-1:0,tone);
-        horizontal(r.x+radius,r.y+2,r.w-2*radius,icon_mix(tone,body,76));
+        retro_fill(r,radius,icon_mix(tone,p->outline,95));
+        retro_fill((Rect){r.x+1,r.y+1,r.w-2,r.h-2},radius>0?radius-1:0,tone);
     }else pill(r,radius,tone);
     return tone;
 }
@@ -5930,12 +6028,13 @@ static void draw_controller_settings(const UiView *view)
     fit_label(168,126,650,1,muted,cc_text(CC_TX_CONTROL_SETTINGS_DETAIL));
     }
     if(input_doc_last!=view->settings_selected){
-        input_doc_pos=settings_document_reveal(input_doc_pos,controller_option_rect(view->settings_selected<CONTROL_OPTION_COUNT?view->settings_selected:0),145,CONTROL_DOC_H,CONTROL_DOC_RANGE);
+        input_doc_pos=settings_document_reveal(input_doc_pos,controller_option_rect(view->settings_selected<CONTROL_OPTION_COUNT?view->settings_selected:0),150,CONTROL_DOC_H-10,CONTROL_DOC_RANGE);
         input_doc_last=view->settings_selected;
     }
-    Rect viewport={168,145,654,CONTROL_DOC_H};
-    if(!sc_partial_rows)card(viewport,border,cream); /* single parent for the complete controls document */
-    input_doc_pos=(int)sc_open(SC_INPUT_SETTINGS,viewport,1,1,CONTROL_DOC_H,0,CONTROL_DOC_H+CONTROL_DOC_RANGE,(size_t)input_doc_pos);
+    const Rect panel={168,145,654,CONTROL_DOC_H};
+    const Rect viewport={173,150,644,CONTROL_DOC_H-10};
+    if(!sc_partial_rows)card(panel,border,cream); /* single parent, stationary rim */
+    input_doc_pos=(int)sc_open(SC_INPUT_SETTINGS,viewport,1,1,CONTROL_DOC_H-10,0,CONTROL_DOC_H-10+CONTROL_DOC_RANGE,(size_t)input_doc_pos);
     if(!sc_paint)sc_clip=pane_rect(pane_wide,viewport);
     const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
     shared_controls_headings(pane_x(pane_wide,168+CONTROL_DOC_INSET),145-input_doc_pos,pane_x(pane_wide,822-CONTROL_DOC_INSET)-pane_x(pane_wide,168+CONTROL_DOC_INSET),p,cc_language_mode(),145,425);
@@ -6907,6 +7006,13 @@ static void draw_settings(const UiView *view)
                 if(!settings_document_visible(tile,APP_DOC_TOP,APP_DOC_HEIGHT))continue;
                 shared_wallpaper_tile(pane_rect(pane_wide,tile),wall_palette,solid_style,i,i==current_wallpaper,
                     view->settings_selected==APPEARANCE_WALLPAPER_FIRST+i,cc_language_mode());
+            }
+            appearance_heading(APP_PATTERN_HEADING-appearance_pos,CC_TX_PANEL_PATTERN_SECTION);
+            for(unsigned i=0;i<PANEL_PATTERN_COUNT;++i){
+                Rect tile=app_display(app_pattern_card(i),appearance_pos);
+                if(!settings_document_visible(tile,APP_DOC_TOP,APP_DOC_HEIGHT))continue;
+                shared_pattern_tile(pane_rect(pane_wide,tile),wall_palette,solid_style,i,i==current_pattern,
+                    view->settings_selected==APPEARANCE_PATTERN_FIRST+i,cc_language_mode());
             }
             sc_close();
             if(sc_partial_rows)return;
@@ -8004,7 +8110,24 @@ static void draw_notch_surface(bool detailed,int extension)
     const uint32_t shell=retro?icon_mix(background,0x000000FF,dark_mode?76:8):cream;
     if(retro)surface_shadow_material(r,solid_style,background,dark_mode);
     if(!extension){
-        pill(r,10,border);pill((Rect){r.x+1,0,r.w-2,r.h-1},9,shell);
+        if(retro)material_face(r,border,shell,beige,solid_style,dark_mode,false,false);
+        else{pill(r,10,border);pill((Rect){r.x+1,0,r.w-2,r.h-1},9,shell);}
+    }else if(retro){
+        /* The same cutout dimensions, but lock the outline to deliberate
+           three-pixel stairs for the pixel material only. */
+        const uint32_t rim=icon_mix(border,dark_mode?accent:0x141817FF,dark_mode?170:142);
+        for(int y=0;y<NOTCH_EDGE_HEIGHT;y++){
+            const int sample=(y/3)*3;
+            int left=((int)ceilf(notch_left_edge((float)sample))+2)/3*3;
+            if(left<r.x)left=r.x;
+            horizontal(left,y,WIDTH-2*left,rim);
+            if(y>=3)horizontal(left+3,y,WIDTH-2*left-6,shell);
+        }
+        retro_fill((Rect){r.x,r.h-24,r.w,24},9,rim);
+        retro_fill((Rect){r.x+3,r.h-24,r.w-6,21},6,shell);
+        for(int y=NOTCH_EDGE_HEIGHT;y<r.h-9;y++){
+            horizontal(r.x,y,r.w,rim);horizontal(r.x+3,y,r.w-6,shell);
+        }
     }else{
         static NotchCoverage edge[NOTCH_EDGE_HEIGHT][NOTCH_EDGE_WIDTH];
         static bool ready;
@@ -10844,7 +10967,9 @@ static void draw_rest_controls_layer(SDL_Renderer *out,const UiView *view,OSTime
     const unsigned cup_progress=view->resting?100-fill:fill;
 
     rest_cup_draw(out,rest_hold_button,cup_progress,view->resting);
-    rest_steam(out,rest_hold_button,fill?fill:78u,ms);
+    /* Empty/filling indicator stays clean; vapor is visible only once
+       the Rest cup is full, never during the ordinary workspace. */
+    if(view->resting && fill==100u)rest_steam(out,rest_hold_button,100u,ms);
     /* Subpixel angular endpoint, not a 24-step timer. The cup fill & audio
        still use the original three-second hold and percent. */
     if(view->rest_arc_progress)hud_ring_fraction(out,rest_hold_button.x+rest_hold_button.w/2,rest_hold_button.y+17,17,view->rest_arc_progress,accent,232);
@@ -14233,7 +14358,7 @@ bool ui_animating(const UiView *view)
     const bool hud_changed=(touch_active!=hud_touch_visible || warning!=hud_warning_visible);
     const bool rest_meter_due=view->resting && !view->rest_rockola && !view->queue_open && !view->offer_open &&
         audio_has_tracks() && !audio_paused_music() && !audio_music_silenced() && !reduce_hud;
-    const bool steam_due=!reduce_hud && !view->gallery_full && !view->setup.active && !view->update_layer && !view->alerts_modal && !(compact_drawer&&view->workspace_nav) && now-last_present>=OSMillisecondsToTicks(renderer?33u:(view->resting?72u:100u));
+    const bool steam_due=view->resting && !view->rest_progress && !view->rest_pour_started && !reduce_hud && !view->gallery_full && !view->setup.active && !view->update_layer && !view->alerts_modal && !(compact_drawer&&view->workspace_nav) && now-last_present>=OSMillisecondsToTicks(renderer?33u:(view->resting?72u:100u));
     const bool meter_due=(settings_music_meter(view) || rest_meter_due) &&
         !audio_paused_music() && now-last_present>=OSMillisecondsToTicks(48);
     const bool lid_motion=view->resting &&
@@ -16312,9 +16437,9 @@ bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
      }
      case SC_INPUT_SETTINGS:{
          input_doc_pos=sc_pos();
-         if(v->settings_selected>=CONTROL_OPTION_COUNT || !settings_document_fully_visible(controller_option_rect(v->settings_selected),145,CONTROL_DOC_H,input_doc_pos))
+         if(v->settings_selected>=CONTROL_OPTION_COUNT || !settings_document_fully_visible(controller_option_rect(v->settings_selected),150,CONTROL_DOC_H-10,input_doc_pos))
              for(unsigned j=0;j<CONTROL_OPTION_COUNT;++j){unsigned i=control_document_order[j];
-                 if(settings_document_fully_visible(controller_option_rect(i),145,CONTROL_DOC_H,input_doc_pos)){v->settings_selected=i;break;}}
+                 if(settings_document_fully_visible(controller_option_rect(i),150,CONTROL_DOC_H-10,input_doc_pos)){v->settings_selected=i;break;}}
          input_doc_last=v->settings_selected;break;
      }
      case SC_CONNECTION_SETTINGS:{

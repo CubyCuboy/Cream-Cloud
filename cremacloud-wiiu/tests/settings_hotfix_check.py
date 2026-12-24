@@ -19,8 +19,9 @@ typedef struct{int x,y,w,h;}Rect;
 #include "setup_layout.h"
 static Rect painted[3];static uint32_t tint[3];static unsigned calls;
 static void pill(Rect r,int radius,uint32_t color){assert(calls<3);painted[calls]=r;tint[calls++]=color;}
-static unsigned casts;
-static void surface_shadow_profile(Rect r,int radius,bool firm,bool dark){assert(radius==r.h/2&&!firm);++casts;}
+static unsigned casts,solid_style;
+#define retro_fill pill
+static void surface_shadow_profile(Rect r,int radius,bool firm,bool dark,unsigned material){assert(radius==r.h/2&&!firm);++casts;}
 static bool has,output;
 static bool audio_has_tracks(void){return has;}
 static bool audio_music_output_available(void){return output;}
@@ -60,7 +61,7 @@ sound=part(s,'static void draw_sound_settings(','static void draw_saved_shelf_ca
 assert 'sc_open(SC_INPUT_SETTINGS' in controller and 'sc_close();' in controller
 assert 'sc_open(SC_SETTINGS_OTHER' in sound and 'sc_close();' in sound
 assert 'pill((Rect){829,' not in controller and 'pill((Rect){807,' not in sound
-assert controller.count('card(viewport,border,cream)')==1 and sound.count('card(sound_viewport,border,cream)')==1
+assert controller.count('card(panel,border,cream)')==1 and sound.count('card(sound_viewport,border,cream)')==1
 assert 'card(pc,border,cream)' not in sound and 'settings_panel_row(' in sound and 'settings_panel_choice(' in sound
 shared=part(setup,'static void shared_control_tile(','static void shared_controls_headings(')
 assert 'setup_outline(' not in shared and 'settings_panel_choice(' in shared and 'settings_panel_row(' in shared

@@ -49,7 +49,8 @@ int main(void){
     gap(APP_MODE_HEADING,appearance_light.y,appearance_light.y+appearance_light.h,APP_DISPLAY_HEADING);
     gap(APP_DISPLAY_HEADING,appearance_resolution.y,appearance_resolution.y+appearance_resolution.h,APP_NAV_HEADING);
     gap(APP_NAV_HEADING,appearance_menu.y,appearance_menu.y+appearance_menu.h,APP_WALLPAPER_HEADING);
-    gap(APP_WALLPAPER_HEADING,app_wallpaper_card(0).y,app_wallpaper_card(WALLPAPER_COUNT-1).y+APP_WALLPAPER_H,APP_DOC_END);
+    gap(APP_WALLPAPER_HEADING,app_wallpaper_card(0).y,app_wallpaper_card(WALLPAPER_COUNT-1).y+APP_WALLPAPER_H,APP_PATTERN_HEADING);
+    gap(APP_PATTERN_HEADING,app_pattern_card(0).y,app_pattern_card(PANEL_PATTERN_COUNT-1).y+APP_PATTERN_H,APP_DOC_END);
     for(unsigned wide=0;wide<2;wide++){
         compact_drawer=wide;
         Rect p=settings_root_viewport();
@@ -60,6 +61,20 @@ int main(void){
                 k<3?control_document_headings[k+1]:CONTROL_DOC_END);
             Rect rows=control_document_box(ids[k],168,145,654),r=pane_rect(wide,rows);
             assert(r.x>=pane_x(wide,180)&&r.x+r.w<=pane_x(wide,810));
+        }
+        /* Rows and columns have a genuine 14px gutter and the selected
+           hit bounds are no larger than the safe padded scroll viewport. */
+        Rect a=control_document_box(CONTROL_POINTER_LIGHT,168,145,654),
+             b=control_document_box(CONTROL_HOVER,168,145,654);
+        assert(b.x-a.x-a.w>=14);
+        Rect upper=control_document_box(CONTROL_POINTER_SIZE,168,145,654);
+        assert(a.y-upper.y-upper.h>=14);
+        for(unsigned i=0;i<CONTROL_OPTION_COUNT;i++){
+            Rect box=control_document_box(i,168,145,654);
+            assert(box.x>=173&&box.x+box.w<=817);
+            const int pos=settings_document_reveal(0,box,150,CONTROL_DOC_H-10,CONTROL_DOC_RANGE);
+            Rect shown=settings_document_row(box,pos);
+            assert(shown.y>=150&&shown.y+shown.h<=145+CONTROL_DOC_H-5);
         }
         for(unsigned i=0;i<3;i++){
             Rect a=proto_settings_tile(i*4),b=proto_settings_tile(i*4+2);
@@ -114,9 +129,9 @@ int main(void){
     assert(connection_options[4].y+connection_options[4].h==CONNECTION_DOC_TOP+CONNECTION_DOC_H+CONNECTION_DOC_RANGE);
     assert(CACHE_DOC_TOP-(140+SETTINGS_SECTION_H)==SETTINGS_PAD);
     assert(language_choice(0).y-(170+SETTINGS_SECTION_H)==SETTINGS_PAD);
-    const unsigned first[]={0,7,9,SETUP_WALLPAPER_FIRST},last[]={6,8,12,SETUP_APPEARANCE_ROWS-1};
-    for(unsigned i=0;i<4;i++)gap(setup_appearance_headings[i],setup_appearance_top(first[i]),setup_appearance_top(last[i])+setup_appearance_height(last[i]),
-        i<3?setup_appearance_headings[i+1]:SETUP_APPEARANCE_END);
+    const unsigned first[]={0,7,9,SETUP_WALLPAPER_FIRST,SETUP_PATTERN_FIRST},last[]={6,8,12,SETUP_PATTERN_FIRST-1,SETUP_APPEARANCE_ROWS-1};
+    for(unsigned i=0;i<5;i++)gap(setup_appearance_headings[i],setup_appearance_top(first[i]),setup_appearance_top(last[i])+setup_appearance_height(last[i]),
+        i<4?setup_appearance_headings[i+1]:SETUP_APPEARANCE_END);
     assert(online_settings_info.y-(140+SETTINGS_SECTION_H)==8&&online_settings_status.y-(325+SETTINGS_SECTION_H)==8);
     assert(online_settings_panel.y+online_settings_panel.h-(online_settings_status.y+online_settings_status.h)==8);
     puts("Symmetric heading/option spacing across 10 grouped screens, both navigation widths, real notch rail/touch/IR scope, non-overlapping setup and live appearance options passed.");

@@ -15,7 +15,7 @@ enum {WIDTH=330,HEIGHT=300,CAPTURE_STRIDE=WIDTH*3};
 typedef struct{int x,y,w,h;}Rect;
 static uint32_t canvas[WIDTH*HEIGHT],reference[WIDTH*HEIGHT],accent=0xb3642aff,background=0xf4e9daff,beige=0xecd7c3ff,border=0x344658ff;
 
-static bool sc_frame_only,dark_mode,material_shadow_skip;static unsigned solid_style;static uint8_t *capture;
+static bool sc_frame_only,dark_mode,material_shadow_skip;static unsigned solid_style,current_pattern;static uint8_t *capture;
 static unsigned writes;static Rect sc_clip;
 static unsigned sc_paint=1;
 static int rounded_opaque_inset(int radius,int edge);
@@ -44,45 +44,75 @@ static void material_tests(void){
     const Rect small={40,25,130,40},large={40,20,210,110};
     sc_clip=(Rect){0,0,WIDTH,HEIGHT};sc_frame_only=false;
     paint(background);material_control(small,border,p->surface,p->panel,style,dark_mode,false);
-    unsigned soft[8];
-    for(int i=0;i<8;++i)soft[i]=rgb_sum(canvas[(small.y+small.h+i)*WIDTH+small.x+small.w/2]);
-    assert(soft[0]<rgb_sum(background));
-    for(unsigned i=1;i<8;++i)assert(soft[i]>=soft[i-1]);
-    assert(soft[0]<soft[6] && canvas[(small.y+small.h+8)*WIDTH+small.x+small.w/2]==background);
-    assert(canvas[(small.y+small.h)*WIDTH+small.x+small.w/2]==shadow_over(background,appearance_shadow_cast(p->primary,dark_mode),dark_mode?146:104));
-    /* Feather a second, different underlay instead of stamping an opaque
-       global-background strip. The same pixel keeps its actual base. */
-    const uint32_t contact=canvas[(small.y+small.h)*WIDTH+small.x+small.w/2];
-    paint(0xA8B0B8FF);material_control(small,border,p->surface,p->panel,style,dark_mode,false);
-    assert(canvas[(small.y+small.h)*WIDTH+small.x+small.w/2]!=contact);
-    paint(background);card(large,border,p->surface);
-        /* Validate readable text on the actual painted face, not just tokens. */
-    const uint32_t text[]={p->text,p->secondary,p->primary,p->success};
-    for(int y=large.y+8;y<large.y+large.h-8;++y)
-        for(unsigned i=0;i<4;++i)assert(contrast(canvas[y*WIDTH+large.x+large.w/2],text[i])>=4.5);
-    /* Stronger does not mean a harder edge: nine exterior feather levels
-       with only one contact pixel, more opaque near the panel than a
-       normal button and smoothly returning to the unpainted wallpaper. */
-    const uint32_t cast=appearance_shadow_cast(p->primary,dark_mode);
-    static const unsigned strong_day[]={188,151,118,88,63,42,26,15,8,3,0};
-    static const unsigned strong_night[]={220,178,139,105,78,55,36,23,13,7,0};
-    const unsigned *strong=dark_mode?strong_night:strong_day;
-    unsigned prior=0,levels=0;
-    for(unsigned i=0;i<11;i++){
-        uint32_t actual=canvas[(large.y+large.h+(int)i)*WIDTH+large.x+large.w/2];
-        assert(actual==shadow_over(background,cast,strong[i]));
-        unsigned sum=rgb_sum(actual);
-        if(i){assert(sum>=prior);if(sum>prior)levels++;}
-        else assert(sum<soft[0]);
-        prior=sum;
+    const uint32_t cast=appearance_shadow_cast(p->primary,dark_mode), contact=canvas[(small.y+small.h)*WIDTH+small.x+small.w/2];
+    const int xmid=small.x+small.w/2;
+    for(int i=0;i<8;i++){
+        /* No top or right cast, even if a focus state is drawn. */
+        assert(canvas[(small.y-1-i)*WIDTH+xmid]==background);
+        assert(canvas[(small.y+small.h/2)*WIDTH+small.x+small.w+i]==background);
     }
-    assert(levels>=8 && canvas[(large.y+large.h+8)*WIDTH+large.x+large.w/2]!=background);
-    assert(canvas[(large.y+large.h+10)*WIDTH+large.x+large.w/2]==background);
-    /* Actual side penumbra is wider than normal, with corresponding
-       opacity levels and no extra row of maximum-opacity pixels. */
-    for(unsigned i=0;i<9;i++)
-        assert(canvas[(large.y+large.h/2)*WIDTH+large.x-1-(int)i]==shadow_over(background,cast,strong[i+1]));
-    assert(canvas[(large.y+large.h/2)*WIDTH+large.x-10]==background);
+    assert(contact!=background);
+    if(style==MATERIAL_ENAMEL){
+        assert(canvas[(small.y+small.h+1)*WIDTH+xmid]==contact);
+        assert(canvas[(small.y+small.h+2)*WIDTH+xmid]==contact);
+        assert(canvas[(small.y+small.h+3)*WIDTH+xmid]==background);
+        assert(canvas[small.y*WIDTH+small.x]==background);
+        /* Every three rows, the corner edge stair advances exactly three px. */
+        for(int y=0;y<6;y++){
+            int n=retro_inset(6,y);
+            assert(canvas[(small.y+y)*WIDTH+small.x+n]!=background);
+            assert(canvas[(small.y+y)*WIDTH+small.x+n-1]==background);
+        }
+    }else{
+        unsigned last=0;
+        for(int i=0;i<8;i++){
+            unsigned next=rgb_sum(canvas[(small.y+small.h+i)*WIDTH+xmid]);
+            if(i)assert(next>=last);
+            last=next;
+        }
+        assert(contact==shadow_over(background,cast,dark_mode?146:104));
+        assert(canvas[(small.y+small.h+7)*WIDTH+xmid]==background);
+        /* The visible left edge fades upward; topmost pixel unmodified. */
+        assert(canvas[small.y*WIDTH+small.x-1]==background);
+        assert(rgb_sum(canvas[(small.y+small.h/2+3)*WIDTH+small.x-1])<=rgb_sum(canvas[(small.y+small.h/2-3)*WIDTH+small.x-1]));
+    }
+    paint(0xA8B0B8FF);material_control(small,border,p->surface,p->panel,style,dark_mode,false);
+    /* Retro is deliberately a hard opaque block, other casts blend actual underlay. */
+    assert((canvas[(small.y+small.h)*WIDTH+xmid]==contact)==(style==MATERIAL_ENAMEL));
+    paint(background);card(large,border,p->surface);
+    const uint32_t labels[]={p->text,p->secondary,p->primary,p->success};
+    for(int y=large.y+8;y<large.y+large.h-8;++y)
+        for(unsigned i=0;i<4;++i)assert(contrast(canvas[y*WIDTH+large.x+large.w/2],labels[i])>=4.5);
+    if(style==MATERIAL_ENAMEL){
+        const uint32_t c=canvas[(large.y+large.h)*WIDTH+large.x+large.w/2];
+        for(int i=0;i<6;++i)assert(canvas[(large.y+large.h+i)*WIDTH+large.x+large.w/2]==c);
+        assert(canvas[(large.y+large.h+6)*WIDTH+large.x+large.w/2]==background);
+    }else{
+        static const unsigned strong_day[]={188,151,118,88,63,42,26,15,8,3,0};
+        static const unsigned strong_night[]={220,178,139,105,78,55,36,23,13,7,0};
+        const unsigned *strong=dark_mode?strong_night:strong_day;
+        for(unsigned i=0;i<11;++i)
+            assert(canvas[(large.y+large.h+(int)i)*WIDTH+large.x+large.w/2]==shadow_over(background,cast,strong[i]));
+        assert(rgb_sum(canvas[(large.y+large.h)*WIDTH+large.x+large.w/2])<rgb_sum(contact));
+        assert(canvas[large.y*WIDTH+large.x-1]==background);
+        assert(rgb_sum(canvas[(large.y+large.h*3/4)*WIDTH+large.x-1])<rgb_sum(canvas[(large.y+large.h/2)*WIDTH+large.x-1]));
+    }
+    /* Every named footer mode is anchored to the panel and at most 16% high;
+     * full opacity of text/icons elsewhere is untouched. */
+    memcpy(reference,canvas,sizeof(canvas));
+    for(unsigned pattern=1;pattern<PANEL_PATTERN_COUNT;pattern++){
+        paint(background);current_pattern=pattern;card(large,border,p->surface);
+        unsigned changed=0;
+        for(int y=0;y<HEIGHT;y++)for(int x=0;x<WIDTH;x++)if(canvas[y*WIDTH+x]!=reference[y*WIDTH+x]){
+            assert(x>=large.x+12&&x<large.x+large.w-12);
+            assert(y>=large.y+large.h-large.h*16/100&&y<large.y+large.h-5);
+            for(unsigned j=0;j<4;j++)assert(contrast(canvas[y*WIDTH+x],labels[j])>=4.5);
+            changed++;
+        }
+        assert(changed>0);
+    }
+    /* Use a selected pattern during the cache equivalence check below. */
+    current_pattern=PANEL_PATTERN_CIRCUIT;paint(background);card(large,border,p->surface);
     /* The shadow, shape and material skin survive scrolling twice exactly,
        including AA corner compositing over a different patterned backdrop. */
     sc_frame_only=true;sc_card_store(large,style);
@@ -90,7 +120,7 @@ static void material_tests(void){
     Rect moved=large;moved.y+=10;
     assert(sc_card_copy(moved,style,border,p->surface));memcpy(reference,canvas,sizeof(canvas));
     for(int i=0;i<WIDTH*HEIGHT;i++)canvas[i]=(i*1537u+71u)*0x10203ffu|255u;
-    card(moved,border,p->surface);assert(!memcmp(reference,canvas,sizeof(canvas)));
+    card(moved,border,p->surface);assert(!memcmp(reference,canvas,sizeof(canvas)));current_pattern=PANEL_PATTERN_NONE;
     if(style==MATERIAL_AERO){
         paint(background);card(large,border,p->surface);
         assert(canvas[(large.y+10)*WIDTH+large.x+large.w/2]!=canvas[(large.y+large.h/2)*WIDTH+large.x+large.w/2]);
@@ -141,7 +171,9 @@ static void preview(const char *path){
     horizontal(31,70,268,p->outline);
     material_control((Rect){26,88,128,29},border,p->surface,p->panel,style,dark_mode,false);
     material_control((Rect){174,88,128,29},accent,p->panel,p->surface,style,dark_mode,true);
+    current_pattern=PANEL_PATTERN_WAVES;
     const HomeTileSurface home=launcher_tile_surface((Rect){56,145,216,135},p,true);
+    current_pattern=PANEL_PATTERN_NONE;
     pill((Rect){home.icon.x+5,home.icon.y+5,13,13},material_radius((Rect){home.icon.x+5,home.icon.y+5,13,13},style,true),p->primary);
     horizontal(home.title.x,home.title.y+7,home.title.w-13,p->text);
     horizontal(home.detail.x,home.detail.y+7,home.detail.w-20,p->secondary);
@@ -163,7 +195,7 @@ int main(int argc,char **argv){
         sc_clip=clips[k];sc_frame_only=fast;writes=0;card(cards[c],0x344658ff,0xdbbe83ff);
         assert(!memcmp(&sc_clip,&clips[k],sizeof(Rect)));
         if(!fast){old=writes;memcpy(reference,canvas,sizeof(canvas));}
-        else {assert(!memcmp(reference,canvas,sizeof(canvas)));assert(writes<=old);if((!c||c==5)&&!k)assert(writes<old*70/100);}
+        else {assert(!memcmp(reference,canvas,sizeof(canvas)));assert(writes<=old);if((!c||c==5)&&!k&&solid_style!=MATERIAL_ENAMEL)assert(writes<old*70/100);}
     }
  }
 }
@@ -186,7 +218,7 @@ with tempfile.TemporaryDirectory() as d:
         except OSError:title=small=ImageFont.load_default()
         draw.text((margin,22),'CreamCloud  ·  Materiales del render nativo',font=title,fill='#f4f5ef')
         draw.text((margin,65),'Panel, botones, encabezados y tarjeta de Inicio · raster real de host',font=small,fill='#bfcbc4')
-        names=['Aero: cristal','Sólido: plano','Retro: carcasa']
+        names=['Aero: cristal','Sólido: plano','Retro: pixel']
         for row in range(2):
             for col in range(3):
                 i=row*3+col;start=i*330*300*3;frame=Image.frombytes('RGB',(330,300),data[start:start+330*300*3])
@@ -206,4 +238,4 @@ with tempfile.TemporaryDirectory() as d:
                 draw.text((x,y),themes[th]+' / '+names[j%3]+(' · oscuro' if j>=3 else ' · claro'),font=small,fill='#e0e9de')
                 all_page.paste(frame,(x,y+label))
         all_page.save(proof.with_name(proof.stem+'-42-palettes.png'))
-print('180 normal/scroll raster pairs identical; 42 material/palette/mode pairs with complementary casts, soft controls and stronger feathered panels, tinted headings/Inicio and exact cache; large-card writes reduced by at least 30%.')
+print('180 normal/scroll raster pairs identical; 42 material/palette/mode pairs with directional complementary soft casts, hard stepped Retro, all footer patterns confined to 16%, tinted headings/Inicio and exact patterned cache; Aero/Solid large-card writes reduced by at least 30%.')

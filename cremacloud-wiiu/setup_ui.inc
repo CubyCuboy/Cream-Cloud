@@ -15,12 +15,13 @@ static unsigned setup_value_id(const SetupOptions *o,unsigned row,unsigned step)
 static const unsigned setup_titles[]={2002,2003,CC_TX_SETUP_PRIVACY_TITLE,CC_TX_SETUP_CONTROL_TITLE,2005,2006};
 static const unsigned setup_subtitles[]={2007,2008,CC_TX_SETUP_PRIVACY_HINT,CC_TX_SETUP_CONTROL_HINT,2010,CC_TX_SETUP_REVIEW_HINT_2};
 static bool setup_control_visible(Rect r){return r.y>=111 && r.y+r.h<=111+CONTROL_DOC_H;}
+static bool setup_control_interior(Rect r){return r.y>=116 && r.y+r.h<=111+CONTROL_DOC_H-5;}
 static int setup_hit(const UiView *v,int x,int y){
     const SetupWizard *w=&v->setup;
     if(w->step>=SETUP_PAGES)return UI_NONE;
     for(unsigned i=0;i<setup_items(w);++i){
         Rect r=setup_box(w,i);
-        if((w->step==SETUP_CONTROLS||w->step==SETUP_APPEARANCE) && i<setup_rows(w->step) && !setup_control_visible(r))continue;
+        if((w->step==SETUP_CONTROLS||w->step==SETUP_APPEARANCE) && i<setup_rows(w->step) && !(w->step==SETUP_CONTROLS?setup_control_interior(r):setup_control_visible(r)))continue;
         if(contains(r,x,y))return (int)i;
     }
     if((w->step==SETUP_CONTROLS||w->step==SETUP_APPEARANCE) && x>=810 && y>=112 && y<391)return 100+(y-112)*(w->step==SETUP_CONTROLS?CONTROL_DOC_RANGE:SETUP_APPEARANCE_RANGE)/278;
@@ -91,6 +92,29 @@ static void shared_wallpaper_tile(Rect r,const Palette *p,unsigned material,unsi
     }
     setup_copy((Rect){r.x+5,r.y+86,r.w-10,r.h-90},1,p->text,cc_text_in(wallpaper_names[id],locale),true);
 }
+static const CcTextId pattern_names[PANEL_PATTERN_COUNT]={
+    CC_TX_PANEL_PATTERN_NONE,CC_TX_PANEL_PATTERN_BEANS,CC_TX_PANEL_PATTERN_WAVES,
+    CC_TX_PANEL_PATTERN_DOTS,CC_TX_PANEL_PATTERN_CIRCUIT,CC_TX_PANEL_PATTERN_SCANLINES
+};
+static void shared_pattern_tile(Rect r,const Palette *p,unsigned material,unsigned id,bool selected,bool focus,CcLanguageMode locale)
+{
+    settings_panel_choice(r,p,focus,selected,true);
+    /* Preview magnifies the bottom of a real surface for readability, using
+       the actual same footer renderer. Pattern pixels stay below its label. */
+    Rect sample={r.x+(r.w-152)/2,r.y+5,152,78};
+    material_face(sample,p->outline,p->surface,p->panel,material,(p->base>>24)<128,false,false);
+    /* Match a larger panel's 16% footer cropped by the 78px swatch. */
+    Rect old=sc_clip,virtual_panel={sample.x,sample.y-30,sample.w,sample.h+30};
+    int left=old.x>sample.x?old.x:sample.x,right=old.x+old.w<sample.x+sample.w?old.x+old.w:sample.x+sample.w;
+    int top=old.y>sample.y+2?old.y:sample.y+2,bot=old.y+old.h<sample.y+sample.h-2?old.y+old.h:sample.y+sample.h-2;
+    if(right>left&&bot>top){sc_clip=(Rect){left,top,right-left,bot-top};material_footer_pattern(virtual_panel,id,p->primary);sc_clip=old;}
+    /* A couple of quiet dummy lines show that content remains readable. */
+    horizontal(sample.x+15,sample.y+20,sample.w-55,p->secondary);
+    horizontal(sample.x+15,sample.y+31,sample.w-74,p->outline);
+    if(selected){Rect badge={sample.x+sample.w-23,sample.y+4,19,19};
+        pill(badge,9,p->primary);action_icon(badge.x+2,badge.y+2,2,ICON_CHECK,p->surface);}
+    setup_copy((Rect){r.x+5,r.y+86,r.w-10,r.h-90},1,p->text,cc_text_in(pattern_names[id],locale),true);
+}
 static void shared_language_tile(Rect r,const Palette *p,bool focus,bool selected,unsigned row,
                                  CcLanguageMode locale,const char *system,unsigned material,bool flat){
     const CcLanguageMode choice=row==1?CC_LANG_SPANISH:row==2?CC_LANG_ENGLISH:locale;
@@ -144,7 +168,8 @@ static void shared_appearance_display(Rect r,const Palette *p,bool focus,unsigne
    Choices and transport buttons remain clearly actionable, never raised cards. */
 static void settings_panel_row(Rect r,const Palette *p,bool focus,bool separator){
     if(focus){
-        pill(r,material_radius(r,solid_style,true),icon_mix(p->surface,p->panel,160));
+        if(solid_style==MATERIAL_ENAMEL)retro_fill(r,material_radius(r,solid_style,true),icon_mix(p->surface,p->panel,160));
+        else pill(r,material_radius(r,solid_style,true),icon_mix(p->surface,p->panel,160));
         pill((Rect){r.x+5,r.y+7,3,r.h-14},1,p->primary);
     }
     if(separator)horizontal(r.x+12,r.y+r.h-1,r.w-24,icon_mix(p->surface,p->outline,174));
@@ -167,9 +192,11 @@ static void settings_panel_tile(Rect r,const Palette *p,bool focus,Icon icon,con
 }
 static void setting_switch(Rect r,const Palette *p,bool on,bool allowed){
     uint32_t edge=allowed?(on?p->primary:p->outline):p->outline;
-    if(allowed)surface_shadow_profile(r,r.h/2,false,(p->base>>24)<128);
-    pill(r,r.h/2,edge);
-    pill((Rect){r.x+2,r.y+2,r.w-4,r.h-4},(r.h-4)/2,on&&allowed?p->primary:p->panel);
+    const int radius=solid_style==MATERIAL_ENAMEL?6:r.h/2;
+    if(allowed)surface_shadow_profile(r,radius,false,(p->base>>24)<128,solid_style);
+    Rect inside={r.x+2,r.y+2,r.w-4,r.h-4};
+    if(solid_style==MATERIAL_ENAMEL){retro_fill(r,radius,edge);retro_fill(inside,4,on&&allowed?p->primary:p->panel);}
+    else{pill(r,radius,edge);pill(inside,(r.h-4)/2,on&&allowed?p->primary:p->panel);}
     int knob=r.h-8;
     pill((Rect){on?r.x+r.w-knob-4:r.x+4,r.y+4,knob,knob},knob/2,
          allowed?(on?p->base:p->text):p->secondary);
@@ -266,11 +293,11 @@ static void draw_setup(const UiView *v){
         rest_center(269+lift,650,3,p->text,setup_text(w,2034));pill((Rect){265,321,324,5},3,p->outline);
         if(t)pill((Rect){265,321,(int)(324*t/17),5},3,p->primary);return;
     }
-    const unsigned saved_material=solid_style;const bool saved_dark=dark_mode;
+    const unsigned saved_material=solid_style,saved_pattern=current_pattern;const bool saved_dark=dark_mode;
     const Palette *saved_palette=appearance_material_palette(current_theme,saved_dark,saved_material);
     /* Live and staged panels use the same material tokens; temporarily stage
        the draw colors without changing preferences, selection or revision. */
-    solid_style=o->solid;dark_mode=o->dark!=0;apply_palette_colors(p);
+    solid_style=o->solid;current_pattern=o->pattern;dark_mode=o->dark!=0;apply_palette_colors(p);
     unsigned page=w->step,n=setup_rows(page);char ordinal[20];
     static const Icon marks[]={ICON_LANGUAGE,ICON_PALETTE,ICON_EYE_OFF,ICON_GAMEPAD,ICON_CLOUD,ICON_CHECK};
     snprintf(ordinal,sizeof ordinal,"%u / %u",page+1,SETUP_PAGES);
@@ -294,7 +321,8 @@ static void draw_setup(const UiView *v){
         }else if(page==SETUP_APPEARANCE){
             if(i<10)shared_appearance_choice(r,p,focus,i-7,o,(CcLanguageMode)o->lang);
             else if(i<SETUP_WALLPAPER_FIRST)shared_appearance_display(r,p,focus,i-10,o,(CcLanguageMode)o->lang);
-            else shared_wallpaper_tile(r,p,o->solid,i-SETUP_WALLPAPER_FIRST,o->wallpaper==i-SETUP_WALLPAPER_FIRST,focus,(CcLanguageMode)o->lang);
+            else if(i<SETUP_PATTERN_FIRST)shared_wallpaper_tile(r,p,o->solid,i-SETUP_WALLPAPER_FIRST,o->wallpaper==i-SETUP_WALLPAPER_FIRST,focus,(CcLanguageMode)o->lang);
+            else shared_pattern_tile(r,p,o->solid,i-SETUP_PATTERN_FIRST,o->pattern==i-SETUP_PATTERN_FIRST,focus,(CcLanguageMode)o->lang);
         }else if(page==SETUP_PRIVACY){
             static const unsigned title[]={2025,2026,CC_TX_HIGHLIGHT_ALERTS_0891};
             static const unsigned help[]={CC_TX_SETUP_IP_HINT,CC_TX_SETUP_LINK_HINT,CC_TX_SETUP_ALERT_HINT};
@@ -307,7 +335,7 @@ static void draw_setup(const UiView *v){
             Rect val={r.x+r.w-224,r.y+15,211,r.h-30};
             pill(val,14,p->panel);setup_copy((Rect){val.x+8,val.y+3,val.w-16,val.h-6},1,p->text,setup_text(w,setup_value_id(o,i,page)),true);
         }else if(page==SETUP_CONTROLS){
-            if(!setup_control_visible(r))continue;
+            if(!setup_control_interior(r))continue;
             InputPrefs prefs=o->input_staged?o->input:input_defaults();
             prefs.style=(ControllerStyle)o->button_style;prefs.hover=o->hover;
             shared_control_tile(r,p,focus,control_document_order[i],prefs,o->reduce,true,(CcLanguageMode)o->lang,o->solid);
@@ -319,8 +347,8 @@ static void draw_setup(const UiView *v){
         }
     }
     if(page==SETUP_APPEARANCE){
-        const CcTextId sections[]={CC_TX_STYLE_COLORS,CC_TX_STYLE_MATERIAL,CC_TX_STYLE_DISPLAY,CC_TX_WALLPAPER_SECTION};
-        for(unsigned i=0;i<4;++i){int y=111+setup_appearance_headings[i]-w->appearance_scroll;
+        const CcTextId sections[]={CC_TX_STYLE_COLORS,CC_TX_STYLE_MATERIAL,CC_TX_STYLE_DISPLAY,CC_TX_WALLPAPER_SECTION,CC_TX_PANEL_PATTERN_SECTION};
+        for(unsigned i=0;i<5;++i){int y=111+setup_appearance_headings[i]-w->appearance_scroll;
             if(y>=111&&y+SETTINGS_SECTION_H<=391)settings_panel_heading(27+CONTROL_DOC_INSET,y,780-2*CONTROL_DOC_INSET,p,setup_text(w,sections[i]));}
         const int thumb=278*SETUP_APPEARANCE_H/SETUP_APPEARANCE_END;
         pill((Rect){813,112,13,278},6,p->outline);
@@ -362,5 +390,5 @@ static void draw_setup(const UiView *v){
     }
     if(w->error){pill((Rect){27,367,800,30},6,p->base);setup_copy((Rect){30,367,794,28},1,p->text,setup_text(w,w->error==3?2039:w->error==2?2038:2037),false);}
     setup_footer(w,p);
-    solid_style=saved_material;dark_mode=saved_dark;apply_palette_colors(saved_palette);
+    solid_style=saved_material;current_pattern=saved_pattern;dark_mode=saved_dark;apply_palette_colors(saved_palette);
 }

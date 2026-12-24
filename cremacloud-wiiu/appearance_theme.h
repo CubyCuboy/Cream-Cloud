@@ -32,14 +32,15 @@ static const Palette themes_dark[]={
 };
 enum { THEME_COUNT=sizeof(themes)/sizeof(themes[0]),
        APPEARANCE_SOLID=THEME_COUNT+1, APPEARANCE_AERO, APPEARANCE_LIGHT, APPEARANCE_DARK, APPEARANCE_SAVE_GRID, APPEARANCE_CLOCK, APPEARANCE_ENAMEL, APPEARANCE_DRAWER,
-       APPEARANCE_WALLPAPER_FIRST, APPEARANCE_END=APPEARANCE_WALLPAPER_FIRST+WALLPAPER_COUNT };
+       APPEARANCE_WALLPAPER_FIRST, APPEARANCE_PATTERN_FIRST=APPEARANCE_WALLPAPER_FIRST+WALLPAPER_COUNT,
+       APPEARANCE_END=APPEARANCE_PATTERN_FIRST+PANEL_PATTERN_COUNT };
 enum { CLOCK_24H, CLOCK_12H, CLOCK_HIDDEN, CLOCK_MODE_COUNT };
 _Static_assert(sizeof(themes_dark)==sizeof(themes),"both modes must carry the same palettes");
 
 /* Keep the existing on-disk style slot compatible: 0 Aero, 1 Solid; 2 is Retro (legacy Enamel slot).
  * Palette and light/dark remain independent. */
 enum { MATERIAL_AERO, MATERIAL_SOLID, MATERIAL_ENAMEL, MATERIAL_COUNT };
-typedef struct { unsigned theme, notch, solid; bool dark, save_grid; unsigned clock; bool drawer; unsigned wallpaper; } AppearancePrefs;
+typedef struct { unsigned theme, notch, solid; bool dark, save_grid; unsigned clock; bool drawer; unsigned wallpaper, pattern; } AppearancePrefs;
 
 static inline const Palette *appearance_palette(unsigned index,bool dark)
 {
@@ -145,8 +146,8 @@ static inline AppearancePrefs appearance_read(FILE *file)
     char line[128];
     if(!fgets(line,sizeof(line),file))return prefs;
     char *pos=line;
-    unsigned long value[8]={0};
-    for(unsigned i=0;i<8;++i) {
+    unsigned long value[9]={0};
+    for(unsigned i=0;i<9;++i) {
         while(isspace((unsigned char)*pos))++pos;
         if(!isdigit((unsigned char)*pos))break;
         char *end;
@@ -163,14 +164,16 @@ static inline AppearancePrefs appearance_read(FILE *file)
     prefs.save_grid=value[4]==1;
     prefs.drawer=value[6]==1;
     prefs.wallpaper=value[7]<WALLPAPER_COUNT?(unsigned)value[7]:WALLPAPER_ORIGINAL;
+    prefs.pattern=value[8]<PANEL_PATTERN_COUNT?(unsigned)value[8]:PANEL_PATTERN_NONE;
     prefs.clock=value[5]<CLOCK_MODE_COUNT?(unsigned)value[5]:CLOCK_24H;
     return prefs;
 }
 static inline bool appearance_write(FILE *file,AppearancePrefs prefs)
 {
-    return file && fprintf(file,"%u %u %u %u %u %u %u %u\n",prefs.theme,prefs.solid<MATERIAL_COUNT?prefs.solid:MATERIAL_AERO,
+    return file && fprintf(file,"%u %u %u %u %u %u %u %u %u\n",prefs.theme,prefs.solid<MATERIAL_COUNT?prefs.solid:MATERIAL_AERO,
         prefs.notch&127u,(unsigned)prefs.dark,(unsigned)prefs.save_grid,
-        prefs.clock<CLOCK_MODE_COUNT?prefs.clock:CLOCK_24H,(unsigned)prefs.drawer,prefs.wallpaper<WALLPAPER_COUNT?prefs.wallpaper:WALLPAPER_ORIGINAL)>0;
+        prefs.clock<CLOCK_MODE_COUNT?prefs.clock:CLOCK_24H,(unsigned)prefs.drawer,prefs.wallpaper<WALLPAPER_COUNT?prefs.wallpaper:WALLPAPER_ORIGINAL,
+        prefs.pattern<PANEL_PATTERN_COUNT?prefs.pattern:PANEL_PATTERN_NONE)>0;
 }
 
 /* Palette-relative placeholder tint, used by both the software canvas and

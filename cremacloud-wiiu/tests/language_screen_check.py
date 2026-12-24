@@ -34,6 +34,7 @@ static bool has(const char *s){for(unsigned i=0;i<n;++i)if(!strcmp(s,labels[i]))
 #define draw_proto_shell(...) ((void)0)
 #define draw_notch(...) ((void)0)
 #define pill(...) ((void)0)
+#define retro_fill(...) ((void)0)
 #define action_icon(...) ((void)0)
 static void card(Rect r,uint32_t e,uint32_t f){(void)r;(void)e;(void)f;++panels;}
 static void horizontal(int x,int y,int w,uint32_t tone){assert(w>0);(void)x;(void)y;(void)tone;++dividers;}

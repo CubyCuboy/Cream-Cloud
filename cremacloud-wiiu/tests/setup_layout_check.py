@@ -9,8 +9,8 @@ typedef struct { int x,y,w,h; } Rect;
 #include "setup_layout.h"
 static int collides(Rect a,Rect b){return a.x<b.x+b.w && a.x+a.w>b.x && a.y<b.y+b.h && a.y+a.h>b.y;}
 int main(void){
- const unsigned appearance_first[]={0,7,9,SETUP_WALLPAPER_FIRST};
- for(unsigned i=0;i<4;++i)assert(setup_appearance_top(appearance_first[i])>=setup_appearance_headings[i]+SETTINGS_SECTION_H);
+ const unsigned appearance_first[]={0,7,9,SETUP_WALLPAPER_FIRST,SETUP_PATTERN_FIRST};
+ for(unsigned i=0;i<5;++i)assert(setup_appearance_top(appearance_first[i])>=setup_appearance_headings[i]+SETTINGS_SECTION_H);
  for(unsigned first=0;first<2;++first)for(unsigned p=0;p<SETUP_PAGES;++p){
   SetupWizard w={0};w.first=first;w.step=p;
   unsigned n=setup_rows(p),k=setup_items(&w);
