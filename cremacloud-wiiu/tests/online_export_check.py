@@ -4,6 +4,7 @@ root=Path(__file__).resolve().parents[1]
 main=(root/'main.c').read_text('utf8')
 ui=(root/'ui.c').read_text('utf8')
 a=main.index('static int online_stat(');b=main.index('extern uint32_t online_act_init(',a)
+c=main.index('static bool prepare_online_export(');d=main.index('static void *online_export_run(',c)
 # Real copy/verification/cleanup code compiled against a disposable local
 # fixture. No console credentials or actual user files are involved.
 cpp=r"""
@@ -18,6 +19,7 @@ cpp=r"""
 #include <fstream>
 #include <vector>
 #include <string>
+#include "online_export_state.h"
 #ifdef _WIN32
 #include <direct.h>
 #define mkdir(a,b) _mkdir(a)
@@ -32,7 +34,14 @@ cpp=r"""
 #endif
 using namespace std;
 static atomic_bool online_stop;
-static atomic_uint online_bytes;
+static atomic_uint online_bytes,online_phase;
+static uint64_t mock_time=0x123;
+static uint64_t OSGetTime(){return mock_time;}
+enum {CC_TX_COULD_NOT_MOUNT_THE_SD_CARD_0693,CC_TX_ONLINE_RESULT_SAVED,
+ CC_TX_ONLINE_EXPORT_CANCELLED,CC_TX_COPY_INCOMPLETE_CHECK_FREE_SPACE_ON_SD_0317,
+ CC_TX_ONLINE_ACTIVE_UNAVAILABLE};
+static const char *cc_text(int id){return "synthetic result";}
+static bool prepare_active_account_export(const char *,const char *){return false;} // no live account access
 struct dirent {char d_name[512];};
 struct DIR {vector<string> names;size_t pos=0;dirent entry;};
 DIR *opendir(const char *p){
@@ -46,7 +55,7 @@ dirent *readdir(DIR*d){
  strcpy(d->entry.d_name,d->names[d->pos++].c_str());return &d->entry;
 }
 void closedir(DIR*d){delete d;}
-"""+main[a:b]+r"""
+"""+main[a:b]+main[c:d]+r"""
 static void put(const string&p,const string&s){ofstream f(p,ios::binary);f<<s;}
 static string read(const string&p){ifstream f(p,ios::binary);return string((istreambuf_iterator<char>(f)),{});}
 int main(int argc,char**argv){
@@ -83,6 +92,29 @@ int main(int argc,char**argv){
  assert(online_find_dump(dir.c_str(),dump,sizeof(dump)));
  put(root+"/seeprom.bin","invalid");
  assert(!online_find_dump(dir.c_str(),dump,sizeof(dump)));
+ // Exercise the actual local publish entry point and real output byte count.
+ put(root+"/seeprom.bin",string(512,'y'));
+ put(root+"/Synthetic user/mlc01/usr/synthetic.txt","abcde");
+ filesystem::create_directories(dir+CREAM_CONFIG_DIR);
+ OnlineExportReceipt receipt={};
+ char notice[256]={};
+ atomic_store(&online_bytes,0);
+ assert(prepare_online_export(dir.c_str(),notice,sizeof(notice),&receipt));
+ assert(receipt.valid&&!receipt.active_account&&receipt.verified_bytes==1541);
+ assert(!strcmp(receipt.name,"Online-123"));
+ string result=dir+CREAM_CONFIG_DIR+"/Online/"+receipt.name;
+ assert(read(result+"/Synthetic user/mlc01/usr/synthetic.txt")=="abcde");
+ assert(read(root+"/Synthetic user/mlc01/usr/synthetic.txt")=="abcde");
+ // Collision does not replace an existing verified copy.
+ atomic_store(&online_bytes,0);
+ assert(!prepare_online_export(dir.c_str(),notice,sizeof(notice),&receipt));
+ assert(!receipt.valid&&receipt.verified_bytes==0&&read(result+"/otp.bin")==string(1024,'x'));
+ // Cancel cannot publish a new directory or modify either source/previous copy.
+ mock_time=0x124;online_stop=true;atomic_store(&online_bytes,0);
+ assert(!prepare_online_export(dir.c_str(),notice,sizeof(notice),&receipt));
+ assert(!receipt.valid&&!filesystem::exists(dir+CREAM_CONFIG_DIR+"/Online/Online-124"));
+ assert(!filesystem::exists(dir+CREAM_CONFIG_DIR+"/Online/.preparando-124"));
+ assert(read(root+"/otp.bin")==string(1024,'x')&&read(result+"/otp.bin")==string(1024,'x'));
  puts("Bounded verified local copy, recent per-user Dumpling layout, cancellation and source preservation passed.");
 }
 """
@@ -93,5 +125,5 @@ modal=(root/'online_export_modal.inc').read_text('utf8')
 assert 'if(view->online_exporting)return (' in ui and 'view->online_export_bytes' in modal
 with tempfile.TemporaryDirectory() as td:
  p=Path(td);(p/'check.cpp').write_text(cpp,'utf8')
- cmd=['cl','/nologo','/std:c++17','/EHsc','/utf-8','check.cpp'] if shutil.which('cl') else ['c++','-std=c++17','check.cpp','-o','check']
+ cmd=['cl','/nologo','/std:c++17','/EHsc','/utf-8','/I'+str(root),'check.cpp'] if shutil.which('cl') else ['c++','-std=c++17','-I'+str(root),'check.cpp','-o','check']
  subprocess.run(cmd,cwd=p,check=True);subprocess.run([str(p/('check.exe' if os.name=='nt' else 'check')),str(p)],cwd=p,check=True)

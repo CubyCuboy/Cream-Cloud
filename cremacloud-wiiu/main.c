@@ -297,14 +297,21 @@ static bool prepare_active_account_export(const char *mount,const char *part)
     const char *error=NULL;
     bool ok=archive_account_local_verified(out,mount,&account,online_running,online_verifying,&error);
     if(fflush(out)!=0)ok=false;
-    long bytes=ftell(out);if(bytes>0)atomic_store(&online_bytes,(unsigned)bytes);
     if(fclose(out)!=0)ok=false;
+    /* The verifier may have moved the ZIP cursor. The result must describe
+       the actual, closed, verified file, never that transient offset. */
+    struct stat completed;
+    if(ok){
+        ok=online_stat(file,&completed)==0 && S_ISREG(completed.st_mode) &&
+            completed.st_size>0 && (uint64_t)completed.st_size<=UINT32_MAX;
+        if(ok)atomic_store(&online_bytes,(unsigned)completed.st_size);
+    }
     if(!ok)remove(file);
     return ok&&online_running();
 }
 static bool prepare_online_export(const char *mount,char *notice,size_t capacity,OnlineExportReceipt *receipt)
 {
-    *receipt=(OnlineExportReceipt){0};
+    memset(receipt,0,sizeof(*receipt));
     if(!mount){
         snprintf(notice,capacity,"%s",cc_text(CC_TX_COULD_NOT_MOUNT_THE_SD_CARD_0693));return false;
     }
@@ -313,6 +320,8 @@ static bool prepare_online_export(const char *mount,char *notice,size_t capacity
     char root[400],part[450],final[450];struct stat existing;
     unsigned long long id=(unsigned long long)OSGetTime();
     OnlineExportReceipt candidate;
+    size_t remaining=128*1024*1024;unsigned entries=8192;
+    bool ok=false;
     if(!online_receipt_prepare(&candidate,id,dumpling))goto failed;
     snprintf(root,sizeof(root),"%s" CREAM_CONFIG_DIR "/Online",mount);
     mkdir(root,0777);
@@ -322,10 +331,8 @@ static bool prepare_online_export(const char *mount,char *notice,size_t capacity
     /* Stage the exact private dump layout. No cross-account merging, emulator
        injection, credentials readout, or network request is made. */
     if(online_stat(part,&existing)==0||errno!=ENOENT)goto failed;
-    size_t remaining=128*1024*1024;unsigned entries=8192;
     /* Create the staging root ourselves before any cleanup can be authorized. */
     if(mkdir(part,0777)!=0)goto failed;
-    bool ok=false;
     if(!dumpling){ok=prepare_active_account_export(mount,part);}
     else {
     atomic_store(&online_phase,ONLINE_COPY);
@@ -351,6 +358,7 @@ static bool prepare_online_export(const char *mount,char *notice,size_t capacity
         ok=!atomic_load(&online_stop) && online_stat(final,&existing)!=0 && errno==ENOENT && rename(part,final)==0;
     }else ok=false;
     if(ok){
+        candidate.verified_bytes=atomic_load(&online_bytes);
         candidate.valid=true;*receipt=candidate;
         snprintf(notice,capacity,"%s",cc_text(CC_TX_ONLINE_RESULT_SAVED));return true;
     }
@@ -2232,6 +2240,7 @@ int main(int argc, char **argv)
             if(atomic_load_explicit(&online_done,memory_order_acquire)){
                 pthread_join(online_job.thread,NULL);online_job.active=false;
                 view.online_export_receipt=online_job.receipt;
+                view.online_export_bytes=atomic_load(&online_bytes);
                 view.online_export_phase=online_result_phase(online_job.ok&&online_job.receipt.valid,atomic_load(&online_stop));
                 view.online_export_cancel_requested=false;
                 snprintf(view.online_export_message,sizeof(view.online_export_message),"%s",online_job.notice);

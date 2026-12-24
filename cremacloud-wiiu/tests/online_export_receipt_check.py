@@ -7,7 +7,16 @@ main=(root/'main.c').read_text('utf8')
 page=(root/'online_export_settings.inc').read_text('utf8')
 modal=(root/'online_export_modal.inc').read_text('utf8')
 assert 'if(page==6){draw_online_settings(view);return;}' in ui
-assert 'if(view->online_exporting){sc_close();draw_online_export(view);return;}' in ui
+assert 'sc_close();draw_online_export(view);return;' in ui
+assert 'if(!capture){motion_count=0;lan_motion.kind=LAN_MOTION_NONE;}' in ui
+assert ui.count('if(present_online_modal(view,redraw))return;')==2 # GPU and software
+assert 'if(view->online_exporting)\n        return online_visual_due(' in ui
+assert 'activity_line(' not in modal and 'add_motion(' not in modal
+present=ui[ui.index('static bool present_online_modal('):ui.index('static void draw_frame(')]
+assert 'draw_motions(' not in present and 'draw_clock_layer(' not in present and 'draw_lan_motion(' not in present
+assert present.index('if(renderer)update_scene();')<present.index('online_visual_begin(')
+assert 'online_visual_presented(' in present
+assert present.count('draw_online_motion(')==3 # both GPU outputs and software
 scope_guard=ui[ui.index('static int sc_scope(const UiView *v){'):].split('return SC_NONE;',1)[0]
 assert 'v->online_exporting' in scope_guard and 'update_view()->phase==UPDATE_READY' in scope_guard and '||' in scope_guard
 assert 'if(ui_update_sheet(view)||view->online_exporting)return -1;' in ui
@@ -19,6 +28,9 @@ assert 'online_exporting=false;dirty=true;' in main and 'online_exporting=false;
 worker=main[main.index('static bool prepare_online_export('):main.index('static void *online_export_run(')]
 assert worker.index('online_verify_tree(source,part,0)')<worker.index('rename(part,final)==0')<worker.index('candidate.valid=true;*receipt=candidate;')
 assert 'if(ok&&!atomic_load(&online_stop))' in worker
+assert worker.index('rename(part,final)==0')<worker.index('candidate.verified_bytes=atomic_load(&online_bytes)')
+active=main[main.index('static bool prepare_active_account_export('):main.index('static bool prepare_online_export(')]
+assert 'online_stat(file,&completed)==0' in active and 'ftell(out)' not in active
 assert 'online_result_phase(online_job.ok&&online_job.receipt.valid' in main
 assert 'online_export_action(phase,online_job.active' in main
 # Use the exact hit tests of the production pointer dispatcher, not a
@@ -69,7 +81,7 @@ typedef struct {
  char online_export_message[256],settings_notice[120];
 } UiView;
 static char texts[96][256];static unsigned text_n,buttons,last_button,outer_cards;
-static Rect last_box;
+static Rect last_box;static uint64_t formatted_bytes;
 static bool contains(Rect r,int x,int y){return x>=r.x&&x<r.x+r.w&&y>=r.y&&y<r.y+r.h;}
 static void record(const char *s){assert(text_n<96);snprintf(texts[text_n++],256,"%s",s);}
 static bool shown(const char *s){for(unsigned i=0;i<text_n;i++)if(!strcmp(texts[i],s))return true;return false;}
@@ -89,7 +101,7 @@ static void focus_line(Rect r){}
 static void activity_line(int x,int y,int w){}
 static void draw_proto_shell(const UiView *v,unsigned page){}
 static void draw_notch(const UiView *v){}
-static void file_browser_size(char *s,size_t n,unsigned bytes){snprintf(s,n,"%u bytes",bytes);}
+static void file_browser_size(char *s,size_t n,uint64_t bytes){formatted_bytes=bytes;snprintf(s,n,"%llu bytes",(unsigned long long)bytes);}
 #include "online_export_settings.inc"
 #include "online_export_modal.inc"
 static int touch(int x,int y,const UiView *view){
@@ -114,22 +126,24 @@ int main(void){
   new_frame();draw_online_export(&v);
   assert(!shown("CC_TX_ONLINE_RESULT_READY")&&!shown(ONLINE_DESTINATION_DIR));
   if(phase<ONLINE_PUBLISH)check_action(&v,CC_TX_B_CANCEL_0202);
-  else assert(!buttons&&touch(520,395,&v)==UI_NONE);
+  else assert(!buttons&&touch(online_export_action_box.x+2,online_export_action_box.y+2,&v)==UI_NONE);
   assert(online_export_action(phase,true,false,false,false,true,false)==ONLINE_ACTION_NONE);
   assert(online_export_action(phase,true,false,false,false,false,true)==(phase<ONLINE_PUBLISH?ONLINE_ACTION_CANCEL:ONLINE_ACTION_NONE));
   assert(online_export_action(phase,true,true,false,true,false,false)==ONLINE_ACTION_NONE);
  }
  v.online_export_phase=ONLINE_COPY;v.online_export_cancel_requested=true;
  new_frame();draw_online_export(&v);
- assert(shown("CC_TX_ONLINE_CANCELING")&&!buttons&&touch(520,395,&v)==UI_NONE);
+ assert(shown("CC_TX_ONLINE_CANCELING")&&!buttons&&touch(online_export_action_box.x+2,online_export_action_box.y+2,&v)==UI_NONE);
  assert(online_export_action(ONLINE_COPY,true,false,true,true,false,true)==ONLINE_ACTION_NONE);
  v.online_export_cancel_requested=false;
  for(unsigned phase=ONLINE_OK;phase<=ONLINE_CANCELED;++phase){
-  v.online_export_phase=phase;v.online_export_receipt.valid=phase==ONLINE_OK;
+  v.online_export_phase=phase;v.online_export_receipt.valid=phase==ONLINE_OK;v.online_export_receipt.verified_bytes=12345678;
   snprintf(v.online_export_message,sizeof(v.online_export_message),"Synthetic error detail");
   new_frame();draw_online_export(&v);check_action(&v,CC_TX_ONLINE_DONE_ACTION);
   assert(shown("CC_TX_ONLINE_RESULT_READY")==(phase==ONLINE_OK));
   assert(shown(ONLINE_DESTINATION_DIR)==(phase==ONLINE_OK));
+  assert(shown("CC_TX_ONLINE_VERIFIED_BYTES")== (phase==ONLINE_OK));
+  if(phase==ONLINE_OK)assert(formatted_bytes==12345678);
   assert(shown("CC_TX_ONLINE_RESULT_FAILED")==(phase==ONLINE_FAILED));
   assert(shown("CC_TX_ONLINE_RESULT_CANCELED")==(phase==ONLINE_CANCELED));
   assert(online_export_action(phase,false,true,false,false,true,false)==ONLINE_ACTION_DISMISS);
@@ -154,6 +168,34 @@ int main(void){
  assert(online_result_phase(true,true)==ONLINE_OK); /* late cancel can't undo saved copy */
  assert(online_result_phase(false,true)==ONLINE_CANCELED);
  assert(online_result_phase(false,false)==ONLINE_FAILED);
+ /* Modal is larger, with explicit non-overlapping regions for title, hero, detail and footer. */
+ assert(online_export_window.w>758&&online_export_window.h>394);
+ assert(online_export_window.x+online_export_window.w<WIDTH&&online_export_window.y+online_export_window.h<HEIGHT);
+ assert(online_export_hero.y+online_export_hero.h<online_export_detail.y);
+ assert(online_export_detail.y+online_export_detail.h<online_export_action_box.y);
+ /* Actual visual state is reset on terminal transitions; no busy segment or
+    unbounded terminal pulse can persist. Reduced-motion is static. */
+ OnlineExportVisual visual={0};
+ online_visual_begin(&visual,ONLINE_COPY,1000);
+ assert(online_visual_due(&visual,ONLINE_COPY,false)&&!online_visual_due(&visual,ONLINE_COPY,true));
+ assert(online_visual_busy_offset(&visual,1000,false,600)==0);
+ assert(online_visual_busy_offset(&visual,1800,false,600)==600);
+ for(unsigned state=ONLINE_OK;state<=ONLINE_CANCELED;++state){
+   online_visual_begin(&visual,state,2000);
+   assert(online_visual_due(&visual,state,false));
+   assert(online_visual_result_span(&visual,2000,false,74)==0);
+   assert(online_visual_result_span(&visual,2100,false,74)>0);
+   assert(online_visual_result_span(&visual,2260,false,74)==74);
+   assert(online_visual_result_span(&visual,2000,true,74)==74);
+   online_visual_presented(&visual,2100,false);
+   assert(!visual.settled);
+   online_visual_presented(&visual,2260,false);
+   assert(visual.settled&&!online_visual_due(&visual,state,false));
+   online_visual_begin(&visual,state,9000);
+   assert(visual.settled&&!online_visual_due(&visual,state,false));
+ }
+ online_visual_begin(&visual,ONLINE_PREPARE,9000);
+ assert(!visual.settled&&online_visual_due(&visual,ONLINE_PREPARE,false));
  puts("Online settings and rendered export states: exact receipt, real progress, success/failure/cancel, no ghost action and deliberate dismissal.");
 }
 """

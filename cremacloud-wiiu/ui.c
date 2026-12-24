@@ -736,6 +736,7 @@ static SDL_Texture *cloud_stamp[2],*update_spinner[2],*vertical_pad_mask[2][CONT
 static bool settings_axis_software;
 static unsigned settings_axis_painted;
 static size_t motion_count;
+static OnlineExportVisual online_visual;
 static bool add_motion(Rect area, uint32_t color, MotionKind kind);
 static bool tv_initialized[2];
 static bool have_frame, transition_cards, transition_panel;
@@ -12910,7 +12911,12 @@ static void draw_screen(const UiView *view)
     render_wiimote=view->wiimote_control;
     pane_wide=legacy_pane(view);
     if(!capture&&!sc_frame_only)memset(sc_z,0,sizeof(sc_z));
-    if(view->online_exporting){sc_close();draw_online_export(view);return;}
+    if(view->online_exporting){
+        /* Never retain the old decompression/progress motions underneath
+           this full-screen operation. It has its own bounded compositor. */
+        if(!capture){motion_count=0;lan_motion.kind=LAN_MOTION_NONE;}
+        sc_close();draw_online_export(view);return;
+    }
     if(view->setup.active){sc_close();draw_setup(view);return;}
     if(view->cloud && (drive_view()->restoring || drive_view()->restore_finished)){
         sc_close();draw_restore_feedback(view,drive_view());return;
@@ -13246,6 +13252,9 @@ bool ui_animating(const UiView *view)
                        ir.grabbing!=pointer_presented.grabbing || ir.held!=pointer_presented.held || ir.pressed_ms!=pointer_presented.pressed_ms)) ||
         pointer_motion_due || pointer_motion_due!=pointer_fx_live_presented) &&
        now-last_present>=OSMillisecondsToTicks(renderer?17:40))return true;
+    if(view->online_exporting)
+        return online_visual_due(&online_visual,view->online_export_phase,reduce_hud)&&
+            now-last_present>=OSMillisecondsToTicks(renderer?32:48);
     if(!reduce_hud && !view->resting && !view->queue_open && !view->offer_open &&
        view->settings_open && !view->cache_page && view->settings_page==UI_UPDATE_PAGE &&
        !ui_update_sheet(view) && update_ui_busy(update_view()->phase) &&
@@ -13396,6 +13405,75 @@ static unsigned pour_overlay(const UiView *view,SDL_Renderer *output,OSTime now)
     return 2;
 }
 
+/* Draw the same small status motion in GPU and software. Busy uses a
+ * travelling segment, never an invented percentage. Terminal uses only
+ * the decorative left edge, then becomes permanently static. */
+static void online_motion_rect(SDL_Renderer *out,Rect r,uint32_t color)
+{
+    if(r.w<=0||r.h<=0)return;
+    if(out){
+        SDL_Rect area={r.x,r.y,r.w,r.h};
+        SDL_SetRenderDrawColor(out,color>>24,color>>16,color>>8,255);
+        SDL_RenderFillRect(out,&area);
+    }else for(int y=r.y;y<r.y+r.h;++y)horizontal(r.x,y,r.w,color);
+}
+static void draw_online_motion(SDL_Renderer *out,const UiView *view,uint64_t now,bool reduce)
+{
+    const uint32_t tone=online_export_tone(view);
+    if(online_terminal(view->online_export_phase)){
+        Rect r=online_export_result_edge;
+        online_motion_rect(out,r,icon_mix(cream,tone,24));
+        r.h=(int)online_visual_result_span(&online_visual,now,reduce,(unsigned)r.h);
+        online_motion_rect(out,r,tone);
+    }else{
+        Rect r=online_export_busy_track;
+        online_motion_rect(out,r,border);
+        const unsigned span=128;
+        r.x+=(int)online_visual_busy_offset(&online_visual,now,reduce,(unsigned)r.w-span);
+        r.w=(int)span;online_motion_rect(out,r,tone);
+    }
+}
+static bool present_online_modal(const UiView *view,bool redraw)
+{
+    if(!view->online_exporting){
+        online_visual=(OnlineExportVisual){0};
+        return false;
+    }
+    /* No clock, steam, notch animation, media layer, or stale busy motion may
+       be composited over the receipt, including during a drawer transition. */
+    transition_start=dock_started=notch_motion_started=gpu_notch_started=
+        gpu_dock_tab_started=gpu_dock_exit_started=0;
+#ifndef CREAM_PERF_BASELINE
+    gpu_notch_pending_redraw=false;cloud_entry_pending=false;
+#endif
+    motion_count=0;lan_motion.kind=LAN_MOTION_NONE;
+    if(redraw||!have_frame||needs_buffers||!online_visual.visible||
+       online_visual.phase!=view->online_export_phase){
+        draw_screen(view);
+        if(renderer)update_scene();
+        needs_buffers=false;
+    }
+    const uint64_t now=OSTicksToMilliseconds(OSGetSystemTime());
+    const bool reduce=(notch_options&NOTCH_REDUCE_MOTION)!=0;
+    online_visual_begin(&online_visual,view->online_export_phase,now);
+    if(renderer){
+        clear_output(renderer);SDL_RenderCopy(renderer,texture,NULL,NULL);
+        draw_online_motion(renderer,view,now,reduce);
+        draw_controller_pointer(renderer,view);SDL_RenderPresent(renderer);
+        if(pad_renderer){
+            clear_output(pad_renderer);SDL_RenderCopy(pad_renderer,pad_texture,NULL,NULL);
+            draw_online_motion(pad_renderer,view,now,reduce);
+            draw_controller_pointer(pad_renderer,view);SDL_RenderPresent(pad_renderer);
+        }
+    }else{
+        draw_online_motion(NULL,view,now,reduce);
+        if(frames[SCREEN_DRC])present(SCREEN_DRC,view);
+        if(frames[SCREEN_TV])present(SCREEN_TV,view);
+    }
+    online_visual_presented(&online_visual,now,reduce);
+    have_frame=true;last_present=last_tv_present=OSGetSystemTime();return true;
+}
+
 static void draw_frame(const UiView *view, bool redraw)
 {
     OSTime start = OSGetSystemTime();
@@ -13410,6 +13488,7 @@ static void draw_frame(const UiView *view, bool redraw)
         have_frame = false;
         redraw = true;
     }
+    if(present_online_modal(view,redraw))return;
     if(view->setup.active || view->update_layer || ui_update_sheet(view) || update_view()->phase==UPDATE_READY){
         transition_start=0;
         if(redraw || !have_frame)draw_screen(view);
@@ -14516,6 +14595,7 @@ static void gpu_frame(const UiView *view, bool redraw)
         redraw=true;
     }
     last_layout=(int)compact_drawer;last_sim=view->notch_demo;
+    if(present_online_modal(view,redraw))return;
     if(view->setup.active || view->update_layer || ui_update_sheet(view) || update_view()->phase==UPDATE_READY){
         /* No prior notch/scroll transitions or live movie layer over the modal. */
         if(redraw || !have_frame || needs_buffers){draw_screen(view);update_scene();needs_buffers=false;}
