@@ -19,7 +19,7 @@ static MusicCycle music_cycle;
 typedef unsigned char Uint8;
 typedef unsigned short Uint16;
 typedef short Sint16;
-typedef struct {unsigned channels,pos;} drmp3;
+typedef struct {unsigned channels,pos;uint64_t currentPCMFrame;unsigned delayInPCMFrames;} drmp3;
 static unsigned reads,seek_failures,clock_ms;
 static unsigned SDL_GetTicks(void){return clock_ms;}
 static size_t drmp3_read_pcm_frames_s16(drmp3 *d,size_t n,Sint16 *pcm){
@@ -34,7 +34,8 @@ static MusicWav music_wav;
 static atomic_bool muted,repeat_track=true,music_finished,music_restart_requested,video_focus,os_audio_suspended,clear_transients;
 static bool music_silenced,music_ready,music_played,music_starved,music_read_missing;
 static atomic_bool music_buffering=true,music_io_wait,rest_fill_active;
-static atomic_uint music_underruns,music_recoveries;
+static atomic_uint music_underruns,music_recoveries,music_exact_duration_ms,music_seek_request,music_rendered_frames;
+static atomic_bool music_callback_reset,effect_audition;static unsigned effect_audition_gain=65536;
 static MusicReadRetry music_retry;
 static unsigned rest_fill_cursor,rest_fill_gain;
 static int rest_fill_sample(bool active){(void)active;return 0;}
@@ -49,6 +50,9 @@ static int levels[3]={100,100,100};
 enum { CLIP_RING_FRAMES=32,AUDIO_SPECTRUM_BARS=8 };
 static MusicPrefetch music_prefetch;
 static MusicPrefetchSnapshot snapshot;
+static int device;
+static void SDL_LockAudioDevice(int d){(void)d;}static void SDL_UnlockAudioDevice(int d){(void)d;}
+static void music_reset_recovery(void){music_retry=(MusicReadRetry){0};music_played=music_starved=music_read_missing=false;atomic_store(&music_buffering,true);atomic_store(&music_io_wait,false);}
 static void spectrum_feed(unsigned *bands,int value){(void)bands;(void)value;}
 static void spectrum_update(const unsigned *bands,unsigned count){(void)bands;(void)count;}
 #define SDL_memset memset
@@ -153,6 +157,15 @@ int main(void){
     /* Empty system source cannot count a pass or cause an endless retry. */
     MusicCycle empty={.system=true};
     assert(!music_cycle_repeat(&empty,true) && !empty.completed);
+    /* Audition gain reaches zero without editing the user's pause or
+       volume. At zero the callback does not consume queued music; exiting
+       resumes from the exact retained PCM position with a soft fade. */
+    music_prefetch_reset(&music_prefetch);atomic_store(&music_finished,false);music_ready=true;
+    atomic_store(&muted,false);atomic_store(&music_buffering,false);music_played=false;
+    Sint16 audition_pcm[4]={2000,2000,1000,1000};assert(music_prefetch_push(&music_prefetch,audition_pcm,2)==2);
+    atomic_store(&effect_audition,true);effect_audition_gain=0;unsigned before_audition=atomic_load(&music_prefetch.reader);
+    frame(out);assert(atomic_load(&music_prefetch.reader)==before_audition&&!muted&&levels[0]==100);
+    atomic_store(&effect_audition,false);frame(out);assert(atomic_load(&music_prefetch.reader)==before_audition+1&&effect_audition_gain==8&&!muted);
     return 0;
 }
 '''

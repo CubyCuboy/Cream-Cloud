@@ -14,7 +14,8 @@ assert 'drive_notice_cleared && !issue' in m and 'was_failed&&received' in m
 assert 'audio_notice(' not in (n/'notice_input.inc').read_text('utf8')
 assert 'bool remote_level=view.settings_page==2&&view.settings_selected==10' in m
 assert '((level||remote_level||music_order||effect_page) && (buttons & (VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT)))' in m
-assert 'else audio_adjust_remote_speaker((buttons&VPAD_BUTTON_LEFT)?-1:1)' in m
+assert 'if(buttons&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT))audio_adjust_remote_speaker((buttons&VPAD_BUTTON_LEFT)?-1:1)' in m
+assert 'audio_set_remote_speaker_level(d->value,false)' in m
 assert 'view.settings_page==2?controller_preview_remote(controller_now):-1' in m
 route=m[m.index('static int controller_preview_remote('):m.index('static unsigned rest_probe_controllers(')]
 assert 'external_battery[active_controller_channel].kind==CC_PAD_REMOTE' in route and 'now-external_seen[i]<=750u' in route
@@ -32,7 +33,7 @@ typedef unsigned char Uint8;
 typedef int pthread_t;typedef int WPADChan;typedef int WENCParams;typedef int WPADError;typedef void (*WPADCallback)(WPADChan,WPADError);
 enum{WPAD_SPEAKER_CMD_ON=1,WPAD_SPEAKER_CMD_UNMUTE,WPAD_SPEAKER_CMD_OFF,WPAD_SPEAKER_CMD_PLAY,WPAD_ERROR_NONE=0,WPAD_ERROR_NOT_READY=-2,WPAD_ERROR_NO_CONTROLLER=-1,WENC_MODE_RESET=0,WENC_MODE_CONTINUE=1};
 static int speakerVol=3,packets,powerups,powerdowns,amps,plays,resets,reset_packets,rejections,decoder_state,encoded_state;
-static uint32_t now,until,ack_at,last_send;
+static uint32_t now,until,ack_at,last_send,inject_time;
 static bool inject_new,fail_send,encoded_fail,inject_disconnect,encoded_reset;
 static int inject_at;
 static void inject(void);
@@ -48,10 +49,10 @@ static short sample(const Uint8 *p){return 900;}
 static unsigned WPADGetSpeakerVolume(void){return speakerVol;}
 static int WPADControlSpeaker(int ch,int op,WPADCallback cb){
  assert(ch==1);
- if(op==WPAD_SPEAKER_CMD_ON){++powerups;decoder_state=0;last_send=0;enabled=unmuted=played=false;ack=cb;ack_cmd=op;ack_at=now+400;}
+ if(op==WPAD_SPEAKER_CMD_ON){assert(!ack);++powerups;decoder_state=0;last_send=0;enabled=unmuted=played=false;ack=cb;ack_cmd=op;ack_at=now+400;}
  else if(op==WPAD_SPEAKER_CMD_UNMUTE){assert(enabled);ack=cb;ack_cmd=op;ack_at=now+180;}
- else if(op==WPAD_SPEAKER_CMD_PLAY){assert(enabled&&unmuted);played=true;++plays;}
- else if(op==WPAD_SPEAKER_CMD_OFF){++powerdowns;enabled=unmuted=false;ack=NULL;}
+ else if(op==WPAD_SPEAKER_CMD_PLAY){assert(enabled&&unmuted);++plays;ack=cb;ack_cmd=op;ack_at=now+120;}
+ else if(op==WPAD_SPEAKER_CMD_OFF){++powerdowns;if(cb){ack=cb;ack_cmd=op;ack_at=now+180;}else{enabled=unmuted=played=false;ack=NULL;}}
  return 0;
 }
 static bool WPADIsSpeakerEnabled(int ch){return enabled;}
@@ -68,7 +69,7 @@ static uint32_t WENCGetEncodeData(WENCParams *enc,int mode,int16_t *m,unsigned n
  if(encoded_reset){assert(decoder_state==0);*enc=0;++resets;}
  else assert(mode==WENC_MODE_CONTINUE&&*enc==decoder_state);
  encoded_state=++*enc;
- for(unsigned i=0;i<n;++i){int v=m[i]<0?-m[i]:m[i];assert(v<=24000);if(v>amps)amps=v;}
+ for(unsigned i=0;i<n;++i){int v=m[i]<0?-m[i]:m[i];assert(v<=30000);if(v>amps)amps=v;}
  if(encoded_fail){encoded_fail=false;return 0;}
  return n;
 }
@@ -80,9 +81,11 @@ static void SDL_Delay(unsigned d){
  if(ack&&now>=ack_at){
     if(ack_cmd==WPAD_SPEAKER_CMD_ON)enabled=true;
     else if(ack_cmd==WPAD_SPEAKER_CMD_UNMUTE)unmuted=true;
+    else if(ack_cmd==WPAD_SPEAKER_CMD_PLAY)played=true;
+    else if(ack_cmd==WPAD_SPEAKER_CMD_OFF)enabled=unmuted=played=false;
     WPADCallback fn=ack;ack=NULL;fn(1,WPAD_ERROR_NONE);
  }
- if(inject_new&&packets>=inject_at){inject_new=false;inject();}
+ if(inject_new&&packets>=inject_at&&now>=inject_time){inject_new=false;inject();inject_time=0;}
  if(now>=until)atomic_store(&stop_remote,true);
 }
 static int pthread_create(pthread_t *t,void *a,void*(*fn)(void*),void*b){return 0;}
@@ -99,7 +102,7 @@ int main(void){
  fixture_samples();
  int16_t filtered[600];size_t count=remote_pcm_prepare(samples,sizeof(samples)/2,48000,filtered,600);
  assert(count==300&&filtered[0]==0&&filtered[count-1]==0);
- assert(filtered[50]>=11000&&filtered[50]<=24000);
+ assert(filtered[50]>=11000&&filtered[50]<=30000);
  // Strong attenuation of samples alternating at source Nyquist (numeric DSP fixture).
  for(unsigned i=0;i<sizeof(samples);i+=2){int16_t v=(i&2)?12000:-12000;samples[i]=(uint16_t)v>>8;samples[i+1]=(uint8_t)v;}
  count=remote_pcm_prepare(samples,sizeof(samples)/2,48000,filtered,600);
@@ -117,28 +120,34 @@ int main(void){
  atomic_store(&remote_gain,30);atomic_store(&video_focus,true);remote_audio_request(AUDIO_NOTICE_ERROR);assert(!atomic_load(&remote_request));
  atomic_store(&video_focus,false);atomic_store(&os_audio_suspended,true);remote_audio_request(AUDIO_NOTICE_ERROR);assert(!atomic_load(&remote_request));
  atomic_store(&os_audio_suspended,false);remote_audio_request(AUDIO_NOTICE_INFO);turn(2100);
- assert(powerups==1&&powerdowns==1&&packets==10&&amps>3000&&amps<=7200&&resets==1);
+ assert(powerups==1&&powerdowns==1&&packets==10&&amps>3000&&amps<=9000&&resets==1);
  int base=packets;
  atomic_store(&remote_gain,100);remote_audio_request(AUDIO_NOTICE_ERROR);turn(2100);
- assert(powerups==2&&powerdowns==2&&packets==base+10&&amps>=11000&&amps<=24000&&resets==2);
+ assert(powerups==2&&powerdowns==2&&packets==base+10&&amps>=11000&&amps<=30000&&resets==2);
  remote_audio_request(AUDIO_NOTICE_RESOLVED);now+=2800;turn(50);assert(powerups==2);
  remote_audio_request(AUDIO_NOTICE_INCOMING);audio_remote_channel(0);turn(50);assert(!atomic_load(&remote_request));
  base=packets;audio_remote_channel(1);now+=500;remote_audio_request(AUDIO_NOTICE_INFO);speakerVol=0;turn(2100);assert(packets==base);
  remote_audio_forget();audio_remote_channel(-1);audio_remote_preview_channel(1);speakerVol=3;
  atomic_store(&remote_gain,0);now+=1000;
  assert(audio_adjust_remote_speaker(1)&&audio_remote_speaker_level()==10);
- unsigned r=atomic_load(&remote_request);assert((r&REMOTE_PREVIEW_FLAG)&&(r&31u)==SOUND_PROFILE&&((r>>7)&3u)==1);
+ unsigned r=atomic_load(&remote_request);assert((r&REMOTE_PREVIEW_FLAG)&&(r&31u)==SOUND_SUCCESS&&((r>>7)&3u)==1);
  assert(audio_remote_sample_status()==REMOTE_SAMPLE_PENDING);
- requires_play=true;turn(2100);assert(packets==base+10&&amps>1000&&amps<=2400&&plays==1&&audio_remote_sample_status()==REMOTE_SAMPLE_SENT);
+ requires_play=true;turn(2100);assert(packets==base+10&&amps>1000&&amps<=3000&&plays==3&&audio_remote_sample_status()==REMOTE_SAMPLE_SENT);
  // New cue while speaker stays on: one RESET per hardware ON, previous
  // predictor retained and no too-fast packets; rejected send is not committed.
  base=packets;int before_reset=resets,before_reset_packets=reset_packets;
  now+=200;assert(audio_adjust_remote_speaker(1)&&audio_remote_speaker_level()==20);
  inject_at=packets+2;inject_new=true;fail_send=true;
  turn(2300);assert(audio_remote_speaker_level()==30&&resets==before_reset+2&&reset_packets==before_reset_packets+1&&rejections==1);
- assert(packets>base+10&&amps>3000&&amps<=7200&&audio_remote_sample_status()==REMOTE_SAMPLE_SENT);
+ assert(packets==base+20&&amps>3000&&amps<=9000&&audio_remote_sample_status()==REMOTE_SAMPLE_SENT);
  base=packets;assert(audio_adjust_remote_speaker(-1)&&audio_remote_speaker_level()==20);turn(2100);
- assert(packets==base+10&&amps>2000&&amps<=4800);
+ assert(packets==base+10&&amps>2000&&amps<=6000);
+ // Edit after the first complete sample but before warm ownership expires.
+ base=packets;int on_before=powerups;assert(audio_set_remote_speaker_level(10,false));
+ inject_at=packets+10;inject_new=true;inject_time=now+1000;
+ turn(2300);assert(audio_remote_speaker_level()==20&&powerups==on_before+1&&packets==base+20);
+ assert(audio_remote_sample_status()==REMOTE_SAMPLE_SENT);
+ assert(remote_volume_step(100,0)==100&&remote_volume_step(0,-1)==0&&remote_volume_step(95,1)==100);
  base=packets;assert(audio_adjust_remote_speaker(-1)&&audio_remote_speaker_level()==10);
  assert(audio_adjust_remote_speaker(-1)&&!audio_remote_speaker_level()&&!atomic_load(&remote_request));
  turn(200);assert(packets==base&&audio_remote_sample_status()==REMOTE_SAMPLE_MUTED);

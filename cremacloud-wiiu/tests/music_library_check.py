@@ -52,9 +52,14 @@ static MusicCycle music_cycle;
 #endif
 #define atomic_store(p,v) (*(p)=(v))
 #define atomic_load(p) (*(p))
+#define atomic_fetch_add(p,v) (*(p)+=(v))
+#define atomic_uint unsigned
+#define atomic_bool bool
 #define CREAM_SYSTEM_MUSIC_CONTENT "system-test-content/"
-typedef struct {unsigned sampleRate;} drmp3;
-typedef struct {unsigned rate,channels;long start;} MusicWav;
+typedef struct {unsigned sampleRate;uint64_t totalPCMFrameCount;} drmp3;
+#define DRMP3_UINT64_MAX UINT64_MAX
+static uint64_t drmp3_get_pcm_frame_count(drmp3 *d){return d->totalPCMFrameCount;}
+typedef struct {unsigned rate,channels;long start,end;} MusicWav;
 static drmp3 *decoder;
 static FILE *music;
 static MusicWav music_wav;
@@ -93,7 +98,7 @@ static bool music_wav_open(FILE *f,MusicWav *out) {
 static bool drmp3_init_file(drmp3 *d,const char *path,void *unused) {
     (void)unused;FILE *f=fopen(path,"rb");
     if(!f)return false;
-    bool result=fgetc(f)=='M';fclose(f);d->sampleRate=48000;return result;
+    bool result=fgetc(f)=='M';fclose(f);d->sampleRate=48000;d->totalPCMFrameCount=UINT64_MAX;return result;
 }
 static void drmp3_uninit(drmp3 *d){(void)d;}
 static bool drmp3_seek_to_pcm_frame(drmp3 *d,unsigned frame){return d && frame==0;}
@@ -116,7 +121,7 @@ static void SDL_PauseAudioDevice(int d,int f){(void)d;(void)f;}
 #define mkdir(p,m) _mkdir(p)
 #define unlink _unlink
 #endif
-""" + library + r"""
+""" + part(audio,"static atomic_uint music_rendered_frames","\n#ifdef CREAM_MUSIC_PREFETCH") + library + r"""
 typedef struct {int x,y,w,h;} Rect;
 typedef struct {
     bool settings_open,cache_page,queue_open,offer_open,delete_dialog,music_remove;

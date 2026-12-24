@@ -45,11 +45,15 @@ typedef bool atomic_bool;
 typedef int pthread_t;
 #define atomic_store(p,v) (*(p)=(v))
 #define atomic_load(p) (*(p))
+#define atomic_fetch_add(p,v) (*(p)+=(v))
+#define atomic_uint unsigned
 static int pthread_create(pthread_t *t,void *a,void *(*f)(void *),void *p){(void)t;(void)a;f(p);return 0;}
 static int pthread_join(pthread_t t,void *p){(void)t;(void)p;return 0;}
 typedef unsigned char Uint8;
 typedef short Sint16;
-typedef struct {unsigned sampleRate,channels;} drmp3;
+typedef struct {unsigned sampleRate,channels;uint64_t totalPCMFrameCount;} drmp3;
+#define DRMP3_UINT64_MAX UINT64_MAX
+static uint64_t drmp3_get_pcm_frame_count(drmp3 *d){return d->totalPCMFrameCount;}
 static drmp3 *decoder;
 static FILE *music;
 static MusicWav music_wav;
@@ -74,7 +78,7 @@ static void save_playback_preferences(void);
 static unsigned SDL_GetTicks(void){return 1234;}
 static bool drmp3_init_file(drmp3 *d,const char *p,void *unused){
     (void)unused;FILE *f=fopen(p,"rb");if(!f)return false;
-    bool ok=fgetc(f)=='M';fclose(f);d->sampleRate=48000;d->channels=2;return ok;
+    bool ok=fgetc(f)=='M';fclose(f);d->sampleRate=48000;d->channels=2;d->totalPCMFrameCount=UINT64_MAX;return ok;
 }
 static size_t drmp3_read_pcm_frames_s16(drmp3 *d,size_t n,Sint16 *pcm){(void)d;(void)pcm;return n;}
 static void drmp3_uninit(drmp3 *d){(void)d;}
@@ -102,7 +106,7 @@ static bool music_convert_output(FILE *in,FILE *out,MusicPickerKind k,const atom
 static void audio_path(char path[440],const char *file){
     snprintf(path,440,"%s" CREAM_CONFIG_DIR "/%s",mount_path,file);
 }
-'''+state+backend+r'''
+'''+part(a,'static atomic_uint music_rendered_frames','\n#ifdef CREAM_MUSIC_PREFETCH')+state+backend+r'''
 static void create(const char *path,char ch){FILE *f=fopen(path,"wb");assert(f);fputc(ch,f);assert(!fclose(f));}
 static void wave(const char *path){
     const unsigned char b[]={'R','I','F','F',40,0,0,0,'W','A','V','E','f','m','t',' ',16,0,0,0,

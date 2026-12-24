@@ -100,10 +100,12 @@ static const Rect rest_hold_button={10,3,52,56};
 enum { REST_CUP_SHOWN_W=40, REST_CUP_SHOWN_H=34 };
 static Rect rest_plus_rect(Rect cup){return (Rect){cup.x+(cup.w-30)/2,cup.y+42,30,14};}
 enum { EFFECT_SETTINGS_COUNT=SOUND_REST_POUR+2 };
-static const Rect rest_player={42,355,770,116};
-static const Rect rest_music_prev={55,414,78,40},rest_music_play={139,414,78,40},
-                  rest_music_next={223,414,78,40},rest_music_mute={307,414,122,40},
-                  rest_music_loop={435,414,88,40},rest_music_order={529,414,115,40},rest_music_rockola={650,414,148,40};
+static const Rect rest_player={30,355,794,116};
+static const Rect rest_music_prev={43,414,79,40},rest_music_play={128,414,79,40},
+                  rest_music_next={213,414,79,40},rest_music_mute={298,414,122,40},
+                  rest_music_loop={426,414,87,40},rest_music_order={519,414,138,40},rest_music_rockola={663,414,148,40};
+static const Rect rest_seek_summary={554,383,248,26},rest_seek_panel={169,274,516,70},rest_seek_track={217,309,420,8};
+static const Rect rest_volume_track={265,310,324,6};
 static const Rect rest_order_panel={460,232,344,174},rest_controller_panel={177,100,500,327};
 static Rect rest_order_row(unsigned i,int dy){return (Rect){473,268+(int)i*43+dy,318,36};}
 static Rect rest_controller_row(unsigned i){return (Rect){190,149+(int)i*44,474,40};}
@@ -120,9 +122,10 @@ static int rest_order_offset(const UiView *view,uint64_t now,bool reduce)
 static const Rect rest_volume_panel={179,277,496,67},rest_volume_down={193,295,54,35},rest_volume_up={607,295,54,35};
 static const Rect rockola_frame={38,71,778,400},rockola_back={52,422,126,35},
                   rockola_parent={188,422,226,35},rockola_library={426,422,376,35};
-static Rect rockola_row(size_t i){return (Rect){52,147+(int)i*49,750,43};}
-static Rect rockola_favorite(Rect row){return (Rect){row.x+row.w-171,row.y+5,75,row.h-10};}
-static Rect rockola_exclude(Rect row){return (Rect){row.x+row.w-90,row.y+5,84,row.h-10};}
+/* The last 28 px belong to the shared scrollbar, not to action buttons. */
+static Rect rockola_row(size_t i){return (Rect){52,147+(int)i*49,720,43};}
+static Rect rockola_favorite(Rect row){return (Rect){row.x+row.w-249,row.y+5,128,row.h-10};}
+static Rect rockola_exclude(Rect row){return (Rect){row.x+row.w-115,row.y+5,109,row.h-10};}
 
 #include "rest_pour_frames.inc"
 #include "rest_skin_masks.inc"
@@ -2128,6 +2131,8 @@ enum { EFFECT_SETTINGS_ROWS=5 };
 static const Rect effects_view={180,151,630,269};
 static Rect effects_row(size_t i){return (Rect){180,151+(int)i*54,630,48};}
 static Rect effects_preview(Rect row){return (Rect){row.x+row.w-63,row.y+6,54,row.h-12};}
+static Rect volume_track(Rect row){return (Rect){row.x+330,row.y+20,194,8};}
+static Rect volume_touch_box(Rect track){return (Rect){track.x-15,track.y-13,track.w+30,track.h+26};}
 static size_t effects_first(size_t selected){return selected>=EFFECT_SETTINGS_ROWS?selected-EFFECT_SETTINGS_ROWS+1:0;}
 static Rect theme_card(unsigned i)
 {
@@ -3346,6 +3351,36 @@ static int up_layer_hit(unsigned layer,int x,int y){
     return UI_NONE;
 }
 static const Rect drop_no_box={97,386,311,43},drop_yes_box={446,386,311,43},drop_prev_box={645,148,54,32},drop_next_box={704,148,54,32};
+static bool audio_slider_track(const UiView *v,unsigned kind,Rect *result){
+    if(!v||v->queue_open||v->offer_open||v->alerts_modal||v->setup.active||v->update_layer||v->drop_plan||
+       v->online_exporting||v->rest_order_phase||(compact_drawer&&(v->workspace_nav||rail_motion.px)))return false;
+    if(v->resting){
+        if(v->rest_rockola||v->rest_controller_menu)return false;
+        if(kind==0&&v->rest_volume_open){*result=rest_volume_track;return true;}
+        if(kind==4&&v->rest_seek_open&&!audio_loop_music()&&audio_music_timeline(NULL,NULL)){*result=rest_seek_track;return true;}
+        return false;
+    }
+    if(!v->settings_open||v->cache_page)return false;
+    Rect row,clip;
+    if(v->settings_page==UI_EFFECTS_PAGE && kind==1){
+        row=effects_row(0);row.y-=sc_owner==SC_SETTINGS_OTHER?sc_pos():(int)effects_first(v->settings_selected)*54;
+        clip=effects_view;
+    }else if(v->settings_page==2 && kind<=3){
+        unsigned index=kind==3?10:3+kind;if(!sound_control_enabled(index))return false;
+        row=sound_display(player_controls[index],sound_pos);clip=sound_viewport;
+    }else return false;
+    Rect logical=volume_track(row);Rect box=volume_touch_box(logical);
+    if(box.y<clip.y||box.y+box.h>clip.y+clip.h)return false;
+    *result=pane_rect(legacy_pane(v),logical);return true;
+}
+int ui_audio_slider_hit(const UiView *v,int x,int y,int *left,int *right){
+    if(workspace_body_hit_blocked(x,y))return -1;
+    for(unsigned kind=0;kind<5;++kind){Rect track;if(!audio_slider_track(v,kind,&track))continue;
+        if(!contains(volume_touch_box(track),x,y))continue;
+        if(left)*left=track.x;if(right)*right=track.x+track.w;return (int)kind;
+    }return -1;
+}
+bool ui_audio_slider_valid(const UiView *v,unsigned kind){Rect track;return audio_slider_track(v,kind,&track);}
 int ui_touch(int x, int y, const UiView *view)
 {
     if(view->rest_controller_menu){
@@ -3616,6 +3651,8 @@ static int ui_touch_at(int x,int y,const UiView *view)
         if(contains(rest_music_rockola,x,y))return UI_REST_ROCKOLA;
         if(audio_has_tracks()&&audio_music_output_available()&&contains(rest_music_order,x,y))return UI_REST_ORDER_OPEN;
         if(audio_has_tracks() && audio_music_output_available()){
+            if(!audio_loop_music()&&audio_music_timeline(NULL,NULL)&&contains(rest_seek_summary,x,y))return UI_REST_SEEK_OPEN;
+            if(view->rest_seek_open&&contains(rest_seek_panel,x,y))return UI_NONE;
             if(view->rest_volume_open){
                 if(contains(rest_volume_down,x,y))return UI_REST_VOL_DOWN;
                 if(contains(rest_volume_up,x,y))return UI_REST_VOL_UP;
@@ -6241,8 +6278,8 @@ static const Rect rest_music_art={72,368,47,35};
 static bool settings_music_meter(const UiView *view)
 {
     return view && !view->queue_open && !view->offer_open &&
-           ((view->resting && !view->rest_rockola) || (view->settings_open && view->settings_page==2 && !view->cache_page &&
-             settings_document_fully_visible(player_art,sound_viewport.y,sound_viewport.h,sound_pos))) &&
+           (view->settings_open && view->settings_page==2 && !view->cache_page &&
+             settings_document_fully_visible(player_art,sound_viewport.y,sound_viewport.h,sound_pos)) &&
            audio_has_tracks() && !audio_music_art(view->resting,NULL,NULL);
 }
 static Rect music_bar(Rect area,unsigned index,unsigned level)
@@ -6280,6 +6317,8 @@ static void draw_music_identity(Rect area)
         return;
     }
     if(!art){
+        if(area.h==rest_music_art.h){int x=area.x+area.w/2,y=area.y+area.h/2;
+            pill((Rect){x-10,y+3,13,8},4,accent);pill((Rect){x,y-11,3,19},1,accent);pill((Rect){x,y-11,9,3},1,accent);return;}
         unsigned level[AUDIO_SPECTRUM_BARS]={0};
         if(!renderer && !audio_paused_music())audio_music_spectrum(level);
         for(unsigned i=0;i<AUDIO_SPECTRUM_BARS;++i){
@@ -6506,23 +6545,21 @@ static bool sound_control_enabled(size_t i){
 }
 static const char *music_order_label(MusicOrder order)
 {
-    const CcTextId labels[]={CC_TX_ORDER_SEQUENTIAL,CC_TX_ORDER_SHUFFLE,CC_TX_ORDER_MANUAL};
+    const CcTextId labels[]={CC_TX_REST_ORDER_SHORT,CC_TX_ORDER_SHUFFLE,CC_TX_ORDER_MANUAL};
     return cc_text(labels[(unsigned)order%MUSIC_ORDER_COUNT]);
 }
 static const char *music_order_caption(void){return music_order_label(audio_music_order());}
+static void order_arrow_head(int x,int y,uint32_t tone){for(int i=0;i<=6;++i){horizontal(x-i,y-i,3,tone);horizontal(x-i,y+i,3,tone);}}
 static void music_order_icon(int x,int y,MusicOrder order,uint32_t tone)
 {
     if(order==MUSIC_ORDER_SEQUENTIAL){
-        for(int i=0;i<3;++i)horizontal(x-10,y-6+6*i,12,tone);
-        action_icon(x+3,y-5,1,ICON_PLAY,tone);
+        for(int j=-1;j<=1;++j)horizontal(x-12,y+j,22,tone);order_arrow_head(x+10,y,tone);
     }else if(order==MUSIC_ORDER_SHUFFLE){
-        for(int i=-7;i<=7;++i){horizontal(x+i,y+i,2,tone);horizontal(x+i,y-i,2,tone);}
-        horizontal(x+5,y-7,5,tone);horizontal(x+5,y+7,5,tone);
-        horizontal(x+8,y-8,2,tone);horizontal(x+8,y+6,2,tone);
+        for(int i=-10;i<=9;++i){horizontal(x+i,y+i*7/10,3,tone);horizontal(x+i,y-i*7/10,3,tone);}
+        order_arrow_head(x+10,y-7,tone);order_arrow_head(x+10,y+7,tone);
     }else{
-        /* A single forward triangle followed by a stop bar = manual next. */
-        action_icon(x-10,y-8,2,ICON_PLAY,tone);
-        for(int i=-8;i<=8;++i)horizontal(x+7,y+i,3,tone);
+        for(int j=-1;j<=1;++j)horizontal(x-12,y+j,18,tone);order_arrow_head(x+6,y,tone);
+        for(int i=-8;i<=8;++i)horizontal(x+11,y+i,3,tone);
     }
 }
 static void music_order_glyph(int x,int y,uint32_t tone){music_order_icon(x,y,audio_music_order(),tone);}
@@ -6536,6 +6573,16 @@ static const char *remote_sample_hint(void)
     case REMOTE_SAMPLE_UNAVAILABLE:return cc_text(CC_TX_REMOTE_SAMPLE_UNAVAILABLE);
     default:return cc_text(CC_TX_REMOTE_SAMPLE_HINT);
     }
+}
+/* Shared slider geometry; focus enlarges its grab knob without changing outer
+ * touch range. Physical coordinates keep the wide retráctil variant aligned. */
+static void draw_audio_slider(Rect track,unsigned level,bool focus,uint32_t tone){
+    if(level>100)level=100;
+    const int cy=track.y+track.h/2,knob=focus?18:13,h=focus?9:6;
+    const int x=track.x+track.w*(int)level/100;
+    pill((Rect){track.x,cy-h/2,track.w,h},h/2,border);
+    if(level)pill((Rect){track.x,cy-h/2,x-track.x,h},h/2,tone);
+    pill((Rect){x-knob/2,cy-knob/2,knob,knob},knob/2,tone);
 }
 static void draw_sound_settings(const UiView *view){
 #include "workspace_begin.inc"
@@ -6602,10 +6649,8 @@ static void draw_sound_settings(const UiView *view){
             fit_label(r.x+53,r.y+5,i==10?276:204,2,tone,i==10?cc_text(CC_TX_SOUND_REMOTE_TITLE):names[i]);
             const CcTextId hints[]={CC_TX_SOUND_MUSIC_HINT,CC_TX_SOUND_EFFECT_HINT,CC_TX_SOUND_RUMBLE_HINT};
             fit_label(r.x+53,r.y+27,255,1,muted,i==10?remote_sample_hint():cc_text(hints[i-3]));
-            const int level=i==10?(int)audio_remote_speaker_level():audio_level(i-3),x=r.x+332,y=r.y+24;
-            pill((Rect){x,y-3,190,6},3,border);
-            if(level>0)pill((Rect){x,y-3,190*level/100,6},3,allowed?accent:muted);
-            pill((Rect){x+190*level/100-6,y-6,12,12},6,allowed?accent:muted);
+            const int level=i==10?(int)audio_remote_speaker_level():audio_level(i-3);
+            draw_audio_slider(pane_rect(pane_wide,volume_track(r)),(unsigned)level,focus||view->audio_slider_active==(unsigned)(i==10?4:i-2),allowed?accent:muted);
             char value[16];snprintf(value,sizeof value,"%d%%",level);
             fit_label(r.x+545,r.y+10,75,2,tone,value);
             continue;
@@ -6647,7 +6692,7 @@ static void draw_sound_settings(const UiView *view){
 
 static const char *effect_choice_caption(unsigned choice)
 {
-    const char *banks[]={cc_text(CC_TX_EFFECTS_INHERIT),cc_text(CC_TX_BANK_ORIGINAL),"Qvantor","DAEDAL","NSFRL",cc_text(CC_TX_EFFECTS_OFF)};
+    const char *banks[]={cc_text(CC_TX_GENERAL_1219),cc_text(CC_TX_BANK_ORIGINAL),"Qvantor","DAEDAL","NSFRL",cc_text(CC_TX_EFFECTS_OFF)};
     return choice<AUDIO_EFFECT_CHOICE_COUNT?banks[choice]:banks[0];
 }
 static const char *effect_action_caption(unsigned i)
@@ -6679,25 +6724,30 @@ static void draw_effect_settings(const UiView *view)
         size_t index=first+i;Rect row=sc_box(effects_row(i));bool focus=index==view->settings_selected;
         settings_panel_row(pane_rect(pane_wide,row),p,focus,index+1<EFFECT_SETTINGS_COUNT);
         pill((Rect){row.x+8,row.y+7,34,34},8,beige);
-        action_icon(row.x+17,row.y+16,2,index==0?ICON_SPEAKER:index==1?ICON_GEAR:ICON_MOTION,accent);
+        static const Icon actions[SOUND_REST_POUR]={ICON_STYLUS,ICON_MOTION,ICON_CHECK,ICON_BACK,ICON_PLAY,ICON_CHECK,ICON_STOP,
+            ICON_FOLDER,ICON_FILE,ICON_CHECK,ICON_TRAY,ICON_SEARCH,ICON_INFO,ICON_MII,ICON_NETWORK,ICON_CHECK,ICON_TRASH,
+            ICON_STYLUS,ICON_MOTION,ICON_TRASH,ICON_FILE,ICON_EMPTY_MEDIA};
+        action_icon(row.x+17,row.y+16,2,index==0?ICON_SPEAKER:index==1?ICON_GEAR:actions[index-2],accent);
         if(!index){
             fit_label(row.x+52,row.y+6,275,2,ink,cc_text(CC_TX_SOUND_EFFECT_HINT));
             fit_label(row.x+52,row.y+28,275,1,muted,cc_text(CC_TX_EFFECTS_VOLUME));
-            const int level=audio_level(1),x=row.x+332,y=row.y+24;
-            pill((Rect){x,y-3,190,6},3,border);
-            if(level>0)pill((Rect){x,y-3,190*level/100,6},3,accent);
-            pill((Rect){x+190*level/100-6,y-6,12,12},6,accent);
+            const int level=audio_level(1);
+            draw_audio_slider(pane_rect(pane_wide,volume_track(row)),(unsigned)level,focus||view->audio_slider_active==2,accent);
             char value[16];snprintf(value,sizeof value,"%d%%",level);
             fit_label(row.x+545,row.y+10,75,2,ink,value);
         }else if(index==1){
             fit_label(row.x+52,row.y+6,275,2,ink,cc_text(CC_TX_SOUND_BANK_TITLE));
             fit_label(row.x+52,row.y+28,275,1,muted,cc_text(CC_TX_EFFECTS_DEFAULT_BANK));
-            fit_label(row.x+336,row.y+14,270,2,accent,effect_choice_caption(audio_effect_bank()+1));
+            draw_pad_button(row.x+330,row.y+13,PAD_LEFT,pad_colors(false));
+            draw_pad_button(row.x+588,row.y+13,PAD_RIGHT,pad_colors(false));
+            fit_label(row.x+367,row.y+14,210,2,accent,effect_choice_caption(audio_effect_bank()+1));
         }else{
             SoundCue cue=(SoundCue)(index-2);const unsigned choice=audio_effect_choice(cue);
             fit_label(row.x+52,row.y+7,275,2,ink,effect_action_caption(index-2));
             fit_label(row.x+52,row.y+29,294,1,muted,choice==AUDIO_EFFECT_DEFAULT?effect_choice_caption(audio_effect_bank()+1):cc_text(CC_TX_EFFECTS_OVERRIDE));
-            fit_label(row.x+350,row.y+14,192,2,choice==AUDIO_EFFECT_OFF?muted:accent,effect_choice_caption(choice));
+            draw_pad_button(row.x+320,row.y+13,PAD_LEFT,pad_colors(false));
+            draw_pad_button(row.x+524,row.y+13,PAD_RIGHT,pad_colors(false));
+            fit_label(row.x+356,row.y+14,158,2,choice==AUDIO_EFFECT_OFF?muted:accent,effect_choice_caption(choice));
             Rect preview=effects_preview(row);card(preview,border,beige);
             action_icon(preview.x+19,preview.y+10,2,ICON_PLAY,choice==AUDIO_EFFECT_OFF?muted:accent);
         }
@@ -12944,18 +12994,22 @@ static void draw_rockola(const UiView *view)
         unsigned flags=audio_rockola_flags(index);
         bool favorite=(flags&AUDIO_ROCKOLA_FAVORITE)!=0,excluded=(flags&AUDIO_ROCKOLA_EXCLUDED)!=0;
         card(row,focus?accent:border,focus?beige:background);
-        pill((Rect){row.x+6,row.y+5,34,row.h-10},8,icon_mix(cream,accent,excluded?20:46));
-        action_icon(row.x+15,row.y+13,2,directory?ICON_FOLDER:system?ICON_HOME:ICON_SPEAKER,excluded?muted:accent);
-        fit_label(row.x+49,row.y+10,directory?row.w-180:row.w-360,2,excluded?muted:ink,audio_rockola_name(index));
+        int start=row.x+12;
+        if(system||directory){pill((Rect){row.x+6,row.y+5,34,row.h-10},8,icon_mix(cream,accent,excluded?20:46));
+            if(directory)action_icon(row.x+15,row.y+13,2,ICON_FOLDER,accent);
+            else if(!rest_brand_cup_draw(NULL,(Rect){row.x+7,row.y+6,32,32},100,ink,accent))action_icon(row.x+15,row.y+13,2,ICON_SPEAKER,accent);
+            start=row.x+49;
+        }
+        fit_label(start,row.y+10,directory?row.x+row.w-140-start:row.x+row.w-343-start,2,excluded?muted:ink,audio_rockola_name(index));
         if(directory)fit_label(row.x+row.w-116,row.y+14,100,1,muted,cc_text(CC_TX_FOLDER_0274));
         else{
-            Rect tag={row.x+row.w-281,row.y+8,101,27};
+            Rect tag={row.x+row.w-335,row.y+8,80,27};
             pill(tag,8,icon_mix(cream,accent,system?31:17));
             fit_label(tag.x+8,tag.y+7,tag.w-16,1,muted,system?cc_text(CC_TX_SYSTEM_0980):cc_text(music_picker_kind_text(kind)));
             Rect fav=rockola_favorite(row),excl=rockola_exclude(row);
             card(fav,favorite?accent:border,favorite?icon_mix(cream,accent,36):cream);
             draw_favorite_star(fav.x+7,fav.y+6);
-            fit_label(fav.x+29,fav.y+10,fav.w-33,1,favorite?accent:muted,favorite?cc_text(CC_TX_FAV_1259):cc_text(CC_TX_MARK_0594));
+            fit_label(fav.x+29,fav.y+10,fav.w-33,1,favorite?accent:muted,favorite?cc_text(CC_TX_ROCKOLA_FAVORITE):cc_text(CC_TX_ROCKOLA_MARK));
             card(excl,excluded?accent:border,excluded?icon_mix(cream,accent,36):cream);
             action_icon(excl.x+6,excl.y+8,2,excluded?ICON_CHECK:ICON_STOP,excluded?accent:muted);
             fit_label(excl.x+25,excl.y+10,excl.w-29,1,ink,excluded?cc_text(CC_TX_INCLUDE_0509):cc_text(CC_TX_EXCLUDE_0455));
@@ -13028,21 +13082,29 @@ static void draw_rest_controllers(const UiView *view)
         fit_label(rest_disconnect_yes.x+12,rest_disconnect_yes.y+12,rest_disconnect_yes.w-24,1,ink,cc_text(CC_TX_REST_DISCONNECT));
     }
 }
-static void draw_rest_volume(void)
+static void draw_rest_volume(const UiView *view)
 {
     card(rest_volume_panel,accent,cream);
     card(rest_volume_down,border,beige);card(rest_volume_up,border,beige);
     draw_pad_button(rest_volume_down.x+(rest_volume_down.w-pad_width(PAD_LEFT))/2,rest_volume_down.y+6,PAD_LEFT,pad_colors(false));
     draw_pad_button(rest_volume_up.x+(rest_volume_up.w-pad_width(PAD_RIGHT))/2,rest_volume_up.y+6,PAD_RIGHT,pad_colors(false));
     const int vol=audio_level(0);
-    pill((Rect){265,310,324,6},3,border);
-    if(vol>0)pill((Rect){265,310,324*vol/100,6},3,accent);
-    pill((Rect){261+324*vol/100,306,13,14},6,accent);
+    draw_audio_slider(rest_volume_track,(unsigned)vol,true,accent);
     char msg[88];snprintf(msg,sizeof(msg),cc_text(CC_TX_VOLUME_D_S_1086),vol,audio_music_silenced()?cc_text(CC_TX_MUTED_1189):"");
     fit_label(264,286,334,2,ink,msg);
     draw_direction_caption(264,325,334,PAD_LEFT,PAD_RIGHT,cc_text(CC_TX_ADJUST_A_2_MUTE_0153),muted);
 }
 
+static void music_time_text(char text[24],uint32_t ms){unsigned sec=ms/1000u;snprintf(text,24,"%u:%02u",sec/60,sec%60);}
+static void draw_rest_seek(const UiView *view){
+    uint32_t pos=0,duration=0;if(!audio_music_timeline(&pos,&duration)||audio_loop_music())return;
+    if(view->audio_slider_active==5)pos=(uint32_t)((uint64_t)duration*view->rest_seek_preview/100u);
+    card(rest_seek_panel,accent,cream);char a[24],b[24],text[74];music_time_text(a,pos);music_time_text(b,duration);
+    snprintf(text,sizeof text,"%s / %s",a,b);fit_label(rest_seek_panel.x+17,rest_seek_panel.y+8,220,2,ink,text);
+    fit_label(rest_seek_panel.x+235,rest_seek_panel.y+8,267,1,muted,cc_text(CC_TX_MUSIC_SEEK));
+    draw_audio_slider(rest_seek_track,(unsigned)((uint64_t)pos*100u/duration),true,accent);
+    draw_direction_caption(rest_seek_panel.x+17,rest_seek_panel.y+51,rest_seek_panel.w-34,PAD_LEFT,PAD_RIGHT,cc_text(CC_TX_MUSIC_SEEK_HINT),muted);
+}
 static void draw_rest_battery(const UiView *view)
 {
     if(!view->resting || view->queue_open || view->offer_open)return;
@@ -13139,12 +13201,25 @@ static void draw_rest(const UiView *view)
     pill((Rect){rest_player.x+7,rest_player.y+6,rest_player.w-14,45},9,icon_mix(cream,accent,17));
     pill((Rect){rest_player.x+18,rest_player.y+52,rest_player.w-36,1},0,border);
     draw_music_identity(rest_music_art);
-    fit_label(133,367,430,1,muted,view->rest_music_notice[0]?cc_tr(view->rest_music_notice):audio_rockola_active()?(audio_rockola_builtin_active()?cc_text(CC_TX_JUKEBOX_SYSTEM_0909):cc_text(CC_TX_JUKEBOX_SD_0908)):cc_text(CC_TX_BACKGROUND_MUSIC_0622));
-    fit_label(133,385,653,2,ink,song && *song?song:
+    fit_label(133,367,318,1,muted,view->rest_music_notice[0]?cc_tr(view->rest_music_notice):audio_rockola_active()?(audio_rockola_builtin_active()?cc_text(CC_TX_JUKEBOX_SYSTEM_0909):cc_text(CC_TX_JUKEBOX_SD_0908)):cc_text(CC_TX_BACKGROUND_MUSIC_0622));
+    uint32_t song_at=0,song_duration=0;const bool timeline=!loop&&audio_music_timeline(&song_at,&song_duration);
+    fit_label(133,385,timeline?411:653,2,ink,song && *song?song:
         has_music?cc_text(CC_TX_NO_TRACK_SELECTED_0960):cc_text(CC_TX_LIBRARY_EMPTY_OPEN_THE_JUKEBOX_0214));
     pill((Rect){568,361,216,23},10,icon_mix(cream,accent,35));
     pill((Rect){579,369,7,7},3,silent || audio_paused_music()?muted:accent);
     fit_label(594,365,182,1,ink,!output?cc_text(CC_TX_AUDIO_UNAVAILABLE_0193):!has_music?cc_text(CC_TX_NO_TRACKS_0961):silent?cc_text(CC_TX_MUTED_0933):audio_paused_music()?cc_text(CC_TX_PAUSED_0408):audio_music_read_waiting()?cc_text(CC_TX_RETRYING_SD_0870):audio_music_buffering()?cc_text(CC_TX_REFILLING_AUDIO_0842):cc_text(CC_TX_PLAYING_MUSIC_0888));
+    if(!renderer&&!audio_paused_music()&&!silent&&has_music){
+        unsigned lv[AUDIO_SPECTRUM_BARS];audio_music_spectrum(lv);
+        for(unsigned i=0;i<AUDIO_SPECTRUM_BARS;++i){int h=2+(int)lv[i]*10/100;if(h>12)h=12;pill((Rect){462+(int)i*10,377-h,7,h},2,accent);}
+    }
+    if(timeline){
+        char remain[24],time[64];music_time_text(remain,song_at<song_duration?song_duration-song_at:0);
+        snprintf(time,sizeof time,"-%s",remain);
+        pill(rest_seek_summary,8,icon_mix(cream,accent,25));
+        fit_label(rest_seek_summary.x+12,rest_seek_summary.y+5,70,1,ink,time);
+        if(visible_pad_button(PAD_Y)&&!view->wiimote_control)draw_pad_button(rest_seek_summary.x+80,rest_seek_summary.y+2,PAD_Y,pad_colors(false));
+        progress_bar((Rect){rest_seek_summary.x+120,rest_seek_summary.y+9,116,6},(int)((uint64_t)song_at*100u/song_duration),accent);
+    }
     if(has_music) {
         rest_player_button(rest_music_prev,PAD_L,NULL,false);
         rest_player_button(rest_music_play,PAD_X,NULL,false);
@@ -13155,7 +13230,7 @@ static void draw_rest(const UiView *view)
         const PadButton order_key=view->wiimote_control?PAD_Y:PAD_ZL;
         const int badge=visible_pad_button(order_key)?pad_width(order_key)+7:0;
         music_order_glyph(rest_music_order.x+20,rest_music_order.y+20,accent);
-        fit_label(rest_music_order.x+37,rest_music_order.y+12,rest_music_order.w-43-badge,1,ink,cc_text(CC_TX_REST_ORDER_SHORT));
+        fit_label(rest_music_order.x+37,rest_music_order.y+12,rest_music_order.w-43-badge,1,ink,music_order_caption());
         if(badge)draw_pad_button(rest_music_order.x+rest_music_order.w-badge,rest_music_order.y+9,order_key,pad_colors(false));
     } else {
         const Rect controls={55,414,589,40};
@@ -13164,7 +13239,8 @@ static void draw_rest(const UiView *view)
         fit_label(111,425,516,1,muted,!output?cc_text(CC_TX_AUDIO_UNAVAILABLE_RESTART_CREAMCLOUD_0194):cc_text(CC_TX_LIBRARY_EMPTY_OPEN_THE_JUKEBOX_TO_LIST_0215));
     }
     rest_player_button(rest_music_rockola,PAD_B,NULL,view->rest_rockola);
-    if(view->rest_volume_open && has_music && !view->rest_rockola)draw_rest_volume();
+    if(view->rest_volume_open && has_music && !view->rest_rockola)draw_rest_volume(view);
+    if(view->rest_seek_open && has_music && !view->rest_rockola)draw_rest_seek(view);
     if(view->rest_rockola)draw_rockola(view);
     else if(audio_picker_busy())progress_bar((Rect){55,463,743,4},-1,accent);
     if(view->rest_order_phase)draw_rest_order(view);
@@ -16189,25 +16265,13 @@ static unsigned draw_shared_scroll(SDL_Renderer *out,const UiView *v)
 }
 static unsigned draw_rest_wave(SDL_Renderer *output,const UiView *view)
 {
-    if(!view->resting || view->rest_rockola || view->queue_open || view->offer_open || transition_start || gpu_notch_started || !audio_has_tracks() ||
-       audio_paused_music() || audio_music_silenced() || (notch_options&NOTCH_REDUCE_MOTION))return 0;
+    if(!view->resting||view->rest_rockola||view->rest_seek_open||view->rest_volume_open||view->queue_open||view->offer_open||transition_start||gpu_notch_started||!audio_has_tracks()||
+       audio_paused_music()||audio_music_silenced()||(notch_options&NOTCH_REDUCE_MOTION))return 0;
     unsigned levels[AUDIO_SPECTRUM_BARS];audio_music_spectrum(levels);
-    SDL_Rect bars[AUDIO_SPECTRUM_BARS*2];
-    SDL_Rect peaks[AUDIO_SPECTRUM_BARS*2];
-    for(unsigned i=0;i<AUDIO_SPECTRUM_BARS;++i) {
-        unsigned level=levels[i]>100?100:levels[i];
-        int h=8+(int)level*103/100, x=12+(int)i*11;
-        bars[i]=(SDL_Rect){x,238-h/2,9,h};
-        bars[i+AUDIO_SPECTRUM_BARS]=(SDL_Rect){WIDTH-x-9,238-h/2,9,h};
-        peaks[i]=(SDL_Rect){x,238-h/2,9,3};
-        peaks[i+AUDIO_SPECTRUM_BARS]=(SDL_Rect){WIDTH-x-9,238-h/2,9,3};
-    }
-    const uint32_t color=icon_mix(0x161319FF,accent,77),peak=icon_mix(color,accent,62);
-    SDL_SetRenderDrawColor(output,color>>24,color>>16,color>>8,255);
-    SDL_RenderFillRects(output,bars,AUDIO_SPECTRUM_BARS*2);
-    SDL_SetRenderDrawColor(output,peak>>24,peak>>16,peak>>8,255);
-    SDL_RenderFillRects(output,peaks,AUDIO_SPECTRUM_BARS*2);
-    return 2;
+    SDL_Rect bars[AUDIO_SPECTRUM_BARS];
+    for(unsigned i=0;i<AUDIO_SPECTRUM_BARS;++i){int h=2+(int)(levels[i]>100?100:levels[i])*10/100;bars[i]=(SDL_Rect){462+(int)i*10,377-h,7,h};}
+    const uint32_t tone=icon_mix(cream,accent,170);SDL_SetRenderDrawColor(output,tone>>24,tone>>16,tone>>8,255);
+    SDL_RenderFillRects(output,bars,AUDIO_SPECTRUM_BARS);return 1;
 }
 static unsigned draw_settings_music_meter(SDL_Renderer *output,const UiView *view)
 {

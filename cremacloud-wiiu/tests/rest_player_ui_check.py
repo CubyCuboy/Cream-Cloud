@@ -14,7 +14,7 @@ fixture=r'''
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
-static struct {uint64_t rest_volume_tap;bool rest_volume_open,rest_rockola;} view;
+static struct {uint64_t rest_volume_tap;bool rest_volume_open,rest_rockola,rest_seek_open;} view;
 static bool dirty;
 static bool audio_has_tracks(void){return true;}
 static bool audio_music_output_available(void){return true;}

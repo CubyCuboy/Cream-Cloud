@@ -75,6 +75,16 @@ unsigned audio_cue_bank(SoundCue cue)
  unsigned choice=audio_effect_choice(cue);
  return choice==AUDIO_EFFECT_OFF?AUDIO_BANK_MUTED:choice?choice-1:audio_effect_bank();
 }
+bool audio_choose_effect_bank(SoundCue cue,unsigned choice){
+ if((unsigned)cue>=SOUND_REST_POUR || choice>=AUDIO_EFFECT_CHOICE_COUNT)return false;
+ if(audio_effect_choice(cue)!=choice){atomic_store(&effect_override[cue],choice);sound_prefs_save();}
+ return true;
+}
+bool audio_choose_global_effect_bank(unsigned bank){
+ if(bank>=4)return false;
+ if(audio_effect_bank()!=bank){atomic_store(&effect_bank,bank);sound_prefs_save();}
+ return true;
+}
 void audio_cycle_effect_choice(SoundCue cue,int direction)
 {
  if((unsigned)cue>=SOUND_REST_POUR)return;
@@ -90,14 +100,15 @@ void audio_cycle_effect_bank(int direction)
 unsigned audio_remote_speaker_level(void){return atomic_load(&remote_gain);}
 RemoteSampleStatus audio_remote_sample_status(void){return (RemoteSampleStatus)atomic_load(&remote_sample_state);}
 void audio_next_effect_bank(void){audio_cycle_effect_bank(1);audio_play(SOUND_ACCEPT);}
-bool audio_adjust_remote_speaker(int direction){
+bool audio_set_remote_speaker_level(unsigned next,bool persist){
+ if(next>100u)next=100u;
  const unsigned old=audio_remote_speaker_level();
- const unsigned next=remote_volume_step(old,direction);
- if(next==old)return false; /* No click at the limits; no redundant SD writes. */
+ if(next==old){if(persist)sound_prefs_save();return false;}
  atomic_store(&remote_gain,next);
  if(next)remote_audio_preview();else {remote_audio_forget();atomic_store(&remote_sample_state,REMOTE_SAMPLE_MUTED);}
- sound_prefs_save();return true;
+ if(persist)sound_prefs_save();return true;
 }
+bool audio_adjust_remote_speaker(int direction){unsigned old=audio_remote_speaker_level(),next=remote_volume_step(old,direction);return next!=old&&audio_set_remote_speaker_level(next,true);}
 void audio_next_remote_speaker(void){(void)audio_adjust_remote_speaker(0);}
 void audio_remote_channel(int channel){int c=channel>=0&&channel<4?channel:-1;
  if(atomic_exchange(&effect_remote_chan,c)!=c&&!(atomic_load(&remote_request)&REMOTE_PREVIEW_FLAG))
@@ -117,7 +128,7 @@ static bool remote_running;
 /* WPAD speaker commands are asynchronous. A successful call only means
  * queued, NOT that the radio has initialized or unmuted the speaker. Keep
  * callbacks independent of stack/worker lifetime, and wait for acknowledgments. */
-static atomic_int speaker_on_ack[4],speaker_unmute_ack[4];
+static atomic_int speaker_on_ack[4],speaker_unmute_ack[4],speaker_play_ack[4],speaker_off_ack[4];
 enum { SPEAKER_WAIT=1,SPEAKER_OK=2,SPEAKER_FAIL=3 };
 static void speaker_on_result(WPADChan ch,WPADError status)
 {
@@ -127,6 +138,10 @@ static void speaker_unmute_result(WPADChan ch,WPADError status)
 {
  if(ch>=0&&ch<4)atomic_store(&speaker_unmute_ack[ch],status==WPAD_ERROR_NONE?SPEAKER_OK:SPEAKER_FAIL);
 }
+static void speaker_play_result(WPADChan ch,WPADError status)
+{if(ch>=0&&ch<4)atomic_store(&speaker_play_ack[ch],status==WPAD_ERROR_NONE?SPEAKER_OK:SPEAKER_FAIL);}
+static void speaker_off_result(WPADChan ch,WPADError status)
+{if(ch>=0&&ch<4)atomic_store(&speaker_off_ack[ch],status==WPAD_ERROR_NONE?SPEAKER_OK:SPEAKER_FAIL);}
 static void remote_finish_request(unsigned r,RemoteSampleStatus status)
 {
  /* Do not overwrite a more recent slider adjustment or a real alert. */
@@ -136,8 +151,8 @@ static void remote_finish_request(unsigned r,RemoteSampleStatus status)
 }
 static void *remote_audio_worker(void *arg){
  (void)arg;
- int owned=-1; unsigned seen=0,at=0,frames=0,tail=0,pace_remainder=0;bool ready=false,sent=false;
- unsigned speaker_stage=0;uint32_t command_at=0;bool play_tried=false;
+ int owned=-1,off_channel=-1; unsigned seen=0,at=0,frames=0,tail=0,pace_remainder=0;bool ready=false,sent=false;
+ unsigned speaker_stage=0;uint32_t command_at=0,off_at=0,warm_at=0;bool warm=false;
  static _Alignas(32) int16_t prepared[REMOTE_PCM_LIMIT];uint64_t due_us=0;uint32_t last_try=0;bool tried=false;
  const uint64_t freq=SDL_GetPerformanceFrequency();
  _Alignas(32) WENCParams enc={0};bool reset=true;
@@ -148,14 +163,20 @@ static void *remote_audio_worker(void *arg){
    const int channel=atomic_load((r&REMOTE_PREVIEW_FLAG)?&remote_preview_chan:&effect_remote_chan);
    const bool allowed=gain&&!atomic_load(&os_audio_suspended)&&!atomic_load(&video_focus)&&WPADGetSpeakerVolume()>0;
    const bool live=r&&remote_notice_live(now,atomic_load(&remote_born),(r>>7)&3u,channel,allowed);
-   const int desired=live?channel:-1;
+   /* Keep an initialized speaker for short runs of slider edits. No new ON
+      while OFF is still pending: WPAD queues control reports asynchronously. */
+   const int desired=live?channel:(owned>=0&&warm&&allowed&&(now-warm_at<700u)&&
+       atomic_load(&remote_preview_chan)==owned&&WPADIsSpeakerEnabled((WPADChan)owned)?owned:-1);
    if(r&&!live)remote_finish_request(r,(!gain||!WPADGetSpeakerVolume())?REMOTE_SAMPLE_MUTED:
        channel<0?REMOTE_SAMPLE_NO_REMOTE:REMOTE_SAMPLE_UNAVAILABLE);
    if(owned!=desired){
-     if(owned>=0)WPADControlSpeaker((WPADChan)owned,WPAD_SPEAKER_CMD_OFF,NULL);
-     owned=-1;frames=tail=at=0;ready=false;speaker_stage=0;seen=0;play_tried=false;
+     if(owned>=0){off_channel=owned;off_at=now;atomic_store(&speaker_off_ack[owned],SPEAKER_WAIT);
+       WPADControlSpeaker((WPADChan)owned,WPAD_SPEAKER_CMD_OFF,speaker_off_result);}
+     owned=-1;frames=tail=at=0;ready=false;speaker_stage=0;seen=0;warm=false;
      reset=true;enc=(WENCParams){0};due_us=0;pace_remainder=0;
-     if(desired>=0 && (!tried || now-last_try>=150u)){
+     if(off_channel>=0&&(atomic_load(&speaker_off_ack[off_channel])!=SPEAKER_WAIT||
+                            (now-off_at>=250u&&!WPADIsSpeakerEnabled((WPADChan)off_channel))||now-off_at>=700u))off_channel=-1;
+     if(desired>=0 && off_channel<0 && (!tried || now-last_try>=150u)){
        last_try=now;tried=true;
        atomic_store(&speaker_on_ack[desired],SPEAKER_WAIT);
        if(WPADControlSpeaker((WPADChan)desired,WPAD_SPEAKER_CMD_ON,speaker_on_result)==WPAD_ERROR_NONE){
@@ -176,27 +197,42 @@ static void *remote_audio_worker(void *arg){
            }
        }
        if(ack==SPEAKER_FAIL || (speaker_stage==1&&now-command_at>700u)){
-           WPADControlSpeaker((WPADChan)owned,WPAD_SPEAKER_CMD_OFF,NULL);
-           owned=-1;frames=tail=at=0;seen=0;ready=false;reset=true;enc=(WENCParams){0};due_us=0;pace_remainder=0;SDL_Delay(24);continue;
+           off_channel=owned;off_at=now;atomic_store(&speaker_off_ack[owned],SPEAKER_WAIT);WPADControlSpeaker((WPADChan)owned,WPAD_SPEAKER_CMD_OFF,speaker_off_result);
+           owned=-1;frames=tail=at=0;seen=0;ready=false;warm=false;reset=true;enc=(WENCParams){0};due_us=0;pace_remainder=0;SDL_Delay(24);continue;
        }
    }
    if(speaker_stage==2){
        int ack=atomic_load(&speaker_unmute_ack[owned]);
        if(ack==SPEAKER_OK || (ack==SPEAKER_WAIT&&now-command_at>=160u &&
            WPADIsSpeakerEnabled((WPADChan)owned)&&WPADCanSendStreamData((WPADChan)owned))){
-           ready=true;speaker_stage=3;command_at=now;
+           /* PLAY is the documented sound-enable stage, even when the queue
+            reports writable. Acknowledge it, then use enabled+writable as
+            the fallback for SDK/controller revisions without PLAY callback. */
+           atomic_store(&speaker_play_ack[owned],SPEAKER_WAIT);
+           WPADError play=WPADControlSpeaker((WPADChan)owned,WPAD_SPEAKER_CMD_PLAY,speaker_play_result);
+           if(play!=WPAD_ERROR_NONE)atomic_store(&speaker_play_ack[owned],SPEAKER_FAIL);
+           speaker_stage=3;command_at=now;
        }else if(ack==SPEAKER_FAIL || now-command_at>700u){
-           WPADControlSpeaker((WPADChan)owned,WPAD_SPEAKER_CMD_OFF,NULL);
-           owned=-1;frames=tail=at=0;seen=0;ready=false;reset=true;enc=(WENCParams){0};due_us=0;pace_remainder=0;SDL_Delay(24);continue;
+           off_channel=owned;off_at=now;atomic_store(&speaker_off_ack[owned],SPEAKER_WAIT);WPADControlSpeaker((WPADChan)owned,WPAD_SPEAKER_CMD_OFF,speaker_off_result);
+           owned=-1;frames=tail=at=0;seen=0;ready=false;warm=false;reset=true;enc=(WENCParams){0};due_us=0;pace_remainder=0;SDL_Delay(24);continue;
        }
    }
-   if(ready&&!play_tried && now-command_at>=250u && !WPADCanSendStreamData((WPADChan)owned)){
-      /* Some remote revisions require the explicit PLAY state before
-       * the SDK opens its stream-data queue. Never spin/reinitialize. */
-      play_tried=true;
-      WPADControlSpeaker((WPADChan)owned,WPAD_SPEAKER_CMD_PLAY,NULL);
+   if(speaker_stage==3){
+       const int ack=atomic_load(&speaker_play_ack[owned]);
+       if((ack==SPEAKER_OK || now-command_at>=160u)&&WPADIsSpeakerEnabled((WPADChan)owned)&&WPADCanSendStreamData((WPADChan)owned)){
+           ready=true;speaker_stage=4;
+       }else if(now-command_at>700u){
+           off_channel=owned;off_at=now;atomic_store(&speaker_off_ack[owned],SPEAKER_WAIT);
+           WPADControlSpeaker((WPADChan)owned,WPAD_SPEAKER_CMD_OFF,speaker_off_result);
+           owned=-1;frames=tail=at=0;seen=0;ready=false;warm=false;reset=true;enc=(WENCParams){0};due_us=0;pace_remainder=0;SDL_Delay(24);continue;
+       }
    }
-   if(r!=seen){
+   /* A rapid sequence adjusts the gain of the samples already being sent,
+      then plays the final requested cue in full. Restarting from frame zero
+      for every slider step made only its nearly-silent attack audible. */
+   const bool continuing_preview=seen!=r&&(seen&REMOTE_PREVIEW_FLAG)&&(r&REMOTE_PREVIEW_FLAG)&&
+         ((seen^r)&((1u<<REMOTE_SERIAL_SHIFT)-1u))==0 && (at<frames||tail);
+   if(live && r!=seen && !continuing_preview){
       seen=r; const SoundCue cue=(SoundCue)(r&31u); const unsigned bank=(r>>5)&3u;
       const Uint8 *pcm=NULL;unsigned source_frames=0,rate=48000;
       if(!bank_sample(bank,cue,&pcm,&source_frames)){
@@ -207,11 +243,11 @@ static void *remote_audio_worker(void *arg){
       if(!frames){remote_finish_request(r,REMOTE_SAMPLE_UNAVAILABLE);continue;}
       /* Do not RESET the encoder or packet clock on an interrupted cue.
          The physical decoder retains its ADPCM history until OFF/ON. */
-      at=0;tail=REMOTE_REPORT_SAMPLES*2u;sent=false;
+      at=0;tail=REMOTE_REPORT_SAMPLES*2u;sent=false;warm=false;
    }
    uint64_t ticks=SDL_GetPerformanceCounter(),us=freq?
        (ticks/freq)*1000000+(ticks%freq)*1000000/freq:(uint64_t)now*1000;
-   if(ready && (at<frames||tail) && us>=due_us && WPADCanSendStreamData((WPADChan)owned)){
+   if(live && ready && (at<frames||tail) && us>=due_us && WPADCanSendStreamData((WPADChan)owned)){
       _Alignas(32) int16_t mono[REMOTE_REPORT_SAMPLES]={0};
       _Alignas(32) uint8_t packet[32]={0};unsigned next=at,remaining_tail=tail;
       for(unsigned i=0;i<REMOTE_REPORT_SAMPLES;++i){
@@ -238,10 +274,11 @@ static void *remote_audio_worker(void *arg){
          due_us=us+2000u;
       }
    }
-   if(at>=frames && !tail && sent && us>=due_us+60000u){
+   if(live && at>=frames && !tail && sent && us>=due_us+60000u && seen==r){
+      warm=(r&REMOTE_PREVIEW_FLAG)!=0;warm_at=now;
       remote_finish_request(r,REMOTE_SAMPLE_SENT);sent=false;
    }
-   if(at<frames||tail){
+   if(live&&(at<frames||tail)){
        uint64_t delay=due_us>us?due_us-us:1000u;
        if(delay>2000u)delay=2000u;
 #ifdef CREAM_REMOTE_SLEEP_US
@@ -289,8 +326,9 @@ static void remote_audio_preview(void){
   * can preempt it. Rapid changes replace the queued sample at the final
   * gain (never discard the final change in a debounce gate). */
  atomic_store(&remote_sample_state,REMOTE_SAMPLE_PENDING);
- SoundCue cue=remote_notice_cue(AUDIO_NOTICE_INFO);unsigned bank=audio_cue_bank(cue);
- /* Explicit volume preview remains available even if the profile cue was
+ SoundCue cue=SOUND_SUCCESS;unsigned bank=audio_cue_bank(cue);
+ /* Explicit volume preview uses the existing success cue (long enough to hear
+    at a changed level) and remains available even if the cue was
     disabled in customization. It is not a synthesized notification. */
  remote_audio_enqueue(cue,bank==AUDIO_BANK_MUTED?audio_effect_bank():bank,channel,now,true);
  if(!remote_running)atomic_store(&remote_sample_state,REMOTE_SAMPLE_UNAVAILABLE);

@@ -8,7 +8,7 @@
  * predictive state for the lifetime of the enabled hardware speaker.
  * Only initialize WENC_RESET when the physical speaker is (re)initialized. */
 enum { REMOTE_RATE=3000,REMOTE_REPORT_SAMPLES=40,REMOTE_REPORT_BYTES=20,
-       REMOTE_PCM_LIMIT=6000,REMOTE_PEAK=24000 };
+       REMOTE_PCM_LIMIT=6000,REMOTE_PEAK=30000 };
 /* Symmetric windowed low-pass decimation filters, Q15 DC gain exactly 1.
  * Source assets are 24/48 kHz PCM16; attenuate above remote Nyquist before
  * selecting the 3 kHz samples rather than aliasing UI clicks into noise. */
@@ -42,12 +42,12 @@ static inline size_t remote_pcm_prepare(const uint8_t *source,size_t frames,unsi
         out[i]=(int16_t)v;
     }
     /* Match existing cues in loudness without clipping. Never amplify quiet
-       noise without bound; at 100% target about 73% digital full scale. */
+       noise without bound; at 100% target about 91% digital full scale. */
     const unsigned scale=peak?(REMOTE_PEAK*4096u/peak):4096u;
     /* Original licensed clicks measure as low as 1157 after the low-pass;
-       other banks range up to 21171. A bounded 16x ceiling restores such
-       quiet sources while preserving the 24000 peak cap. */
-    unsigned safe=scale>65536u?65536u:scale;
+       other banks range up to 21171. A bounded 24x ceiling restores such
+       quiet sources while preserving the 30000 peak cap. */
+    unsigned safe=scale>98304u?98304u:scale;
     for(size_t i=0;i<count;++i)out[i]=(int16_t)((int)out[i]*(int)safe/4096);
     return count;
 }

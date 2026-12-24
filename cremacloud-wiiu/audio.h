@@ -27,6 +27,8 @@ unsigned audio_effect_bank(void);
 unsigned audio_effect_choice(SoundCue cue);
 unsigned audio_cue_bank(SoundCue cue);
 void audio_cycle_effect_choice(SoundCue cue,int direction);
+bool audio_choose_effect_bank(SoundCue cue,unsigned choice);
+bool audio_choose_global_effect_bank(unsigned bank);
 void audio_cycle_effect_bank(int direction);
 void audio_preview_cue(SoundCue cue);
 unsigned audio_remote_speaker_level(void); /* 0–100 percent */
@@ -34,6 +36,7 @@ RemoteSampleStatus audio_remote_sample_status(void);
 void audio_next_effect_bank(void);
 void audio_next_remote_speaker(void);
 bool audio_adjust_remote_speaker(int direction);
+bool audio_set_remote_speaker_level(unsigned percent,bool persist);
 void audio_remote_channel(int channel);
 /* Settings-only sample destination; distinct from normal notification routing. */
 void audio_remote_preview_channel(int channel);
@@ -79,6 +82,11 @@ size_t audio_import_choices(void);
 bool audio_import(size_t index);
 int audio_level(unsigned kind);
 bool audio_adjust(unsigned kind,int direction);
+bool audio_set_level(unsigned kind,int percent,bool persist);
+void audio_effect_audition(bool enabled);
+bool audio_music_timeline(uint32_t *position_ms,uint32_t *duration_ms);
+bool audio_music_seek(uint32_t position_ms);
+unsigned audio_music_revision(void);
 
 bool audio_paused_music(void);
 bool audio_toggle_music(void);

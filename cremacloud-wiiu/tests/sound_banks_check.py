@@ -69,7 +69,8 @@ int main(void){
     audio_remote_channel(4);assert(atomic_load(&effect_remote_chan)==-1);
     audio_next_effect_bank();audio_next_effect_bank();assert(audio_effect_bank()==0);
     for(unsigned i=0;i<10;++i)audio_next_remote_speaker();
-    assert(audio_remote_speaker_level()==0);
+    assert(audio_remote_speaker_level()==100);
+    assert(audio_set_remote_speaker_level(0,true)&&audio_remote_speaker_level()==0);
     return 0;
 }
 """

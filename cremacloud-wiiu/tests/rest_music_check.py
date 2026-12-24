@@ -32,7 +32,8 @@ static FILE *music;
 static MusicWav music_wav;
 static bool muted,music_silenced,music_ready,repeat_track=true;
 static atomic_bool music_finished,video_focus,os_audio_suspended,clear_transients;
-static atomic_bool rest_fill_active;
+static atomic_bool rest_fill_active,effect_audition;
+static atomic_uint music_rendered_frames;static unsigned effect_audition_gain=65536;
 static unsigned rest_fill_cursor,rest_fill_gain;
 static int rest_fill_sample(bool active){(void)active;return 0;}
 static atomic_uint clip_mode,clip_read,clip_written;

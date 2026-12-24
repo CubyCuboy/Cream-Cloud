@@ -25,5 +25,5 @@ static inline unsigned remote_volume_step(unsigned level,int direction)
 {
     if(direction<0)return level>=10u?level-10u:0u;
     if(direction>0)return level<=90u?level+10u:100u;
-    return level>=100u?0u:level+10u;
+    return level<=90u?level+10u:100u;
 }
