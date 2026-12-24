@@ -96,7 +96,7 @@ int main(void){
     assert(compare_version(plain,fix)<0&&compare_version(fix,next)<0);
     assert(!parse_version("0.9.8-fix0",&invalid)&&!parse_version("0.9.8-fix01",&invalid)&&!parse_version("0.9.8-beta",&invalid));
     assert(!parse_version("0.9.8-fix2/../bad",&invalid)&&!parse_version("12345678.12345678.12345678-fix999",&invalid));
-    assert(offer(FIX_RELEASES,&parsed,notes)==OFFER_AVAILABLE&&!strcmp(parsed.version,"0.9.8-fix3"));
+    assert(offer(FIX_RELEASES,&parsed,notes)==OFFER_AVAILABLE&&!strcmp(parsed.version,"0.9.8-fix4"));
     bounded_notes(notes,2048,"# CreamCloud\n## Android\nmobile only\n## Wii U\nNetwork fix\n### Gallery\nSmooth scroll\n### Windows\ninstaller");
     assert(!strcmp(notes,"Network fix\n### Gallery\nSmooth scroll"));
     bounded_notes(notes,2048,"## PC\nPC only\n## Android\nAndroid only");assert(notes[0]==0);
@@ -132,8 +132,8 @@ int main(void){
 defines={
     "DEFAULT_RELEASES":quote_json([latest,release("0.9.99"),release("9.0.0",prerelease=True),release("8.0.0",draft=True),
                                   release("7.0.0",tag_name="v7.0.0"),release("6.0.0",tag_name="wiiu-v06.0.0")]),
-    "FIX_RELEASES":quote_json([release("0.9.8-fix3"),release("0.9.8-fix2"),release("0.9.8"),release("0.9.8-fix99",prerelease=True)]),
-    "CURRENT_RELEASES":quote_json([release("0.9.8-fix2"),release("0.9.8"),release("0.9.0"),release("0.7.0")]),
+    "FIX_RELEASES":quote_json([release("0.9.8-fix4"),release("0.9.8-fix3"),release("0.9.8-fix2"),release("0.9.8"),release("0.9.8-fix99",prerelease=True)]),
+    "CURRENT_RELEASES":quote_json([release("0.9.8-fix3"),release("0.9.8-fix2"),release("0.9.8"),release("0.9.0"),release("0.7.0")]),
     "BAD_DIGEST":quote_json([bad_digest,latest]), "WRONG_URL":quote_json([wrong_url,latest]),
     "HUGE":quote_json([huge]),"NO_PUBLISHED":quote_json([release("0.15.0",assets=[])]),
     "PAYLOAD":",".join(map(str,payload))
