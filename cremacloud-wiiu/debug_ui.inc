@@ -29,14 +29,14 @@ static int debug_hit(const UiView *v,int x,int y){
 }
 static unsigned debug_label(const CcDebugView *d,unsigned i){
     switch(i){
-    case DBG_UI_CURRENT:return CC_TX_DEBUG_CURRENT;
-    case DBG_UI_PREVIOUS:return CC_TX_DEBUG_PREVIOUS;
+    case DBG_UI_CURRENT:return CC_TX_CURRENT_0141;
+    case DBG_UI_PREVIOUS:return CC_TX_PREVIOUS_0165;
     case DBG_UI_ORDER:return d->oldest?CC_TX_DBG_1814:CC_TX_DBG_1813;
-    case DBG_UI_FOLLOW:return d->follow?CC_TX_DEBUG_LIVE:CC_TX_DEBUG_PAUSED;
+    case DBG_UI_FOLLOW:return d->follow?CC_TX_DEBUG_LIVE:CC_TX_PAUSED_0753;
     case DBG_UI_VERBOSE:return CC_TX_DEBUG_VERBOSE;
     case DBG_UI_ALL:return CC_TX_ALL_1031;
     case DBG_UI_ERRORS:return CC_TX_DEBUG_ERRORS;
-    case DBG_UI_VIDEO:return CC_TX_DEBUG_VIDEO;
+    case DBG_UI_VIDEO:return CC_TX_VIDEO_1092;
     case DBG_UI_ACTIVITY:return CC_TX_ACTIVITY_0139;
     case DBG_UI_REVIEW:return CC_TX_DBG_1818;
     case DBG_UI_SD:return CC_TX_SAVE_TO_SD_0488;
@@ -47,7 +47,7 @@ static unsigned debug_label(const CcDebugView *d,unsigned i){
 }
 static CcTextId debug_severity(const CcDbgEvent *e){
     return e->kind==DBG_ERROR?CC_TX_ERROR_1216:e->kind==DBG_SESSION?CC_TX_DEBUG_SESSION:
-           e->kind==DBG_VIDEO?CC_TX_DEBUG_VIDEO:CC_TX_DEBUG_EVENT;
+           e->kind==DBG_VIDEO?CC_TX_VIDEO_1092:CC_TX_DEBUG_EVENT;
 }
 static uint32_t debug_severity_tone(const CcDbgEvent *e){
     return e->kind==DBG_ERROR?theme_error():e->kind==DBG_SESSION?green:e->kind==DBG_VIDEO?accent:muted;
