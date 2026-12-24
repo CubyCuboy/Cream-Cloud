@@ -80,10 +80,11 @@ static void shared_palette_tile(Rect r,const Palette *p,bool selected,bool focus
     setup_copy((Rect){r.x+13,r.y+37,r.w-26,r.h-40},2,p->text,cc_text_in(p->name,locale),false);
 }
 static void shared_language_tile(Rect r,const Palette *p,bool focus,bool selected,unsigned row,
-                                 CcLanguageMode locale,const char *system,unsigned material){
+                                 CcLanguageMode locale,const char *system,unsigned material,bool flat){
     const CcLanguageMode choice=row==1?CC_LANG_SPANISH:row==2?CC_LANG_ENGLISH:locale;
     CcTextId title=row==1?CC_TX_ESPANOL_1227:row==2?CC_TX_ENGLISH_1226:CC_TX_SETUP_12;
-    setup_outline(r,p,focus,material);
+    if(flat)settings_panel_row(r,p,focus,row<2);
+    else setup_outline(r,p,focus,material);
     Rect radio={r.x+18,r.y+(r.h-30)/2,30,30};
     pill(radio,15,selected?p->primary:p->outline);
     if(selected)action_icon(radio.x+7,radio.y+7,2,ICON_CHECK,p->base);
@@ -280,7 +281,7 @@ static void draw_setup(const UiView *v){
         if(page==SETUP_APPEARANCE&&!setup_control_visible(r))continue;
         bool selected=!page && o->lang==(i==0?0:i==1?2:1);
         if(!page){
-            shared_language_tile(r,p,focus,selected,i,(CcLanguageMode)o->lang,setup_text(w,2013),o->solid);
+            shared_language_tile(r,p,focus,selected,i,(CcLanguageMode)o->lang,setup_text(w,2013),o->solid,false);
         }else if(page==1 && i<7){
             shared_palette_tile(r,appearance_material_palette(i,o->dark!=0,o->solid),o->theme==i,focus,(CcLanguageMode)o->lang);
         }else if(page==SETUP_APPEARANCE){

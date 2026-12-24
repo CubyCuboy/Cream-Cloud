@@ -24,7 +24,7 @@ enum {UI_NONE=-4,UI_BACK=-8,UI_LANGUAGE_PAGE=18,UI_LANGUAGE_SETTINGS_TILE=9,
 static unsigned muted,accent,ink,border,beige,cream;
 static bool contains(Rect r,int x,int y){return x>=r.x&&y>=r.y&&x<r.x+r.w&&y<r.y+r.h;}
 static UiView view;static bool dirty;static int cue;
-static char labels[48][160];static unsigned n;
+static char labels[48][160];static unsigned n, panels, dividers;
 static void audio_play(int v){cue=v;}
 static void fit_label(int x,int y,int w,int size,uint32_t c,const char *t){
     assert(x>=0&&y>=0&&x+w<=854&&y<480&&size>0&&n<48);
@@ -35,7 +35,10 @@ static bool has(const char *s){for(unsigned i=0;i<n;++i)if(!strcmp(s,labels[i]))
 #define draw_notch(...) ((void)0)
 #define pill(...) ((void)0)
 #define action_icon(...) ((void)0)
-#define card(...) ((void)0)
+static void card(Rect r,uint32_t e,uint32_t f){(void)r;(void)e;(void)f;++panels;}
+static void horizontal(int x,int y,int w,uint32_t tone){assert(w>0);(void)x;(void)y;(void)tone;++dividers;}
+static uint32_t icon_mix(uint32_t a,uint32_t b,unsigned amount){return a;}
+enum {SETTINGS_SECTION_H=36};
 #define focus_line(...) ((void)0)
 #define shortcut_id(...) ((void)0)
 #define draw_direction_caption(...) ((void)0)
@@ -53,7 +56,10 @@ static size_t audio_picker_count(void){return 0;}
 '''
 source+=cut(ui,'size_t ui_settings_count(', '\n}\n')+'\n}\n'
 source+=line(ui,'static const Rect proto_settings_back')+'\n'+cut(ui,'static Rect language_choice(', 'static Rect touch_pref_card')
-setup=(root/'setup_ui.inc').read_text('utf8');source+=cut(setup,'static void shared_language_tile(', '/* Common, translated settings cards.')
+setup=(root/'setup_ui.inc').read_text('utf8')
+source+=cut(setup,'static void settings_panel_row(', 'static void settings_panel_choice(')
+source+=cut(setup,'static void settings_panel_heading(', 'static void shared_controls_headings(')
+source+=cut(setup,'static void shared_language_tile(', '/* Common, translated settings cards.')
 source+=cut(ui,'static void draw_language_settings(', 'static void draw_controller_settings(')
 source+='static void choose(size_t index){if(0){\n'+cut(main,'                } else if (!view.settings_page && index==UI_LANGUAGE_SETTINGS_TILE)','                } else if (!view.settings_page) {')+'}}\n'
 source+=r'''
@@ -63,7 +69,11 @@ int main(int argc,char **argv){
     choose(UI_LANGUAGE_SETTINGS_TILE);assert(view.settings_page==18 && view.settings_selected==1 && cue==SOUND_OPEN);
     assert(cc_language_mode()==CC_LANG_SPANISH); /* opening a tile must never cycle */
     n=0;draw_language_settings(&view);assert(has("Idioma") && has("Seleccionar aquí") && has("Select here") && has("English") && has("Español"));
-    assert(ui_settings_count(&view)==3);
+    assert(ui_settings_count(&view)==3 && panels==1 && dividers==3);
+    assert(has("Idioma de la experiencia"));
+    panels=dividers=n=0;pane_wide=true;draw_language_settings(&view);
+    assert(panels==1 && dividers==3 && has("English") && has("Español"));
+    pane_wide=false;
     for(unsigned i=0;i<ui_settings_count(&view);++i){
         Rect r=language_choice(i);
         assert(language_touch(r.x+1,r.y+1)==(int)i && language_touch(r.x+r.w-1,r.y+r.h-1)==(int)i);
@@ -88,4 +98,4 @@ with tempfile.TemporaryDirectory() as tmp:
     else:cmd=['cc','-std=c11','-I',str(root),'language.c',str(root/'localization.c'),'-o','language']
     subprocess.run(cmd,cwd=d,check=True)
     subprocess.run([str(d/('language.exe' if os.name=='nt' else 'language')),str(mount)],cwd=d,check=True)
-print('Native language screen: entry, hit targets, endonyms, live switching, selection and SD preference persistence passed.')
+print('Native language screen: one panel, three flat choices, both widths, endonyms and SD preference persistence passed.')

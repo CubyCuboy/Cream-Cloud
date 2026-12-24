@@ -1923,7 +1923,7 @@ static const Rect credit_prev={182,342,156,38},credit_next={348,342,156,38},cred
 
 #include "setup_layout.h"
 static Rect cache_list_card(unsigned row){return (Rect){168,156+(int)row*70,654,63};}
-enum { CACHE_DOC_H=242,CACHE_DOC_RANGE=343-CACHE_DOC_H, CONNECTION_DOC_H=215,CONNECTION_DOC_RANGE=344-CONNECTION_DOC_H };
+enum { CACHE_DOC_H=242,CACHE_DOC_RANGE=343-CACHE_DOC_H, CONNECTION_DOC_H=215,CONNECTION_DOC_RANGE=376-CONNECTION_DOC_H };
 static int input_doc_pos,cache_doc_pos,connection_doc_pos;
 static size_t input_doc_last=(size_t)-1;
 static size_t cache_doc_last=(size_t)-1,connection_doc_last=(size_t)-1;
@@ -1957,11 +1957,14 @@ enum { CONNECTION_OPTIONS=5, PRIVACY_ROWS=4 };
 static const Rect connection_status={168,137,671,66},privacy_policy={168,137,671,60};
 static const Rect connection_ip={794,176,36,24};
 static const Rect privacy_ip={609,442,230,32};
+/* IDs are stable: receive, IP, live status, speed test, saved devices.
+ * The two section headings are document content, never hit targets. */
+static const int connection_headings[]={214,430};
 static const Rect connection_options[CONNECTION_OPTIONS]={
-    {168,212,654,63}, {168,282,654,63}, {168,352,654,63}, {168,422,654,63}, {168,492,654,63}
+    {180,252,642,56}, {180,310,642,56}, {180,368,642,56}, {180,468,642,56}, {180,526,642,56}
 };
 static Rect privacy_row(unsigned slot){return (Rect){168,205+(int)slot*46,658,42};}
-static Rect internet_metric(unsigned slot){return (Rect){168+(int)slot*225,218,221,119};}
+static Rect internet_metric(unsigned slot){return (Rect){180+(int)slot*216,248,206,98};}
 static bool connection_speed_testing(void)
 {
     const SpeedStage stage=speed_view()->stage;
@@ -2064,7 +2067,7 @@ void ui_settings_scroll(UiView *v,int direction)
 void ui_settings_reveal(UiView *v){v->settings_top=settings_top(v);}
 static Rect controller_tile(unsigned style){return control_document_box(style,168,145,654);}
 static int movement_touch(const UiView *view,int x,int y);
-static Rect language_choice(unsigned row){return (Rect){168,165+(int)row*72,670,63};}
+static Rect language_choice(unsigned row){return (Rect){180,203+(int)row*63,646,60};}
 static int debug_hit(const UiView *v,int x,int y);
 static int setup_hit(const UiView *v,int x,int y);
 static int language_touch(int x,int y)
@@ -4878,6 +4881,9 @@ static void skeleton_block(Rect area);
 static int cloud_wrap(int x,int y,int width,int size,uint32_t color,const char *text,int max_lines);
 #include "workspace_draw.inc"
 static void shared_setting_tile(Rect,const Palette*,bool,Icon,const char*,const char*,unsigned);
+static void settings_panel_heading(int,int,int,const Palette*,const char*);
+static void settings_panel_row(Rect,const Palette*,bool,bool);
+static void settings_panel_tile(Rect,const Palette*,bool,Icon,const char*,const char*);
 static void draw_cache_settings(const UiView *v)
 {
 #include "workspace_begin.inc"
@@ -5088,7 +5094,10 @@ static void draw_connections_settings(const UiView *view)
     snprintf(peers,sizeof(peers),"%u %s",(unsigned)view->link_count,view->link_count==1?cc_text(CC_TX_CONNECTED_DEVICE_1172):cc_text(CC_TX_CONNECTED_DEVICES_1173));
     const size_t saved=lan_permission_groups();
     snprintf(permissions,sizeof(permissions),"%u %s",(unsigned)saved,saved==1?cc_text(CC_TX_SAVED_NAME_1176):cc_text(CC_TX_SAVED_NAMES_1177));
-    card(connection_status,border,cream);
+    const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
+    /* Network summary and all grouped options share one continuous panel. */
+    card((Rect){connection_status.x,135,connection_status.w,296},border,cream);
+    settings_panel_row(pane_rect(pane_wide,connection_status),p,false,true);
     pill((Rect){181,150,39,39},10,beige);
     action_icon(188,157,3,ICON_NETWORK,accent);
     fit_label(232,145,341,2,ink,info);
@@ -5117,10 +5126,16 @@ static void draw_connections_settings(const UiView *view)
     Rect viewport={168,212,654,CONNECTION_DOC_H};
     connection_doc_pos=(int)sc_open(SC_CONNECTION_SETTINGS,viewport,1,1,CONNECTION_DOC_H,0,CONNECTION_DOC_H+CONNECTION_DOC_RANGE,(size_t)connection_doc_pos);
     if(!sc_paint)sc_clip=pane_rect(pane_wide,viewport);
+    const CcTextId sections[]={CC_TX_LAN_CONNECTION_0298,CC_TX_CONNECTION_DIAGNOSTIC_GROUP};
+    for(unsigned h=0;h<2;++h){
+        int y=connection_headings[h]-connection_doc_pos;
+        if(y>=viewport.y && y+SETTINGS_SECTION_H<=viewport.y+viewport.h)
+            settings_panel_heading(pane_x(pane_wide,180),y,pane_x(pane_wide,822)-pane_x(pane_wide,180),p,cc_text(sections[h]));
+    }
     for(unsigned i=0;i<CONNECTION_OPTIONS;++i){
         Rect r=settings_document_row(connection_options[i],connection_doc_pos);
         if(!settings_document_visible(r,212,CONNECTION_DOC_H))continue;
-        shared_setting_tile(pane_rect(pane_wide,r),appearance_material_palette(current_theme,dark_mode,solid_style),view->settings_selected==i&&!view->workspace_nav,icons[i],titles[i],values[i],solid_style);
+        settings_panel_tile(pane_rect(pane_wide,r),p,view->settings_selected==i&&!view->workspace_nav,icons[i],titles[i],values[i]);
     }
     sc_close();
     shortcut_id(proto_settings_back,CC_TX_B_BACK_0208);
@@ -5214,7 +5229,9 @@ static void draw_speed_settings(const UiView *view)
     draw_notch(view);
     label(169,84,624,1,muted,cc_text(CC_TX_SETTINGS_CONNECTION_SETTINGS_0105));
     label(169,103,624,3,ink,cc_text(CC_TX_INTERNET_SPEED_1045));
-    card((Rect){168,139,671,68},border,cream);
+    const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
+    card((Rect){168,135,671,296},border,cream);
+    settings_panel_row(pane_rect(pane_wide,(Rect){180,139,646,66}),p,false,true);
     char buf[160];
     const LanNetworkInfo *net=&view->lan_network;
     const char *name=!speed_has_network()?cc_text(CC_TX_OFFLINE_0940):
@@ -5233,6 +5250,7 @@ static void draw_speed_settings(const UiView *view)
         if(!view->lan_private_ips && speed_has_network())shortcut_id(internet_ip,view->lan_show_ip?CC_TX_Y_HIDE_IP_1146:CC_TX_Y_SHOW_IP_1145);
         else if(view->lan_private_ips)fit_label(581,176,242,1,muted,cc_text(CC_TX_PRIVACY_ENABLED_0787));
     } else fit_label(581,145,242,1,muted,cc_text(CC_TX_LAST_AVAILABLE_SAMPLE_1203));
+    settings_panel_heading(pane_x(pane_wide,180),210,pane_x(pane_wide,826)-pane_x(pane_wide,180),p,cc_text(CC_TX_CONNECTION_MEASUREMENTS));
     const char *names[]={cc_text(CC_TX_HTTP_LATENCY_0564),cc_text(CC_TX_DOWNLOAD_0349),cc_text(CC_TX_UPLOAD_0996)};
     const int values[]={show_saved?saved->latency_ms:speed->latency_ms,
         show_saved?saved->download_kbps:speed->download_kbps,show_saved?saved->upload_kbps:speed->upload_kbps};
@@ -5240,22 +5258,23 @@ static void draw_speed_settings(const UiView *view)
     for(unsigned i=0;i<3;++i) {
         Rect block=internet_metric(i);
         const bool active=speed->stage==(SpeedStage)(i+SPEED_LATENCY);
-        card(block,active?accent:border,active?beige:cream);
-        action_icon(block.x+13,block.y+16,2,icons[i],accent);
-        fit_label(block.x+40,block.y+16,166,2,ink,names[i]);
+        settings_panel_row(pane_rect(pane_wide,block),p,active,false);
+        if(i<2)pill((Rect){block.x+block.w+4,block.y+7,1,block.h-14},0,border);
+        action_icon(block.x+13,block.y+8,2,icons[i],accent);
+        fit_label(block.x+40,block.y+8,block.w-46,2,ink,names[i]);
         if(values[i]<0 || (!show_saved && speed->stage==SPEED_IDLE))snprintf(buf,sizeof(buf),cc_text(CC_TX_SYMBOL_1260));
         else if(!i)snprintf(buf,sizeof(buf),"%d ms",values[i]);
         else snprintf(buf,sizeof(buf),"%d,%02d Mb/s",values[i]/1000,(values[i]%1000)/10);
-        fit_label(block.x+14,block.y+45,193,3,ink,buf);
+        fit_label(block.x+14,block.y+33,block.w-26,3,ink,buf);
         if(active) {
             const int progress=speed->progress<0?0:speed->progress>100?100:speed->progress;
-            const Rect meter={block.x+14,block.y+92,193,6};
+            const Rect meter={block.x+14,block.y+78,block.w-26,6};
             if(i)progress_bar(meter,progress,accent);
             else if(!(notch_options&NOTCH_REDUCE_MOTION))activity_line(meter.x,meter.y,meter.w);
             else fit_label(meter.x,meter.y-4,meter.w,1,muted,cc_text(CC_TX_MEASURING_RESPONSE_0602));
         } else if(values[i]>=0 && (show_saved || speed->stage!=SPEED_IDLE)) {
-            action_icon(block.x+15,block.y+89,2,ICON_CHECK,green);
-            fit_label(block.x+41,block.y+88,165,1,muted,show_saved?cc_text(CC_TX_RESULT_SAVED_0903):cc_text(CC_TX_MEASUREMENT_COMPLETE_0596));
+            action_icon(block.x+15,block.y+72,2,ICON_CHECK,green);
+            fit_label(block.x+41,block.y+71,block.w-47,1,muted,show_saved?cc_text(CC_TX_RESULT_SAVED_0903):cc_text(CC_TX_MEASUREMENT_COMPLETE_0596));
         }
     }
     if(testing) {
@@ -5270,9 +5289,9 @@ static void draw_speed_settings(const UiView *view)
     else snprintf(buf,sizeof(buf),cc_text(CC_TX_ONLY_MEASURES_WHEN_YOU_PRESS_START_YOU_0990));
 
     const uint32_t error_tone=dark_mode?0xFFAB9EFF:0x982F27FF;
-    card((Rect){168,349,671,43},border,cream);
+    horizontal(pane_x(pane_wide,180),351,pane_x(pane_wide,826)-pane_x(pane_wide,180),p->outline);
     action_icon(181,363,2,testing?ICON_MOTION:ICON_INFO,speed->stage==SPEED_ERROR?error_tone:accent);
-    fit_label(206,360,614,1,speed->stage==SPEED_ERROR?error_tone:ink,view->settings_notice[0]?view->settings_notice:buf);
+    cloud_wrap(208,358,611,1,speed->stage==SPEED_ERROR?error_tone:ink,view->settings_notice[0]?view->settings_notice:buf,2);
     if(show_saved && !testing) {
         char when[32];
         if(cache_date(when,saved->date))
@@ -5452,10 +5471,13 @@ static void draw_language_settings(const UiView *view)
     char system[100];
     snprintf(system,sizeof(system),cc_text(cc_system_language_supported()?CC_TX_LANGUAGE_CONSOLE:CC_TX_LANGUAGE_SYSTEM_FALLBACK),
              cc_source(cc_system_language()==CC_LANG_ENGLISH?CC_TX_ENGLISH_1226:CC_TX_ESPANOL_1227));
+    const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
+    card((Rect){168,160,671,239},border,cream);
+    settings_panel_heading(pane_x(pane_wide,180),163,pane_x(pane_wide,826)-pane_x(pane_wide,180),p,cc_text(CC_TX_SETUP_02));
     for(unsigned i=0;i<3;++i){
         Rect r=pane_rect(pane_wide,language_choice(i));
-        shared_language_tile(r,appearance_material_palette(current_theme,dark_mode,solid_style),view->settings_selected==i,
-            cc_language_mode()==modes[i],i,cc_language_mode(),system,solid_style);
+        shared_language_tile(r,p,view->settings_selected==i,
+            cc_language_mode()==modes[i],i,cc_language_mode(),system,solid_style,true);
     }
     if(view->settings_notice[0])fit_label(170,412,661,1,muted,view->settings_notice);
     shortcut_id(proto_settings_back,CC_TX_B_BACK_0208);
