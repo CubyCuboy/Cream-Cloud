@@ -110,7 +110,7 @@ typedef struct {
     uint64_t restore_feedback_at;
     RestDisplay rest_display;
     bool rest_display_error;
-    unsigned gallery_filter_cursor;
+    unsigned gallery_filter_cursor,gallery_action_focus;
     bool save_panel, received_actions, received_picker, received_more;
     unsigned lan_action,lan_detail_action,lan_detail_ops_page, received_choice;
     bool lan_ip_open, lan_show_ip, lan_live_status, lan_private_ips,lan_detail_open;

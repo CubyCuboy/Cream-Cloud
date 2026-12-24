@@ -74,6 +74,10 @@ static uint64_t OSGetSystemTime(void) { return 1000; }
     line(ui,'static const Rect proto_save_accounts'),
     line(ui_header,'enum { UI_KEY_LAYER'),
     function(ui,'static bool key_visible(').replace('UiView','SearchView'),
+    line(ui,'static const Rect saved_button'),
+    function(ui,'static Rect key_rect_for(').replace('UiView','SearchView'),
+    function(ui,'size_t ui_move_key(').replace('UiView','SearchView'),
+    '#include "gallery_focus.h"',
     function(ui,'static char key_char(').replace('UiView','SearchView'),
     function(ui,'bool ui_edit_query(').replace('UiView','SearchView'),
 
@@ -182,6 +186,31 @@ assert(input_remote_has_button(PAD_LEFT) && input_remote_has_button(PAD_Y) && !i
     assert(ui_edit_query(&search,UI_KEY_ERASE) && !strcmp(search.query,"q"));
     ui_edit_query(&search,UI_KEY_SUBMIT);
     assert(!search.save_search);
+    /* Traverse each logical keyboard by the same D-pad transitions used
+       in native input. No visible action is inaccessible on IR-less pads. */
+    for(unsigned ip=0;ip<2;++ip){
+        SearchView keyboard={0};keyboard.lan_ip_open=ip;
+        bool found[UI_KEY_COUNT]={true};
+        for(unsigned i=0;i<UI_KEY_COUNT;++i)
+            for(unsigned k=0;k<UI_KEY_COUNT;++k)if(found[k]){
+                keyboard.key_selected=k;
+                found[ui_move_key(&keyboard,-1,0)]=true;found[ui_move_key(&keyboard,1,0)]=true;
+                found[ui_move_key(&keyboard,0,-1)]=true;found[ui_move_key(&keyboard,0,1)]=true;
+            }
+        for(unsigned k=0;k<UI_KEY_COUNT;++k)assert(found[k]==key_visible(&keyboard,k));
+    }
+    const unsigned grid=gallery_focus_mask(false,false,false,true,false,true);
+    assert(grid==(GF_BIT(GF_SEND)|GF_BIT(GF_TRASH)));
+    assert(gallery_focus_step(GF_NONE,1,grid)==GF_SEND);
+    assert(gallery_focus_step(GF_SEND,1,grid)==GF_TRASH&&gallery_focus_step(GF_TRASH,1,grid)==GF_SEND);
+    const unsigned all=gallery_focus_mask(true,true,true,true,true,true);
+    unsigned current=GF_NONE,visited=0;
+    for(unsigned i=1;i<GF_COUNT;++i){current=gallery_focus_step(current,1,all);visited|=GF_BIT(current);}
+    assert(visited==all&&gallery_focus_step(current,1,all)==GF_INFO);
+    const unsigned readonly=gallery_focus_mask(true,false,false,false,true,false);
+    assert(readonly==GF_BIT(GF_INFO)&&gallery_focus_step(GF_INFO,1,readonly)==GF_INFO);
+    const unsigned folder=gallery_focus_mask(true,true,false,true,true,false);
+    assert(!(folder&GF_BIT(GF_TRASH))&&(folder&GF_BIT(GF_UPLOAD)));
 
     for(unsigned i=DOCK_SESSION_CLOSE;i<=DOCK_SESSION_STOP;++i){
         Rect action=dock_link_button(i);
@@ -336,6 +365,24 @@ for(unsigned i=CONTROL_POINTER_SIZE;i<CONTROL_OPTION_COUNT;++i){
     assert(ui_settings_move(1,APPEARANCE_CLOCK,0,-1)==APPEARANCE_DARK);
     assert(disjoint(appearance_clock,appearance_save_grid) && disjoint(appearance_clock,appearance_dark));
     assert(ui_settings_move(11,4,1,0)==5 && ui_settings_move(11,5,0,-1)==3);
+    /* Every visible settings choice must be reachable from the page entry,
+       not just isolated pairs. Use the shipped move function. */
+    const unsigned pages[]={0,1,2,5,11,UI_INPUT_SETTINGS_PAGE};
+    const unsigned counts[]={sizeof(proto_settings_order)/sizeof(proto_settings_order[0]),
+        APPEARANCE_END,SOUND_OPTION_COUNT,CONNECTION_OPTIONS,9,CONTROL_OPTION_COUNT};
+    for(unsigned p=0;p<sizeof(pages)/sizeof(pages[0]);++p){
+        bool seen[128]={true};assert(counts[p]<128);
+        for(unsigned pass=0;pass<counts[p];++pass)
+            for(unsigned k=0;k<counts[p];++k)if(seen[k]){
+                size_t dest[]={ui_settings_move(pages[p],k,-1,0),ui_settings_move(pages[p],k,1,0),
+                    ui_settings_move(pages[p],k,0,-1),ui_settings_move(pages[p],k,0,1)};
+                for(unsigned d=0;d<4;++d){assert(dest[d]<128);seen[dest[d]]=true;}
+            }
+        for(unsigned k=0;k<counts[p];++k){
+            if(pages[p]==0){assert(seen[proto_settings_order[k]]);continue;}
+            assert(seen[k]);
+        }
+    }
     for(unsigned n=0;n<PROTO_SAVE_SLOTS;++n) {
         Rect card=proto_save_card(n);
         assert(card.x>=167 && card.x+card.w<=840 && card.y>=139 && card.y+card.h<=402);
@@ -429,4 +476,8 @@ with tempfile.TemporaryDirectory() as tmp:
     args = ["cl","/nologo","/std:c11","/utf-8","/I"+str(root),"check.c"] if shutil.which("cl") else ["cc","-std=c11","-I",str(root),"check.c","-o",name]
     subprocess.run(args,cwd=tmp,check=True)
     subprocess.run([str(path / name)],cwd=tmp,check=True)
+assert "view.gallery_filter_cursor==MEDIA_FILTER_COUNT?UI_MEDIA_RECEIVED" in main
+assert "view.gallery_filter_cursor==MEDIA_FILTER_COUNT+1?UI_MEDIA_CAPTURES" in main
+assert "hit=actions[view.gallery_action_focus]" in main
+assert "render_wiimote?PAD_X:PAD_L" in ui and "render_wiimote?PAD_Y:PAD_R" in ui
 print("Notch, gallery geometry, Guardados layers and compatible preferences, and Activity filters passed.")

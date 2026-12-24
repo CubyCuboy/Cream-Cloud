@@ -9,6 +9,7 @@
 #include "ui.h"
 #include "wiimote_drawer.h"
 #include "lan_screen_input.h"
+#include "gallery_focus.h"
 #include "localization.h"
 #include "gesture_swipe.h"
 #include "update.h"
@@ -896,13 +897,15 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
              * when there is only the installed note card; preserve READY's
              * restart and every other screen's normal X/Y mappings. */
             const bool update_keys=ui_update_sheet(layout)&&!layout->update_layer&&update_view()->phase!=UPDATE_READY;
+            const bool gallery_keys=layout->gallery&&layout->gallery_full&&!layout->queue_open&&!layout->offer_open&&!layout->settings_open&&
+                !layout->alerts_modal&&!layout->drop_plan&&!layout->delete_dialog&&layout->transfer.page==TRANSFER_NONE;
             /* On the dedicated IP keypad 1 erases and 2 submits; no
              * phantom space or Y action can leak into discovery. */
-            if (in & WPAD_BUTTON_1) buttons |= layout->lan_ip_open?VPAD_BUTTON_Y:update_keys?VPAD_BUTTON_L:VPAD_BUTTON_X;
+            if (in & WPAD_BUTTON_1) buttons |= layout->lan_ip_open?VPAD_BUTTON_Y:(update_keys||gallery_keys)?VPAD_BUTTON_L:VPAD_BUTTON_X;
             const bool archive_key=layout->history&&!layout->movement_open&&!layout->queue_open&&
                 !layout->settings_open&&!layout->offer_open&&!layout->alerts_modal&&!layout->drop_plan;
             if (in & WPAD_BUTTON_2) buttons |= (layout->lan_ip_open||archive_key)?VPAD_BUTTON_PLUS:
-                ((update_keys&&(layout->update_notes_full||update_has_selected_notes(update_view())))||
+                (gallery_keys||(update_keys&&(layout->update_notes_full||update_has_selected_notes(update_view())))||
                 layout->update_layer==UPDATE_LAYER_OFFER)?VPAD_BUTTON_R:VPAD_BUTTON_Y;
             /* Plus and minus were resolved together before pointer dispatch. */
         }
@@ -1535,7 +1538,7 @@ static void open_section(int section)
     view.save_accounts = false;
     view.save_control = 0;
     view.gallery = section == UI_GALLERY || section == UI_RECEIVED_MEDIA;
-    view.gallery_filter_nav=false;
+    view.gallery_filter_nav=false;view.gallery_action_focus=GF_NONE;
     view.cloud_progress=0;
     view.cloud_inspect=false;
     view.cloud_account_open=view.cloud_account_confirm=false;
@@ -4654,6 +4657,37 @@ int main(int argc, char **argv)
             }
             const bool is_video=video_supported()&&playing&&view.media_detail&&!view.media_info&&
                 media_playable(playing->name);
+            /* D-pad Up in a viewer focuses its actual controls. At the
+             * last visible grid row Down focuses its footer. A dispatches
+             * exactly the same action as touch, before video A can toggle. */
+            if(hit!=UI_NONE||!count||view.gallery_full||view.media_info)view.gallery_action_focus=GF_NONE;
+            if(hit==UI_NONE&&buttons&&count&&!view.gallery_full&&!view.media_info&&!view.gallery_filter_nav) {
+                unsigned w=0,h=0;
+                const bool full_ready=view.media_detail&&(is_video||media_preview(&w,&h)||(pair&&media_drc_preview(&w,&h)));
+                const VideoStatus vs=video_status();
+                const bool seek_ready=is_video&&!media_resume_pending()&&!media_resume_busy()&&
+                    (vs==VIDEO_PLAYING||vs==VIDEO_PAUSED||vs==VIDEO_END);
+                const unsigned available=gallery_focus_mask(view.media_detail,full_ready,seek_ready,
+                    !view.media_multi||media_mark_count()!=0,drive_view()->linked,!media_folder_view());
+                if(view.gallery_action_focus&&!(available&GF_BIT(view.gallery_action_focus)))view.gallery_action_focus=GF_NONE;
+                if(view.gallery_action_focus){
+                    if(buttons&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT))
+                        view.gallery_action_focus=gallery_focus_step(view.gallery_action_focus,(buttons&VPAD_BUTTON_LEFT)?-1:1,available);
+                    else if(buttons&(VPAD_BUTTON_B|VPAD_BUTTON_UP|VPAD_BUTTON_DOWN))view.gallery_action_focus=GF_NONE;
+                    else if(buttons&VPAD_BUTTON_A){
+                        static const int actions[]={UI_NONE,UI_MEDIA_INFO,UI_MEDIA_FULL,UI_VIDEO_BACK,UI_VIDEO_PLAY,
+                            UI_VIDEO_FORWARD,UI_MEDIA_SEND,UI_MEDIA_CLOUD,UI_MEDIA_TRASH};
+                        hit=actions[view.gallery_action_focus];view.gallery_action_focus=GF_NONE;
+                    }
+                    if(buttons&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT|VPAD_BUTTON_UP|VPAD_BUTTON_DOWN|VPAD_BUTTON_A|VPAD_BUTTON_B)){
+                        dirty=true;buttons=0;
+                    }else{view.gallery_action_focus=GF_NONE;dirty=true;}
+                }else if((view.media_detail&&(buttons&VPAD_BUTTON_UP))||
+                        (!view.media_detail&&selected+3>=count&&(buttons&VPAD_BUTTON_DOWN))){
+                    view.gallery_action_focus=gallery_focus_step(GF_NONE,1,available);
+                    if(view.gallery_action_focus){dirty=true;buttons=0;}
+                }
+            }
             const unsigned seek_buttons=view.gallery_full ? buttons & (VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT) : 0;
             if(is_video && (media_resume_pending() || media_resume_busy()) &&
                 (hit==UI_VIDEO_PLAY || hit==UI_VIDEO_RESUME || hit==UI_VIDEO_RESTART ||
@@ -4683,8 +4717,9 @@ int main(int argc, char **argv)
                 if (hit == UI_MEDIA_FULL || hit == UI_BACK || (buttons & (VPAD_BUTTON_B | VPAD_BUTTON_PLUS))) {
                     view.gallery_full = false;
                     audio_play(SOUND_BACK);
-                } else if (count && (hit == UI_PREVIOUS || hit == UI_NEXT || (buttons & (VPAD_BUTTON_L | VPAD_BUTTON_R)))) {
-                    bool back = hit == UI_PREVIOUS || (buttons & VPAD_BUTTON_L);
+                } else if (count && (hit == UI_PREVIOUS || hit == UI_NEXT || (buttons & (VPAD_BUTTON_L | VPAD_BUTTON_R)) ||
+                        (!is_video&&(buttons&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT))))) {
+                    bool back = hit == UI_PREVIOUS || (buttons & VPAD_BUTTON_L) || (!is_video&&(buttons&VPAD_BUTTON_LEFT));
                     if (back && selected) media_select(selected-1);
                     else if (!back && selected+1<count) media_select(selected+1);
                 }
@@ -4704,14 +4739,18 @@ int main(int argc, char **argv)
             if (view.media_delete[0] && view.media_delete_revision != media_revision()) view.media_delete[0] = 0;
             if(!view.media_detail && !view.media_info && !view.received_images && !view.media_multi) {
                 if(!view.gallery_filter_nav && (buttons&VPAD_BUTTON_UP) && selected<3) {
-                    view.gallery_filter_nav=true;view.gallery_filter_cursor=media_filter();
+                    view.gallery_filter_nav=true;
+                    view.gallery_filter_cursor=media_source()==MEDIA_SOURCE_RECEIVED?MEDIA_FILTER_COUNT:
+                        media_source()==MEDIA_SOURCE_CAPTURES?MEDIA_FILTER_COUNT+1:media_filter();
                     buttons=0;dirty=true;
                 } else if(view.gallery_filter_nav) {
                     if(hit>=0 || (buttons&(VPAD_BUTTON_B|VPAD_BUTTON_DOWN)))view.gallery_filter_nav=false;
-                    else if(buttons&VPAD_BUTTON_LEFT)view.gallery_filter_cursor=(view.gallery_filter_cursor+MEDIA_FILTER_COUNT-1)%MEDIA_FILTER_COUNT;
-                    else if(buttons&VPAD_BUTTON_RIGHT)view.gallery_filter_cursor=(view.gallery_filter_cursor+1)%MEDIA_FILTER_COUNT;
+                    else if(buttons&VPAD_BUTTON_LEFT)view.gallery_filter_cursor=(view.gallery_filter_cursor+MEDIA_FILTER_COUNT+1)%(MEDIA_FILTER_COUNT+2);
+                    else if(buttons&VPAD_BUTTON_RIGHT)view.gallery_filter_cursor=(view.gallery_filter_cursor+1)%(MEDIA_FILTER_COUNT+2);
                     else if(buttons&VPAD_BUTTON_A) {
-                        hit=view.gallery_filter_cursor==MEDIA_AUDIO?UI_MEDIA_FILTER_AUDIO:UI_MEDIA_FILTER_ALL-(int)view.gallery_filter_cursor;
+                        hit=view.gallery_filter_cursor==MEDIA_FILTER_COUNT?UI_MEDIA_RECEIVED:
+                            view.gallery_filter_cursor==MEDIA_FILTER_COUNT+1?UI_MEDIA_CAPTURES:
+                            view.gallery_filter_cursor==MEDIA_AUDIO?UI_MEDIA_FILTER_AUDIO:UI_MEDIA_FILTER_ALL-(int)view.gallery_filter_cursor;
                         view.gallery_filter_nav=false;
                     }
                     if(buttons)dirty=true;

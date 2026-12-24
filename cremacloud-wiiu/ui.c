@@ -4,6 +4,7 @@
 #include "update_motion.h"
 #include "workspace_slide.h"
 #include "gallery_slide.h"
+#include "gallery_focus.h"
 #include "appearance_theme.h"
 #include "wallpaper_render.h"
 #include "status_hud.h"
@@ -9481,7 +9482,7 @@ static size_t lan_detail_ops(const UiView *view,size_t pick,LanDetailOp *op)
     for(size_t i=0;i<lan_receive_count();++i){LanReceiveInfo row;
         if(!lan_receive_at(i,&row)||strcmp(row.host,p->host)||strcmp(row.sender,p->name)||strcmp(row.type,p->type))continue;
         if(op&&n==pick){snprintf(op->name,sizeof(op->name),"%s",row.name);op->sent=false;
-            op->error=false;op->status=cc_text(row.paused?CC_TX_PAUSED_0753:row.reconnecting?CC_TX_RECONNECTING_0857:CC_TX_RECEIVED_0850);}
+            op->error=false;op->status=cc_text(row.paused?CC_TX_PAUSED_0753:row.reconnecting?CC_TX_RECONNECTING_0857:row.deferred?CC_TX_WAITING_0406:CC_TX_RECEIVING_0853);}
         ++n;
     }
     return n;
@@ -10140,8 +10141,8 @@ static void draw_full_gallery(const UiView *view)
 
         }
         gallery_expand_icon(gallery_min_button,true);
-        if (media_selected()) gallery_shoulder(gallery_capture_arrow(gallery_full_l,true),PAD_L);
-        if (media_selected()+1<media_count()) gallery_shoulder(gallery_capture_arrow(gallery_full_r,true),PAD_R);
+        if (media_selected()) gallery_shoulder(gallery_capture_arrow(gallery_full_l,true),render_wiimote?PAD_X:PAD_L);
+        if (media_selected()+1<media_count()) gallery_shoulder(gallery_capture_arrow(gallery_full_r,true),render_wiimote?PAD_Y:PAD_R);
         shortcut_id(gallery_viewer_back(true),CC_TX_B_BACK_0206);
         draw_gallery_film(true);
         if(video)draw_video_controls(true);
@@ -10350,8 +10351,8 @@ static void draw_proto_gallery(const UiView *view)
         gallery_filter_button(proto_media_filter(i),filters[i],icons[i],
             i==filter && (i!=MEDIA_ANY || src==MEDIA_SOURCE_ALL),view->gallery_filter_nav && i==view->gallery_filter_cursor,
             i==MEDIA_ANY?MEDIA_SOURCE_ALL:src,i);
-    gallery_filter_button(proto_media_filter(MEDIA_FILTER_COUNT),cc_text(CC_TX_RECEIVED_0850),ICON_TRAY,src==MEDIA_SOURCE_RECEIVED,false,MEDIA_SOURCE_RECEIVED,filter);
-    gallery_filter_button(proto_media_filter(MEDIA_FILTER_COUNT+1),cc_text(CC_TX_SCREENSHOTS_0262),ICON_GAMEPAD,src==MEDIA_SOURCE_CAPTURES,false,MEDIA_SOURCE_CAPTURES,filter);
+    gallery_filter_button(proto_media_filter(MEDIA_FILTER_COUNT),cc_text(CC_TX_RECEIVED_0850),ICON_TRAY,src==MEDIA_SOURCE_RECEIVED,view->gallery_filter_nav&&view->gallery_filter_cursor==MEDIA_FILTER_COUNT,MEDIA_SOURCE_RECEIVED,filter);
+    gallery_filter_button(proto_media_filter(MEDIA_FILTER_COUNT+1),cc_text(CC_TX_SCREENSHOTS_0262),ICON_GAMEPAD,src==MEDIA_SOURCE_CAPTURES,view->gallery_filter_nav&&view->gallery_filter_cursor==MEDIA_FILTER_COUNT+1,MEDIA_SOURCE_CAPTURES,filter);
     }
     gallery_apply_bookmark(view,SC_GALLERY,120);
     const size_t first=sc_open(SC_GALLERY,(Rect){compact_drawer?48:167,164,compact_drawer?797:673,234},120,3,2,0,media_count(),media_first_visible()),count=media_count(),current=media_selected();
@@ -10407,6 +10408,9 @@ static void draw_proto_gallery(const UiView *view)
         shortcut_id(gallery_send,CC_TX_X_SEND_1108);
         if(drive_view()->linked)shortcut_id(gallery_upload,CC_TX_Y_UPLOAD_1139);
         gallery_trash_button(gallery_trash);
+        if(view->gallery_action_focus==GF_SEND)nav_outline_cpu(gallery_send);
+        else if(view->gallery_action_focus==GF_UPLOAD&&drive_view()->linked)nav_outline_cpu(gallery_upload);
+        else if(view->gallery_action_focus==GF_TRASH)nav_outline_cpu(gallery_trash);
     }
 }
 
@@ -10438,7 +10442,7 @@ static void draw_gallery_viewer(const UiView *view,const MediaItem *item)
     if(combo)gallery_pair_metadata(meta,item);else gallery_metadata(meta,&visible);
     Rect header=gallery_viewer_header(),info=gallery_viewer_info();
     card(header,border,cream);
-    gallery_viewer_symbol(info,view->media_info?ICON_PHOTO:ICON_INFO,view->media_info);
+    gallery_viewer_symbol(info,view->media_info?ICON_PHOTO:ICON_INFO,view->media_info||view->gallery_action_focus==GF_INFO);
     const int title_x=info.x+info.w+11,meta_x=552;
     if(!draw_font(body_font,title_x,header.y,meta_x-title_x-8,header.h,ink,visible.name,true))
         fit_label(title_x,header.y+(header.h-14)/2,meta_x-title_x-8,2,ink,visible.name);
@@ -10450,7 +10454,10 @@ static void draw_gallery_viewer(const UiView *view,const MediaItem *item)
     const bool capture_photo=!player && gallery_is_capture();
     unsigned dw,dh;
     const bool image_ready=pixels || (pair && media_drc_preview(&dw,&dh));
-    if(!view->media_info && (player || image_ready))gallery_expand_icon(gallery_max_button,false);
+    if(!view->media_info && (player || image_ready)){
+        gallery_expand_icon(gallery_max_button,false);
+        if(view->gallery_action_focus==GF_FULL)nav_outline_cpu(gallery_max_button);
+    }
     if(view->media_info) {
         char date[96]="No disponible";
         struct tm local;
@@ -10504,7 +10511,13 @@ static void draw_gallery_viewer(const UiView *view,const MediaItem *item)
         gallery_loading_placeholder(box,item,pending?gallery_loading_label(item):
             player?video_caption():media_read_failed()?cc_text(CC_TX_COULD_NOT_PREPARE_READING_0696):cc_text(CC_TX_PREVIEW_UNAVAILABLE_1085),pending,false,poster,tw,th);
     }
-    if(player)draw_video_controls(false);
+    if(player){
+        draw_video_controls(false);
+        const VideoLayout vl=gallery_video_layout(false);
+        if(view->gallery_action_focus==GF_REWIND)nav_outline_cpu(vl.back);
+        else if(view->gallery_action_focus==GF_PLAY)nav_outline_cpu(vl.toggle);
+        else if(view->gallery_action_focus==GF_FORWARD)nav_outline_cpu(vl.forward);
+    }
     draw_gallery_film(false);
     if(selected)gallery_shoulder(gallery_capture_arrow(previous_button,false),PAD_L);
     if(selected+1<count)gallery_shoulder(gallery_capture_arrow(next_button,false),PAD_R);
@@ -10512,6 +10525,9 @@ static void draw_gallery_viewer(const UiView *view,const MediaItem *item)
     shortcut_id(viewer_send,CC_TX_X_SEND_1119);
     if(drive_view()->linked)shortcut_id(viewer_upload,CC_TX_Y_UPLOAD_1148);
     if(!media_folder_view())gallery_trash_button(viewer_delete);
+    if(view->gallery_action_focus==GF_SEND)nav_outline_cpu(viewer_send);
+    else if(view->gallery_action_focus==GF_UPLOAD&&drive_view()->linked)nav_outline_cpu(viewer_upload);
+    else if(view->gallery_action_focus==GF_TRASH&&!media_folder_view())nav_outline_cpu(viewer_delete);
     if(pair)gallery_capture_switch(view);
 }
 
@@ -10553,6 +10569,9 @@ static void draw_gallery(const UiView *view)
             shortcut_id(gallery_send,CC_TX_X_SEND_1108);
             if(drive_view()->linked)shortcut_id(gallery_upload,CC_TX_Y_UPLOAD_1139);
             gallery_trash_button(gallery_trash);
+            if(view->gallery_action_focus==GF_SEND)nav_outline_cpu(gallery_send);
+            else if(view->gallery_action_focus==GF_UPLOAD&&drive_view()->linked)nav_outline_cpu(gallery_upload);
+            else if(view->gallery_action_focus==GF_TRASH)nav_outline_cpu(gallery_trash);
         }
     } else empty_panel((Rect){95,156,664,204},MASK(pattern_media),MASK(empty_received),
         media_read_failed()?cc_text(CC_TX_COULD_NOT_READ_0688):media_loading()?cc_text(CC_TX_LOADING_MEDIA_0270):cc_text(CC_TX_NO_RECEIVED_MEDIA_0955),

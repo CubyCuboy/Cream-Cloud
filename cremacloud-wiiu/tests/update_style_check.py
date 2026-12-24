@@ -16,7 +16,7 @@ assert 'progress_bar((Rect){42,278,770,4},(int)percent,tone);' in draw
 assert 'phase==UPDATE_ERROR&&*error_status?error_status' in draw
 assert 'update_version_failure(' in draw and 'if(phase==UPDATE_ERROR)cloud_wrap(42,278,770,1,problem,status,2);' in draw
 assert 'draw_update_notes_actions(view);' in draw and 'v->wiimote_control?PAD_X:PAD_L' in ui and 'v->wiimote_control?PAD_Y:PAD_R' in ui
-assert 'if (in & WPAD_BUTTON_1) buttons |= update_keys?VPAD_BUTTON_L:VPAD_BUTTON_X;' in main
+assert 'if (in & WPAD_BUTTON_1) buttons |= layout->lan_ip_open?VPAD_BUTTON_Y:(update_keys||gallery_keys)?VPAD_BUTTON_L:VPAD_BUTTON_X;' in main
 assert 'draw_update_discovery_badge(now,false);' in ui and 'else update_motion_partial(view);' in ui
 assert 'worker_view.failed_phase=(UpdatePhase)atomic_load(&worker_phase);' in worker
 assert 'view.failed_phase=UPDATE_DOWNLOADING;view.phase=UPDATE_ERROR;' in worker
