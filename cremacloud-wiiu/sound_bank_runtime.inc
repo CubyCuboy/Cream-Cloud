@@ -1,6 +1,8 @@
 /* Only static, verified PCM enters the callback. No allocation or file I/O on playback. */
 #include "remote_notice_policy.h"
+#include "remote_audio_dsp.h"
 static atomic_uint effect_bank, remote_gain, remote_request, remote_born,remote_sample_state;
+static atomic_uint effect_override[SOUND_REST_POUR];
 
 static void remote_audio_forget(void){atomic_store(&remote_request,0);}
 enum { REMOTE_PREVIEW_FLAG=1u<<9,REMOTE_SERIAL_SHIFT=10 };
@@ -39,13 +41,20 @@ static void sound_prefs_load(void){
  if(!f){snprintf(bak,sizeof(bak),"%s.bak",path);f=fopen(bak,"r");}
  if(!f)return;
  unsigned b,g,v=0;int n=fscanf(f,"%u %u %u",&b,&g,&v);
- if(n>=2 && b<4){atomic_store(&effect_bank,b);atomic_store(&remote_gain,remote_volume_read(g,n==3?v:0));}fclose(f);
+ if(n>=2 && b<4){
+   atomic_store(&effect_bank,b);atomic_store(&remote_gain,remote_volume_read(g,n==3?v:0));
+   unsigned values[SOUND_REST_POUR],it=0;
+   if(v==100u){for(;it<SOUND_REST_POUR;++it)if(fscanf(f,"%u",&values[it])!=1||values[it]>AUDIO_EFFECT_OFF)break;}
+   if(it==SOUND_REST_POUR)for(unsigned i=0;i<it;++i)atomic_store(&effect_override[i],values[i]);
+ }fclose(f);
 }
 static void sound_prefs_save(void){
  if(!mount_path[0])return;
  char path[440],tmp[450];audio_path(path,"effect-bank.cfg");snprintf(tmp,sizeof(tmp),"%s.tmp",path);
  FILE *f=fopen(tmp,"w");if(!f)return;
  bool ok=fprintf(f,"%u %u 100\n",atomic_load(&effect_bank),atomic_load(&remote_gain))>0;
+ for(unsigned i=0;ok&&i<SOUND_REST_POUR;++i)
+    ok=fprintf(f,"%u%s",atomic_load(&effect_override[i]),i+1<SOUND_REST_POUR?" ":"\n")>0;
  if(fclose(f)!=0 || !ok)return;
  if(rename(tmp,path)==0)return; /* Atomic replacement on filesystems that support it. */
  /* FAT-style rename cannot always replace an existing entry. The old config is
@@ -59,9 +68,28 @@ static void sound_prefs_save(void){
  }
 }
 unsigned audio_effect_bank(void){return atomic_load(&effect_bank);}
+unsigned audio_effect_choice(SoundCue cue)
+{return (unsigned)cue<SOUND_REST_POUR?atomic_load(&effect_override[cue]):AUDIO_EFFECT_DEFAULT;}
+unsigned audio_cue_bank(SoundCue cue)
+{
+ unsigned choice=audio_effect_choice(cue);
+ return choice==AUDIO_EFFECT_OFF?AUDIO_BANK_MUTED:choice?choice-1:audio_effect_bank();
+}
+void audio_cycle_effect_choice(SoundCue cue,int direction)
+{
+ if((unsigned)cue>=SOUND_REST_POUR)return;
+ unsigned prior=audio_effect_choice(cue);
+ unsigned value=(prior+AUDIO_EFFECT_CHOICE_COUNT+(direction<0?-1:1))%AUDIO_EFFECT_CHOICE_COUNT;
+ atomic_store(&effect_override[cue],value);sound_prefs_save();
+}
+void audio_cycle_effect_bank(int direction)
+{
+ atomic_store(&effect_bank,(audio_effect_bank()+4+(direction<0?-1:1))%4);
+ sound_prefs_save();
+}
 unsigned audio_remote_speaker_level(void){return atomic_load(&remote_gain);}
 RemoteSampleStatus audio_remote_sample_status(void){return (RemoteSampleStatus)atomic_load(&remote_sample_state);}
-void audio_next_effect_bank(void){atomic_store(&effect_bank,(audio_effect_bank()+1)%4);sound_prefs_save();audio_play(SOUND_ACCEPT);}
+void audio_next_effect_bank(void){audio_cycle_effect_bank(1);audio_play(SOUND_ACCEPT);}
 bool audio_adjust_remote_speaker(int direction){
  const unsigned old=audio_remote_speaker_level();
  const unsigned next=remote_volume_step(old,direction);
@@ -108,9 +136,9 @@ static void remote_finish_request(unsigned r,RemoteSampleStatus status)
 }
 static void *remote_audio_worker(void *arg){
  (void)arg;
- int owned=-1; unsigned seen=0,at=0,frames=0,rate=48000;bool ready=false,sent=false;
+ int owned=-1; unsigned seen=0,at=0,frames=0,tail=0,pace_remainder=0;bool ready=false,sent=false;
  unsigned speaker_stage=0;uint32_t command_at=0;bool play_tried=false;
- const Uint8 *pcm=NULL;uint64_t due_us=0;uint32_t last_try=0;bool tried=false;
+ static _Alignas(32) int16_t prepared[REMOTE_PCM_LIMIT];uint64_t due_us=0;uint32_t last_try=0;bool tried=false;
  const uint64_t freq=SDL_GetPerformanceFrequency();
  _Alignas(32) WENCParams enc={0};bool reset=true;
  while(!atomic_load(&stop_remote)){
@@ -125,7 +153,8 @@ static void *remote_audio_worker(void *arg){
        channel<0?REMOTE_SAMPLE_NO_REMOTE:REMOTE_SAMPLE_UNAVAILABLE);
    if(owned!=desired){
      if(owned>=0)WPADControlSpeaker((WPADChan)owned,WPAD_SPEAKER_CMD_OFF,NULL);
-     owned=-1;pcm=NULL;ready=false;speaker_stage=0;seen=0;play_tried=false;
+     owned=-1;frames=tail=at=0;ready=false;speaker_stage=0;seen=0;play_tried=false;
+     reset=true;enc=(WENCParams){0};due_us=0;pace_remainder=0;
      if(desired>=0 && (!tried || now-last_try>=150u)){
        last_try=now;tried=true;
        atomic_store(&speaker_on_ack[desired],SPEAKER_WAIT);
@@ -148,7 +177,7 @@ static void *remote_audio_worker(void *arg){
        }
        if(ack==SPEAKER_FAIL || (speaker_stage==1&&now-command_at>700u)){
            WPADControlSpeaker((WPADChan)owned,WPAD_SPEAKER_CMD_OFF,NULL);
-           owned=-1;pcm=NULL;seen=0;ready=false;SDL_Delay(24);continue;
+           owned=-1;frames=tail=at=0;seen=0;ready=false;reset=true;enc=(WENCParams){0};due_us=0;pace_remainder=0;SDL_Delay(24);continue;
        }
    }
    if(speaker_stage==2){
@@ -158,7 +187,7 @@ static void *remote_audio_worker(void *arg){
            ready=true;speaker_stage=3;command_at=now;
        }else if(ack==SPEAKER_FAIL || now-command_at>700u){
            WPADControlSpeaker((WPADChan)owned,WPAD_SPEAKER_CMD_OFF,NULL);
-           owned=-1;pcm=NULL;seen=0;ready=false;SDL_Delay(24);continue;
+           owned=-1;frames=tail=at=0;seen=0;ready=false;reset=true;enc=(WENCParams){0};due_us=0;pace_remainder=0;SDL_Delay(24);continue;
        }
    }
    if(ready&&!play_tried && now-command_at>=250u && !WPADCanSendStreamData((WPADChan)owned)){
@@ -169,38 +198,65 @@ static void *remote_audio_worker(void *arg){
    }
    if(r!=seen){
       seen=r; const SoundCue cue=(SoundCue)(r&31u); const unsigned bank=(r>>5)&3u;
-      if(!bank_sample(bank,cue,&pcm,&frames)){const unsigned c=cues[cue].clip;pcm=clips[c].data;frames=clips[c].size/2;rate=48000;}else rate=24000;
-      at=0;reset=true;due_us=0;sent=false;
+      const Uint8 *pcm=NULL;unsigned source_frames=0,rate=48000;
+      if(!bank_sample(bank,cue,&pcm,&source_frames)){
+          if((unsigned)cue>=SOUND_REST_POUR){remote_finish_request(r,REMOTE_SAMPLE_UNAVAILABLE);continue;}
+          const unsigned c=cues[cue].clip;pcm=clips[c].data;source_frames=clips[c].size/2;
+      }else rate=24000;
+      frames=(unsigned)remote_pcm_prepare(pcm,source_frames,rate,prepared,REMOTE_PCM_LIMIT);
+      if(!frames){remote_finish_request(r,REMOTE_SAMPLE_UNAVAILABLE);continue;}
+      /* Do not RESET the encoder or packet clock on an interrupted cue.
+         The physical decoder retains its ADPCM history until OFF/ON. */
+      at=0;tail=REMOTE_REPORT_SAMPLES*2u;sent=false;
    }
-   /* 40 mono frames at 3000 Hz = 13.33ms per ADPCM report. Align buffers
-    * for CafeOS and let the radio accept a report before advancing the PCM. */
-   uint64_t ticks=SDL_GetPerformanceCounter(),us=freq?(ticks/freq)*1000000+(ticks%freq)*1000000/freq:(uint64_t)now*1000;
-   if(ready && pcm && us>=due_us && WPADCanSendStreamData((WPADChan)owned)){
-      _Alignas(32) int16_t mono[40]={0};_Alignas(32) uint8_t packet[32]={0};unsigned next=at,step=rate/3000;
-      for(unsigned i=0;i<40 && next<frames;++i){
-        int sum=0;unsigned count=0;while(count<step && next<frames){sum+=sample(pcm+2*next++);++count;}
-        mono[i]=(int16_t)(sum*(int)gain/(int)(count*100));
+   uint64_t ticks=SDL_GetPerformanceCounter(),us=freq?
+       (ticks/freq)*1000000+(ticks%freq)*1000000/freq:(uint64_t)now*1000;
+   if(ready && (at<frames||tail) && us>=due_us && WPADCanSendStreamData((WPADChan)owned)){
+      _Alignas(32) int16_t mono[REMOTE_REPORT_SAMPLES]={0};
+      _Alignas(32) uint8_t packet[32]={0};unsigned next=at,remaining_tail=tail;
+      for(unsigned i=0;i<REMOTE_REPORT_SAMPLES;++i){
+         if(next<frames)mono[i]=remote_pcm_gain(prepared[next++],gain);
+         else if(remaining_tail)--remaining_tail;
       }
       _Alignas(32) WENCParams params=enc;
-      WENCGetEncodeData(&params,reset?WENC_MODE_RESET:WENC_MODE_CONTINUE,mono,40,packet);
-      if(WPADSendStreamData((WPADChan)owned,packet,20)==WPAD_ERROR_NONE){
-         sent=true;enc=params;reset=false;at=next;if(at>=frames)pcm=NULL;
-         due_us=(due_us && us<due_us+4500?due_us:us)+13333;
+      uint32_t encoded=WENCGetEncodeData(&params,reset?WENC_MODE_RESET:WENC_MODE_CONTINUE,
+                                         mono,REMOTE_REPORT_SAMPLES,packet);
+      if(encoded!=REMOTE_REPORT_SAMPLES){
+          remote_finish_request(r,REMOTE_SAMPLE_UNAVAILABLE);
+          continue;
+      }
+      WPADError sent_error=WPADSendStreamData((WPADChan)owned,packet,REMOTE_REPORT_BYTES);
+      if(sent_error==WPAD_ERROR_NONE){
+         sent=true;enc=params;reset=false;at=next;tail=remaining_tail;
+         uint64_t accepted=SDL_GetPerformanceCounter();
+         uint64_t accepted_us=freq?(accepted/freq)*1000000+(accepted%freq)*1000000/freq:us;
+         due_us=remote_next_packet_us(accepted_us,&pace_remainder);
+      }else if(sent_error==WPAD_ERROR_NO_CONTROLLER){
+         remote_finish_request(r,REMOTE_SAMPLE_NO_REMOTE);continue;
+      }else{
+         /* A rejected packet does not commit predictor/PCM/frame state. */
+         due_us=us+2000u;
       }
    }
-   /* Keep the speaker on long enough for the last report to be played.
-    * A completed alert no longer blocks an unrelated settings preview. */
-   if(!pcm && sent && us>=due_us+50000u){
+   if(at>=frames && !tail && sent && us>=due_us+60000u){
       remote_finish_request(r,REMOTE_SAMPLE_SENT);sent=false;
    }
-   SDL_Delay(pcm?2:16);
+   if(at<frames||tail){
+       uint64_t delay=due_us>us?due_us-us:1000u;
+       if(delay>2000u)delay=2000u;
+#ifdef CREAM_REMOTE_SLEEP_US
+       CREAM_REMOTE_SLEEP_US(delay);
+#else
+       SDL_Delay((unsigned)((delay+999u)/1000u));
+#endif
+   }else SDL_Delay(8);
  }
  if(owned>=0)WPADControlSpeaker((WPADChan)owned,WPAD_SPEAKER_CMD_OFF,NULL);
  return NULL;
 }
 /* Both request types share one worker/serial so a same-cue adjustment
  * restarts cleanly, while real alerts retain their independent gate. */
-static void remote_audio_enqueue(SoundCue cue,int channel,uint32_t now,bool preview){
+static void remote_audio_enqueue(SoundCue cue,unsigned bank,int channel,uint32_t now,bool preview){
  static unsigned serial;
  if(!remote_running){
     atomic_store(&stop_remote,false);
@@ -209,7 +265,7 @@ static void remote_audio_enqueue(SoundCue cue,int channel,uint32_t now,bool prev
  if(remote_running){
     atomic_store(&remote_born,now);
     atomic_store_explicit(&remote_request,(++serial<<REMOTE_SERIAL_SHIFT)|(preview?REMOTE_PREVIEW_FLAG:0u)|
-        ((unsigned)channel<<7)|(audio_effect_bank()<<5)|(unsigned)cue,memory_order_release);
+        ((unsigned)channel<<7)|(bank<<5)|(unsigned)cue,memory_order_release);
  }
 }
 static void remote_audio_request(AudioNotice notice){
@@ -217,9 +273,11 @@ static void remote_audio_request(AudioNotice notice){
  const int channel=atomic_load(&effect_remote_chan);const uint32_t now=SDL_GetTicks();
  if(channel<0 || !atomic_load(&remote_gain) || atomic_load(&os_audio_suspended) ||
     atomic_load(&video_focus) || !remote_notice_accept(&gate,notice,now))return;
+ SoundCue cue=remote_notice_cue(notice);unsigned bank=audio_cue_bank(cue);
+ if(bank==AUDIO_BANK_MUTED)return;
  if((atomic_load(&remote_request)&REMOTE_PREVIEW_FLAG)&&atomic_load(&remote_sample_state)==REMOTE_SAMPLE_PENDING)
     atomic_store(&remote_sample_state,REMOTE_SAMPLE_UNAVAILABLE);
- remote_audio_enqueue(remote_notice_cue(notice),channel,now,false);
+ remote_audio_enqueue(cue,bank,channel,now,false);
 }
 static void remote_audio_preview(void){
  const int channel=atomic_load(&remote_preview_chan);const uint32_t now=SDL_GetTicks();
@@ -231,7 +289,10 @@ static void remote_audio_preview(void){
   * can preempt it. Rapid changes replace the queued sample at the final
   * gain (never discard the final change in a debounce gate). */
  atomic_store(&remote_sample_state,REMOTE_SAMPLE_PENDING);
- remote_audio_enqueue(remote_notice_cue(AUDIO_NOTICE_INFO),channel,now,true);
+ SoundCue cue=remote_notice_cue(AUDIO_NOTICE_INFO);unsigned bank=audio_cue_bank(cue);
+ /* Explicit volume preview remains available even if the profile cue was
+    disabled in customization. It is not a synthesized notification. */
+ remote_audio_enqueue(cue,bank==AUDIO_BANK_MUTED?audio_effect_bank():bank,channel,now,true);
  if(!remote_running)atomic_store(&remote_sample_state,REMOTE_SAMPLE_UNAVAILABLE);
 }
 static void remote_audio_stop(void){if(remote_running){atomic_store(&stop_remote,true);pthread_join(remote_worker,NULL);remote_running=false;}}

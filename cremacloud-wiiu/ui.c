@@ -94,14 +94,28 @@ enum { HUD_EDGE=8, HUD_TOP=4, HUD_SIDE=44 };
 static const Rect rest_hold_button={HUD_EDGE,1,HUD_SIDE,48};
 enum { REST_CUP_SHOWN_W=35, REST_CUP_SHOWN_H=31 };
 static Rect rest_plus_rect(Rect cup){return (Rect){cup.x+(cup.w-30)/2,cup.y+34,30,14};}
-static const Rect rest_player={56,355,742,108};
-static const Rect rest_music_prev={68,414,91,38},rest_music_play={167,414,91,38},
-                  rest_music_next={266,414,91,38},rest_music_mute={365,414,143,38},
-                  rest_music_loop={516,414,123,38},rest_music_rockola={647,414,139,38};
+enum { EFFECT_SETTINGS_COUNT=SOUND_REST_POUR+2 };
+static const Rect rest_player={42,355,770,116};
+static const Rect rest_music_prev={55,414,78,40},rest_music_play={139,414,78,40},
+                  rest_music_next={223,414,78,40},rest_music_mute={307,414,122,40},
+                  rest_music_loop={435,414,88,40},rest_music_order={529,414,115,40},rest_music_rockola={650,414,148,40};
+static const Rect rest_order_panel={460,232,344,174},rest_controller_panel={177,100,500,327};
+static Rect rest_order_row(unsigned i,int dy){return (Rect){473,268+(int)i*43+dy,318,36};}
+static Rect rest_controller_row(unsigned i){return (Rect){190,149+(int)i*44,474,40};}
+static const Rect rest_controller_back={190,381,122,35},
+                  rest_disconnect_yes={460,324,168,40},rest_disconnect_no={226,324,168,40};
+static int rest_order_offset(const UiView *view,uint64_t now,bool reduce)
+{
+    if(reduce || !view->rest_order_phase)return 0;
+    unsigned age=(unsigned)(now>=view->rest_order_since?now-view->rest_order_since:0);
+    if(age>160u)age=160u;
+    unsigned q=view->rest_order_phase==1?160u-age:age;
+    return (int)(16u*q*q/(160u*160u));
+}
 static const Rect rest_volume_panel={179,277,496,67},rest_volume_down={193,295,54,35},rest_volume_up={607,295,54,35};
-static const Rect rockola_frame={87,78,680,386},rockola_back={101,417,128,34},
-                  rockola_parent={237,417,189,34},rockola_library={433,417,318,34},rockola_order={492,94,246,38};
-static Rect rockola_row(size_t i){return (Rect){102,149+(int)i*48,634,42};}
+static const Rect rockola_frame={38,71,778,400},rockola_back={52,422,126,35},
+                  rockola_parent={188,422,226,35},rockola_library={426,422,376,35};
+static Rect rockola_row(size_t i){return (Rect){52,147+(int)i*49,750,43};}
 static Rect rockola_favorite(Rect row){return (Rect){row.x+row.w-171,row.y+5,75,row.h-10};}
 static Rect rockola_exclude(Rect row){return (Rect){row.x+row.w-90,row.y+5,84,row.h-10};}
 
@@ -1997,6 +2011,11 @@ static const unsigned sound_order[]={0,1,2,8,3,12,6,7,11,4,9,10,5};
 static Rect sound_display(Rect r,int pos){r.y-=pos;return r;}
 static bool sound_control_enabled(size_t i);
 static bool sound_visible(Rect r){return r.y+r.h>sound_viewport.y && r.y<sound_viewport.y+sound_viewport.h;}
+enum { EFFECT_SETTINGS_ROWS=5 };
+static const Rect effects_view={180,151,630,269};
+static Rect effects_row(size_t i){return (Rect){180,151+(int)i*54,630,48};}
+static Rect effects_preview(Rect row){return (Rect){row.x+row.w-63,row.y+6,54,row.h-12};}
+static size_t effects_first(size_t selected){return selected>=EFFECT_SETTINGS_ROWS?selected-EFFECT_SETTINGS_ROWS+1:0;}
 static Rect theme_card(unsigned i)
 {
     return app_palette_card(i);
@@ -3420,15 +3439,32 @@ static int ui_touch_at(int x,int y,const UiView *view)
         return UI_NONE;
     }
     if(view->resting && !view->queue_open) {
+        if(view->rest_controller_menu){
+            if(view->rest_disconnect_target){
+                if(contains(rest_disconnect_yes,x,y))return UI_REST_DISCONNECT_ACCEPT;
+                if(contains(rest_disconnect_no,x,y))return UI_REST_DISCONNECT_CANCEL;
+                return UI_NONE;
+            }
+            if(contains(rest_controller_back,x,y))return UI_REST_CONTROLLER_CLOSE;
+            for(unsigned i=0;i<5;++i)if((!i||(view->rest_controller_mask&(1u<<(i-1))))&&contains(rest_controller_row(i),x,y))
+                return UI_REST_CONTROLLER_0-(int)i;
+            return UI_NONE;
+        }
+        if(view->rest_order_phase){
+            if(view->rest_order_phase!=1)return UI_NONE;
+            int dy=rest_order_offset(view,OSTicksToMilliseconds(OSGetSystemTime()),(notch_options&NOTCH_REDUCE_MOTION)!=0);
+            for(unsigned i=0;i<MUSIC_ORDER_COUNT;++i)if(contains(rest_order_row(i,dy),x,y))return UI_REST_ORDER_0-(int)i;
+            return UI_REST_ORDER_CLOSE;
+        }
         if(contains(notch_bell,x,y))return UI_DOCK_ALERTS;
         if(ui_dock_allows_expansion() && (view->queue_open||ui_dock_has_content(view)) && contains(notch_toggle,x,y))return UI_QUEUE;
         if(contains(rest_lcd_button,x,y))return UI_REST_SLEEP;
+        if(!view->rest_rockola&&contains(rest_battery_badge,x,y))return UI_REST_CONTROLLERS;
         if(view->rest_rockola){
             if(contains(rockola_back,x,y))return UI_REST_ROCKOLA_CLOSE;
             if(audio_picker_busy())return UI_NONE;
             if(contains(rockola_parent,x,y))return UI_REST_ROCKOLA_PARENT;
             if(contains(rockola_library,x,y))return UI_REST_ROCKOLA_LIBRARY;
-            if(contains(rockola_order,x,y))return UI_REST_ROCKOLA_ORDER;
             size_t count=audio_rockola_count(),first=sc_index(ui_rockola_first(view->rest_rockola_cursor,count));
             for(size_t i=0;i<UI_ROCKOLA_ROWS && first+i<count;++i) {
                 const Rect row=rockola_row(i);
@@ -3442,6 +3478,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
             return UI_NONE;
         }
         if(contains(rest_music_rockola,x,y))return UI_REST_ROCKOLA;
+        if(audio_has_tracks()&&audio_music_output_available()&&contains(rest_music_order,x,y))return UI_REST_ORDER_OPEN;
         if(audio_has_tracks() && audio_music_output_available()){
             if(view->rest_volume_open){
                 if(contains(rest_volume_down,x,y))return UI_REST_VOL_DOWN;
@@ -3675,6 +3712,18 @@ static int ui_touch_at(int x,int y,const UiView *view)
             const size_t first=sc_index(music_pick_first(view->settings_selected,count));
             for(size_t row=0;row<MUSIC_PICK_ROWS && first+row<count;++row)
                 if(contains(music_pick_row(row),x,y))return (int)(first+row);
+            return UI_NONE;
+        }
+        if (!view->cache_page && view->settings_page==UI_EFFECTS_PAGE) {
+            if(contains(sound_back,x,y))return UI_BACK;
+            if(!contains(effects_view,x,y))return UI_NONE;
+            size_t first=sc_index(effects_first(view->settings_selected));
+            for(size_t i=0;i<EFFECT_SETTINGS_ROWS && first+i<EFFECT_SETTINGS_COUNT;++i){
+                Rect row=effects_row(i);
+                if(!contains(row,x,y))continue;
+                if(first+i>=2 && contains(effects_preview(row),x,y))return UI_EFFECT_PREVIEW_0-(int)(first+i-2);
+                return (int)(first+i);
+            }
             return UI_NONE;
         }
         if (!view->cache_page && view->settings_page==2) {
@@ -5676,6 +5725,7 @@ size_t ui_settings_count(const UiView *v)
     if (v->settings_page==13) return privacy_count(v);
     if (v->settings_page==UI_INPUT_SETTINGS_PAGE) return CONTROL_OPTION_COUNT;
     if (v->settings_page==6) return 2;
+    if (v->settings_page == UI_EFFECTS_PAGE) return EFFECT_SETTINGS_COUNT;
     if (v->settings_page == 2) return SOUND_OPTION_COUNT;
     if (v->settings_page == 4) return v->music_count;
     if (v->settings_page == 3) return audio_picker_count();
@@ -6228,23 +6278,28 @@ static void draw_controller_settings(const UiView *view)
 static bool sound_control_enabled(size_t i){
     return (i>=4&&i!=8)||(audio_has_tracks()&&audio_music_output_available());
 }
-static const char *music_order_caption(void)
+static const char *music_order_label(MusicOrder order)
 {
     const CcTextId labels[]={CC_TX_ORDER_SEQUENTIAL,CC_TX_ORDER_SHUFFLE,CC_TX_ORDER_MANUAL};
-    return cc_text(labels[audio_music_order()%MUSIC_ORDER_COUNT]);
+    return cc_text(labels[(unsigned)order%MUSIC_ORDER_COUNT]);
 }
-static void music_order_glyph(int x,int y,uint32_t tone)
+static const char *music_order_caption(void){return music_order_label(audio_music_order());}
+static void music_order_icon(int x,int y,MusicOrder order,uint32_t tone)
 {
-    /* Independent order icon: sequential queue, crossing arrows, or hand-off
-       to explicit next. Distinct from the repeat-loop controls. */
-    if(audio_music_order()==MUSIC_ORDER_SEQUENTIAL){
-        for(int i=0;i<3;++i)horizontal(x-9,y-6+6*i,11,tone);
+    if(order==MUSIC_ORDER_SEQUENTIAL){
+        for(int i=0;i<3;++i)horizontal(x-10,y-6+6*i,12,tone);
         action_icon(x+3,y-5,1,ICON_PLAY,tone);
-    }else if(audio_music_order()==MUSIC_ORDER_SHUFFLE){
+    }else if(order==MUSIC_ORDER_SHUFFLE){
         for(int i=-7;i<=7;++i){horizontal(x+i,y+i,2,tone);horizontal(x+i,y-i,2,tone);}
-        horizontal(x+5,y-6,4,tone);horizontal(x+5,y+6,4,tone);
-    }else action_icon(x-8,y-8,2,ICON_STOP,tone);
+        horizontal(x+5,y-7,5,tone);horizontal(x+5,y+7,5,tone);
+        horizontal(x+8,y-8,2,tone);horizontal(x+8,y+6,2,tone);
+    }else{
+        /* A single forward triangle followed by a stop bar = manual next. */
+        action_icon(x-10,y-8,2,ICON_PLAY,tone);
+        for(int i=-8;i<=8;++i)horizontal(x+7,y+i,3,tone);
+    }
 }
+static void music_order_glyph(int x,int y,uint32_t tone){music_order_icon(x,y,audio_music_order(),tone);}
 static const char *remote_sample_hint(void)
 {
     switch(audio_remote_sample_status()){
@@ -6340,7 +6395,7 @@ static void draw_sound_settings(const UiView *view){
             fit_label(r.x+46,r.y+33,r.w-124,1,muted,cc_text(audio_shared_playback()?CC_TX_AUDIO_SHARED_ON:CC_TX_AUDIO_SHARED_OFF));
             setting_switch_keyed((Rect){actual.x+actual.w-66,actual.y+(actual.h-28)/2,52,28},p,audio_shared_playback(),true,0);
         }else if(i==9){
-            settings_panel_tile(actual,p,focus,ICON_SPEAKER,cc_text(CC_TX_SOUND_BANK_TITLE),bank_names[audio_effect_bank()%4]);
+            settings_panel_tile(actual,p,focus,ICON_GEAR,cc_text(CC_TX_EFFECTS_CUSTOMIZE),bank_names[audio_effect_bank()%4]);
         }else if(i==12){
             settings_panel_row(actual,p,focus,true);
             pill((Rect){r.x+9,r.y+8,33,32},8,beige);
@@ -6361,6 +6416,72 @@ static void draw_sound_settings(const UiView *view){
     else if(!output||!has_music)fit_label(284,441,550,1,muted,!output?cc_text(CC_TX_AUDIO_UNAVAILABLE_RESTART_CREAMCLOUD_0194):cc_text(CC_TX_THE_LIBRARY_IS_EMPTY_ADD_A_TRACK_FROM_0539));
     else fit_label(284,441,550,1,muted,cc_text(CC_TX_SOUND_LEVEL_HINT));
     draw_direction_caption(284,459,550,PAD_UP,PAD_DOWN,cc_text(CC_TX_MOVE_APPLY_WITH_A_0613),muted);
+#include "workspace_end.inc"
+}
+
+static const char *effect_choice_caption(unsigned choice)
+{
+    const char *banks[]={cc_text(CC_TX_EFFECTS_INHERIT),cc_text(CC_TX_BANK_ORIGINAL),"Qvantor","DAEDAL","NSFRL",cc_text(CC_TX_EFFECTS_OFF)};
+    return choice<AUDIO_EFFECT_CHOICE_COUNT?banks[choice]:banks[0];
+}
+static const char *effect_action_caption(unsigned i)
+{
+    static const CcTextId actions[]={
+       CC_TX_EFFECT_KEY,CC_TX_EFFECT_MOVE,CC_TX_EFFECT_CONFIRM,CC_TX_EFFECT_BACK,
+       CC_TX_EFFECT_START,CC_TX_EFFECT_SUCCESS,CC_TX_EFFECT_ERROR,CC_TX_EFFECT_OPEN,
+       CC_TX_EFFECT_TAB,CC_TX_EFFECT_MARK,CC_TX_EFFECT_UNMARK,CC_TX_EFFECT_SEARCH,
+       CC_TX_EFFECT_RESULTS,CC_TX_EFFECT_PROFILE,CC_TX_EFFECT_DISCONNECT,CC_TX_EFFECT_FAVORITE_ADD,
+       CC_TX_EFFECT_FAVORITE_REMOVE,CC_TX_EFFECT_SHIFT_ON,CC_TX_EFFECT_SHIFT_OFF,CC_TX_EFFECT_ERASE,
+       CC_TX_EFFECT_SPACE,CC_TX_EFFECT_EMPTY
+    };
+    return i<sizeof(actions)/sizeof(actions[0])?cc_text(actions[i]):"";
+}
+static void draw_effect_settings(const UiView *view)
+{
+#include "workspace_begin.inc"
+    if(!sc_partial_rows){
+        draw_proto_shell(view,7);draw_notch(view);
+        label(168,78,670,1,muted,cc_text(CC_TX_SOUND_AND_VIBRATION_0992));
+        action_icon(170,97,3,ICON_SPEAKER,accent);
+        fit_label(208,96,608,3,ink,cc_text(CC_TX_EFFECTS_CUSTOMIZE));
+        fit_label(168,126,650,1,muted,cc_text(CC_TX_EFFECTS_HINT));
+        card((Rect){168,141,654,289},border,cream);
+    }
+    size_t first=sc_open(SC_SETTINGS_OTHER,effects_view,54,1,EFFECT_SETTINGS_ROWS,0,EFFECT_SETTINGS_COUNT,effects_first(view->settings_selected));
+    const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
+    for(size_t i=0;i<EFFECT_SETTINGS_ROWS+sc_extra && first+i<EFFECT_SETTINGS_COUNT;++i){
+        size_t index=first+i;Rect row=sc_box(effects_row(i));bool focus=index==view->settings_selected;
+        settings_panel_row(pane_rect(pane_wide,row),p,focus,index+1<EFFECT_SETTINGS_COUNT);
+        pill((Rect){row.x+8,row.y+7,34,34},8,beige);
+        action_icon(row.x+17,row.y+16,2,index==0?ICON_SPEAKER:index==1?ICON_GEAR:ICON_MOTION,accent);
+        if(!index){
+            fit_label(row.x+52,row.y+6,275,2,ink,cc_text(CC_TX_SOUND_EFFECT_HINT));
+            fit_label(row.x+52,row.y+28,275,1,muted,cc_text(CC_TX_EFFECTS_VOLUME));
+            const int level=audio_level(1),x=row.x+332,y=row.y+24;
+            pill((Rect){x,y-3,190,6},3,border);
+            if(level>0)pill((Rect){x,y-3,190*level/100,6},3,accent);
+            pill((Rect){x+190*level/100-6,y-6,12,12},6,accent);
+            char value[16];snprintf(value,sizeof value,"%d%%",level);
+            fit_label(row.x+545,row.y+10,75,2,ink,value);
+        }else if(index==1){
+            fit_label(row.x+52,row.y+6,275,2,ink,cc_text(CC_TX_SOUND_BANK_TITLE));
+            fit_label(row.x+52,row.y+28,275,1,muted,cc_text(CC_TX_EFFECTS_DEFAULT_BANK));
+            fit_label(row.x+336,row.y+14,270,2,accent,effect_choice_caption(audio_effect_bank()+1));
+        }else{
+            SoundCue cue=(SoundCue)(index-2);const unsigned choice=audio_effect_choice(cue);
+            fit_label(row.x+52,row.y+7,275,2,ink,effect_action_caption(index-2));
+            fit_label(row.x+52,row.y+29,294,1,muted,choice==AUDIO_EFFECT_DEFAULT?effect_choice_caption(audio_effect_bank()+1):cc_text(CC_TX_EFFECTS_OVERRIDE));
+            fit_label(row.x+350,row.y+14,192,2,choice==AUDIO_EFFECT_OFF?muted:accent,effect_choice_caption(choice));
+            Rect preview=effects_preview(row);card(preview,border,beige);
+            action_icon(preview.x+19,preview.y+10,2,ICON_PLAY,choice==AUDIO_EFFECT_OFF?muted:accent);
+        }
+    }
+    sc_close();
+    if(!sc_partial_rows){
+        shortcut_id(sound_back,CC_TX_B_BACK_0208);
+        fit_label(286,441,548,1,muted,view->settings_notice[0]?view->settings_notice:cc_text(CC_TX_EFFECTS_FOOTER));
+        draw_direction_caption(286,459,548,PAD_LEFT,PAD_RIGHT,cc_text(CC_TX_EFFECTS_ADJUST),muted);
+    }
 #include "workspace_end.inc"
 }
 
@@ -7101,6 +7222,7 @@ static void draw_settings(const UiView *view)
     if(page==UI_INPUT_SETTINGS_PAGE){draw_controller_settings(view);return;}
     if(page==UI_SAVE_LAYOUT_PAGE){draw_saved_layout(view);return;}
     if(page==2){draw_sound_settings(view);return;}
+    if(page==UI_EFFECTS_PAGE){draw_effect_settings(view);return;}
     if(page==3){draw_music_picker(view);return;}
     if(page==4){draw_music_library(view);return;}
     if(!page || page==1 || page==11) {
@@ -12257,34 +12379,32 @@ static void rest_player_button(Rect r,PadButton key,const char *caption,bool act
 
 static void draw_rockola(const UiView *view)
 {
-    card(rockola_frame,accent,cream);
-    pill((Rect){103,88,644,51},12,icon_mix(cream,accent,29));
-    action_icon(114,99,3,ICON_SPEAKER,accent);
-    label(146,90,335,3,ink,cc_text(CC_TX_JUKEBOX_0907));
-    card(rockola_order,border,beige);
-    music_order_glyph(rockola_order.x+20,rockola_order.y+19,accent);
-    fit_label(rockola_order.x+36,rockola_order.y+4,176,1,muted,cc_text(CC_TX_MUSIC_ORDER_TITLE));
-    fit_label(rockola_order.x+36,rockola_order.y+20,176,1,ink,music_order_caption());
-    if(visible_pad_button(PAD_R))draw_pad_button(rockola_order.x+204,rockola_order.y+10,PAD_R,pad_colors(false));
-    else draw_pad_button(rockola_order.x+207,rockola_order.y+10,PAD_RIGHT,pad_colors(false));
+    card(rockola_frame,icon_mix(border,accent,90),cream);
+    pill((Rect){50,82,754,52},12,icon_mix(cream,accent,29));
+    action_icon(64,96,3,ICON_SPEAKER,accent);
+    fit_label(102,86,480,3,ink,cc_text(CC_TX_JUKEBOX_0907));
+    char tally[26];snprintf(tally,sizeof(tally),"%u",(unsigned)audio_rockola_count());
+    pill((Rect){689,93,100,28},10,beige);
+    fit_label(701,99,74,2,accent,tally);
     const char *folder=audio_picker_folder();
-    fit_label(146,119,335,1,muted,*folder?folder:cc_text(CC_TX_SD_UNAVAILABLE_0913));
-    size_t count=audio_rockola_count(), first=sc_open(SC_ROCKOLA,(Rect){102,149,634,UI_ROCKOLA_ROWS*48-6},48,1,UI_ROCKOLA_ROWS,0,count,ui_rockola_first(view->rest_rockola_cursor,count));
-    for(size_t i=0;i<(UI_ROCKOLA_ROWS+sc_extra) && first+i<count;++i) {
-        size_t index=first+i;Rect r=sc_box(rockola_row(i));
-        const bool focus=index==view->rest_rockola_cursor;
-        const MusicPickerKind kind=audio_rockola_kind(index);
-        const bool system=audio_rockola_is_builtin(index),directory=kind==MUSIC_PICK_FOLDER;
-        const unsigned flags=audio_rockola_flags(index);
-        const bool favorite=(flags&AUDIO_ROCKOLA_FAVORITE)!=0,excluded=(flags&AUDIO_ROCKOLA_EXCLUDED)!=0;
-        card(r,focus?accent:border,focus?beige:background);
-        pill((Rect){r.x+5,r.y+5,31,r.h-10},8,icon_mix(cream,accent,excluded?16:46));
-        action_icon(r.x+12,r.y+12,2,directory?ICON_FOLDER:system?ICON_HOME:ICON_SPEAKER,excluded?muted:accent);
-        fit_label(r.x+38,r.y+11,directory?r.w-175:r.w-319,2,excluded?muted:ink,audio_rockola_name(index));
-        if(directory)fit_label(r.x+r.w-119,r.y+14,108,1,muted,cc_text(CC_TX_FOLDER_0274));
-        else {
-            fit_label(r.x+r.w-271,r.y+14,92,1,muted,system?cc_text(CC_TX_SYSTEM_0980):cc_text(music_picker_kind_text(kind)));
-            Rect fav=rockola_favorite(r),excl=rockola_exclude(r);
+    fit_label(102,114,580,1,muted,*folder?folder:cc_text(CC_TX_SD_UNAVAILABLE_0913));
+    size_t count=audio_rockola_count(), first=sc_open(SC_ROCKOLA,(Rect){52,147,750,UI_ROCKOLA_ROWS*49-6},49,1,UI_ROCKOLA_ROWS,0,count,ui_rockola_first(view->rest_rockola_cursor,count));
+    for(size_t i=0;i<UI_ROCKOLA_ROWS+sc_extra && first+i<count;++i){
+        size_t index=first+i;Rect row=sc_box(rockola_row(i));bool focus=index==view->rest_rockola_cursor;
+        MusicPickerKind kind=audio_rockola_kind(index);
+        bool system=audio_rockola_is_builtin(index),directory=kind==MUSIC_PICK_FOLDER;
+        unsigned flags=audio_rockola_flags(index);
+        bool favorite=(flags&AUDIO_ROCKOLA_FAVORITE)!=0,excluded=(flags&AUDIO_ROCKOLA_EXCLUDED)!=0;
+        card(row,focus?accent:border,focus?beige:background);
+        pill((Rect){row.x+6,row.y+5,34,row.h-10},8,icon_mix(cream,accent,excluded?20:46));
+        action_icon(row.x+15,row.y+13,2,directory?ICON_FOLDER:system?ICON_HOME:ICON_SPEAKER,excluded?muted:accent);
+        fit_label(row.x+49,row.y+10,directory?row.w-180:row.w-360,2,excluded?muted:ink,audio_rockola_name(index));
+        if(directory)fit_label(row.x+row.w-116,row.y+14,100,1,muted,cc_text(CC_TX_FOLDER_0274));
+        else{
+            Rect tag={row.x+row.w-281,row.y+8,101,27};
+            pill(tag,8,icon_mix(cream,accent,system?31:17));
+            fit_label(tag.x+8,tag.y+7,tag.w-16,1,muted,system?cc_text(CC_TX_SYSTEM_0980):cc_text(music_picker_kind_text(kind)));
+            Rect fav=rockola_favorite(row),excl=rockola_exclude(row);
             card(fav,favorite?accent:border,favorite?icon_mix(cream,accent,36):cream);
             draw_favorite_star(fav.x+7,fav.y+6);
             fit_label(fav.x+29,fav.y+10,fav.w-33,1,favorite?accent:muted,favorite?cc_text(CC_TX_FAV_1259):cc_text(CC_TX_MARK_0594));
@@ -12294,17 +12414,69 @@ static void draw_rockola(const UiView *view)
         }
     }
     sc_close();
-    if(!count)fit_label(114,185,613,2,muted,cc_text(CC_TX_NO_COMPATIBLE_TRACKS_0638));
+    if(!count)fit_label(68,186,724,2,muted,cc_text(CC_TX_NO_COMPATIBLE_TRACKS_0638));
     if(audio_picker_busy()){
-        if(audio_picker_scanning())fit_label(106,388,640,1,muted,cc_text(CC_TX_READING_SD_FOLDER_0568));
-        progress_bar((Rect){105,399,643,5},-1,accent);
-    }
-    else fit_label(106,398,640,1,muted,view->rest_music_notice[0]?view->rest_music_notice:
-                   cc_text(CC_TX_X_FAVORITE_Y_EXCLUDE_INCLUDE_A_PLAY_1110));
+        if(audio_picker_scanning())fit_label(56,392,734,1,muted,cc_text(CC_TX_READING_SD_FOLDER_0568));
+        progress_bar((Rect){56,409,738,5},-1,accent);
+    }else fit_label(56,400,734,1,muted,view->rest_music_notice[0]?view->rest_music_notice:cc_text(CC_TX_X_FAVORITE_Y_EXCLUDE_INCLUDE_A_PLAY_1110));
     shortcut_id(rockola_back,audio_picker_busy()?CC_TX_B_CANCEL_0207:CC_TX_B_BACK_0208);
     if(!audio_picker_busy()){
         if(audio_picker_has_parent())shortcut_id(rockola_parent,CC_TX_L_PARENT_FOLDER_0529);
         shortcut_id(rockola_library,CC_TX_ZR_RETURN_TO_LIBRARY_1160);
+    }
+}
+static void draw_rest_order(const UiView *view)
+{
+    int dy=rest_order_offset(view,OSTicksToMilliseconds(OSGetSystemTime()),(notch_options&NOTCH_REDUCE_MOTION)!=0);
+    Rect panel=rest_order_panel;panel.y+=dy;card(panel,accent,cream);
+    fit_label(panel.x+17,panel.y+9,panel.w-116,2,ink,cc_text(CC_TX_MUSIC_ORDER_TITLE));
+    const int keys=pad_width(PAD_A)+pad_width(PAD_B)+6;
+    draw_pad_button(panel.x+panel.w-14-keys,panel.y+7,PAD_A,pad_colors(false));
+    draw_pad_button(panel.x+panel.w-14-pad_width(PAD_B),panel.y+7,PAD_B,pad_colors(false));
+    for(unsigned i=0;i<MUSIC_ORDER_COUNT;++i){
+        Rect row=rest_order_row(i,dy);bool focus=i==view->rest_order_selected,current=i==(unsigned)audio_music_order();
+        card(row,focus?accent:border,focus?beige:background);
+        music_order_icon(row.x+23,row.y+18,(MusicOrder)i,focus?accent:ink);
+        fit_label(row.x+49,row.y+10,row.w-85,2,ink,music_order_label((MusicOrder)i));
+        if(current)action_icon(row.x+row.w-27,row.y+10,2,ICON_CHECK,accent);
+    }
+}
+static const char *rest_controller_name(unsigned kind)
+{
+    switch(kind){case 1:return cc_text(CC_TX_WII_REMOTE_1283);case 2:return cc_text(CC_TX_WII_U_PRO_CONTROLLER_1284);
+        case 3:return cc_text(CC_TX_CLASSIC_CONTROLLER_0591);default:return cc_text(CC_TX_CONTROLLER_0590);}
+}
+static void draw_rest_controllers(const UiView *view)
+{
+    card(rest_controller_panel,accent,cream);
+    fit_label(194,112,466,3,ink,cc_text(CC_TX_REST_CONTROLLERS));
+    fit_label(194,136,466,1,muted,cc_text(CC_TX_REST_CONTROLLER_HINT));
+    for(unsigned i=0;i<5;++i){
+        Rect row=rest_controller_row(i);bool enabled=!i||(view->rest_controller_mask&(1u<<(i-1)));
+        bool focus=view->rest_controller_cursor==i&&enabled;
+        card(row,focus?accent:border,focus?beige:background);
+        if(!i){
+            fit_label(row.x+12,row.y+6,345,2,ink,cc_text(CC_TX_REST_AUTO_DISCONNECT));
+            fit_label(row.x+12,row.y+24,345,1,muted,cc_text(CC_TX_REST_AUTO_DISCONNECT_HINT));
+            setting_switch((Rect){row.x+row.w-66,row.y+6,52,28},appearance_material_palette(current_theme,dark_mode,solid_style),view->rest_disconnect_on_sleep,true);
+        }else {
+            char name[120];snprintf(name,sizeof name,"%u · %s",i,enabled?rest_controller_name(view->rest_controller_kinds[i-1]):cc_text(CC_TX_REST_CONTROLLER_UNCONNECTED));
+            action_icon(row.x+10,row.y+12,2,ICON_GAMEPAD,enabled?accent:muted);
+            fit_label(row.x+37,row.y+11,row.w-180,2,enabled?ink:muted,name);
+            if(enabled)fit_label(row.x+row.w-143,row.y+11,128,1,muted,cc_text(CC_TX_REST_DISCONNECT));
+        }
+    }
+    shortcut_id(rest_controller_back,CC_TX_B_BACK_0208);
+    if(view->rest_music_notice[0])fit_label(327,391,330,1,muted,cc_tr(view->rest_music_notice));
+    if(view->rest_disconnect_target){
+        card((Rect){195,208,464,171},accent,cream);
+        fit_label(215,223,424,3,ink,cc_text(CC_TX_REST_DISCONNECT_ASK));
+        fit_label(215,259,424,1,muted,cc_text(CC_TX_REST_DISCONNECT_HINT));
+        char name[120];snprintf(name,sizeof name,"%u · %s",view->rest_disconnect_target,rest_controller_name(view->rest_controller_kinds[view->rest_disconnect_target-1]));
+        fit_label(215,281,424,2,accent,name);
+        shortcut_id(rest_disconnect_no,CC_TX_B_CANCEL_0207);
+        card(rest_disconnect_yes,accent,beige);
+        fit_label(rest_disconnect_yes.x+12,rest_disconnect_yes.y+12,rest_disconnect_yes.w-24,1,ink,cc_text(CC_TX_REST_DISCONNECT));
     }
 }
 static void draw_rest_volume(void)
@@ -12328,7 +12500,7 @@ static void draw_rest_battery(const UiView *view)
     const unsigned kind=view->controller_kind<4?view->controller_kind:4;
     const char *names[]={cc_text(CC_TX_WII_U_GAMEPAD_1282),cc_text(CC_TX_WII_REMOTE_1283),cc_text(CC_TX_WII_U_PRO_CONTROLLER_1284),cc_text(CC_TX_CLASSIC_CONTROLLER_0591),cc_text(CC_TX_CONTROLLER_0590)};
     const int charge=status_battery_segments(view->controller_battery,view->controller_battery_max,view->controller_battery_valid);
-    if(kind==4 && charge<0 && !view->controller_charging)return;
+
     const Rect r=rest_battery_badge;
     card(r,border,cream);
     // Wii Remote silhouette uses a tall rounded handle with D-pad; horizontal pads remain distinct.
@@ -12351,8 +12523,8 @@ static void draw_rest_battery(const UiView *view)
         pill((Rect){r.x+12,r.y+12,3,9},1,cream);
         pill((Rect){r.x+22,r.y+15,4,4},2,cream);
     } else action_icon(r.x+5,r.y+8,2,kind==0?ICON_GAMEPAD:ICON_INFO,ink);
-    fit_label(r.x+33,r.y+9,174,2,ink,names[kind]);
-    const Rect cell={r.x+211,r.y+9,37,18};
+    fit_label(r.x+33,r.y+9,162,2,ink,names[kind]);
+    const Rect cell={r.x+200,r.y+9,37,18};
     pill(cell,3,muted);
     pill((Rect){cell.x+2,cell.y+2,cell.w-4,cell.h-4},1,cream);
     pill((Rect){cell.x+cell.w,cell.y+5,3,6},1,muted);
@@ -12360,17 +12532,14 @@ static void draw_rest_battery(const UiView *view)
         const uint32_t shade=i<charge?(charge==1?theme_error():green):beige;
         pill((Rect){cell.x+4+i*7,cell.y+4,6,10},2,shade);
     } else fit_label(cell.x+10,cell.y+2,12,1,muted,cc_text(CC_TX_SYMBOL_1262));
-    if(view->controller_charging) {
-        // Draw actual charging state, not a synthetic percent.
-        const int x=r.x+254,y=r.y+6;
-        pill((Rect){x,y,15,23},6,icon_mix(cream,green,48));
-        /* Separate lightning badge leaves the four measured cells visible. */
-        static const uint16_t bolt[17]={
-          0x018,0x038,0x078,0x0f8,0x1f0,0x3e0,0x7c0,0xffc,0xff8,
-          0x1f0,0x3e0,0x7c0,0x780,0xf00,0xe00,0xc00,0x800};
-        for(int i=0;i<17;++i)for(int j=0;j<12;++j)
-            if(bolt[i]&(0x800u>>j))horizontal(x+2+j,y+3+i,1,ink);
+    if(view->controller_charging){
+        /* Keep the lightning within the battery, contrasting with the fill. */
+        pill((Rect){cell.x+2,cell.y+2,cell.w-4,cell.h-4},1,icon_mix(cream,green,42));
+        static const uint8_t bolt[12]={0x18,0x18,0x30,0x38,0x70,0x7e,0x3c,0x18,0x30,0x20,0x40,0x40};
+        for(unsigned i=0;i<12;++i)for(unsigned j=0;j<7;++j)
+            if(bolt[i]&(0x40u>>j))horizontal(cell.x+15+(int)j,cell.y+3+(int)i,1,ink);
     }
+    draw_pad_button(r.x+r.w-pad_width(PAD_UP)-5,r.y+8,PAD_UP,pad_colors(false));
 }
 
 static void draw_rest(const UiView *view)
@@ -12433,8 +12602,14 @@ static void draw_rest(const UiView *view)
         rest_player_button(rest_music_next,PAD_R,NULL,false);
         rest_player_button(rest_music_mute,PAD_A,NULL,silent);
         rest_player_button(rest_music_loop,PAD_ZR,NULL,loop);
+        card(rest_music_order,border,view->rest_order_phase?beige:cream);
+        const PadButton order_key=view->wiimote_control?PAD_Y:PAD_ZL;
+        const int badge=visible_pad_button(order_key)?pad_width(order_key)+7:0;
+        music_order_glyph(rest_music_order.x+20,rest_music_order.y+20,accent);
+        fit_label(rest_music_order.x+37,rest_music_order.y+12,rest_music_order.w-43-badge,1,ink,cc_text(CC_TX_REST_ORDER_SHORT));
+        if(badge)draw_pad_button(rest_music_order.x+rest_music_order.w-badge,rest_music_order.y+9,order_key,pad_colors(false));
     } else {
-        const Rect controls={68,414,571,38};
+        const Rect controls={55,414,589,40};
         card(controls,border,icon_mix(cream,border,49));
         action_icon(83,424,2,ICON_SPEAKER,muted);
         fit_label(111,425,516,1,muted,!output?cc_text(CC_TX_AUDIO_UNAVAILABLE_RESTART_CREAMCLOUD_0194):cc_text(CC_TX_LIBRARY_EMPTY_OPEN_THE_JUKEBOX_TO_LIST_0215));
@@ -12442,7 +12617,9 @@ static void draw_rest(const UiView *view)
     rest_player_button(rest_music_rockola,PAD_B,NULL,view->rest_rockola);
     if(view->rest_volume_open && has_music && !view->rest_rockola)draw_rest_volume();
     if(view->rest_rockola)draw_rockola(view);
-    else if(audio_picker_busy())progress_bar((Rect){68,460,718,4},-1,accent);
+    else if(audio_picker_busy())progress_bar((Rect){55,463,743,4},-1,accent);
+    if(view->rest_order_phase)draw_rest_order(view);
+    if(view->rest_controller_menu)draw_rest_controllers(view);
 }
 
 static void draw_page(const UiView *view)
@@ -14687,6 +14864,8 @@ bool ui_animating(const UiView *view)
             now-last_present>=OSMillisecondsToTicks(renderer?32:48);
     if(update_motion_due(view) && now-last_present>=OSMillisecondsToTicks(renderer?32:48))return true;
     const uint64_t hud_ms=OSTicksToMilliseconds(now);
+    if(view->resting&&view->rest_order_phase && !reduce_hud && hud_ms-view->rest_order_since<160u &&
+        now-last_present>=OSMillisecondsToTicks(renderer?17:32))return true;
     const bool touch_active=touch_fx_visual(&view->touch_fx,hud_ms,reduce_hud);
     const bool warning=touch_fx_warning(&view->touch_fx,hud_ms);
     const bool rest_skin_moving=renderer &&
@@ -16717,7 +16896,7 @@ static int sc_scope(const UiView *v){
   if(!(demo?v->notch_preview_level==2:v->dock_details))return SC_DOCK_SUM;
   return tab==DOCK_LINKS?SC_DOCK_PEER:SC_DOCK_TX;
  }
- if(v->resting)return v->rest_rockola?SC_ROCKOLA:SC_NONE;
+ if(v->resting)return v->rest_rockola&&!v->rest_controller_menu&&!v->rest_order_phase?SC_ROCKOLA:SC_NONE;
  if(v->settings_open){
   if(v->cache_page)return v->cache_page==1?SC_CACHE_SETTINGS:SC_NONE;
    if(v->music_remove||v->update_confirm)return SC_NONE;

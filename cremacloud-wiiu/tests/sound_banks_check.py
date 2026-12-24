@@ -57,6 +57,11 @@ int main(void){
     audio_next_effect_bank();audio_next_effect_bank();audio_next_remote_speaker();
     atomic_store(&effect_bank,0);atomic_store(&remote_gain,0);sound_prefs_load();
     assert(audio_effect_bank()==2 && audio_remote_speaker_level()==10 && previews==2);
+    assert(audio_effect_choice(SOUND_ACCEPT)==AUDIO_EFFECT_DEFAULT&&audio_cue_bank(SOUND_ACCEPT)==2);
+    audio_cycle_effect_choice(SOUND_ACCEPT,1);assert(audio_cue_bank(SOUND_ACCEPT)==0);
+    audio_cycle_effect_choice(SOUND_ACCEPT,-1);audio_cycle_effect_choice(SOUND_ACCEPT,-1);
+    assert(audio_cue_bank(SOUND_ACCEPT)==AUDIO_BANK_MUTED);
+    atomic_store(&effect_override[SOUND_ACCEPT],0);sound_prefs_load();assert(audio_effect_choice(SOUND_ACCEPT)==AUDIO_EFFECT_OFF);
     assert(rename("effect-bank.cfg","effect-bank.cfg.bak")==0);
     atomic_store(&effect_bank,0);atomic_store(&remote_gain,0);sound_prefs_load();
     assert(audio_effect_bank()==2 && audio_remote_speaker_level()==10);

@@ -400,6 +400,9 @@ static Sint16 sample(const Uint8 *bytes)
     return (Sint16)(((Uint16)bytes[0] << 8) | bytes[1]);
 }
 
+#ifdef __WIIU__
+#define CREAM_REMOTE_SLEEP_US(us) OSSleepTicks(OSMicrosecondsToTicks(us))
+#endif
 #include "sound_bank_runtime.inc"
 
 #ifdef CREAM_MUSIC_PREFETCH
@@ -2166,8 +2169,12 @@ static void music_order_load(void)
     play_order_random=SDL_GetTicks()^UINT32_C(0x8c3d5719);
 }
 bool audio_cycle_music_order(int direction)
+{return audio_set_music_order(music_order_cycle(audio_music_order(),direction));}
+bool audio_set_music_order(MusicOrder order)
 {
-    play_order[music_session]=music_order_cycle(audio_music_order(),direction);
+    if((unsigned)order>=MUSIC_ORDER_COUNT)return false;
+    if(audio_music_order()==order)return true;
+    play_order[music_session]=order;
     auto_advance_tried=false;
     if(!mount_path[0])return false;
     char path[440],tmp[450],bak[450];audio_path(path,"music-order.cfg");
@@ -2278,6 +2285,7 @@ void audio_init(const char *sd_mount)
 }
 
 void audio_play(SoundCue cue){audio_play_gain(cue,256);}
+void audio_preview_cue(SoundCue cue){audio_play(cue);}
 static void audio_play_gain(SoundCue cue,unsigned gain)
 {
     audio_play_pitch(cue,gain,256);
@@ -2286,6 +2294,8 @@ static void audio_play_pitch(SoundCue cue,unsigned gain,unsigned pitch)
 {
     if (!device || !levels[1] || atomic_load(&video_focus) || atomic_load(&clip_mode) ||
         atomic_load(&os_audio_suspended) || (unsigned)cue >= SOUND_CUE_COUNT) return;
+    unsigned bank=audio_cue_bank(cue);
+    if(bank==AUDIO_BANK_MUTED)return;
     /* Local feedback only. The physical speaker is driven by inbox events. */
     SDL_LockAudioDevice(device);
     const bool quiet = cue == SOUND_KEY || cue == SOUND_MOVE;
@@ -2297,7 +2307,7 @@ static void audio_play_pitch(SoundCue cue,unsigned gain,unsigned pitch)
         alternate[cue] = !alternate[cue];
         effect_step = cues[cue].pitch + (quiet && alternate[cue] ? 18 : 0);
         const Uint8 *bank_pcm=NULL;unsigned bank_frames=0;
-        if(bank_sample(audio_effect_bank(),cue,&bank_pcm,&bank_frames)){
+        if(bank_sample(bank,cue,&bank_pcm,&bank_frames)){
             effect=bank_pcm;effect_length=bank_frames<<8;effect_step=128; /* 24 kHz mono on 48 kHz mixer. */
             if(cue==SOUND_PROFILE || cue==SOUND_DISCONNECT || cue==SOUND_ERASE)
                 effect_step=effect_step*cues[cue].pitch/256;
@@ -2345,7 +2355,19 @@ void audio_notice(AudioNotice notice){
        atomic_load(&video_focus) || atomic_load(&os_audio_suspended))return;
     /* Match the same semantic cues on local output and the optional Wiimote
      * speaker; reading/deleting a row still uses MARK/UNMARK, never a notice. */
-    audio_play_gain(remote_notice_cue(notice),172);
+    const SoundCue cue=remote_notice_cue(notice);
+    const Uint8 *pcm=NULL;unsigned frames=0;
+    unsigned bank=audio_cue_bank(cue);
+    if(bank!=AUDIO_BANK_MUTED){
+        if(!bank_sample(bank,cue,&pcm,&frames)){unsigned c=cues[cue].clip;pcm=clips[c].data;frames=clips[c].size/2u;}
+        unsigned peak=0;
+        for(unsigned i=0;i<frames;++i){int v=sample(pcm+2u*i);unsigned mag=(unsigned)(v<0?-v:v);if(mag>peak)peak=mag;}
+        /* The background mix contributes at most 8192 PCM units; reserve
+           that headroom while lifting quiet alerts towards a clear peak. */
+        unsigned gain=peak?(23500u*256u/peak):224u;
+        if(gain>320u)gain=320u;
+        audio_play_gain(cue,gain);
+    }
     remote_audio_request(notice);
 }
 

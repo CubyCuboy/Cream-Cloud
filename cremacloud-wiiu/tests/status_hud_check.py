@@ -76,7 +76,7 @@ battery=ui[ui.index("static void draw_rest_battery("):ui.index("static void draw
 assert "if(!view->resting || view->queue_open || view->offer_open)return;" in battery
 assert "status_battery_segments" in battery and "controller_charging" in battery and tx("?") in battery
 assert tx("Wii U Pro Controller") in battery and tx("Wii U GamePad") in battery
-assert "r.x+254" in battery and "r.x+211" in battery and "r.y+9,174" in battery
+assert "cell.x+15" in battery and "cell.y+3" in battery and "r.x+200" in battery and "r.y+9,162" in battery
 setup=(root/'setup_ui.inc').read_text(encoding='utf8')
 display=setup[setup.index('static void shared_appearance_display('):setup.index('static void shared_control_tile(')]
 assert tx("Resolución: %up") in display

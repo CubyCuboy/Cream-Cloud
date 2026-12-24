@@ -44,6 +44,7 @@ source=r"""
 #include "music_cycle.h"
 #include "music_order.h"
 MusicOrder audio_music_order(void);
+bool audio_set_music_order(MusicOrder);
 static MusicCycle music_cycle;
 """ + dirs + r"""
 #ifndef _WIN32

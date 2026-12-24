@@ -37,6 +37,8 @@ static void audio_play_pitch(SoundCue cue,unsigned gain,unsigned pitch);
 static AudioNotice last_notice;
 static void remote_audio_request(AudioNotice n){++requests;last_notice=n;}
 unsigned audio_effect_bank(void){return bank;}
+unsigned audio_cue_bank(SoundCue cue){return bank;}
+static short sample(const Uint8 *p){return (short)((unsigned)p[0]<<8|p[1]);}
 '''+cues+roles+r'''
 static bool bank_sample(unsigned b,SoundCue cue,const Uint8 **data,unsigned *frames){
     if(!b || b>3 || cue>=SOUND_REST_POUR)return false;

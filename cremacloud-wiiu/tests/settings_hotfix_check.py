@@ -6,7 +6,7 @@ s=(root/'ui.c').read_text('utf8'); setup=(root/'setup_ui.inc').read_text('utf8')
 def part(src,a,b):
  i=src.index(a);return src[i:src.index(b,i+len(a))]
 geometry=part(s,'static const Rect sound_viewport=','static Rect theme_card(')
-flag=part(s,'static bool sound_control_enabled(size_t i){','static const char *music_order_caption(')
+flag=part(s,'static bool sound_control_enabled(size_t i){','static const char *music_order_label(')
 paint=part(setup,'static void setting_switch_keyed(','static void shared_control_tile(')
 c=r'''
 #include <stdbool.h>

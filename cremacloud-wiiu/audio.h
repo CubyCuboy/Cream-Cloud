@@ -21,7 +21,14 @@ void audio_connection_notice(bool connected);
 void audio_pointer_hover(bool soft);
 void audio_scroll_step(bool horizontal,int direction);
 void audio_notch_change(unsigned before,unsigned after);
+enum { AUDIO_EFFECT_DEFAULT=0,AUDIO_EFFECT_ORIGINAL,AUDIO_EFFECT_QVANTOR,AUDIO_EFFECT_DAEDAL,AUDIO_EFFECT_NSFRL,
+       AUDIO_EFFECT_OFF,AUDIO_EFFECT_CHOICE_COUNT, AUDIO_BANK_MUTED=4 };
 unsigned audio_effect_bank(void);
+unsigned audio_effect_choice(SoundCue cue);
+unsigned audio_cue_bank(SoundCue cue);
+void audio_cycle_effect_choice(SoundCue cue,int direction);
+void audio_cycle_effect_bank(int direction);
+void audio_preview_cue(SoundCue cue);
 unsigned audio_remote_speaker_level(void); /* 0–100 percent */
 RemoteSampleStatus audio_remote_sample_status(void);
 void audio_next_effect_bank(void);
@@ -78,6 +85,7 @@ bool audio_toggle_music(void);
 bool audio_loop_music(void);
 MusicOrder audio_music_order(void);
 bool audio_cycle_music_order(int direction);
+bool audio_set_music_order(MusicOrder order);
 bool audio_music_tick(void);
 bool audio_music_silenced(void);
 void audio_toggle_music_loop(void);

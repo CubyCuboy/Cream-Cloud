@@ -89,6 +89,11 @@ typedef struct {
     unsigned save_control, save_panel_choice, save_panel_layer, workspace_cursor;
     bool workspace_nav, gallery_filter_nav, resting;
     bool rest_volume_open,rest_rockola;
+    unsigned rest_order_phase,rest_order_selected;
+    uint64_t rest_order_since;
+    bool rest_controller_menu,rest_disconnect_on_sleep;
+    unsigned rest_controller_cursor,rest_controller_mask,rest_disconnect_target;
+    unsigned rest_controller_kinds[4];
     size_t rest_rockola_cursor;
     uint64_t rest_volume_tap;
     char rest_music_notice[144];
@@ -316,7 +321,11 @@ enum { UI_NOTCH_DEMO_PREV=-280,UI_NOTCH_DEMO_NEXT=-281,UI_NOTCH_DEMO_PLAY=-282,
 enum { UI_GALLERY_PAIR=-221,UI_GALLERY_ZOOM=-222 };
 enum { GALLERY_TV,GALLERY_DRC,GALLERY_TOGETHER,GALLERY_DUAL };
 bool ui_gallery_dual_outputs(void);
-enum { UI_LANGUAGE_PAGE=18, UI_MOVEMENT_PAGE=20, UI_MOVEMENT_TILE=10 };
+enum { UI_LANGUAGE_PAGE=18, UI_MOVEMENT_PAGE=20, UI_MOVEMENT_TILE=10, UI_EFFECTS_PAGE=21 };
+enum { UI_EFFECT_PREVIEW_0=-2350 };
+enum { UI_REST_ORDER_OPEN=-2380, UI_REST_ORDER_0=-2381, UI_REST_ORDER_CLOSE=-2384,
+       UI_REST_CONTROLLERS=-2385, UI_REST_CONTROLLER_0=-2386, UI_REST_CONTROLLER_CLOSE=-2391,
+       UI_REST_DISCONNECT_ACCEPT=-2392, UI_REST_DISCONNECT_CANCEL=-2393 };
 enum { UPDATE_LAYER_NONE,UPDATE_LAYER_OFFER,UPDATE_LAYER_DIAGNOSTICS,UPDATE_LAYER_RECOVERY };
 enum { UI_UP_DIAG=-3100, UI_UP_ACTION0=-3101, UI_UPDATE_NOTES_INSTALLED=-3110, UI_UPDATE_RESTART=-3111, UI_UPDATE_VERSION_PREV=-3112, UI_UPDATE_VERSION_NEXT=-3113 };
 enum { UI_UPDATE_PAGE=16, UI_UPDATE_SETTINGS_TILE=8, UI_LANGUAGE_SETTINGS_TILE=9 };
