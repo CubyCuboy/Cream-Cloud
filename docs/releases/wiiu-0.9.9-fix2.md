@@ -9,6 +9,8 @@
 - Actualizador con secuencia de etapas visual ligada al proceso real, línea animada, aviso de versión encontrada y fallo identificado.
 
 ## Retoques
+- Vapor de taza con movimiento ascendente de llama, manteniendo su diseño y tema.
+- Muestra de volumen de avisos a través del altavoz Wiimote durante el ajuste.
 - Las sombras intensas conservan mayor opacidad con un difuminado más gradual.
 - Márgenes simétricos entre títulos de secciones, controles y paneles, con scroll real en Notch cuando sea necesario.
 - Contador de juegos separado visualmente de las sombras, tanto en el menú clásico como ocultable.
