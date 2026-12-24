@@ -29,7 +29,7 @@ enum { UI_NONE=-1, UI_BACK=-2, UI_UPDATE_CHECK=-203, UI_UPDATE_INSTALL,
 enum { UI_UPDATE_SETTINGS_TILE=8, UI_UPDATE_PAGE=16,UPDATE_LAYER_OFFER=1 };
 enum { VPAD_BUTTON_A=1, VPAD_BUTTON_B=2,
        VPAD_BUTTON_LEFT=4, VPAD_BUTTON_RIGHT=8, VPAD_BUTTON_UP=16, VPAD_BUTTON_DOWN=32,VPAD_BUTTON_X=64,VPAD_BUTTON_L=128,VPAD_BUTTON_R=256 };
-enum { SOUND_BACK,SOUND_MOVE,SOUND_ERROR,SOUND_START,SOUND_OPEN,SOUND_ACCEPT };
+enum { SOUND_BACK,SOUND_MOVE,SOUND_ERROR,SOUND_START,SOUND_OPEN,SOUND_ACCEPT,SOUND_TAB };
 static struct {
     bool update_confirm,update_notes_full,update_notes_current,update_notes_from_offer,home,settings_open;
     size_t settings_selected,update_scroll;
@@ -52,6 +52,8 @@ static void audio_play(int c){cue=c;}
 static bool start_network(bool *ac){*ac=true;return link_success;}
 static size_t ui_update_full_limit(const void *p){(void)p;return 12;}
 bool update_restart_supported(void){return restart_supported;}
+bool update_is_recovery(void){return false;}
+void update_recovery_authorize(void){}
 #define ui_update_primary(v) ((v)->update_confirm?((v)->settings_selected?UI_UPDATE_INSTALL:UI_UPDATE_CANCEL): \
  fake.phase==UPDATE_AVAILABLE?UI_UPDATE_INSTALL:fake.phase==UPDATE_READY?UI_UPDATE_EXIT: \
  fake.phase==UPDATE_DOWNLOADING||fake.phase==UPDATE_CHECKING?UI_UPDATE_CANCEL: \

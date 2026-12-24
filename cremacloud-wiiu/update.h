@@ -40,3 +40,9 @@ bool update_boot_verified(void);
 void update_find_legacy_backup(void);
 const char *update_legacy_backup_name(void);
 bool update_enable_legacy_backup(void);
+
+bool update_recovery_available(void);
+bool update_recovery_prepare(void);
+bool update_is_recovery(void);
+void update_recovery_authorize(void);
+void update_recovery_abort(void);

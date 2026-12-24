@@ -14,7 +14,7 @@ code=r"""
 #include <stdint.h>
 #include <assert.h>
 #include "update.h"
-enum{UI_NONE=-1,UI_UPDATE_EXIT=-206,UI_UPDATE_RESTART=-3111,UI_UPDATE_PAGE=16,VPAD_BUTTON_A=1,VPAD_BUTTON_X=2,VPAD_CHAN_0=0,VPAD_TP_854X480=1};
+enum{UI_NONE=-1,UI_UPDATE_EXIT=-206,UI_UPDATE_CANCEL=-207,UI_UPDATE_RESTART=-3111,UI_UPDATE_PAGE=16,VPAD_BUTTON_A=1,VPAD_BUTTON_X=2,VPAD_BUTTON_B=4,SOUND_BACK=1,VPAD_CHAN_0=0,VPAD_TP_854X480=1};
 typedef struct {int x,y,touched;} VPADTouchData;
 typedef struct {int x,y;bool visible,clicked,grab_block;} Cursor;
 static UpdateView doc;
@@ -29,6 +29,9 @@ static Cursor ir;
 static void ui_scroll_abort(int id){assert(id==1||id==2);aborts++;}
 static void touch_fx_suspend(int *v){(void)v;}
 bool update_restart_supported(void){return restart_supported;}
+bool update_is_recovery(void){return false;}
+void update_recovery_abort(void){}
+static void audio_play(int x){(void)x;}
 static bool ui_touch_enabled(void){return touch_enabled;}
 static void VPADGetTPCalibratedPointEx(int chan,int mode,VPADTouchData *out,const VPADTouchData *p){++calibrates;*out=*p;}
 /* The actual rectangle and all points on either side are exercised in update_ui_check. */

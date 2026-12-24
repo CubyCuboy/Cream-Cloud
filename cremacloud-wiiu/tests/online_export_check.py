@@ -3,7 +3,7 @@ import os,shutil,subprocess,tempfile
 root=Path(__file__).resolve().parents[1]
 main=(root/'main.c').read_text('utf8')
 ui=(root/'ui.c').read_text('utf8')
-a=main.index('static int online_stat(');b=main.index('static bool prepare_online_export(',a)
+a=main.index('static int online_stat(');b=main.index('extern uint32_t online_act_init(',a)
 # Real copy/verification/cleanup code compiled against a disposable local
 # fixture. No console credentials or actual user files are involved.
 cpp=r"""
@@ -62,8 +62,10 @@ int main(int argc,char**argv){
  assert(rem==54&&entries==4&&atomic_load(&online_bytes)==10);
  assert(read(out+"/file")=="abcdef"&&read(out+"/nested/other")=="1234"&&!filesystem::exists(out+"/.hidden"));
  assert(online_verify_copy((src+"/file").c_str(),(out+"/file").c_str()));
+ assert(online_verify_tree(src.c_str(),out.c_str(),0));
  put(out+"/file","wrong!");
  assert(!online_verify_copy((src+"/file").c_str(),(out+"/file").c_str()));
+ assert(!online_verify_tree(src.c_str(),out.c_str(),0));
  online_clear_stage(out.c_str(),0);
  assert(!filesystem::exists(out)&&read(src+"/file")=="abcdef");
  rem=1;entries=8;
@@ -74,13 +76,20 @@ int main(int argc,char**argv){
  assert(!filesystem::exists(out)&&read(src+"/nested/other")=="1234");
  online_stop=false;entries=0;
  assert(!copy_online_entry(src.c_str(),out.c_str(),0,&rem,&entries));
- puts("Bounded local verified copy, cancellation, failed-copy cleanup and source preservation passed.");
+ string root=dir+"/dumpling/Online Files";
+ filesystem::create_directories(root+"/Synthetic user/mlc01/usr");
+ put(root+"/otp.bin",string(1024,'x'));put(root+"/seeprom.bin",string(512,'y'));
+ char dump[768]={};
+ assert(online_find_dump(dir.c_str(),dump,sizeof(dump)));
+ put(root+"/seeprom.bin","invalid");
+ assert(!online_find_dump(dir.c_str(),dump,sizeof(dump)));
+ puts("Bounded verified local copy, recent per-user Dumpling layout, cancellation and source preservation passed.");
 }
 """
 assert 'online_export_start(mount)' in main and 'online_export_shutdown();' in main
 assert 'rename(part,final)==0' in main and 'online_clear_stage(part,0)' in main
 assert 'audio_play(online_job.ok?SOUND_SUCCESS' in main
-assert 'if(view->online_exporting)return contains(restore_leave' in ui and 'view->online_export_bytes' in ui
+assert 'if(view->online_exporting)return (' in ui and 'view->online_export_bytes' in ui
 with tempfile.TemporaryDirectory() as td:
  p=Path(td);(p/'check.cpp').write_text(cpp,'utf8')
  cmd=['cl','/nologo','/std:c++17','/EHsc','/utf-8','check.cpp'] if shutil.which('cl') else ['c++','-std=c++17','check.cpp','-o','check']

@@ -598,3 +598,14 @@ void file_browser_size(char *out, size_t capacity, uint64_t bytes)
 {
     cream_display_bytes(out, capacity, bytes);
 }
+
+/* A local Online identity backup is private; never hand its ZIP or contents
+ * to Gallery or drive restore/upload targets. Ordinary media uses Gallery. */
+bool file_browser_entry_openable(const BrowserEntry *entry)
+{
+    if(!entry)return false;
+    if(entry->folder)return true;
+    if(entry->kind==FILE_ONLINE)return false;
+    const char *mime=media_mime(entry->name);
+    return media_playable(entry->name)||!strncmp(mime,"image/",6)||!strcmp(mime,"application/zip");
+}

@@ -187,7 +187,7 @@ typedef struct {
     size_t cache_processed,cache_expected;
     uint64_t cache_reclaimed,cache_feedback_until;
     bool cache_failed,cache_from_storage,cache_measuring_storage,online_exporting;
-    unsigned online_export_bytes;
+    unsigned online_export_bytes,online_export_phase;
     uint8_t marked_games[SAVE_GAME_LIMIT], marked_profiles[SAVE_PROFILE_LIMIT];
     char query[41], rename[241], settings_notice[120], queue_notice[100];
     UiTransfer transfer;
@@ -304,7 +304,7 @@ enum { UI_GALLERY_PAIR=-221,UI_GALLERY_ZOOM=-222 };
 enum { GALLERY_TV,GALLERY_DRC,GALLERY_TOGETHER,GALLERY_DUAL };
 bool ui_gallery_dual_outputs(void);
 enum { UI_LANGUAGE_PAGE=18, UI_MOVEMENT_PAGE=20, UI_MOVEMENT_TILE=10 };
-enum { UPDATE_LAYER_NONE,UPDATE_LAYER_OFFER,UPDATE_LAYER_DIAGNOSTICS };
+enum { UPDATE_LAYER_NONE,UPDATE_LAYER_OFFER,UPDATE_LAYER_DIAGNOSTICS,UPDATE_LAYER_RECOVERY };
 enum { UI_UP_DIAG=-3100, UI_UP_ACTION0=-3101, UI_UPDATE_NOTES_INSTALLED=-3110, UI_UPDATE_RESTART=-3111 };
 enum { UI_UPDATE_PAGE=16, UI_UPDATE_SETTINGS_TILE=8, UI_LANGUAGE_SETTINGS_TILE=9 };
 enum { UI_UPDATE_CHECK=-203, UI_UPDATE_INSTALL=-204, UI_UPDATE_CANCEL=-205, UI_UPDATE_EXIT=-206,
@@ -344,3 +344,5 @@ bool ui_toggle_tv_hd(const char *mount);
 
 int ui_received_tab(const UiView *view);
 size_t ui_settings_count(const UiView *view);
+
+enum { ONLINE_PREPARE=1,ONLINE_COPY,ONLINE_VERIFY,ONLINE_PUBLISH,ONLINE_OK,ONLINE_FAILED,ONLINE_CANCELED };

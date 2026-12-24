@@ -15,7 +15,7 @@ assert 'card(s,' not in draw and 'pill((Rect){cx-17,208,34,34}' in draw
 assert 'update_confirm_cancel' in draw and 'update_confirm_ok' in draw
 assert 'cc_text(CC_TX_UPDATE_STAGE_CONSENT)' in draw
 assert 'draw_proto_shell' not in draw and 'draw_notch(' not in draw
-assert 'update_version_pair(' in draw and 'update_note_installed' in draw and 'update_notes_open' in draw
+assert 'update_version_pair(' in draw and 'update_note_installed' not in draw and 'update_notes_open' in draw and 'update_reader_installed' in draw
 code='#include <assert.h>\n#include "update.h"\n'+ui[start:end]+r"""
 int main(void){
  assert(update_completed_steps(UPDATE_IDLE)==0);

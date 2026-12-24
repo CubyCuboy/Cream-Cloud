@@ -40,3 +40,6 @@ bool file_browser_cancel_analysis(void);
 uint64_t file_browser_entry_size(const BrowserEntry *entry);
 bool sd_free_space(const char *mount, uint64_t *bytes);
 void file_browser_size(char *out, size_t capacity, uint64_t bytes);
+
+/* Same admission used by rendering, hover and actual activation. */
+bool file_browser_entry_openable(const BrowserEntry *entry);

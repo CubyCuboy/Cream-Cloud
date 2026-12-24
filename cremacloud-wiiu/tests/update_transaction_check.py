@@ -18,10 +18,9 @@ static int calls,fail_at,fail_second;
 static bool file(const char *p){struct stat s;return stat(p,&s)==0;}
 static bool absent(const char *p){errno=0;struct stat s;return stat(p,&s)!=0 && errno==ENOENT;}
 static bool verify(const char *p,void *unused){
-    (void)unused;
     FILE *f=fopen(p,"rb");if(!f)return false;
     char x[4]={0};size_t n=fread(x,1,3,f);fclose(f);
-    return n==3 && !strcmp(x,"new");
+    return n==3 && !strcmp(x,unused?(const char *)unused:"new");
 }
 static int move(const char *a,const char *b){ ++calls;if(calls==fail_at||calls==fail_second)return -1;return rename(a,b); }
 static const CcUpdateFs fs={file,absent,verify,move};
@@ -44,6 +43,12 @@ int main(void){
  reset();fail_at=1;assert(cc_update_swap(&fs,"current","stage","recovery.wuhb","backup",0)==CC_UPDATE_APPLY_MOVE_OLD_FAILED);old_at("current");assert(verify("stage",0));
  reset();fail_at=2;assert(cc_update_swap(&fs,"current","stage","recovery.wuhb","backup",0)==CC_UPDATE_APPLY_ROLLED_BACK);old_at("current");assert(verify("stage",0));
  reset();fail_at=2;fail_second=3;assert(cc_update_swap(&fs,"current","stage","recovery.wuhb","backup",0)==CC_UPDATE_APPLY_RECOVERY_REQUIRED);old_at("recovery.wuhb");assert(verify("stage",0));
+ reset();assert(cc_update_swap(&fs,"current","stage","recovery.wuhb","backup",0)==CC_UPDATE_APPLY_OK);
+ calls=0;assert(cc_update_swap(&fs,"current","backup","recovery.wuhb","other",(void*)"old")==CC_UPDATE_APPLY_OK);
+ old_at("current");assert(verify("other",0)&&absent("backup")&&absent("recovery.wuhb"));remove("other");
+ reset();assert(cc_update_swap(&fs,"current","stage","recovery.wuhb","backup",0)==CC_UPDATE_APPLY_OK);
+ calls=0;fail_at=2;assert(cc_update_swap(&fs,"current","backup","recovery.wuhb","other",(void*)"old")==CC_UPDATE_APPLY_ROLLED_BACK);
+ assert(verify("current",0)&&verify("backup",(void*)"old")&&absent("other"));
  reset();fail_at=3;assert(cc_update_swap(&fs,"current","stage","recovery.wuhb","backup",0)==CC_UPDATE_APPLY_RECOVERY_VISIBLE);old_at("recovery.wuhb");assert(verify("current",0));
  return 0;
 }

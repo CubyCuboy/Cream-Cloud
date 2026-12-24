@@ -32,7 +32,7 @@ typedef struct {
 } UiView;
 enum { UI_NONE=-1, UI_BACK=-2,UI_UP_DIAG=-3100,UI_UPDATE_NOTES_INSTALLED=-3110,UI_UPDATE_RESTART=-3111,UPDATE_LAYER_OFFER=1, VPAD_BUTTON_B=1, VPAD_BUTTON_A=2,
        VPAD_BUTTON_LEFT=4, VPAD_BUTTON_RIGHT=8, VPAD_BUTTON_UP=16, VPAD_BUTTON_DOWN=32, VPAD_BUTTON_X=64,VPAD_BUTTON_Y=128,VPAD_BUTTON_L=256,VPAD_BUTTON_R=512 };
-enum { SOUND_BACK,SOUND_MOVE,SOUND_ERROR,SOUND_START,SOUND_OPEN,SOUND_ACCEPT };
+enum { SOUND_BACK,SOUND_MOVE,SOUND_ERROR,SOUND_START,SOUND_OPEN,SOUND_ACCEPT,SOUND_TAB };
 static void audio_play(int sound) {(void)sound;}
 static void home_menu_protect(void){}
 static bool system_exit,update_exit_requested,update_restart_requested,restart_supported;
@@ -62,6 +62,8 @@ static int cloud_measure(const char *s,int size){
 size_t ui_update_full_limit(const UiView *v);
 const char *update_installed_notes(void){return "installed notes\nkeep original";}
 bool update_restart_supported(void){return restart_supported;}
+bool update_is_recovery(void){return false;}
+void update_recovery_authorize(void){}
 """
 constants=cut(header,"enum { UI_UPDATE_PAGE","int ui_update_primary")
 rects="\n".join(s for s in ui.splitlines() if s.startswith("static const Rect update_"))
@@ -95,8 +97,8 @@ source=decl+constants+rects+"\n"+measure+helpers+notes+input_impl+harness+r"""
 static int tap(Rect r){return update_page_touch(&view,r.x+r.w/2,r.y+r.h/2);}
 int main(void){
     assert(disjoint(update_notes_open,update_back) && disjoint(update_notes_open,update_primary_button));
-    assert(disjoint(update_card,update_note_installed) && disjoint(update_note_installed,update_notes_open));
-    assert(disjoint(update_note_installed,update_note_hint) && disjoint(update_note_hint,update_primary_button));
+    assert(disjoint(update_card,update_notes_open) && disjoint(update_reader_installed,update_reader_new));
+    assert(disjoint(update_notes_open,update_primary_button));
     assert(disjoint(update_confirm_cancel,update_confirm_ok));
     assert(disjoint(update_reader_body,update_reader_back)&&disjoint(update_reader_body,update_reader_up)&&disjoint(update_reader_body,update_reader_down));
     assert(update_reader.x*2+update_reader.w==854 && update_confirm_panel.x*2+update_confirm_panel.w==854);
@@ -116,8 +118,9 @@ int main(void){
     assert(update_input(UI_NONE,VPAD_BUTTON_B,&network,&ac,false) && cancels==1);
     doc.phase=UPDATE_AVAILABLE;
     snprintf(doc.notes,sizeof(doc.notes),"%s","Cambios\r\nPrimera línea\nÑandú\nRetoques\nNube\nGalería\nLAN");
-    assert(tap(update_note_installed)==UI_UPDATE_NOTES_INSTALLED);
-    assert(update_input(tap(update_note_installed),0,&network,&ac,false)&&view.update_notes_full&&view.update_notes_current);
+    assert(tap(update_notes_open)==UI_UPDATE_NOTES_FULL);
+    assert(update_input(tap(update_notes_open),0,&network,&ac,false)&&view.update_notes_full&&!view.update_notes_current);
+    assert(update_input(tap(update_reader_installed),0,&network,&ac,false)&&view.update_notes_current);
     ui_update_full_limit(&view);
     assert(!strcmp(update_notes_cache.raw,update_installed_notes()));
     assert(update_input(UI_BACK,0,&network,&ac,false)&&!view.update_notes_full);
@@ -150,7 +153,7 @@ int main(void){
     assert(installs==0 && cancels==1);
     snprintf(doc.notes,sizeof(doc.notes),"%s",orig);
     assert(ui_update_sheet(&view)==3); /* base wizard fenced too */
-    assert(tap(update_note_installed)==UI_UPDATE_NOTES_INSTALLED && tap(update_notes_open)==UI_UPDATE_NOTES_FULL);
+    assert(tap(update_notes_open)==UI_UPDATE_NOTES_FULL);
     for(int x=0;x<854;x+=11)assert(update_page_touch(&view,x,224)==UI_NONE); /* status rail inert */
     assert(update_input(tap(update_primary_button),0,&network,&ac,false));
     assert(view.update_confirm && !installs && view.settings_selected==0);

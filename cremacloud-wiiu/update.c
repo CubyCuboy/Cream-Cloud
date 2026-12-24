@@ -38,7 +38,10 @@ typedef struct { char *data; size_t length,capacity; bool overflow; } Metadata;
 typedef struct { FILE *file; uint64_t bytes,limit; bool failed; } Download;
 
 static UpdateView view,worker_view;
-static UpdateOffer offer,worker_offer;
+static UpdateOffer offer,worker_offer,recovery_current;
+static bool recovery_job,recovery_authorized;
+static atomic_bool recovery_ready;
+static char recovery_candidate[768];
 static char mount_path[256];
 static char running_app[352],staged_app[448],result_path[448];
 static CcUpdatePolicy policy;
@@ -86,7 +89,7 @@ static bool loader_destination(void)
     snprintf(restart_relative,sizeof(restart_relative),"%s",relative);
     return true;
 }
-bool update_restart_supported(void){return launch_homebrew && restart_relative[0];}
+bool update_restart_supported(void){return !recovery_ready && launch_homebrew && restart_relative[0];}
 bool update_restart_after_apply(int result){
     /* The new file must already be verified and the original safely backed up.
        Never launch a downloaded/staging path or rely on an undocumented restart. */
@@ -310,6 +313,8 @@ static size_t metadata_cb(char *bytes,size_t size,size_t count,void *userdata)
     return n;
 }
 
+static bool apply_verify(const char *,void *);
+static bool apply_file(const char *);
 static void check_release(void)
 {
     Metadata input={0};
@@ -334,6 +339,56 @@ static void check_release(void)
     }
     /* cJSON decodes U+0000 into C strings; reject it before ID/name matching. */
     cJSON *doc=strstr(input.data,"\\u0000")?NULL:cJSON_ParseWithOpts(input.data,NULL,true);
+    {
+        recovery_current=(UpdateOffer){0};
+        /* No guess based on filename or WUHB magic. Only public stable releases
+           from the HTTPS-verified GitHub repository may identify either package. */
+        bool current_ok=false,previous_ok=false;
+        const cJSON *release;
+        if(cJSON_IsArray(doc))cJSON_ArrayForEach(release,doc){
+            const char *tag=json_text(release,"tag_name");
+            Version version;
+            if(!cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(release,"draft")) ||
+               !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(release,"prerelease")) ||
+                strncmp(tag,"wiiu-v",6)||!parse_version(tag+6,&version))continue;
+            UpdateOffer candidate={0};snprintf(candidate.version,sizeof(candidate.version),"%s",tag+6);
+            snprintf(candidate.name,sizeof(candidate.name),"Cream-Cloud-WiiU-%s.wuhb",candidate.version);
+            int used=snprintf(candidate.url,sizeof(candidate.url),UPDATE_ASSETS "%s/%s",tag,candidate.name);
+            if(used<0||(size_t)used>=sizeof(candidate.url))continue;
+            const cJSON *assets=cJSON_GetObjectItemCaseSensitive(release,"assets"),*asset;
+            if(!cJSON_IsArray(assets))continue;
+            unsigned matches=0;
+            cJSON_ArrayForEach(asset,assets)if(!strcmp(json_text(asset,"name"),candidate.name)){
+                ++matches;
+                const cJSON *size=cJSON_GetObjectItemCaseSensitive(asset,"size");
+                if(strcmp(json_text(asset,"browser_download_url"),candidate.url) ||
+                   !parse_digest(json_text(asset,"digest"),candidate.sha) ||
+                   !cJSON_IsNumber(size) || size->valuedouble<UPDATE_MIN_ASSET || size->valuedouble>UPDATE_MAX_ASSET)continue;
+                candidate.bytes=(uint64_t)size->valuedouble;
+                if((double)candidate.bytes!=size->valuedouble)candidate.bytes=0;
+            }
+            if(matches!=1||!candidate.bytes)continue;
+            if(!strcmp(candidate.version,CREAM_UPDATE_VERSION)){
+                if(!recovery_job||apply_verify(running_app,&candidate)){recovery_current=candidate;current_ok=true;}
+            }else if(recovery_job&&!previous_ok && apply_verify(recovery_candidate,&candidate)){
+                worker_offer=candidate;previous_ok=true;
+                bounded_notes(worker_view.notes,sizeof(worker_view.notes),json_text(release,"body"));
+            }
+            if(atomic_load(&canceled)||(current_ok&&(!recovery_job||previous_ok)))break;
+        }
+        if(recovery_job){
+        cJSON_Delete(doc);free(input.data);
+        if(!current_ok||!previous_ok||atomic_load(&canceled)){
+            fail(cc_text(CC_TX_RECOVERY_NO_VERIFIED_PAIR));return;
+        }
+        recovery_ready=true;
+        snprintf(staged_app,sizeof(staged_app),"%s",recovery_candidate);
+        worker_view.phase=UPDATE_READY;worker_view.progress=100;
+        snprintf(worker_view.version,sizeof(worker_view.version),"%s",worker_offer.version);
+        snprintf(worker_view.status,sizeof(worker_view.status),cc_text(CC_TX_RECOVERY_VERIFIED_READY),worker_offer.version,CREAM_UPDATE_VERSION);
+        return;
+        }
+    }
     (void)read_installed_notes(doc,worker_installed_notes,sizeof(worker_installed_notes));
     OfferResult result=read_offer(doc,&worker_offer,worker_view.notes,sizeof(worker_view.notes));
     cJSON_Delete(doc);free(input.data);
@@ -648,6 +703,37 @@ bool update_install(void)
     }
     return launch(true);
 }
+bool update_recovery_available(void)
+{
+    return boot_target[0]&&boot_backup[0]&&boot_marked;
+}
+bool update_recovery_prepare(void)
+{
+    if(active||view.phase==UPDATE_READY||!update_recovery_available()||
+       (!running_app[0]&&!loader_destination()))return false;
+    if(strcmp(running_app+strlen(mount_path)+1,boot_target))return false;
+    char sibling[448];bool valid=cc_update_backup_path(boot_backup);
+    if(!valid){
+        const char *name=strrchr(boot_backup,'/');
+        if(!name||strncmp(name,"/CreamCloud-Recovery-",21))return false;
+        char relative[120];
+        snprintf(relative,sizeof(relative),"wiiu/apps/CreamCloud-Recovery/Previous-%s",name+21);
+        valid=cc_update_recovery_sibling(boot_target,relative,sibling,sizeof(sibling))&&!strcmp(sibling,boot_backup);
+    }
+    if(!valid)return false;
+    int n=snprintf(recovery_candidate,sizeof(recovery_candidate),"%s/%s",mount_path,boot_backup);
+    if(n<=0||n>=(int)sizeof(staged_app)||!apply_file(recovery_candidate))return false;
+    recovery_job=true;recovery_ready=false;recovery_authorized=false;
+    if(launch(false))return true;
+    recovery_job=false;return false;
+}
+bool update_is_recovery(void){return atomic_load(&recovery_ready);}
+void update_recovery_authorize(void){if(update_is_recovery()&&view.phase==UPDATE_READY)recovery_authorized=true;}
+void update_recovery_abort(void){
+    if(!update_is_recovery()||active||view.phase!=UPDATE_READY)return;
+    recovery_authorized=false;atomic_store(&recovery_ready,false);staged_app[0]=0;
+    offer=(UpdateOffer){0};view=(UpdateView){0};
+}
 bool update_cancel(void)
 {
     if(!active || atomic_load(&committing) || atomic_load(&finished))return false;
@@ -660,7 +746,7 @@ bool update_tick(void)
     if(!active)return false;
     if(atomic_load(&finished)) {
         pthread_join(thread,NULL);
-        active=false;view=worker_view;offer=worker_offer;
+        active=false;view=worker_view;offer=worker_offer;recovery_job=false;
         if(!atomic_load(&canceled)){
             CcUpdatePolicy next=policy;
             if(!install_job)next.checked=update_now();
@@ -685,6 +771,7 @@ bool update_tick(void)
 void update_init(const char *mount)
 {
     if(active)return;
+    recovery_job=recovery_ready=recovery_authorized=false;recovery_candidate[0]=0;
     offer_dismissed_this_session=false;installed_notes[0]=worker_installed_notes[0]=0;
     view=(UpdateView){0};offer=(UpdateOffer){0};mount_path[0]=0;running_app[0]=staged_app[0]=0;
     result_path[0]=0;
@@ -767,6 +854,8 @@ static bool apply_absent(const char *path)
 }
 static bool apply_verify(const char *path,void *expected)
 {
+    struct stat st;
+    if(probe_path(path,&st)!=0||!S_ISREG(st.st_mode)||st.st_size<0||(uint64_t)st.st_size!=((const UpdateOffer *)expected)->bytes)return false;
     FILE *f=fopen(path,"rb");
     const bool ok=f&&verify_asset(f,NULL,(const UpdateOffer *)expected);
     if(f)fclose(f);
@@ -837,14 +926,17 @@ bool update_enable_legacy_backup(void){
 }
 static int apply_staged_update(void)
 {
-    if(view.phase!=UPDATE_READY||!staged_app[0]||!running_app[0])
+    if(view.phase!=UPDATE_READY||!staged_app[0]||!running_app[0]||(recovery_ready&&!recovery_authorized))
         return CC_UPDATE_APPLY_NOT_STAGED;
     /* The content bundle is held open by Aroma, not just by our own FILEs.
      * Only call after audio, UI, and all media workers have been destroyed.
      * If unsupported/busy, do not touch the running package. The verified
      * stage is preserved for retry from the previous version. */
-    if(!unmount_bundle||unmount_bundle()!=0)return CC_UPDATE_APPLY_UNMOUNT_FAILED;
+    if(!unmount_bundle)return CC_UPDATE_APPLY_UNMOUNT_FAILED;
     atomic_store(&canceled,false);
+    const bool verified_current=recovery_current.bytes&&!strcmp(recovery_current.version,CREAM_UPDATE_VERSION)&&apply_verify(running_app,&recovery_current);
+    if(recovery_ready && (!verified_current||!apply_verify(staged_app,&offer)))return CC_UPDATE_APPLY_BAD_STAGE;
+    if(unmount_bundle()!=0)return CC_UPDATE_APPLY_UNMOUNT_FAILED;
     char recovery[448],backup[448],folder[352];
     snprintf(folder,sizeof(folder),"%s",running_app);
     char *slash=strrchr(folder,'/');
@@ -869,7 +961,23 @@ static int apply_staged_update(void)
     if(!journal_ok)return CC_UPDATE_APPLY_BAD_STAGE;
     if(r<=0||r>=(int)sizeof(recovery)||b<=0||b>=(int)sizeof(backup))return CC_UPDATE_APPLY_BAD_STAGE;
     const CcUpdateFs fs={apply_file,apply_absent,apply_verify,rename};
-    return cc_update_swap(&fs,running_app,staged_app,recovery,backup,&offer);
+    int result=cc_update_swap(&fs,running_app,staged_app,recovery,backup,&offer);
+    if(verified_current&&(result==CC_UPDATE_APPLY_OK||result==CC_UPDATE_APPLY_RECOVERY_VISIBLE)){
+        const char *preserved=result==CC_UPDATE_APPLY_OK?backup:recovery;
+        char receipt[520];int n=snprintf(receipt,sizeof(receipt),"%s.meta",preserved);
+        if(n>0&&n<(int)sizeof(receipt)){
+            int fd=exclusive_file(receipt);
+            if(fd>=0){
+                FILE *record=fdopen(fd,"wb");
+                if(record){
+                    fprintf(record,"CCRECOVERY1\n%s\n%llu\n",recovery_current.version,(unsigned long long)recovery_current.bytes);
+                    for(unsigned i=0;i<32;i++)fprintf(record,"%02x",recovery_current.sha[i]);
+                    fprintf(record,"\nEND\n");flush_file(record);fclose(record);
+                }else close(fd);
+            }
+        }
+    }
+    return result;
 }
 
 int update_apply_on_exit(void)

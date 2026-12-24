@@ -1930,7 +1930,8 @@ static const Rect settings_scroll_axis={776,437,62,39};
 static const Rect update_back={24,420,150,44},update_primary_button={440,420,390,44};
 static const Rect update_ready_return={174,290,506,46},update_ready_restart={440,290,240,46};
 static const Rect update_ready_menu_choice={174,290,250,46};
-static const Rect update_note_installed={24,326,395,74},update_notes_open={435,326,395,74},update_note_hint={184,420,246,44};
+static const Rect update_notes_open={24,326,806,74};
+static const Rect update_reader_installed={290,393,191,41},update_reader_new={491,393,230,41};
 static const Rect update_reader={63,32,728,416},update_reader_up={721,111,43,41},update_reader_down={721,331,43,41};
 static const Rect update_reader_body={92,116,597,256};
 static const Rect update_reader_back={89,393,183,41};
@@ -1979,6 +1980,11 @@ static bool update_ui_busy(UpdatePhase phase)
 static int update_page_touch(const UiView *view,int x,int y)
 {
     if(update_view()->phase==UPDATE_READY){
+        if(update_is_recovery()){
+            if(contains(update_ready_menu_choice,x,y))return UI_UPDATE_CANCEL;
+            if(contains(update_ready_restart,x,y))return UI_UPDATE_EXIT;
+            return UI_NONE;
+        }
         if(update_restart_supported()){
             if(contains(update_ready_menu_choice,x,y))return UI_UPDATE_EXIT;
             if(contains(update_ready_restart,x,y))return UI_UPDATE_RESTART;
@@ -1988,6 +1994,8 @@ static int update_page_touch(const UiView *view,int x,int y)
     }
     if(view->update_notes_full){
         if(contains(update_reader_back,x,y))return UI_BACK;
+        if(contains(update_reader_installed,x,y))return UI_UPDATE_NOTES_INSTALLED;
+        if(update_view()->notes[0]&&update_view()->phase!=UPDATE_CURRENT&&contains(update_reader_new,x,y))return UI_UPDATE_NOTES_FULL;
         if(contains(update_reader_up,x,y))return UI_UPDATE_NOTES_UP;
         if(contains(update_reader_down,x,y))return UI_UPDATE_NOTES_DOWN;
         return UI_NONE;
@@ -1999,9 +2007,7 @@ static int update_page_touch(const UiView *view,int x,int y)
     }
     const UpdatePhase phase=update_view()->phase;
     if(phase!=UPDATE_VERIFYING && phase!=UPDATE_INSTALLING && contains(update_back,x,y))return UI_BACK;
-    if(contains(update_note_installed,x,y))return UI_UPDATE_NOTES_INSTALLED;
-    if(contains(update_note_hint,x,y))return update_view()->notes[0]&&phase!=UPDATE_CURRENT?UI_UPDATE_NOTES_FULL:UI_UPDATE_NOTES_INSTALLED;
-    if(update_view()->notes[0] && phase!=UPDATE_CURRENT && contains(update_notes_open,x,y))return UI_UPDATE_NOTES_FULL;
+    if(contains(update_notes_open,x,y))return UI_UPDATE_NOTES_FULL;
     if(!update_ui_busy(phase)&&contains(update_diag_entry,x,y))return UI_UP_DIAG;
     if(contains(update_primary_button,x,y))return ui_update_primary(view);
     return UI_NONE;
@@ -2972,17 +2978,17 @@ static int dock_peer_card_touch(const UiView *view,Rect r,unsigned row,int x,int
 static int ui_touch_at(int x,int y,const UiView *view);
 static Rect up_action_rect(unsigned layer,unsigned i){
     if(layer==UPDATE_LAYER_OFFER)return i==4?(Rect){75,226,704,72}:(Rect){75+(int)(i%2)*357,350+(int)(i/2)*48,347,43};
-    return (Rect){111+(int)(i%2)*321,328+(int)(i/2)*46,311,38};
+    return (Rect){48+(int)(i%2)*384,332+(int)(i/2)*48,374,43};
 }
 static int up_layer_hit(unsigned layer,int x,int y){
-    unsigned count=layer==UPDATE_LAYER_OFFER?(update_view()->notes[0]?5:4):update_legacy_backup_name()[0]?4:3;
-    for(unsigned i=0;i<count;i++)if(contains(up_action_rect(layer,i),x,y))return UI_UP_ACTION0-(int)i;
+    unsigned count=layer==UPDATE_LAYER_OFFER?(update_view()->notes[0]?5:4):layer==UPDATE_LAYER_RECOVERY?4:(update_recovery_available()||update_legacy_backup_name()[0])?4:3;
+    for(unsigned i=layer==UPDATE_LAYER_RECOVERY?2u:0u;i<count;i++)if(contains(up_action_rect(layer,i),x,y))return UI_UP_ACTION0-(int)i;
     return UI_NONE;
 }
 static const Rect drop_no_box={97,386,311,43},drop_yes_box={446,386,311,43},drop_prev_box={645,148,54,32},drop_next_box={704,148,54,32};
 int ui_touch(int x, int y, const UiView *view)
 {
-    if(view->online_exporting)return contains(restore_leave,x,y)?UI_BACK:UI_NONE;
+    if(view->online_exporting)return (view->online_export_phase<ONLINE_PUBLISH||view->online_export_phase>=ONLINE_OK)&&contains(restore_leave,x,y)?UI_BACK:UI_NONE;
     if(view->setup.active)return setup_hit(view,x,y);
     if(update_view()->phase==UPDATE_READY)return update_page_touch(view,x,y);
     if(view->update_layer)return up_layer_hit(view->update_layer,x,y);
@@ -3296,16 +3302,25 @@ static int ui_touch_at(int x,int y,const UiView *view)
             if(contains(pane_rect(compact_drawer,sd_proto_cache),x,y))return UI_STORAGE_CACHE;
             if(contains(pane_rect(compact_drawer,sd_proto_scan),x,y))return UI_FILES_REFRESH;
             if(contains(pane_rect(compact_drawer,sd_proto_files),x,y))return UI_FILES_STORAGE;
-            if(contains(pane_rect(compact_drawer,sd_proto_back),x,y))return UI_BACK;
+            Rect back=pane_rect(compact_drawer,sd_proto_back);back.w=70;
+            if(contains(back,x,y))return UI_BACK;
             return UI_NONE;
         }
-        if (contains(saved_button,x,y)) return UI_BACK;
+        const Rect back={saved_button.x,saved_button.y,70,saved_button.h};
+        if (contains(view->file_delete?saved_button:back,x,y)) return UI_BACK;
         if (view->file_preview) return UI_NONE;
-        if (contains(sd_details_button,x,y) && !view->file_delete) return UI_FILES_STORAGE;
-        if (view->file_delete) return contains(search_button,x,y) ? UI_FILES_DELETE : UI_NONE;
-        if (contains(host_button,x,y)) return UI_FILES_OPEN;
-        if (contains(search_button,x,y)) return UI_FILES_DELETE;
-        if (contains(drive_extra,x,y)) return UI_FILES_REFRESH;
+        const size_t selected=view->files_selected<files->count?view->files_selected:files->count?files->count-1:0;
+        if (view->file_delete) return !files->loading&&files->count&&contains(search_button,x,y) ? UI_FILES_DELETE : UI_NONE;
+        if(!files->loading){
+            if(contains(drive_extra,x,y))return UI_FILES_REFRESH;
+            if(files->count){
+                const BrowserEntry *item=&files->entries[selected];
+                const bool supported=file_browser_entry_openable(item);
+                if(supported&&contains(host_button,x,y))return UI_FILES_OPEN;
+                if(item->removable&&contains(search_button,x,y))return UI_FILES_DELETE;
+            }
+        }
+        if(files->loading)return UI_NONE;
         size_t first = sc_index(visible_start(view->files_selected));
         for (size_t i = 0; i < ROWS_SHOWN && first+i < files->count; ++i)
             if (contains((Rect){36,223+(int)i*42,765,38},x,y)) return (int)(first+i);
@@ -4482,7 +4497,14 @@ static int draw_pad_hint_resolved(int x,int y,int width,const char *text,const c
     text=translated;
     if(render_wiimote)count=input_remote_shortcut(buttons,count,join);
     if(original && !count) {
-        if(*description)label(x,y+4,width,2,ink,description);
+        if(*description){
+            /* Touchable action without corresponding physical Wiimote button. */
+            const int cy=y+10;
+            pill((Rect){x+5,cy-9,5,13},2,ink);
+            pill((Rect){x+5,cy,13,11},5,ink);
+            pill((Rect){x+1,cy+1,6,7},3,ink);
+            label(x+24,y+4,width-24,2,ink,description);
+        }
         else if(first==PAD_L || first==PAD_R)draw_touch_chevron(x+width/2,y+11,first==PAD_R,ink);
         return 0;
     }
@@ -5632,7 +5654,7 @@ static void draw_update_settings(const UiView *view)
     /* Draw the connector first; solid dots mean complete, a ring means active,
        and a muted dot means pending. No hit regions correspond to these. */
     const int completed=update_completed_steps(phase),active=update_active_step(phase);
-    const char *steps[]={cc_text(CC_TX_CHECK_0287),cc_text(CC_TX_DOWNLOAD_0356),cc_text(CC_TX_VERIFY_SHA_256_1062),cc_text(CC_TX_SAVE_TO_SD_0488)};
+    const char *steps[]={cc_text(CC_TX_UP_CHECKING_STAGE),cc_text(CC_TX_DOWNLOADING_0353),cc_text(CC_TX_UP_VERIFYING_STAGE),cc_text(CC_TX_UP_SD_STAGE)};
     const Icon marks[]={ICON_SEARCH,ICON_TRAY,ICON_CHECK,ICON_SAVE};
     for(int i=0;i<3;i++){
         pill((Rect){120+i*205,224,205,3},2,i+1<completed?green:border);
@@ -5665,20 +5687,14 @@ static void draw_update_settings(const UiView *view)
     }
     fit_label(42,294,770,1,phase==UPDATE_ERROR?problem:muted,status);
 
-    /* Keep notes as separate real actions, never as a tiny Markdown preview. */
-    card(update_note_installed,border,cream);
-    action_icon(update_note_installed.x+16,update_note_installed.y+25,3,ICON_INFO,accent);
-    fit_label(update_note_installed.x+53,update_note_installed.y+13,323,2,ink,cc_text(CC_TX_UP_INSTALLED_NOTES_L));
-    fit_label(update_note_installed.x+53,update_note_installed.y+43,323,1,muted,CREAM_UPDATE_VERSION);
-    draw_touch_chevron(update_note_installed.x+377,update_note_installed.y+35,true,accent);
+    /* A single viewer owns both release notes, including when no update exists. */
     const bool new_notes=has_new&&update->notes[0];
-    card(update_notes_open,new_notes?accent:border,new_notes?icon_mix(cream,accent,20):cream);
-    action_icon(update_notes_open.x+16,update_notes_open.y+25,3,ICON_TRAY,new_notes?accent:muted);
-    fit_label(update_notes_open.x+53,update_notes_open.y+13,323,2,new_notes?ink:muted,cc_text(CC_TX_UP_NEW_NOTES_R));
-    fit_label(update_notes_open.x+53,update_notes_open.y+43,323,1,muted,new_notes?update->version:cc_text(CC_TX_UP_NO_NOTES));
-    if(new_notes)draw_touch_chevron(update_notes_open.x+377,update_notes_open.y+35,true,accent);
+    card(update_notes_open,accent,icon_mix(cream,accent,20));
+    action_icon(update_notes_open.x+16,update_notes_open.y+25,3,ICON_INFO,accent);
+    fit_label(update_notes_open.x+53,update_notes_open.y+13,700,2,ink,cc_text(CC_TX_UP_VIEW_NOTES));
+    fit_label(update_notes_open.x+53,update_notes_open.y+43,700,1,muted,new_notes?update->version:CREAM_UPDATE_VERSION);
+    draw_touch_chevron(update_notes_open.x+778,update_notes_open.y+35,true,accent);
     if(phase!=UPDATE_VERIFYING && phase!=UPDATE_INSTALLING)shortcut_id(update_back,CC_TX_B_BACK_0208);
-    shortcut_id(update_note_hint,new_notes?CC_TX_UP_NOTES_NEW_HINT:CC_TX_UP_NOTES_CURRENT_HINT);
     const char *action=update_action_title(view);
     if(action)shortcut_state(update_primary_button,action,true);
 }
@@ -5719,6 +5735,9 @@ static void draw_update_sheet(const UiView *view)
         }
         pill((Rect){89,383,671,2},1,border);
         shortcut_id(update_reader_back,CC_TX_B_BACK_0206);
+        shortcut_state_id(update_reader_installed,CC_TX_UP_NOTE_CURRENT,view->update_notes_current);
+        if(update->notes[0]&&update->phase!=UPDATE_CURRENT)
+            shortcut_state_id(update_reader_new,CC_TX_UP_NOTE_NEW,!view->update_notes_current);
         char range[80];const size_t last=first+rows<update_notes_cache.count?first+rows:update_notes_cache.count;
         if(last){snprintf(range,sizeof(range),cc_text(CC_TX_LINES_U_U_OF_U_0588),(unsigned)first+1,(unsigned)last,(unsigned)update_notes_cache.count);
             fit_label(294,410,458,1,muted,range);}
@@ -6059,7 +6078,7 @@ static void draw_settings(const UiView *view)
         fit_label(about_next.x+37,about_next.y+8,about_next.w-49,1,ink,cc_text(next[page-7]));
         return;
     }
-    label(36,85,page==6&&drive_view()->linked?397:782,3,ink,titles[page]);
+    label(page==6?54:36,85,page==6&&drive_view()->linked?379:page==6?740:782,3,ink,titles[page]);
     if(page==6&&drive_view()->linked)draw_drive_account_card((Rect){448,72,369,51},drive_view()->list_error,false);
     if (page==2) {
         if(sound_last!=view->settings_selected && view->settings_selected<12){
@@ -6169,7 +6188,7 @@ static void draw_settings(const UiView *view)
         draw_direction_caption(244,423,565,PAD_LEFT,PAD_RIGHT,cc_text(CC_TX_MOVE_APPLY_WITH_A_0613),muted);
         return;
     }
-    label(36,132,782,2,muted,page==6 ? cc_text(CC_TX_AN_ENCRYPTED_CACHE_IS_SAVED_TO_SD_WHEN_0155) : cc_text(CC_TX_CREAM_CLOUD_PREFERENCES_0776));
+    label(page==6?54:36,132,page==6?740:782,2,muted,page==6 ? cc_text(CC_TX_AN_ENCRYPTED_CACHE_IS_SAVED_TO_SD_WHEN_0155) : cc_text(CC_TX_CREAM_CLOUD_PREFERENCES_0776));
     size_t first=sc_open(SC_SETTINGS_OTHER,(Rect){36,188,782,180},46,1,4,0,ui_settings_count(view),visible_start(view->settings_selected));
     for (size_t row=0; row<(ROWS_SHOWN+sc_extra) && first+row<ui_settings_count(view); ++row) {
         size_t i=first+row;
@@ -6178,13 +6197,13 @@ static void draw_settings(const UiView *view)
         card(r,focus ? accent : border,focus ? beige : cream);
         if (focus) focus_line(r);
         const char *root[]={cc_text(CC_TX_APPEARANCE_0170),cc_text(CC_TX_SD_CARD_CACHE_0240),cc_text(CC_TX_SOUND_AND_VIBRATION_0992),cc_text(CC_TX_LAN_CONSENT_0308),cc_text(CC_TX_ONLINE_FILES_0189),cc_text(CC_TX_ABOUT_THE_PROJECT_0135)};
-        const char *name=page==6 ? (i ? cc_text(CC_TX_CLEAR_CREAM_CLOUD_ONLINE_CACHE_0218) : cc_text(CC_TX_EXPORT_UNENCRYPTED_DUMPLING_COPY_0460)) :
+        const char *name=page==6 ? (i ? cc_text(CC_TX_CLEAR_CREAM_CLOUD_ONLINE_CACHE_0218) : cc_text(CC_TX_ONLINE_EXPORT_ACTION)) :
             !page ? root[i] : page==3 ? audio_track(i) : i ? audio_track(i-1) : audio_track_label("");
         label(54,r.y+13,740,2,ink,name);
     }
     sc_close();
     if (page==6) {
-        label(54,305,740,2,muted,cc_text(CC_TX_INCLUDES_OTP_BIN_SEEPROM_BIN_AND_AVAIL_0511));
+        cloud_wrap(54,286,740,1,muted,cc_text(CC_TX_ONLINE_EXPORT_EXPLAIN),2);
         label(54,334,740,2,muted,cc_text(CC_TX_CLEARING_THE_CACHE_PRESERVES_BACKUPS_A_0219));
     }
     if (page==3 && !view->music_count) label(54,204,742,2,muted,cc_text(CC_TX_NO_MP3_OR_PCM_WAV_FILES_IN_THE_IMPORT_0630));
@@ -10008,8 +10027,6 @@ static void draw_files(const UiView *view)
         label(55,130,710,2,muted,files->loading ? cc_text(CC_TX_READING_SD_CARD_0312) : cc_text(CC_TX_OPEN_THE_BREAKDOWN_TO_VIEW_SD_CARD_CAP_0112));
         if (files->loading) activity_line(55,190,744);
     }
-    shortcut_state_id(sd_details_button,view->file_storage ? CC_TX_R_BACK_TO_FILES_0832 : CC_TX_Y_ANALYZE_STORAGE_1127,
-                   view->file_storage_focus && !view->file_storage);
     size_t selected = files->count && view->files_selected >= files->count ? files->count-1 : view->files_selected;
     size_t first = sc_open(SC_FILES,(Rect){36,223,765,164},42,1,4,0,files->count,visible_start(selected));
     for (size_t i = 0; i < (ROWS_SHOWN+sc_extra) && first+i < files->count; ++i) {
@@ -10045,7 +10062,12 @@ static void draw_files(const UiView *view)
     if (files->loading && !files->scanning) {
         label(36,227,782,2,muted,cc_text(CC_TX_READING_FILES_0570));
         activity_line(36,254,781);
-    } else if (!files->count && !files->notice[0] && !files->scanning) label(36,227,782,2,muted,cc_text(CC_TX_EMPTY_FOLDER_0275));
+    } else if (!files->count && !files->notice[0] && !files->scanning){
+        card((Rect){36,223,782,164},border,cream);
+        pill((Rect){403,246,48,48},14,icon_mix(cream,accent,35));
+        action_icon(415,258,3,ICON_FOLDER,accent);
+        centered_notch_label(427,64,790,311,2,muted,cc_text(CC_TX_FILES_EMPTY));
+    }
     const char *notice=files->scanning?cc_text(CC_TX_ANALYZING_SD_OPEN_THE_BREAKDOWN_TO_CHE_0163):
         view->file_notice[0]?view->file_notice:files->notice;
     if (*notice) fit_label(36,390,782,2,muted,notice);
@@ -10053,7 +10075,7 @@ static void draw_files(const UiView *view)
     if (!files->loading) shortcut_id(drive_extra,CC_TX_L_REFRESH_0525);
     if (!files->loading && files->count) {
         const BrowserEntry *item = &files->entries[selected];
-        if (item->folder || !strncmp(media_mime(item->name),"image/",6)) shortcut_id(host_button,CC_TX_A_OPEN_0051);
+        if(file_browser_entry_openable(item)) shortcut_id(host_button,CC_TX_A_OPEN_0051);
         if (item->removable) shortcut_id(search_button,CC_TX_X_DELETE_1107);
     }
     if (view->file_delete && files->count) {
@@ -12495,12 +12517,16 @@ static void draw_detected_update(const UiView *v){
 static void draw_up_layer(const UiView *v){
     const CcUpdatePolicy *p=update_policy();
     for(int y=0;y<HEIGHT;y++)horizontal(0,y,WIDTH,background);
-    card((Rect){86,47,682,382},accent,cream);
-    pill((Rect){112,66,43,43},13,icon_mix(cream,accent,48));
-    action_icon(123,76,3,ICON_UPDATE,accent);
-    fit_label(169,65,568,1,accent,cc_text(CC_TX_UP_CHANNEL));
-    fit_label(169,83,562,3,ink,cc_text(CC_TX_UP_DIAG_TITLE));
-    {
+    card((Rect){24,20,806,439},accent,cream);
+    pill((Rect){48,43,48,48},14,icon_mix(cream,accent,48));
+    action_icon(61,55,3,ICON_UPDATE,accent);
+    fit_label(112,40,690,1,accent,cc_text(CC_TX_UP_CHANNEL));
+    fit_label(112,60,690,3,ink,cc_text(v->update_layer==UPDATE_LAYER_RECOVERY?CC_TX_RECOVERY_CONFIRM:CC_TX_UP_DIAG_TITLE));
+    if(v->update_layer==UPDATE_LAYER_RECOVERY){
+        cloud_wrap(50,117,754,2,ink,cc_text(CC_TX_RECOVERY_DETAILS),5);
+        shortcut_state_id(up_action_rect(v->update_layer,2),CC_TX_B_CANCEL_0202,v->update_choice==2);
+        shortcut_state_id(up_action_rect(v->update_layer,3),CC_TX_RECOVERY_CONFIRM,v->update_choice==3);
+    }else{
         char when[38]={0};
         if(p->checked>0){time_t stamp=(time_t)p->checked;struct tm tm;
             if(localtime_r(&stamp,&tm))strftime(when,sizeof(when),"%Y-%m-%d %H:%M",&tm);}
@@ -12508,20 +12534,23 @@ static void draw_up_layer(const UiView *v){
             p->skipped[0]?p->skipped:cc_text(CC_TX_UP_NO_DATA),p->failure[0]?p->failure:cc_text(CC_TX_UP_NO_DATA)};
         const CcTextId heads[]={CC_TX_UP_INSTALLED,CC_TX_UP_CHECKED,CC_TX_UP_SKIPPED,CC_TX_UP_LAST_ERROR};
         for(unsigned i=0;i<4;i++){
-            Rect r={111+(int)(i%2)*321,126+(int)(i/2)*51,311,46};
+            Rect r={48+(int)(i%2)*384,104+(int)(i/2)*58,374,52};
             card(r,border,icon_mix(cream,accent,12));
-            fit_label(r.x+11,r.y+5,288,1,accent,cc_text(heads[i]));
-            fit_label(r.x+11,r.y+22,288,1,ink,items[i]);
+            fit_label(r.x+13,r.y+5,348,1,accent,cc_text(heads[i]));
+            fit_label(r.x+13,r.y+24,348,2,ink,items[i]);
         }
-        fit_label(113,232,627,1,accent,cc_text(CC_TX_UP_BACKUP));
         const char *backup=update_backup_name(),*legacy=update_legacy_backup_name();
-        cloud_wrap(113,253,625,1,ink,backup[0]?backup:legacy[0]?legacy:cc_text(CC_TX_UP_BACKUP_HELP),2);
-        if(backup[0])fit_label(113,292,625,1,muted,cc_text(update_boot_verified()?CC_TX_UP_BOOT_OK:CC_TX_UP_BOOT_WAIT));
-        else if(legacy[0])fit_label(113,292,625,1,muted,cc_text(CC_TX_UP_LEGACY_HELP));
-        const CcTextId ids[]={p->automatic?CC_TX_UP_AUTO_ON:CC_TX_UP_AUTO_OFF,CC_TX_UP_CHECK_NOW,CC_TX_UP_CLOSE,CC_TX_UP_ENABLE_BACKUP};
-        for(unsigned i=0;i<(legacy[0]?4u:3u);i++)shortcut_state_id(up_action_rect(v->update_layer,i),ids[i],v->update_choice==i);
+        card((Rect){48,228,758,95},border,icon_mix(cream,accent,14));
+        fit_label(61,239,730,2,accent,cc_text(CC_TX_UP_BACKUP));
+        fit_label(61,264,730,1,ink,backup[0]?backup:legacy[0]?legacy:cc_text(CC_TX_RECOVERY_UNVERIFIED));
+        if(backup[0])fit_label(61,291,730,1,muted,cc_text(update_boot_verified()?CC_TX_UP_BOOT_OK:CC_TX_UP_BOOT_WAIT));
+        else if(legacy[0])fit_label(61,291,730,1,muted,cc_text(CC_TX_UP_LEGACY_HELP));
+        const CcTextId ids[]={p->automatic?CC_TX_UP_AUTO_ON:CC_TX_UP_AUTO_OFF,CC_TX_UP_CHECK_NOW,CC_TX_UP_CLOSE,
+                             update_recovery_available()?CC_TX_RECOVERY_ACTION:CC_TX_UP_ENABLE_BACKUP};
+        for(unsigned i=0;i<((update_recovery_available()||legacy[0])?4u:3u);i++)
+            shortcut_state_id(up_action_rect(v->update_layer,i),ids[i],v->update_choice==i);
     }
-    if(v->update_save_error)fit_label(115,309,620,1,ink,cc_text(CC_TX_UP_SAVE_ERROR));
+    if(v->update_save_error)fit_label(49,433,756,1,ink,cc_text(v->update_layer==UPDATE_LAYER_RECOVERY?CC_TX_RECOVERY_UNVERIFIED:CC_TX_UP_SAVE_ERROR));
 }
 static void draw_restore_feedback(const UiView *view,const DriveView *d)
 {
@@ -12575,14 +12604,34 @@ static void draw_online_export(const UiView *view)
     for(int y=0;y<HEIGHT;++y)horizontal(0,y,WIDTH,background);
     card((Rect){48,52,758,394},border,cream);
     pill((Rect){74,79,50,50},12,beige);action_icon(88,92,3,ICON_SAVE,accent);
-    fit_label(143,77,633,3,ink,cc_text(CC_TX_ONLINE_EXPORT_COPYING));
+    unsigned stage=view->online_export_phase;
+    const bool finished=stage>=ONLINE_OK;
+    const CcTextId stages[]={CC_TX_ONLINE_PREPARING,CC_TX_ONLINE_EXPORT_COPYING,CC_TX_ONLINE_VERIFYING,CC_TX_ONLINE_PUBLISHING,
+                             CC_TX_ONLINE_OK,CC_TX_ONLINE_FAILED,CC_TX_ONLINE_EXPORT_CANCELLED};
+    fit_label(143,77,633,3,ink,cc_text(stages[stage>=1&&stage<=ONLINE_CANCELED?stage-1:0]));
     fit_label(143,113,633,2,muted,cc_text(CC_TX_ONLINE_EXPORT_PRIVATE));
-    cloud_wrap(76,169,696,2,ink,cc_text(CC_TX_ONLINE_EXPORT_COPY_ONLY),3);
-    activity_line(76,264,696);
-    char size[32],label[100];file_browser_size(size,sizeof(size),view->online_export_bytes);
-    snprintf(label,sizeof(label),cc_text(CC_TX_ONLINE_EXPORT_BYTES),size);
-    fit_label(76,288,696,2,ink,label);
-    shortcut_id(restore_leave,CC_TX_B_CANCEL_0202);
+    cloud_wrap(76,155,696,2,ink,cc_text(CC_TX_ONLINE_SENSITIVE),3);
+    const uint32_t status=stage==ONLINE_OK?green:stage==ONLINE_FAILED?theme_error():accent;
+    if(finished){
+        pill((Rect){386,214,82,82},27,icon_mix(cream,status,55));
+        action_icon(407,235,5,stage==ONLINE_OK?ICON_CHECK:ICON_INFO,status);
+        cloud_wrap(76,319,696,2,ink,view->settings_notice,3);
+        shortcut_id(restore_leave,CC_TX_B_BACK_0208);
+    }else{
+        const CcTextId labels[]={CC_TX_ONLINE_PREPARING,CC_TX_ONLINE_EXPORT_COPYING,CC_TX_ONLINE_VERIFYING,CC_TX_ONLINE_PUBLISHING};
+        for(unsigned i=0;i<4;++i){
+            int cx=138+i*193;
+            uint32_t tint=stage>i+1?green:stage==i+1?accent:muted;
+            pill((Rect){cx-17,234,34,34},17,icon_mix(cream,tint,65));
+            action_icon(cx-8,243,2,stage>i+1?ICON_CHECK:ICON_SAVE,tint);
+            centered_notch_label(cx,cx-94,cx+94,279,1,tint,cc_text(labels[i]));
+        }
+        activity_line(76,310,696);
+        char size[32],label[100];file_browser_size(size,sizeof(size),view->online_export_bytes);
+        snprintf(label,sizeof(label),cc_text(CC_TX_ONLINE_EXPORT_BYTES),size);
+        fit_label(76,337,696,2,ink,label);
+        if(stage<ONLINE_PUBLISH)shortcut_id(restore_leave,CC_TX_B_CANCEL_0202);
+    }
 }
 static void draw_screen(const UiView *view)
 {
@@ -12605,17 +12654,20 @@ static void draw_screen(const UiView *view)
         card((Rect){147,112,560,245},accent,cream);
         pill((Rect){175,146,43,43},15,icon_mix(cream,green,52));
         action_icon(185,155,3,ICON_CHECK,green);
-        fit_label(232,153,440,3,ink,cc_text(CC_TX_NEW_VERSION_READY_0716));
+        fit_label(232,153,440,3,ink,cc_text(update_is_recovery()?CC_TX_RECOVERY_EXIT:CC_TX_NEW_VERSION_READY_0716));
         fit_label(232,184,437,2,muted,update_view()->version);
-        cloud_wrap(177,221,500,1,ink,view->settings_notice[0]?view->settings_notice:cc_text(CC_TX_UPDATE_FINALIZE_ON_EXIT),3);
-        if(update_restart_supported()){
+        cloud_wrap(177,221,500,1,ink,view->settings_notice[0]?view->settings_notice:update_is_recovery()?update_view()->status:cc_text(CC_TX_UPDATE_FINALIZE_ON_EXIT),3);
+        if(update_is_recovery()){
+            shortcut_state_id(update_ready_menu_choice,CC_TX_B_CANCEL_0202,true);
+            shortcut_id(update_ready_restart,CC_TX_RECOVERY_SWITCH_EXIT);
+        }else if(update_restart_supported()){
             shortcut_state_id(update_ready_menu_choice,CC_TX_A_RETURN_TO_WII_U_MENU_0091,true);
             shortcut_id(update_ready_restart,CC_TX_UP_RESTART_HINT);
             fit_label(186,341,482,1,muted,cc_text(CC_TX_UP_RESTART_FALLBACK));
         }else shortcut_state_id(update_ready_return,CC_TX_A_RETURN_TO_WII_U_MENU_0091,true);
         return;
     }
-    if(view->update_layer==UPDATE_LAYER_DIAGNOSTICS){sc_close();draw_up_layer(view);return;}
+    if(view->update_layer==UPDATE_LAYER_DIAGNOSTICS||view->update_layer==UPDATE_LAYER_RECOVERY){sc_close();draw_up_layer(view);return;}
     if(ui_update_sheet(view)){
         pane_wide=false;sc_close();
         if(!capture)lan_motion.kind=LAN_MOTION_NONE;

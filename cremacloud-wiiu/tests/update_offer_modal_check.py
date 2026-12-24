@@ -9,7 +9,7 @@ decl=r"""
 #include <stdio.h>
 #include <string.h>
 #include "update.h"
-enum{UI_NONE=-1,UI_UP_ACTION0=-3101,UI_UP_DIAG=-3100,UI_UPDATE_PAGE=16,UPDATE_LAYER_OFFER=1,UPDATE_LAYER_DIAGNOSTICS=2,
+enum{UI_NONE=-1,UI_UP_ACTION0=-3101,UI_UP_DIAG=-3100,UI_UPDATE_PAGE=16,UPDATE_LAYER_OFFER=1,UPDATE_LAYER_DIAGNOSTICS=2,UPDATE_LAYER_RECOVERY=3,
  VPAD_CHAN_0,VPAD_TP_854X480,TRANSFER_NONE=0,VIDEO_PLAYING=2,VIDEO_LOADING=1,
  SOUND_RESULTS,SOUND_OPEN,SOUND_MOVE,SOUND_ERROR,SOUND_BACK,SOUND_ACCEPT,CC_TX_OFFLINE_CHECK_THE_WII_U_CONNECTION_AND_0965};
 enum{VPAD_BUTTON_A=1,VPAD_BUTTON_B=2,VPAD_BUTTON_Y=4,VPAD_BUTTON_LEFT=8,VPAD_BUTTON_RIGHT=16,VPAD_BUTTON_UP=32,VPAD_BUTTON_DOWN=64};
@@ -49,6 +49,9 @@ static bool update_staging(int phase){return phase==UPDATE_DOWNLOADING||phase==U
 static const char*update_legacy_backup_name(void){return "";}
 static void update_find_legacy_backup(void){}
 static bool update_enable_legacy_backup(void){return true;}
+static bool recovery_available,recovery_prepared;
+bool update_recovery_available(void){return recovery_available;}
+bool update_recovery_prepare(void){recovery_prepared=true;return true;}
 static bool update_offer_action(UpdateOfferAction a){assert(a<=3);actions[a]++;return true;}
 static const CcUpdatePolicy *update_policy(void){return &pol;}
 static bool update_set_automatic(bool enabled){pol.automatic=enabled;toggles++;return true;}
@@ -83,6 +86,10 @@ int main(void){
  assert(actions[UPDATE_OFFER_OPEN]==1&&view.settings_open&&view.settings_page==UI_UPDATE_PAGE&&!view.update_layer&&!installed);
  pad.trigger=VPAD_BUTTON_Y;step();assert(view.update_layer==UPDATE_LAYER_DIAGNOSTICS);
  pad.trigger=VPAD_BUTTON_A;step();assert(toggles==1);
+ recovery_available=true;pointer_hit=UI_UP_ACTION0-3;
+ ir.visible=true;ir.clicked=true;step();assert(view.update_layer==UPDATE_LAYER_RECOVERY&&view.update_choice==2&&!recovery_prepared);
+ ir.visible=false;pad.trigger=VPAD_BUTTON_A;step();assert(view.update_layer==UPDATE_LAYER_DIAGNOSTICS&&!recovery_prepared);
+ view.update_choice=0;recovery_available=false;
  pad.trigger=VPAD_BUTTON_RIGHT;step();pad.trigger=VPAD_BUTTON_A;step();assert(manual==1&&!view.update_layer);
  view.home=true;view.settings_open=false;available=true;step();assert(view.update_layer);
  /* A Wiimote click with raw A outside a row must not apply focused action. */
@@ -120,7 +127,7 @@ layout=r"""
 typedef struct {int x,y,w,h;} Rect;
 typedef struct {bool update_save_error;unsigned update_choice;} UiView;
 typedef unsigned Icon;
-enum {ICON_UPDATE,ICON_BACK,ICON_STOP,ICON_GEAR,ICON_TRAY,ICON_INFO,UPDATE_LAYER_OFFER=1,UI_UP_ACTION0=-3101,UI_NONE=-1};
+enum {ICON_UPDATE,ICON_BACK,ICON_STOP,ICON_GEAR,ICON_TRAY,ICON_INFO,UPDATE_LAYER_OFFER=1,UPDATE_LAYER_RECOVERY=3,UI_UP_ACTION0=-3101,UI_NONE=-1};
 static uint32_t ink,accent=1,muted=2,cream=3,border=4;
 static int lang,height,labels,focused,body_rows;
 static Rect boxes[30];
@@ -134,6 +141,7 @@ static const char *catalog[CC_TX_COUNT][2]={
 const char *cc_text(CcTextId id){assert(id<CC_TX_COUNT&&catalog[id][lang]);return catalog[id][lang];}
 const UpdateView *update_view(void){return &u;}
 const char *update_legacy_backup_name(void){return "";}
+bool update_recovery_available(void){return false;}
 static int cloud_font_height(int s){return height;}
 static bool contains(Rect r,int x,int y){return x>=r.x&&x<r.x+r.w&&y>=r.y&&y<r.y+r.h;}
 static bool overlaps(Rect a,Rect b){return a.x<b.x+b.w&&b.x<a.x+a.w&&a.y<b.y+b.h&&b.y<a.y+a.h;}

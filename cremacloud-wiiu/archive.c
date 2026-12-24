@@ -588,8 +588,32 @@ static bool read_console_pair(FSClient *fs, WiiUConsoleOTP *otp, uint8_t seeprom
     return complete;
 }
 
+/* Verify the private ZIP contents before writing its central directory.
+ * The writer's entry offsets, lengths and CRCs were derived from local reads.
+ * Each payload is reread through the same already-open private staging FILE. */
+static bool verify_private_archive(Writer *w)
+{
+    if(fflush(w->zip)!=0)return false;
+    const long end=ftell(w->zip);
+    if(end<0)return false;
+    bool ok=true;
+    for(size_t i=0;i<w->count&&ok&&alive(w);++i){
+        const Entry *e=&w->entries[i];
+        if(e->directory)continue;
+        const uint64_t data=(uint64_t)e->start+30+strlen(e->name);
+        if(data>(uint64_t)end||e->size>(uint64_t)end-data||fseek(w->zip,(long)data,SEEK_SET)){ok=false;break;}
+        uint32_t crc=crc32(0,Z_NULL,0),remaining=e->size;
+        while(remaining&&alive(w)){
+            const size_t n=remaining<sizeof(w->buffer)?remaining:sizeof(w->buffer);
+            if(fread(w->buffer,1,n,w->zip)!=n){ok=false;break;}
+            crc=crc32(crc,w->buffer,(unsigned)n);remaining-=(uint32_t)n;
+        }
+        if(remaining||crc!=e->crc)ok=false;
+    }
+    return ok&&alive(w)&&fseek(w->zip,end,SEEK_SET)==0;
+}
 static bool archive_account_inner(FILE *zip, const char *sd_mount, const ArchiveProfile *accounts, size_t count,
-                                  const char *network_mode, bool (*running)(void), bool local_copy, const char **error)
+                                  const char *network_mode, bool (*running)(void), bool local_copy, bool strict_private, void (*verifying)(void), const char **error)
 {
     Writer *w = &writer;
     if (!count || !accounts) {
@@ -601,7 +625,7 @@ static bool archive_account_inner(FILE *zip, const char *sd_mount, const Archive
     bool has_otp = false, has_seeprom = false, has_certs = false;
     WiiUConsoleOTP otp;
     uint8_t seeprom[SEEPROM_BYTES] __attribute__((aligned(64)));
-    char dumpling[360];
+    char dumpling[360]={0};
     OnlineCache cache={0};
     bool cached=false;
     if (read_console_pair(&w->fs,&otp,seeprom,sd_mount,&cache)) {
@@ -614,8 +638,8 @@ static bool archive_account_inner(FILE *zip, const char *sd_mount, const Archive
             has_otp = add_memory_file(w,"otp.bin",&otp,sizeof(otp));
             if (has_otp) has_seeprom = add_memory_file(w,"seeprom.bin",seeprom,sizeof(seeprom));
         }
-        archive_dumpling_root(sd_mount,dumpling,false,true);
-    } else if (archive_dumpling_root(sd_mount,dumpling,true,false)) {
+        if(!strict_private)archive_dumpling_root(sd_mount,dumpling,false,true);
+    } else if (!strict_private&&archive_dumpling_root(sd_mount,dumpling,true,false)) {
         char path[512];
         snprintf(path,sizeof(path),"%s/otp.bin",dumpling);
         has_otp = add_sd_file(w,path,"otp.bin");
@@ -683,7 +707,7 @@ static bool archive_account_inner(FILE *zip, const char *sd_mount, const Archive
         }
     }
 
-    if (has_otp && has_seeprom && (!cached || (!cached_certs && has_certs)) && alive(w))
+    if (!strict_private && has_otp && has_seeprom && (!cached || (!cached_certs && has_certs)) && alive(w))
         store_online(sd_mount,w);
     if (!w->error) {
         const char *net = (network_mode && *network_mode) ? network_mode : "both";
@@ -705,6 +729,13 @@ static bool archive_account_inner(FILE *zip, const char *sd_mount, const Archive
         }
     }
 
+    if(strict_private&&!w->error){
+        if(!has_otp||!has_seeprom||!has_certs||exported!=count)w->error="Private local export incomplete: online files unavailable.";
+        else {
+            if(verifying)verifying();
+            if(!verify_private_archive(w))w->error="Private local export failed verification.";
+        }
+    }
     return close_archive(w, error);
 }
 
@@ -713,11 +744,24 @@ bool archive_account(FILE *zip, const char *sd_mount, const ArchiveProfile *acco
                      const char **error, char *detail, size_t detail_size)
 {
     pthread_mutex_lock(&archive_lock);
-    bool ok = archive_account_inner(zip, sd_mount, accounts, count, network_mode, running, local_copy, error);
+    bool ok = archive_account_inner(zip, sd_mount, accounts, count, network_mode, running, local_copy, false, NULL, error);
     if (!ok && *error == writer.detail && detail_size) {
         snprintf(detail, detail_size, "%s", writer.detail);
         *error = detail;
     } else if (!ok && *error == writer.detail) *error = "Error al respaldar la cuenta.";
+    pthread_mutex_unlock(&archive_lock);
+    return ok;
+}
+
+/* Explicit SD-only backup of the active profile. Its exact identity remains
+ * unchanged, and no network upload or cross-profile install is attempted. */
+bool archive_account_local_verified(FILE *zip,const char *mount,const ArchiveProfile *account,
+                                    bool (*running)(void),void (*verifying)(void),const char **error)
+{
+    if(!zip||!account||!account->id||!running){*error="No active local account";return false;}
+    pthread_mutex_lock(&archive_lock);
+    bool ok=archive_account_inner(zip,mount,account,1,"both",running,true,true,verifying,error);
+    if(!ok&&*error==writer.detail)*error="Private local export failed.";
     pthread_mutex_unlock(&archive_lock);
     return ok;
 }
