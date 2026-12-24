@@ -40,6 +40,7 @@ static const char *centered[4];static int center_x[4],center_y[4],center_left[4]
 static uint32_t card_fill[32],card_edge[32],bell_tone[32],center_color[4];
 static bool eq(Rect a,Rect b){return a.x==b.x&&a.y==b.y&&a.w==b.w&&a.h==b.h;}
 static bool inside(Rect a,Rect b){return b.x>=a.x&&b.y>=a.y&&b.x+b.w<=a.x+a.w&&b.y+b.h<=a.y+a.h;}
+static void notice_frost(Rect b,unsigned a){(void)b;(void)a;}
 static void card(Rect b,uint32_t edge,uint32_t fill){assert(card_n<32);cards[card_n]=b;card_fill[card_n]=fill;card_edge[card_n++]=edge;}
 static void pill(Rect b,int rad,uint32_t fill){assert(pill_n<32);pills[pill_n++]=b;}
 

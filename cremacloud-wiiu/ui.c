@@ -591,6 +591,7 @@ bool ui_apply_saved_grid(const char *mount,bool grid)
 
 bool ui_toggle_notch_setting(const char *mount,unsigned setting)
 {
+    if(setting==UI_NOTCH_POPUPS_OPTION)return update_set_notification_popups(!update_notification_popups());
     if(setting>=8)return false;
     if(setting==7)notch_options=0;
     else notch_options^=1u<<setting;
@@ -2312,11 +2313,12 @@ unsigned ui_update_sheet(const UiView *v){
 enum { NOTCH_DOC_TOP=132,NOTCH_DOC_H=300,NOTCH_HEAD_A=NOTCH_DOC_TOP+SETTINGS_PAD,
        NOTCH_ROWS_A=NOTCH_HEAD_A+SETTINGS_SECTION_H+SETTINGS_PAD,NOTCH_ROW_H=44,NOTCH_ROW_STEP=NOTCH_ROW_H+SETTINGS_ROW_GAP,
        NOTCH_HEAD_B=NOTCH_ROWS_A+2*NOTCH_ROW_STEP+NOTCH_ROW_H+SETTINGS_PAD,NOTCH_ROWS_B=NOTCH_HEAD_B+SETTINGS_SECTION_H+SETTINGS_PAD,
-       NOTCH_SIM_TOP=NOTCH_ROWS_B+NOTCH_ROW_STEP,NOTCH_DOC_END=NOTCH_SIM_TOP+NOTCH_ROW_H+SETTINGS_PAD,
+       NOTCH_POPUPS_TOP=NOTCH_ROWS_B+NOTCH_ROW_STEP,NOTCH_SIM_TOP=NOTCH_POPUPS_TOP+NOTCH_ROW_STEP,NOTCH_DOC_END=NOTCH_SIM_TOP+NOTCH_ROW_H+SETTINGS_PAD,
        NOTCH_DOC_RANGE=NOTCH_DOC_END-NOTCH_DOC_TOP-NOTCH_DOC_H };
 static const Rect notch_doc_viewport={168,NOTCH_DOC_TOP,654,NOTCH_DOC_H};
 static int notch_doc_pos;static size_t notch_doc_last=(size_t)-1;
 static Rect notch_setting_row(unsigned index){return index==UI_NOTCH_PREVIEW_OPTION?(Rect){180,NOTCH_SIM_TOP,630,NOTCH_ROW_H}:
+    index==UI_NOTCH_POPUPS_OPTION?(Rect){180,NOTCH_POPUPS_TOP,630,NOTCH_ROW_H}:
     (Rect){180+(int)(index%2)*319,index<6?NOTCH_ROWS_A+(int)(index/2)*NOTCH_ROW_STEP:NOTCH_ROWS_B,311,NOTCH_ROW_H};}
 static Rect demo_option(unsigned i){return (Rect){180+(int)(i%2)*325,208+(int)(i/2)*43,317,42};}
 static const Rect demo_prev={168,385,104,39},demo_next={735,385,104,39};
@@ -2426,8 +2428,9 @@ size_t ui_settings_move(unsigned page,size_t current,int dx,int dy)
             while(slot+1<count && proto_settings_order[slot]!=current)++slot;
         }
         else {
-            if(current==UI_NOTCH_PREVIEW_OPTION)return dy<0?6:current;
-            if(dy>0 && current>=6 && current<8)return UI_NOTCH_PREVIEW_OPTION;
+            if(current==UI_NOTCH_PREVIEW_OPTION)return dy<0?UI_NOTCH_POPUPS_OPTION:current;
+            if(current==UI_NOTCH_POPUPS_OPTION)return dy<0?6:dy>0?UI_NOTCH_PREVIEW_OPTION:current;
+            if(dy>0 && current>=6 && current<8)return UI_NOTCH_POPUPS_OPTION;
             slot=current<count?current:0;
         }
         int col=(int)(slot%2)+dx,row=(int)(slot/2)+dy;
@@ -3259,7 +3262,7 @@ static bool legacy_pane(const UiView *v){
 }
 static bool drawer_available(const UiView *v){
     if(v->concentration.target.kind||v->now_playing)return false;
-    return compact_drawer && !v->online_plan_stage && !v->rest_controller_menu && !v->queue_open && !v->alerts_modal&&!v->drop_plan&&!v->setup.active&&!v->update_layer&&
+    return compact_drawer && !v->online_plan_stage && !v->rest_controller_menu && !v->queue_open && !v->alerts_modal&&!v->alerts_motion_closing&&!v->alerts_motion_drain&&!v->drop_plan&&!v->setup.active&&!v->update_layer&&
         !v->update_notes_full&&!v->update_confirm&&update_view()->phase!=UPDATE_READY&&ui_workspace_section(v)>=0;
 }
 bool ui_drawer_at(const UiView *v,int x,int y){
@@ -3364,13 +3367,13 @@ static Rect up_action_rect(unsigned layer,unsigned i){
     return (Rect){48+(int)(i%2)*384,layer==UPDATE_LAYER_DIAGNOSTICS?366+(int)(i/2)*45:332+(int)(i/2)*48,374,layer==UPDATE_LAYER_DIAGNOSTICS?40:43};
 }
 static int up_layer_hit(unsigned layer,int x,int y){
-    unsigned count=layer==UPDATE_LAYER_OFFER?(update_has_selected_notes(update_view())?5:4):layer==UPDATE_LAYER_RECOVERY?4:(update_recovery_available()||update_legacy_backup_name()[0])?4:3;
+    unsigned count=layer==UPDATE_LAYER_OFFER?(update_has_selected_notes(update_view())?5:4):layer==UPDATE_LAYER_RECOVERY?4:4;
     for(unsigned i=layer==UPDATE_LAYER_RECOVERY?2u:0u;i<count;i++)if(contains(up_action_rect(layer,i),x,y))return UI_UP_ACTION0-(int)i;
     return UI_NONE;
 }
 static const Rect drop_no_box={97,386,311,43},drop_yes_box={446,386,311,43},drop_prev_box={645,148,54,32},drop_next_box={704,148,54,32};
 static bool audio_slider_track(const UiView *v,unsigned kind,Rect *result){
-    if(!v||v->now_playing||v->concentration.target.kind||v->online_plan_stage||v->rest_controller_menu||v->queue_open||v->offer_open||v->alerts_modal||v->setup.active||v->update_layer||v->drop_plan||
+    if(!v||v->now_playing||v->concentration.target.kind||v->online_plan_stage||v->rest_controller_menu||v->queue_open||v->offer_open||v->alerts_modal||v->alerts_motion_closing||v->alerts_motion_drain||v->setup.active||v->update_layer||v->drop_plan||
        v->online_exporting||v->rest_order_phase||(compact_drawer&&(v->workspace_nav||rail_motion.px)))return false;
     if(v->resting){
         if(v->rest_rockola||v->rest_controller_menu)return false;
@@ -3401,6 +3404,8 @@ int ui_audio_slider_hit(const UiView *v,int x,int y,int *left,int *right){
 bool ui_audio_slider_valid(const UiView *v,unsigned kind){Rect track;return audio_slider_track(v,kind,&track);}
 int ui_touch(int x, int y, const UiView *view)
 {
+    if(view->alerts_motion_closing||view->alerts_motion_drain)return UI_NONE;
+    if(view->alerts_motion_since&&view->alerts_modal)return contains(notch_bell,x,y)?UI_DOCK_ALERTS:UI_NONE;
     if(view->concentration.target.kind){
         const CcFocusModal *m=&view->concentration;const uint64_t now=OSTicksToMilliseconds(OSGetSystemTime());
         if(!cc_focus_interactive(m,now,ui_notice_reduced_motion()))return UI_NONE;
@@ -3993,7 +3998,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
         }
         if (!view->cache_page && view->settings_page==11) {
             if(!contains(notch_doc_viewport,x,y))return UI_NONE;
-            for(unsigned i=0;i<=UI_NOTCH_PREVIEW_OPTION;++i)if(contains(settings_document_row(notch_setting_row(i),notch_doc_pos),x,y))return (int)i;
+            for(unsigned i=0;i<=UI_NOTCH_POPUPS_OPTION;++i)if(contains(settings_document_row(notch_setting_row(i),notch_doc_pos),x,y))return (int)i;
             return UI_NONE;
         }
         if (!view->cache_page && view->settings_page==1) {
@@ -6119,7 +6124,7 @@ size_t ui_settings_count(const UiView *v)
     if (v->settings_page==1) return APPEARANCE_END;
     if (v->settings_page==UI_LANGUAGE_PAGE || v->settings_page==UI_MOVEMENT_PAGE) return 3;
     if (v->settings_page==UI_UPDATE_PAGE) return 1;
-    if (v->settings_page==11) return 9;
+    if (v->settings_page==11) return 10;
     if(v->settings_page==UI_NOTCH_PREVIEW_PAGE)return 1;
     if (v->settings_page==5) return CONNECTION_OPTIONS;
     if (v->settings_page==12) return 1;
@@ -7700,10 +7705,10 @@ static void appearance_heading(int y,CcTextId caption)
 }
 static void notch_option_panel_row(Rect logical,const Palette *p,bool focus,unsigned i,const char *name){
     Rect r=pane_rect(pane_wide,logical);
-    const bool on=i<6?!(notch_options&(1u<<i)):!!(notch_options&NOTCH_REDUCE_MOTION);
+    const bool on=i==UI_NOTCH_POPUPS_OPTION?update_notification_popups():i<6?!(notch_options&(1u<<i)):!!(notch_options&NOTCH_REDUCE_MOTION);
     settings_panel_row(r,p,focus,(i%2)==0 || i<6);
     setup_copy((Rect){r.x+12,r.y+3,r.w-86,r.h-6},2,p->text,name,false);
-    if(i<7)setting_switch_keyed((Rect){r.x+r.w-65,r.y+(r.h-28)/2,52,28},p,on,true,i);
+    if(i<7||i==UI_NOTCH_POPUPS_OPTION)setting_switch_keyed((Rect){r.x+r.w-65,r.y+(r.h-28)/2,52,28},p,on,true,i);
     else draw_pad_button_as(r.x+r.w-39,r.y+(r.h-24)/2,PAD_A,(PadColors){p->panel,p->primary,p->text},render_wiimote?CONTROL_WIIU:control_prefs.style);
 }
 #include "online_export_settings.inc"
@@ -7863,7 +7868,7 @@ static void draw_settings(const UiView *view)
                 cc_text(CC_TX_COUNT_UPLOADS_AND_DOWNLOADS_0313),cc_text(CC_TX_SHOW_PINNED_TRANSFER_0612),cc_text(CC_TX_REDUCE_MOTION_0866),cc_text(CC_TX_RESET_NOTCH_0900)};
             const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
             if(notch_doc_last!=view->settings_selected){
-                notch_doc_pos=settings_document_reveal(notch_doc_pos,notch_setting_row(view->settings_selected<=UI_NOTCH_PREVIEW_OPTION?view->settings_selected:0),NOTCH_DOC_TOP,NOTCH_DOC_H,NOTCH_DOC_RANGE);
+                notch_doc_pos=settings_document_reveal(notch_doc_pos,notch_setting_row(view->settings_selected<=UI_NOTCH_POPUPS_OPTION?view->settings_selected:0),NOTCH_DOC_TOP,NOTCH_DOC_H,NOTCH_DOC_RANGE);
                 notch_doc_last=view->settings_selected;
             }
             if(!sc_partial_rows)card(notch_doc_viewport,border,cream);
@@ -7881,6 +7886,8 @@ static void draw_settings(const UiView *view)
                 Rect r=settings_document_row(notch_setting_row(i),notch_doc_pos);
                 if(settings_document_visible(r,NOTCH_DOC_TOP,NOTCH_DOC_H))notch_option_panel_row(r,p,view->settings_selected==i,i,labels[i]);
             }
+            Rect popups=settings_document_row(notch_setting_row(UI_NOTCH_POPUPS_OPTION),notch_doc_pos);
+            if(settings_document_visible(popups,NOTCH_DOC_TOP,NOTCH_DOC_H))notch_option_panel_row(popups,p,view->settings_selected==UI_NOTCH_POPUPS_OPTION,UI_NOTCH_POPUPS_OPTION,cc_text(CC_TX_NOTICE_POPUPS));
             Rect sim=settings_document_row(notch_setting_row(UI_NOTCH_PREVIEW_OPTION),notch_doc_pos);
             if(settings_document_visible(sim,NOTCH_DOC_TOP,NOTCH_DOC_H)){
                 settings_panel_choice(pane_rect(pane_wide,sim),p,view->settings_selected==UI_NOTCH_PREVIEW_OPTION,false,true);
@@ -12015,7 +12022,7 @@ static void draw_clock_layer(SDL_Renderer *out,const UiView *view,OSTime now)
     if(view && (view->concentration.target.kind||view->setup.active||view->update_layer))return;
     if(update_view()->phase==UPDATE_READY)return;
     char time[8],meridiem[3];
-    if(!view || ((ui_update_sheet(view)||view->drop_plan||(view->alerts_modal&&!view->offer_open))&&!alerts_composing) || !status_clock_text(clock_mode,view->clock_hour,view->clock_minute,view->clock_valid,time,meridiem))return;
+    if(!view || ((ui_update_sheet(view)||view->drop_plan||((view->alerts_modal||view->alerts_motion_closing)&&!view->offer_open))&&!alerts_composing) || !status_clock_text(clock_mode,view->clock_hour,view->clock_minute,view->clock_valid,time,meridiem))return;
     /* The stylus warning owns this exact corner for two seconds. Do not obscure it. */
     if(touch_fx_warning(&view->touch_fx,OSTicksToMilliseconds(now)))return;
     if(!view->resting && view->gallery_full && now>=view->gallery_controls_until && !view->queue_open)return;
@@ -12083,7 +12090,7 @@ static void draw_rest_controls_layer(SDL_Renderer *out,const UiView *view,OSTime
     if(view && (view->concentration.target.kind||view->setup.active||view->update_layer))return;
     if(update_view()->phase==UPDATE_READY)return;
     if(!view)return;
-    if((ui_update_sheet(view)||view->online_plan_stage||view->rest_controller_menu||view->drop_plan||(compact_drawer&&view->workspace_nav)||(view->alerts_modal&&!view->offer_open))&&!alerts_composing)return;
+    if((ui_update_sheet(view)||view->online_plan_stage||view->rest_controller_menu||view->drop_plan||(compact_drawer&&view->workspace_nav)||((view->alerts_modal||view->alerts_motion_closing)&&!view->offer_open))&&!alerts_composing)return;
     const uint64_t ms=OSTicksToMilliseconds(now);
     SDL_BlendMode blend=SDL_BLENDMODE_NONE;
     if(out){SDL_GetRenderDrawBlendMode(out,&blend);SDL_SetRenderDrawBlendMode(out,SDL_BLENDMODE_BLEND);}
@@ -14357,6 +14364,7 @@ static const UiView *notch_preview_view(const UiView *view)
     demo.notch_demo=true;demo.queue=&simulated_queue;
     demo.settings_open=true;demo.settings_page=UI_NOTCH_PREVIEW_PAGE;
     demo.drop_plan=view->drop_plan;demo.alerts_modal=view->alerts_modal;demo.alerts_cursor=view->alerts_cursor;
+    demo.alerts_motion_since=view->alerts_motion_since;demo.alerts_motion_closing=view->alerts_motion_closing;demo.alerts_motion_drain=view->alerts_motion_drain;
     demo.inbox=view->inbox;demo.inbox_demo=view->inbox_demo;demo.inbox_probe_peer=view->inbox_probe_peer;
     memcpy(demo.demo_alert_outcome,view->demo_alert_outcome,sizeof(demo.demo_alert_outcome));
     demo.settings_selected=view->settings_selected;
@@ -15047,7 +15055,7 @@ static void alerts_blur(void){alerts_blur_level(148);}
 #include "now_playing_ui.inc"
 #include "concentration_ui.inc"
 static CcTextId inbox_action_label(unsigned a){
-    static const CcTextId ids[]={CC_TX_NC_ACCEPT_ONCE,CC_TX_NC_DENY,CC_TX_NC_WITHDRAW,CC_TX_NC_RETRY,CC_TX_NC_CONNECT,CC_TX_NC_PROBE,CC_TX_NC_DISCONNECT,CC_TX_NC_OPEN_FILE,CC_TX_NC_NO_ACTIONS};return ids[a];
+    static const CcTextId ids[]={CC_TX_NC_ACCEPT_ONCE,CC_TX_NC_DENY,CC_TX_NC_WITHDRAW,CC_TX_NC_RETRY,CC_TX_NC_CONNECT,CC_TX_NC_PROBE,CC_TX_NC_DISCONNECT,CC_TX_NC_OPEN_FILE,CC_TX_NC_NO_ACTIONS,CC_TX_UP_OPEN_NOTES,CC_TX_UP_OPEN,CC_TX_UP_LATER};return ids[a];
 }
 #include "notice_visual.h"
 static void notice_symbol(int x,int y,unsigned type,uint32_t tone){
@@ -15066,6 +15074,7 @@ static void notice_symbol(int x,int y,unsigned type,uint32_t tone){
 }
 static Icon notice_event_icon(const TransferIssue *e,NoticeRow row){
     if(!e)return ICON_TRAY;
+    if(row.kind==NC_UPDATE)return ICON_UPDATE;
     if(e->notice_cloud||row.kind==NC_DRIVE)return ICON_CLOUD;
     if(row.kind==NC_LINK){
         const char *t=e->notice_peer.type;
@@ -15118,8 +15127,29 @@ static void draw_notice_probe(const UiView *view){
     }else fit_label(184,279,483,1,muted,cc_text(CC_TX_NO_LATENCY_MEASUREMENT_YET_0200));
     shortcut_id((Rect){177,305,500,33},CC_TX_B_BACK_0206);
 }
+/* Aero gets actual frosted glass over the cached blurred scene, not just an
+ * opaque shiny gradient. Text and hit controls are drawn after this mix. */
+static void notice_frost(Rect r,unsigned alpha){
+    if(solid_style!=MATERIAL_AERO||!alerts_backdrop_ready||!alerts_backdrop)return;
+    const int inset=5;for(int y=r.y+inset;y<r.y+r.h-inset;y++)for(int x=r.x+inset;x<r.x+r.w-inset;x++){
+        if((unsigned)x>=WIDTH||(unsigned)y>=HEIGHT||x<sc_clip.x||x>=sc_clip.x+sc_clip.w||y<sc_clip.y||y>=sc_clip.y+sc_clip.h)continue;
+        unsigned at=(unsigned)y*WIDTH+(unsigned)x;
+        if(capture){uint8_t *p=capture+(HEIGHT-1-y)*CAPTURE_STRIDE+x*3;uint32_t src=((uint32_t)p[2]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[0]<<8)|255u;
+            uint32_t mixed=icon_mix(src,alerts_backdrop[at],alpha);p[0]=mixed>>8;p[1]=mixed>>16;p[2]=mixed>>24;}
+        else canvas[at]=icon_mix(canvas[at],alerts_backdrop[at],alpha);
+    }
+}
+static void notice_sheet_fade(const UiView *v){
+    if(!v->alerts_motion_since||capture||!alerts_backdrop_ready||!alerts_backdrop)return;
+    unsigned alpha=nc_motion_alpha(v->alerts_motion_since,v->alerts_motion_closing,OSTicksToMilliseconds(OSGetSystemTime()));
+    if(alpha>=255)return;
+    Rect r={alerts_panel.x-10,alerts_panel.y-5,alerts_panel.w+15,alerts_panel.h+15};
+    for(int y=r.y;y<r.y+r.h;y++)for(int x=r.x;x<r.x+r.w;x++)if((unsigned)x<WIDTH&&(unsigned)y<HEIGHT){
+        unsigned at=(unsigned)y*WIDTH+(unsigned)x;canvas[at]=icon_mix(alerts_backdrop[at],canvas[at],alpha);
+    }
+}
 static void draw_alerts_modal(const UiView *view){
-    card(alerts_panel,accent,cream);
+    card(alerts_panel,accent,cream);notice_frost(alerts_panel,dark_mode?53:67);
     action_icon(57,52,3,ICON_BELL,accent);
     fit_label(94,54,400,3,ink,cc_text(CC_TX_NOTIFICATIONS_0710));
     unsigned n=view->issue_count+(view->offer_pending?1:0), at=n&&view->alerts_cursor>=n?n-1:view->alerts_cursor;
@@ -15146,7 +15176,7 @@ static void draw_alerts_modal(const UiView *view){
         unsigned mask=erasing?0:nc_row_buttons(row,inbox_row_capabilities(view,row,k));painted_row_buttons[k]=mask;
         bool focus=k==at&&!view->inbox.footer;unsigned focus_col=(mask&(1u<<view->inbox.col))?view->inbox.col:NC_READ;
         bool error=e&&(e->notice_error||row.kind==NC_REMOTE_FILE_FAIL||row.kind==NC_RECEIVE_FAIL||row.kind==NC_SEND_FAIL||row.kind==NC_LINK||row.kind==NC_DRIVE);
-        semantic_status_card(r,error,focus,row.selected?beige:cream);
+        semantic_status_card(r,error,focus,row.selected?beige:cream);if(!error)notice_frost(r,dark_mode?32:43);
         Rect tile={r.x+51,r.y+8,47,47};pill(tile,10,error?error_surface(cream,focus):beige);
         action_icon(tile.x+8,tile.y+7,4,notice_event_icon(e,row),error?theme_error():accent);
         if(error){
@@ -15334,9 +15364,9 @@ static void draw_up_layer(const UiView *v){
         settings_panel_heading(48,322,758,theme,cc_text(CC_TX_UP_OPTIONS_GROUP));
         const bool recover=update_recovery_available();
         const CcTextId ids[]={p->automatic?CC_TX_UP_AUTO_ON:CC_TX_UP_AUTO_OFF,CC_TX_UP_CHECK_NOW,CC_TX_UP_CLOSE,
-                             recover?CC_TX_RECOVERY_ACTION:CC_TX_UP_ENABLE_BACKUP};
+                             recover?CC_TX_RECOVERY_ACTION:legacy[0]?CC_TX_UP_ENABLE_BACKUP:CC_TX_RECOVERY_REMOTE};
         const Icon icons[]={ICON_UPDATE,ICON_TRAY,ICON_BACK,ICON_SAVE};
-        for(unsigned i=0;i<((recover||legacy[0])?4u:3u);i++){
+        for(unsigned i=0;i<4u;i++){
             const Rect r=up_action_rect(v->update_layer,i);const bool focus=v->update_choice==i;
             if(i==0){
                 settings_panel_row(r,theme,focus,true);
@@ -15492,7 +15522,7 @@ static void draw_screen_base(const UiView *view)
     if(!capture) lan_motion.kind=LAN_MOTION_NONE;
     const unsigned sheet=ui_update_sheet(view);
     const bool detected=view->update_layer==UPDATE_LAYER_OFFER;
-    const bool modal=view->drop_plan||(view->alerts_modal&&!view->offer_open)||sheet||detected;
+    const bool modal=view->drop_plan||((view->alerts_modal||view->alerts_motion_closing)&&!view->offer_open)||sheet||detected;
     const bool drawer=!modal && !view->queue_open && !view->notch_demo && compact_drawer && (view->workspace_nav || rail_motion.px) && ui_workspace_section(view)>=0;
     static unsigned last_overlay;unsigned overlay=detected?6:sheet?2u+sheet:modal?1:drawer?2:0;
     static int last_section=-1;int section=drawer?ui_workspace_section(view):-1;
@@ -15542,12 +15572,12 @@ static void draw_screen_base(const UiView *view)
 #endif
         if(detected){sc_close();alerts_blur_level(87);draw_detected_update(view);}
         else if(sheet){alerts_blur_level(87);draw_update_sheet(view);}
-        else{alerts_blur();if(view->drop_plan)draw_drop(view->drop_plan);else draw_alerts_modal(view);}
+        else{alerts_blur();if(view->drop_plan)draw_drop(view->drop_plan);else{draw_alerts_modal(view);notice_sheet_fade(view);}}
         if(!capture)lan_motion.kind=LAN_MOTION_NONE;
         return;
     }
     if(compact_drawer && !view->queue_open)draw_closed_tab(view);
-    if (view->toast_started && view->cloud_progress!=2 && !view->queue_open && !view->offer_open && !view->delete_dialog && (!view->gallery_full || view->resting)) {
+    if (update_notification_popups()&&view->toast_started && view->cloud_progress!=2 && !view->queue_open && !view->offer_open && !view->delete_dialog && (!view->gallery_full || view->resting)) {
         unsigned elapsed=(unsigned)OSTicksToMilliseconds(OSGetSystemTime()-view->toast_started);
         if (elapsed<UI_TOAST_MS) {
             unsigned in=elapsed<240?240-elapsed:0,out=elapsed>UI_TOAST_MS-270?elapsed-(UI_TOAST_MS-270):0;
@@ -16125,7 +16155,7 @@ static void draw_frame(const UiView *view, bool redraw)
         redraw = true;
     }
     if(present_online_modal(view,redraw))return;
-    if(view->now_playing || view->concentration.target.kind || view->setup.active || view->update_layer || ui_update_sheet(view) || update_view()->phase==UPDATE_READY){
+    if(view->alerts_motion_since || view->now_playing || view->concentration.target.kind || view->setup.active || view->update_layer || ui_update_sheet(view) || update_view()->phase==UPDATE_READY){
         transition_start=0;
         if(redraw || !have_frame)draw_screen(view);
         else update_motion_partial(view);
@@ -17465,7 +17495,7 @@ static void gpu_frame(const UiView *view, bool redraw)
     }
     last_layout=(int)compact_drawer;last_sim=view->notch_demo;
     if(present_online_modal(view,redraw))return;
-    if(view->now_playing || view->concentration.target.kind || view->setup.active || view->update_layer || ui_update_sheet(view) || update_view()->phase==UPDATE_READY){
+    if(view->alerts_motion_since || view->now_playing || view->concentration.target.kind || view->setup.active || view->update_layer || ui_update_sheet(view) || update_view()->phase==UPDATE_READY){
         workspace_painted_ready=workspace_snapshot_valid=false;
         gallery_painted_safe=gallery_snapshot_valid=gallery_slide_pending=false;context_painted_ready=context_pending=false;
         workspace_entry_pending=cloud_entry_pending=false;transition_start=0;
@@ -18215,9 +18245,9 @@ bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
         sound_last=v->settings_selected;
     }else if(v->settings_page==11){
         notch_doc_pos=sc_pos();
-        if(v->settings_selected>UI_NOTCH_PREVIEW_OPTION ||
+        if(v->settings_selected>UI_NOTCH_POPUPS_OPTION ||
            !settings_document_fully_visible(notch_setting_row(v->settings_selected),NOTCH_DOC_TOP,NOTCH_DOC_H,notch_doc_pos))
-            for(unsigned i=0;i<=UI_NOTCH_PREVIEW_OPTION;++i)if(settings_document_fully_visible(notch_setting_row(i),NOTCH_DOC_TOP,NOTCH_DOC_H,notch_doc_pos)){v->settings_selected=i;break;}
+            for(unsigned i=0;i<=UI_NOTCH_POPUPS_OPTION;++i)if(settings_document_fully_visible(notch_setting_row(i),NOTCH_DOC_TOP,NOTCH_DOC_H,notch_doc_pos)){v->settings_selected=i;break;}
         notch_doc_last=v->settings_selected;
     }else if(v->settings_page==6){
         online_doc_pos=sc_pos();

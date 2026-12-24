@@ -24,7 +24,7 @@ typedef struct {int x,y,w,h;} Rect;
 #include "setup_layout.h"
 #include "workspace_width.h"
 #include "online_export_layout.h"
-enum {WIDTH=854,HEIGHT=480,UI_NONE=-1,UI_NOTCH_PREVIEW_OPTION=8};
+enum {WIDTH=854,HEIGHT=480,UI_NONE=-1,UI_NOTCH_PREVIEW_OPTION=8,UI_NOTCH_POPUPS_OPTION=9};
 typedef struct {unsigned settings_page;} UiView;
 static void audio_scroll_step(bool horizontal,int direction){(void)horizontal;(void)direction;}
 #include "scroll_viewport.inc"
@@ -104,7 +104,7 @@ int main(void){
             assert(ui_scroll_drag(input,rail.x+2,rail.y+rail.h-1,132));
             assert(sc_pos()>=NOTCH_DOC_RANGE-2);ui_scroll_release(input,143,false);
         }
-        for(unsigned i=0;i<=UI_NOTCH_PREVIEW_OPTION;i++){
+        for(unsigned i=0;i<=UI_NOTCH_POPUPS_OPTION;i++){
             Rect a=notch_setting_row(i);assert(a.h>=44);
             notch_doc_pos=settings_document_reveal(0,a,NOTCH_DOC_TOP,NOTCH_DOC_H,NOTCH_DOC_RANGE);
             Rect r=settings_document_row(a,notch_doc_pos),z=pane_rect(wide,r);

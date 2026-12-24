@@ -239,7 +239,7 @@ assert(input_remote_has_button(PAD_LEFT) && input_remote_has_button(PAD_Y) && !i
     assert(ui_settings_move(2,3,1,0)==3);
     assert(ui_settings_move(2,2,1,0)==8 && ui_settings_move(2,8,1,0)==0);
     assert(ui_settings_move(2,8,-1,0)==2 && ui_settings_move(2,8,0,1)==3);
-    assert(ui_settings_move(11,8,0,-1)==6 && ui_settings_move(11,6,0,1)==8);
+    assert(ui_settings_move(11,8,0,-1)==9 && ui_settings_move(11,6,0,1)==9 && ui_settings_move(11,9,0,1)==8 && ui_settings_move(11,9,0,-1)==6);
     for (int i=0;i<(int)(sizeof(player_controls)/sizeof(player_controls[0]));++i) {
         assert(disjoint(player_controls[i],player_art));
         /* Deep sound document controls may share screen Y with Back in
@@ -301,10 +301,8 @@ assert(input_remote_has_button(PAD_LEFT) && input_remote_has_button(PAD_Y) && !i
             assert(disjoint(proto_settings_tile(i),proto_settings_tile(j)));
         }
     }
-    for(unsigned i=0;i<8;++i)for(unsigned j=i+1;j<8;++j){
-        assert(disjoint(notch_setting_row(i),notch_setting_row(j)));
-        assert(disjoint(proto_settings_tile(i),proto_settings_tile(j)));
-    }
+    for(unsigned i=0;i<10;++i)for(unsigned j=i+1;j<10;++j)assert(disjoint(notch_setting_row(i),notch_setting_row(j)));
+    for(unsigned i=0;i<8;++i)for(unsigned j=i+1;j<8;++j)assert(disjoint(proto_settings_tile(i),proto_settings_tile(j)));
     assert(disjoint(save_panel_prev,proto_save_back));
     assert(disjoint(save_panel_prev,proto_save_modal));
     assert(disjoint(proto_save_feature,proto_action_row(0)));
@@ -374,7 +372,7 @@ assert(disjoint(controller_option_rect(CONTROL_POWER_SETTINGS),controller_option
        not just isolated pairs. Use the shipped move function. */
     const unsigned pages[]={0,1,2,5,11,UI_INPUT_SETTINGS_PAGE};
     const unsigned counts[]={sizeof(proto_settings_order)/sizeof(proto_settings_order[0]),
-        APPEARANCE_END,SOUND_OPTION_COUNT,CONNECTION_OPTIONS,9,CONTROL_SETTINGS_COUNT};
+        APPEARANCE_END,SOUND_OPTION_COUNT,CONNECTION_OPTIONS,10,CONTROL_SETTINGS_COUNT};
     for(unsigned p=0;p<sizeof(pages)/sizeof(pages[0]);++p){
         bool seen[128]={true};assert(counts[p]<128);
         for(unsigned pass=0;pass<counts[p];++pass)

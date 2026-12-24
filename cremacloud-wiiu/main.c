@@ -1237,24 +1237,30 @@ static OSTime animation_start;
 
 static void transfer_toast(unsigned direction,const char *label)
 {
+    if(!update_notification_popups())return;
     view.toast_started=(uint64_t)OSGetSystemTime();
     view.toast_direction=direction;
     snprintf(view.toast_title,sizeof(view.toast_title),"%s",label);
     view.toast_message[0]=0;
 }
+static unsigned transfer_issue_serial;
+static TransferIssue *issue_insert(void){
+    /* Preserve durable update records when the ephemeral list fills. */
+    unsigned keep=view.issue_count;
+    if(keep<ISSUE_LIMIT)++view.issue_count;
+    else{keep=ISSUE_LIMIT-1;while(keep&&view.issues[keep].notice_kind==NC_UPDATE)--keep;}
+    memmove(view.issues+1,view.issues,keep*sizeof(view.issues[0]));TransferIssue *e=&view.issues[0];
+    *e=(TransferIssue){0};e->serial=++transfer_issue_serial;return e;
+}
 static bool add_transfer_issue(unsigned direction, unsigned key, const char *title, const char *message, AudioNotice tone)
 {
-    static unsigned seen[ISSUE_LIMIT * 2], next_seen,serial;
+    static unsigned seen[ISSUE_LIMIT * 2], next_seen;
     if (key) {
         for (unsigned i = 0; i < ISSUE_LIMIT * 2; ++i)
             if (seen[i] == key) return false;
         seen[next_seen++ % (ISSUE_LIMIT * 2)] = key;
     }
-    unsigned keep = view.issue_count < ISSUE_LIMIT ? view.issue_count++ : ISSUE_LIMIT - 1;
-    memmove(view.issues + 1,view.issues,keep * sizeof(view.issues[0]));
-    TransferIssue *issue = &view.issues[0];
-    *issue=(TransferIssue){0};
-    issue->serial=++serial;
+    TransferIssue *issue=issue_insert();
     issue->direction = direction;
     issue->key = key;
     snprintf(issue->title,sizeof(issue->title),"%s",title);
@@ -1264,7 +1270,7 @@ static bool add_transfer_issue(unsigned direction, unsigned key, const char *tit
     if(message && strcmp(message,title))snprintf(view.toast_message,sizeof(view.toast_message),"%s",message);
     return true;
 }
-static void remove_transfer_issue(unsigned index)
+static void remove_transfer_issue_raw(unsigned index)
 {
     if (index >= view.issue_count) return;
     memmove(view.issues+index,view.issues+index+1,(--view.issue_count-index)*sizeof(view.issues[0]));
@@ -1272,6 +1278,29 @@ static void remove_transfer_issue(unsigned index)
         view.alert_selected = view.issue_count ? view.issue_count-1 : 0;
 }
 
+static bool remove_transfer_issue(unsigned index){
+    if(index>=view.issue_count)return false;
+    const TransferIssue *e=&view.issues[index];
+    if(e->notice_kind==NC_UPDATE&&!update_notice_flag(e->update_version,CC_UPDATE_NOTICE_DISMISSED,true))return false;
+    remove_transfer_issue_raw(index);return true;
+}
+static bool update_notice_sync(void){
+    const CcUpdatePolicy *p=update_policy();bool changed=false;
+    for(unsigned j=view.issue_count;j--;){TransferIssue *e=&view.issues[j];if(e->notice_kind!=NC_UPDATE)continue;
+        int i=cc_policy_notice_index(p,e->update_version);
+        if(i<0||!update_notice_visible(p->notices+i)){remove_transfer_issue_raw(j);changed=true;}
+        else{bool read=(p->notices[i].flags&CC_UPDATE_NOTICE_READ)!=0;if(e->read!=read){e->read=read;changed=true;}}
+    }
+    for(unsigned i=0;i<p->notice_count;i++){
+        const CcUpdateNotice *n=p->notices+i;if(!update_notice_visible(n))continue;bool found=false;
+        for(unsigned j=0;j<view.issue_count;j++)if(view.issues[j].notice_kind==NC_UPDATE&&!strcmp(view.issues[j].update_version,n->version)){found=true;break;}
+        if(found)continue;TransferIssue *e=issue_insert();e->direction=ISSUE_GENERAL;e->notice_kind=NC_UPDATE;e->read=(n->flags&CC_UPDATE_NOTICE_READ)!=0;
+        snprintf(e->update_version,sizeof(e->update_version),"%s",n->version);
+        snprintf(e->title,sizeof(e->title),"%s",cc_source(CC_TX_UP_NEW_TITLE));snprintf(e->message,sizeof(e->message),"%s",n->version);changed=true;
+        /* A manual/background check records here regardless of popup preference.
+           Only the existing safe-home update offer may display a transient notice. */
+    }return changed;
+}
 static LanServer visible_target;
 static QueueView queue_view;
 static bool restore_home_menu, home_menu_locked;
@@ -2691,6 +2720,7 @@ int main(int argc, char **argv)
             if(phase!=update_previous)cc_runtime_event(CC_LOG_UPDATE,phase);
             update_previous=phase;
         }
+        if(update_notice_sync())dirty=true;
 #ifdef CREAM_PERF
         OSTime logic_begin = OSGetSystemTime();
 #endif
@@ -3102,6 +3132,7 @@ int main(int argc, char **argv)
             dirty = true;
         }
 
+        if(!update_notification_popups()&&view.toast_started){view.toast_started=0;dirty=true;}
         if(view.toast_started) {
             static unsigned previous_toast_frame;
             unsigned elapsed=(unsigned)OSTicksToMilliseconds(OSGetSystemTime()-view.toast_started);
@@ -3733,6 +3764,14 @@ int main(int argc, char **argv)
         if(gamepad_action)ir=(WiiPointerCursor){0};
         ir.grabbing=ir_drawer_grip || ir_rail_grip || (ir_scroll && ir.grabbing && !gamepad_action);
         view.controller_pointer=ir;
+        if(view.alerts_motion_closing||view.alerts_motion_drain){
+            const bool ext_held=active_controller_channel>=0&&active_controller_channel<4&&external_seen[active_controller_channel]&&
+                controller_now-external_seen[active_controller_channel]<REST_INPUT_STALE_MS&&
+                (concentration_external_confirm[active_controller_channel]&(VPAD_BUTTON_A|VPAD_BUTTON_B));
+            const bool contact=(pad_sample&&(pad.tpNormal.touched||(pad.hold&(VPAD_BUTTON_A|VPAD_BUTTON_B))))||ir.held||ir.grab_block||ext_held;
+            if(contact)view.alerts_motion_drain=true;else if(!view.alerts_motion_closing)view.alerts_motion_drain=false;
+            touched=false;a_pending=gallery_a_pending=false;hit=UI_NONE;buttons=0;goto update_input_finished;
+        }
         if(view.concentration.target.kind){
             CcFocusModal *m=&view.concentration;CcFocusTarget latest=concentration_revalidate(&view,m->target);
             if(!latest.kind||!cc_focus_available(latest)){
@@ -7333,6 +7372,13 @@ concentration_dispatch:
         if(ui_debug_scroll_sync(&view))dirty=true;
         if(graphics)ui_hover_sample(&view,ir.visible && remote_current && !ir.held && !ir.grab_block && !gamepad_action,
                 ir.x,ir.y,OSTicksToMilliseconds(OSGetSystemTime()));
+        static bool notices_last_open,notices_last_demo;static unsigned notices_motion_frame;
+        const bool noticed_demo=view.settings_open&&view.settings_page==UI_NOTCH_PREVIEW_PAGE;
+        const bool notices_immediate=view.offer_open||view.drop_plan||view.setup.active||view.update_layer||view.now_playing||
+            view.concentration.target.kind||view.update_notice_request[0]||view.update_previous_request||noticed_demo!=notices_last_demo;
+        notices_last_demo=noticed_demo;
+        if(nc_motion_tick(view.alerts_modal,notices_immediate,ui_notice_reduced_motion(),OSTicksToMilliseconds(OSGetSystemTime()),
+            &notices_last_open,&view.alerts_motion_since,&view.alerts_motion_closing,&notices_motion_frame))dirty=true;
         const bool scroll_redraw=ui_scroll_draw_due(OSTicksToMilliseconds(OSGetSystemTime()));
         if (graphics && (dirty || scroll_redraw) && ui_ready()) {
             const uint64_t drawn_ms=OSTicksToMilliseconds(OSGetSystemTime());

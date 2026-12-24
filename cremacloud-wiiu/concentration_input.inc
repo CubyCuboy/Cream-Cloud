@@ -14,7 +14,7 @@ static void concentration_add(CcFocusTarget *t,int command,int label,bool enable
 }
 static CcFocusTarget concentration_target(const UiView *v,int hit,bool key){
     CcFocusTarget t={0};
-    if(v->now_playing||v->online_plan_stage||v->rest_controller_menu||v->setup.active||v->workspace_nav||v->queue_open||v->alerts_modal||v->offer_open||v->notch_demo||
+    if(v->now_playing||v->online_plan_stage||v->rest_controller_menu||v->setup.active||v->workspace_nav||v->queue_open||v->alerts_modal||v->alerts_motion_closing||v->alerts_motion_drain||v->offer_open||v->notch_demo||
        v->drop_plan||v->delete_dialog||v->transfer.page!=TRANSFER_NONE||v->update_layer||v->online_exporting||
        v->file_preview||v->file_delete||v->media_info||v->gallery_full||v->save_search||v->save_panel||v->account_panel||
        (key&&v->saved&&v->save_control)||(key&&v->gallery&&(v->gallery_filter_nav||v->gallery_action_focus))||v->drive_rename_open||v->cloud_account_open||v->cloud_inspect||

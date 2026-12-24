@@ -841,6 +841,46 @@ static bool save_policy(const CcUpdatePolicy *next){
     return ok;
 }
 const CcUpdatePolicy *update_policy(void){return &policy;}
+bool update_notification_popups(void){return policy.popups;}
+bool update_set_notification_popups(bool enabled){
+    CcUpdatePolicy next=policy;next.popups=enabled;if(!save_policy(&next))return false;
+    if(!enabled)cc_policy_clear_offer(&boot_session);return true;
+}
+bool update_notice_visible(const CcUpdateNotice *notice){
+    Version installed,parsed;return notice&&!(notice->flags&CC_UPDATE_NOTICE_DISMISSED)&&strcmp(policy.skipped,notice->version)&&
+        parse_version(CREAM_UPDATE_VERSION,&installed)&&parse_version(notice->version,&parsed)&&compare_version(parsed,installed)>0;
+}
+bool update_notice_flag(const char *version,unsigned flag,bool enabled){
+    int index=cc_policy_notice_index(&policy,version);if(index<0||!(flag==CC_UPDATE_NOTICE_READ||flag==CC_UPDATE_NOTICE_DISMISSED))return false;
+    CcUpdatePolicy next=policy;CcUpdateNotice *n=&next.notices[index];
+    if(enabled)n->flags|=flag;else n->flags&=~flag;
+    bool ok=n->flags==policy.notices[index].flags||save_policy(&next);
+    if(ok&&enabled&&flag==CC_UPDATE_NOTICE_DISMISSED){cc_policy_observe(&boot_session,version);
+        if(!strcmp(boot_session.pending_version,version)||!strcmp(boot_session.visible_version,version))cc_policy_clear_offer(&boot_session);}
+    return ok;
+}
+bool update_notice_later(const char *version){
+    int index=cc_policy_notice_index(&policy,version);if(index<0)return false;
+    CcUpdatePolicy next=policy;next.notices[index].flags|=CC_UPDATE_NOTICE_READ;
+    snprintf(next.snoozed,sizeof(next.snoozed),"%s",version);next.snooze_until=update_now()+3600;
+    if(!save_policy(&next))return false;cc_policy_observe(&boot_session,version);
+    if(!strcmp(boot_session.pending_version,version)||!strcmp(boot_session.visible_version,version))cc_policy_clear_offer(&boot_session);
+    return true;
+}
+bool update_notice_select(const char *version){
+    Version installed,parsed;if(active||recovery_ready||view.phase==UPDATE_READY||!parse_version(CREAM_UPDATE_VERSION,&installed)||
+        !parse_version(version,&parsed)||compare_version(parsed,installed)<=0)return false;
+    const unsigned index=catalog_find(&release_catalog,version);if(index>=release_catalog.count||!select_catalog(&view,&offer,&release_catalog,index))return false;
+    cc_policy_observe(&boot_session,version);cc_policy_clear_offer(&boot_session);return true;
+}
+bool update_metadata_active(void){return active&&!install_job&&!recovery_job;}
+bool update_select_previous(void){
+    Version installed;if(active||recovery_ready||view.phase==UPDATE_READY||!parse_version(CREAM_UPDATE_VERSION,&installed))return false;
+    for(unsigned i=0;i<release_catalog.count;i++){const CatalogRelease *r=catalog_at(&release_catalog,i);
+        if(r&&compare_version(r->parsed,installed)<0){if(!select_catalog(&view,&offer,&release_catalog,i))return false;
+            cc_policy_clear_offer(&boot_session);return true;}}
+    return false;
+}
 bool update_set_automatic(bool enabled){
     CcUpdatePolicy next=policy;next.automatic=enabled;
     if(!save_policy(&next))return false;
@@ -890,7 +930,7 @@ void update_background_pause(bool blocked){
 }
 bool update_take_prompt(bool quiet,bool *resumed){
     if(resumed)*resumed=false;
-    if(!quiet||active||view.phase!=UPDATE_AVAILABLE||view.downgrade)return false;
+    if(!policy.popups||!quiet||active||view.phase!=UPDATE_AVAILABLE||view.downgrade)return false;
     return cc_policy_take_offer(&boot_session,&policy,view.version,update_now(),resumed);
 }
 void update_defer_prompt(void){
@@ -900,11 +940,13 @@ bool update_offer_action(UpdateOfferAction action){
     if(action==UPDATE_OFFER_OPEN){cc_policy_clear_offer(&boot_session);return true;}
     if(action==UPDATE_OFFER_DISABLE)return update_set_automatic(false);
     CcUpdatePolicy next=policy;
-    if(action==UPDATE_OFFER_SKIP)snprintf(next.skipped,sizeof(next.skipped),"%s",view.version);
+    if(action==UPDATE_OFFER_SKIP){snprintf(next.skipped,sizeof(next.skipped),"%s",view.version);
+        int n=cc_policy_notice_index(&next,view.version);if(n>=0)next.notices[n].flags|=CC_UPDATE_NOTICE_DISMISSED;}
     else if(action==UPDATE_OFFER_LATER){
         /* Keep the same release quiet until the next launch, without
            hiding a different (newer) release published during this one. */
-        next.snoozed[0]=0;next.snooze_until=0;
+        snprintf(next.snoozed,sizeof(next.snoozed),"%s",view.version);next.snooze_until=update_now()+3600;
+        int n=cc_policy_notice_index(&next,view.version);if(n>=0)next.notices[n].flags|=CC_UPDATE_NOTICE_READ;
     }else return false;
     if(!save_policy(&next))return false;
     cc_policy_clear_offer(&boot_session);return true;
@@ -997,7 +1039,7 @@ bool update_tick(void)
                 check_ok?CC_UPDATE_CHECK_OK:CC_UPDATE_CHECK_FAILED,worker_retry_ms);
             if(check_ok)maintenance_done=true;
             if(background&&check_ok){
-                if(view.phase==UPDATE_AVAILABLE&&!view.downgrade)
+                if(policy.popups&&view.phase==UPDATE_AVAILABLE&&!view.downgrade)
                     cc_policy_queue_offer(&boot_session,&policy,view.version,update_now());
                 else cc_policy_clear_offer(&boot_session);
             }else if(check_ok&&view.phase==UPDATE_AVAILABLE&&!view.downgrade)
@@ -1007,14 +1049,16 @@ bool update_tick(void)
         if(!was_cancelled){
             CcUpdatePolicy next=policy;
             if(!install_job)next.checked=update_now();
+            const bool notice_added=check_ok&&view.phase==UPDATE_AVAILABLE&&!view.downgrade&&cc_policy_notice_record(&next,view.version);
             if(worker_view.phase==UPDATE_ERROR)snprintf(next.failure,sizeof(next.failure),"%s",worker_view.status);
             else if(check_ok)next.failure[0]=0;
             /* Repeated identical 304/current results still update the
                in-memory last-check time without writing the SD twice/min. */
-            if(!background||strcmp(next.failure,policy.failure)||!policy_last_flush||
+            if(notice_added||!background||strcmp(next.failure,policy.failure)||!policy_last_flush||
                (next.checked>policy_last_flush&&next.checked-policy_last_flush>=300)){
                 if(!install_job||worker_view.phase==UPDATE_ERROR){
-                    if(!save_policy(&next)&&background){
+                    if(!save_policy(&next)&&(!install_job||background)){
+                        if(notice_added){policy.notice_count=next.notice_count;memcpy(policy.notices,next.notices,sizeof(policy.notices));}
                         policy.checked=next.checked;
                         snprintf(policy.failure,sizeof(policy.failure),"%s",next.failure);
                     }

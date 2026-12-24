@@ -6,7 +6,7 @@ main=(root/'main.c').read_text('utf8');ui=(root/'ui.c').read_text('utf8')
 row=ui[ui.index('NoticeRow ui_inbox_row('):ui.index('unsigned ui_alert_item_count(',ui.index('NoticeRow ui_inbox_row('))]
 gate=main[main.index('        const bool sim_alerts='):main.index('        /* Dedicated preview consumes')]
 # Execute the actual scene/overlay routing against inexpensive draw spies.
-overlay=ui[ui.index('    const unsigned sheet=ui_update_sheet(view);'):ui.index('    if (view->toast_started',ui.index('    const bool modal=view->drop_plan||'))]
+overlay=ui[ui.index('    const unsigned sheet=ui_update_sheet(view);'):ui.index('    if (update_notification_popups()&&view->toast_started',ui.index('    const bool modal=view->drop_plan||'))]
 code=r'''
 #include <assert.h>
 #include <string.h>
@@ -27,7 +27,12 @@ static uint64_t OSGetSystemTime(void){return now;}
 bool ui_notice_reduced_motion(void){return reduced;}
 static void audio_play(int cue){(void)cue;}
 static bool same_device(const LanServer *a,const LanServer *b){return a->port==b->port&&!strcmp(a->host,b->host);}
-static void remove_transfer_issue(unsigned j){assert(j<view.issue_count);memmove(view.issues+j,view.issues+j+1,(--view.issue_count-j)*sizeof(*view.issues));}
+static bool remove_transfer_issue(unsigned j){assert(j<view.issue_count);memmove(view.issues+j,view.issues+j+1,(--view.issue_count-j)*sizeof(*view.issues));return true;}
+#include "update.h"
+static unsigned update_reads,update_laters;
+bool update_notice_flag(const char *version,unsigned flag,bool value){assert(!strcmp(version,"0.11.0-fix1"));if(flag==CC_UPDATE_NOTICE_READ&&value)++update_reads;return true;}
+bool update_notice_later(const char *version){assert(!strcmp(version,"0.11.0-fix1"));++update_laters;return true;}
+static void open_section(int section){assert(section==UI_SETTINGS);view.home=false;}
 const LanOffer *lan_pending_offer(void){static LanOffer o;o.serial=live_offer;return live_offer?&o:NULL;}
 void lan_resolve_offer(LanPermission action){assert(action==LAN_ONCE||action==LAN_DENY);++offers;++mutations;live_offer=0;}
 bool drive_can_retry_ticket(unsigned t){return t&&t==drive_ok;}
@@ -90,6 +95,7 @@ size_t ui_activity_count(const UiView *v){(void)v;return activity_count;}
 #define sc_close() ((void)0)
 #define draw_drop(...) record('D')
 #define draw_alerts_modal(...) record('N')
+#define notice_sheet_fade(...) ((void)0)
 static void render_overlay(const UiView *view){pass_count=0;passes[0]=0;
 '''+overlay+r'''
 }
@@ -203,6 +209,15 @@ int main(void){
  assert(view.alerts_modal&&view.inbox.popup==NP_NONE);
  dispatch(UI_NONE,VPAD_BUTTON_B);assert(!view.alerts_modal);
  dispatch(UI_DOCK_ALERTS,0);assert(view.alerts_modal);dispatch(UI_NONE,VPAD_BUTTON_A);assert(!view.alerts_modal);
+ /* A durable update record gets three scoped actions, never invokes queue/Drive transfer or install. */
+ view=(UiView){.home=true,.issue_count=1};view.issues[0]=(TransferIssue){.serial=812,.notice_kind=NC_UPDATE};
+ strcpy(view.issues[0].update_version,"0.11.0-fix1");before=mutations;dispatch(UI_DOCK_ALERTS,0);paint();tap(0,NC_MENU);
+ assert(view.inbox.available==((1u<<NA_UPDATE_DETAILS)|(1u<<NA_UPDATE_OPEN)|(1u<<NA_UPDATE_LATER)));
+ option(2);assert(update_laters==1&&view.alerts_modal&&mutations==before);paint();tap(0,NC_MENU);option(0);
+ assert(!view.alerts_modal&&view.settings_open&&view.settings_page==UI_UPDATE_PAGE&&view.update_notice_notes&&!strcmp(view.update_notice_request,"0.11.0-fix1")&&update_reads&&mutations==before);
+ view=(UiView){.home=true,.issue_count=1};view.issues[0]=(TransferIssue){.serial=813,.notice_kind=NC_UPDATE};strcpy(view.issues[0].update_version,"0.11.0-fix1");
+ dispatch(UI_DOCK_ALERTS,0);paint();tap(0,NC_MENU);option(1);
+ assert(!view.alerts_modal&&view.settings_open&&!view.update_notice_notes&&!strcmp(view.update_notice_request,"0.11.0-fix1")&&mutations==before);
  return 0;
 }
 '''

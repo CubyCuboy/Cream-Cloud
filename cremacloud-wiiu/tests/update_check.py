@@ -175,7 +175,7 @@ static void archive_checks(const unsigned char *payload,const UpdateOffer *ident
     assert(apply_file("sd/wiiu/apps/active/Cream_Cloud.wuhb")&&apply_absent(NEW "Previous-8.bak"));
 }
 """
-selection=cut("bool update_release_step(","bool update_recovery_available(")
+selection=cut("bool update_notice_select(","bool update_metadata_active(")+cut("bool update_select_previous(","bool update_set_automatic(")+cut("bool update_release_step(","bool update_recovery_available(")
 checks=r"""
 static OfferResult fixture_offer(const char *json,UpdateOffer *out,char notes[2048]){
     cJSON *doc=cJSON_Parse(json);
@@ -217,7 +217,11 @@ int main(void){
     assert(!strcmp(catalog_at(&release_catalog,3)->asset.version,OLDER));
     assert(catalog_find(&release_catalog,"0.0.2")==release_catalog.count); /* Duplicate tag excluded. */
     assert(catalog_find(&release_catalog,BAD_VERSION)==release_catalog.count);
-    assert(select_catalog(&view,&offer,&release_catalog,0)&&view.phase==UPDATE_AVAILABLE&&!view.downgrade);
+    assert(update_notice_select(FIX_A)&&!strcmp(view.version,FIX_A)&&!strcmp(view.notes,"Fix A notes")&&!launches);
+    assert(!update_notice_select(BAD_VERSION)&&!strcmp(view.version,FIX_A));
+    assert(update_select_previous()&&view.downgrade&&!strcmp(view.version,OLDER)&&!launches);
+    assert(!update_install()&&!launches);
+    assert(update_notice_select(FIX_B)&&view.phase==UPDATE_AVAILABLE&&!view.downgrade);
     assert(!strcmp(view.notes,"Fix B notes")&&!strcmp(offer.version,FIX_B));
     assert(!update_install_older()&&launches==0);
     boot_session.offer_pending=true;

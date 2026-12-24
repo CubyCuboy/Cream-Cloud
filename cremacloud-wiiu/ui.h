@@ -33,7 +33,7 @@ typedef struct {
     unsigned direction, key, serial, retry_batch;
     unsigned notice_kind,drive_ticket,queue_attempt; bool read,chosen,notice_cloud,notice_error; LanServer notice_peer;LanNoticeObject notice_object;
     size_t retry_target;
-    char title[95], message[160];
+    char title[95], message[160],update_version[32];
     MediaItem media;
 } TransferIssue;
 enum { DOCK_LINKS, DOCK_TRANSFERS, DOCK_DOWNLOADS, DOCK_ALERTS, DOCK_TAB_COUNT };
@@ -63,6 +63,8 @@ typedef struct {
 
 typedef struct {
     CcFocusModal concentration;
+    char update_notice_request[32];bool update_notice_notes,update_notice_started,update_previous_request;
+    uint64_t alerts_motion_since;bool alerts_motion_closing,alerts_motion_drain;
     unsigned upload_prompt_step;
     char slot_name[41];
     bool files_open, files_origin, sent_open, file_delete, file_preview, file_storage, issues_open;
@@ -338,7 +340,7 @@ size_t ui_save_grid_move(size_t selected,size_t count,int dx,int dy);
 size_t ui_save_grid_page(size_t selected,size_t count,int dir);
 /* Hint styles are visual only: input mappings and hardware support do not change. */
 enum { UI_INPUT_SETTINGS_PAGE=14, UI_INPUT_SETTINGS_TILE=7 };
-enum { UI_NOTCH_PREVIEW_PAGE=17, UI_NOTCH_PREVIEW_OPTION=8, NOTCH_PREVIEW_SCENARIOS=5 };
+enum { UI_NOTCH_PREVIEW_PAGE=17, UI_NOTCH_PREVIEW_OPTION=8,UI_NOTCH_POPUPS_OPTION=9, NOTCH_PREVIEW_SCENARIOS=5 };
 enum { UI_NOTCH_DEMO_PREV=-280,UI_NOTCH_DEMO_NEXT=-281,UI_NOTCH_DEMO_PLAY=-282,
        UI_NOTCH_DEMO_TAB_PREV=-283,UI_NOTCH_DEMO_TAB_NEXT=-284,UI_NOTCH_DEMO_PIN=-285,
        UI_NOTCH_DEMO_ALERT=-286,UI_NOTCH_DEMO_TEST=-287,UI_DOCK_PEER_IP=-288,

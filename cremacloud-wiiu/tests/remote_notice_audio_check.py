@@ -8,8 +8,10 @@ assert 'remote_audio_request' not in local and 'SDL_LockAudioDevice' in local
 assert m.count('audio_notice(AUDIO_NOTICE_INCOMING)')==1
 offer=m[m.index('if (view.offer_pending !='):m.index('if (link_job.active && (link_job.operation',m.index('if (view.offer_pending !='))]
 assert 'offer->serial!=view.offer.serial' in offer and 'audio_notice(AUDIO_NOTICE_INCOMING)' in offer
-add=m[m.index('static bool add_transfer_issue('):m.index('static void remove_transfer_issue(')]
-assert add.index('seen[i] == key) return false;') < add.index('issue->serial=++serial;') < add.index('audio_notice(tone)') < add.index('return true;')
+add=m[m.index('static bool add_transfer_issue('):m.index('static void remove_transfer_issue_raw(')]
+insert=m[m.index('static TransferIssue *issue_insert('):m.index('static bool add_transfer_issue(')]
+assert 'e->serial=++transfer_issue_serial' in insert
+assert add.index('seen[i] == key) return false;') < add.index('issue=issue_insert()') < add.index('audio_notice(tone)') < add.index('return true;')
 assert 'drive_notice_cleared && !issue' in m and 'was_failed&&received' in m
 assert 'audio_notice(' not in (n/'notice_input.inc').read_text('utf8')
 assert 'bool remote_level=view.settings_page==2&&view.settings_selected==10' in m

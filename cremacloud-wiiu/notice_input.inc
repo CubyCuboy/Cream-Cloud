@@ -68,6 +68,7 @@ static void inbox_flag(bool sim,uint64_t id,bool select,bool value){
     }else if(nc_offer_id(id)){
         if(view.offer_pending&&view.offer.serial==(unsigned)id)*(select?&view.offer_chosen:&view.offer_read)=value;
     }else for(unsigned j=0;j<view.issue_count;++j)if(view.issues[j].serial==id){
+        if(!select&&view.issues[j].notice_kind==NC_UPDATE&&!update_notice_flag(view.issues[j].update_version,CC_UPDATE_NOTICE_READ,value)){view.inbox.feedback=CC_TX_UP_SAVE_ERROR;break;}
         *(select?&view.issues[j].chosen:&view.issues[j].read)=value;break;
     }
 }
@@ -76,16 +77,16 @@ static void inbox_delete(bool sim){
     /* Snapshot IDs and skip outstanding consent. We never cancel a request,
        remove a file or change the queue by deleting an inbox record. */
     const UiView *m=ui_inbox_model(&view);
-    unsigned n=m->issue_count+m->offer_pending;bool deleted=false;
+    unsigned n=m->issue_count+m->offer_pending;bool deleted=false,failed=false;
     for(unsigned j=n;j--;){NoticeRow row=ui_inbox_row(m,j);
         if(row.kind==NC_IN||!nc_marked(row.id,nav->delete_ids,nav->delete_count))continue;
         if(sim){unsigned bit=1u<<(row.id-1);view.inbox_demo.deleted|=bit;view.inbox_demo.selected&=~bit;deleted=true;}
-        else if(!nc_offer_id(row.id)){remove_transfer_issue(j-m->offer_pending);deleted=true;}
+        else if(!nc_offer_id(row.id)){bool ok=remove_transfer_issue(j-m->offer_pending);deleted|=ok;failed|=!ok;}
     }
     const UiView *after=ui_inbox_model(&view);unsigned left=after->issue_count+after->offer_pending;
     if(!left){view.alerts_cursor=0;nav->footer=true;nav->foot_col=NC_BACK;}
     else if(view.alerts_cursor>=left)view.alerts_cursor=left-1;
-    nav->target=0;nav->feedback=0;nav->delete_count=0;nav->exit_ms=nav->exit_frame=0;nav->popup=NP_NONE;if(deleted)audio_play(SOUND_ERASE);
+    nav->target=0;nav->feedback=failed?CC_TX_UP_SAVE_ERROR:0;nav->delete_count=0;nav->exit_ms=nav->exit_frame=0;nav->popup=NP_NONE;if(deleted)audio_play(SOUND_ERASE);
 }
 static void inbox_start_delete(bool sim,uint64_t ms){
     NoticeNav *v=&view.inbox;v->popup=NP_NONE;
@@ -111,6 +112,8 @@ static unsigned inbox_capabilities(bool sim,NoticeRow row,const TransferIssue *e
         const LanOffer *o=lan_pending_offer();
         if(o&&o->serial==(unsigned)row.id)caps=(1u<<NA_ACCEPT)|(1u<<NA_DENY);
     }else if(e){
+        if(row.kind==NC_UPDATE){caps=1u<<NA_UPDATE_LATER;
+            if(!view.resting)caps|=(1u<<NA_UPDATE_DETAILS)|(1u<<NA_UPDATE_OPEN);return caps;}
         if(row.kind==NC_FILE&&e->media.path[0])caps|=1u<<NA_OPEN;
         if(row.kind==NC_DRIVE&&drive_can_retry_ticket(e->drive_ticket))caps|=1u<<NA_RETRY;
         if(row.kind==NC_LINK){
@@ -153,6 +156,17 @@ static bool inbox_run(bool sim,uint64_t id,unsigned action,OutboundLink *pool,co
         /* This popup intentionally grants only once, never persistent trust. */
         lan_resolve_offer(action==NA_ACCEPT?LAN_ONCE:LAN_DENY);return true;
     }
+    if(row.kind==NC_UPDATE){
+        if(action==NA_UPDATE_LATER)return update_notice_later(e->update_version);
+        if((action!=NA_UPDATE_DETAILS&&action!=NA_UPDATE_OPEN)||view.resting)return false;
+        char version[32];snprintf(version,sizeof(version),"%s",e->update_version);
+        (void)update_notice_flag(version,CC_UPDATE_NOTICE_READ,true); /* reading notes remains available if SD is read-only */
+        open_section(UI_SETTINGS);view.settings_open=true;view.settings_page=UI_UPDATE_PAGE;view.settings_selected=0;
+        view.alerts_modal=false;view.update_confirm=view.update_notes_full=view.update_notes_current=view.update_notes_from_offer=false;
+        view.update_scroll=0;view.update_notice_notes=action==NA_UPDATE_DETAILS;view.update_notice_started=false;
+        snprintf(view.update_notice_request,sizeof(view.update_notice_request),"%s",version);
+        view.settings_notice[0]=0;return true;
+    }
     if(action==NA_OPEN){view.issue_action=*e;bool ok=issue_execute();if(ok)view.alerts_modal=false;return ok;}
     if(action==NA_RETRY){
         if(row.kind==NC_DRIVE)return drive_retry_snapshot(e->drive_ticket);
@@ -176,6 +190,7 @@ static void inbox_input(int hit,uint32_t btn,bool sim,OutboundLink *pool,const L
         if(v->popup!=NP_PROBE){v->popup=NP_NONE;v->available=0;v->delete_count=0;}
     }else if(view.alerts_cursor>=n)view.alerts_cursor=n-1;
     if(v->exit_ms)return; /* Outgoing rows cannot intercept the incoming gesture. */
+    if(view.alerts_motion_since&&!back)return; /* no targets until the sheet settles */
     if(v->popup==NP_PROBE){
         if(back){
             v->popup=NP_NONE;v->feedback=0;

@@ -10,9 +10,9 @@ decl=r"""
 #include <string.h>
 #include "update.h"
 #include "concentration.h"
-enum{UI_NONE=-1,UI_UP_ACTION0=-3101,UI_UP_DIAG=-3100,UI_UPDATE_PAGE=16,UPDATE_LAYER_OFFER=1,UPDATE_LAYER_DIAGNOSTICS=2,UPDATE_LAYER_RECOVERY=3,
+enum{UI_NONE=-1,UI_BACK=-8,UI_UPDATE_CANCEL=-205,UI_UP_ACTION0=-3101,UI_UP_DIAG=-3100,UI_UPDATE_PAGE=16,UPDATE_LAYER_OFFER=1,UPDATE_LAYER_DIAGNOSTICS=2,UPDATE_LAYER_RECOVERY=3,
  VPAD_CHAN_0,VPAD_TP_854X480,TRANSFER_NONE=0,VIDEO_PLAYING=2,VIDEO_LOADING=1,
- SOUND_RESULTS,SOUND_OPEN,SOUND_MOVE,SOUND_ERROR,SOUND_BACK,SOUND_ACCEPT,CC_TX_OFFLINE_CHECK_THE_WII_U_CONNECTION_AND_0965,UI_IDLE=0,SPEED_LATENCY=1,SPEED_UPLOAD=3};
+ SOUND_RESULTS,SOUND_OPEN,SOUND_MOVE,SOUND_ERROR,SOUND_BACK,SOUND_ACCEPT,CC_TX_OFFLINE_CHECK_THE_WII_U_CONNECTION_AND_0965,CC_TX_NOTICE_VERSION_MISSING,CC_TX_COULD_NOT_START_SEARCH_0683,CC_TX_WAIT_FOR_TASKS_TO_FINISH_BEFORE_EXITIN_0439,CC_TX_NOTICE_VERSION_CHECK,UI_IDLE=0,SPEED_LATENCY=1,SPEED_UPLOAD=3};
 enum{VPAD_BUTTON_A=1,VPAD_BUTTON_B=2,VPAD_BUTTON_Y=4,VPAD_BUTTON_LEFT=8,VPAD_BUTTON_RIGHT=16,VPAD_BUTTON_UP=32,VPAD_BUTTON_DOWN=64,VPAD_BUTTON_X=128,VPAD_BUTTON_R=256};
 typedef struct{int x,y,touched;} VPADTouchData;
 static struct{VPADTouchData tpNormal;uint32_t trigger,hold;} pad;
@@ -20,7 +20,7 @@ static struct{bool visible,held,clicked,grab_block;int x,y;} ir;
 static struct{
  bool home,settings_open,queue_open,workspace_nav,alerts_modal,offer_open,offer_pending,drop_plan,delete_dialog,resting,target,
  toast_started,gallery,media_detail,files_open,file_preview,online_exporting,lan_incoming,update_save_error,update_confirm,update_notes_full,update_notes_current,update_notes_from_offer,wiimote_control;
- bool rest_controller_menu,now_playing;
+ bool rest_controller_menu,now_playing,alerts_motion_closing,alerts_motion_drain,update_previous_request,update_notice_started,update_notice_notes;char update_notice_request[32];
  unsigned online_plan_stage,activity;CcFocusModal concentration;
  struct{bool active;}setup;struct{unsigned page;}transfer;
  unsigned update_layer,update_choice,settings_page,update_scroll,settings_selected;char settings_notice[192];
@@ -74,7 +74,12 @@ static bool update_offer_action(UpdateOfferAction a){assert(a<=3);actions[a]++;r
 static const CcUpdatePolicy *update_policy(void){return &pol;}
 static bool update_set_automatic(bool enabled){pol.automatic=enabled;toggles++;return true;}
 static bool start_network(bool *p){*p=true;return true;}
-static bool update_check(void){manual++;return true;}
+static bool lookup_active,lookup_available,previous_available;
+static bool update_check(void){manual++;lookup_active=true;return true;}
+bool update_cancel(void){lookup_active=false;return true;}
+bool update_metadata_active(void){return lookup_active;}
+bool update_notice_select(const char *v){return lookup_available&&!lookup_active&&!strcmp(v,"9.8.7");}
+bool update_select_previous(void){return previous_available&&!lookup_active;}
 static const char *cc_text(int i){return "offline";}
 static void step(void){
 #include "update_startup_input.inc"
@@ -146,6 +151,21 @@ int main(void){
  external_action_channel=0;external_battery[0].kind=CC_PAD_REMOTE;external_buttons=VPAD_BUTTON_R;step();
  assert(view.wiimote_control&&view.update_notes_full&&view.update_notes_from_offer&&!view.update_layer);
  assert(actions[UPDATE_OFFER_OPEN]==1);
+ /* No local backup: diagnostics requests previous metadata/selection, never install. */
+ external_buttons=0;external_action_channel=-1;view.update_notes_full=view.update_notes_from_offer=false;
+ view.settings_open=true;view.settings_page=UI_UPDATE_PAGE;view.update_layer=UPDATE_LAYER_DIAGNOSTICS;view.update_choice=3;
+ recovery_available=false;lookup_active=false;previous_available=false;pad.trigger=VPAD_BUTTON_A;step();
+ assert(!view.update_layer&&view.update_previous_request&&!recovery_prepared&&!installed);
+ int old_manual=manual;step();assert(view.update_notice_started&&lookup_active&&manual==old_manual+1);
+ lookup_active=false;previous_available=true;step();assert(!view.update_previous_request&&!view.update_notice_started&&!installed&&!view.update_confirm);
+ /* Exact notification version unavailable in memory: metadata then its own notes. */
+ previous_available=false;lookup_available=false;strcpy(view.update_notice_request,"9.8.7");view.update_notice_notes=true;step();
+ assert(view.update_notice_started&&lookup_active&&!view.update_notes_full&&!installed);
+ lookup_active=false;lookup_available=true;step();assert(!view.update_notice_request[0]&&view.update_notes_full&&!view.update_notes_current&&!installed);
+ view.update_notes_full=false;strcpy(view.update_notice_request,"9.8.6");view.update_notice_notes=false;lookup_available=false;step();
+ assert(lookup_active&&view.update_notice_started);lookup_active=false;step();
+ assert(!view.update_notice_request[0]&&!view.update_confirm&&!installed&&view.settings_notice[0]);
+ strcpy(view.update_notice_request,"9.8.6");step();assert(lookup_active);pad.trigger=VPAD_BUTTON_B;step();assert(!lookup_active&&!view.update_notice_request[0]);
  assert(marked==1);return 0;
 }
 """

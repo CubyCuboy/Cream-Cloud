@@ -83,7 +83,7 @@ static void put(const char *p,const char *text){FILE *f=fopen(p,"wb");assert(f);
 """
 archive=(r/'update_recovery_archive.inc').read_text('utf-8')
 directory=archive[:archive.index('static bool recovery_receipt')]
-impl=directory+cut("static bool parse_version(","static const char *json_text(")+cut("static int hex_digit(","static bool parse_digest(")+cut("static bool save_policy(","bool update_release_step(")+cut("bool update_tick(void)\n{","/* Deterministic archive mapping")+cut("static void resolve_boot_backup(void)\n{","void update_shutdown(")+cut("const char *update_backup_name(","static int apply_staged_update(")
+impl=directory+cut("static bool parse_version(","static const char *json_text(")+cut("static int hex_digit(","static bool parse_digest(")+cut("static bool save_policy(","bool update_notice_select(")+cut("bool update_set_automatic(","bool update_release_step(")+cut("bool update_tick(void)\n{","/* Deterministic archive mapping")+cut("static void resolve_boot_backup(void)\n{","void update_shutdown(")+cut("const char *update_backup_name(","static int apply_staged_update(")
 checks=r"""
 static void complete(UpdatePhase phase,const char *version,uint64_t at){
     assert(active);mono=at;worker_view=(UpdateView){.phase=phase,.release_count=1};
@@ -100,6 +100,7 @@ int main(void){
  update_startup_poll(true,true,1000);update_startup_poll(true,true,1001);assert(launch_calls==1&&auto_job&&active);
  assert(view.phase==UPDATE_IDLE); /* no visible state overwritten for an idle probe */
  complete(UPDATE_AVAILABLE,"9.8.7",1100);
+ assert(policy.notice_count==1&&!strcmp(policy.notices[0].version,"9.8.7")&&update_notice_visible(policy.notices));
  bool resumed=false;
  assert(!update_take_prompt(false,&resumed));assert(update_take_prompt(true,&resumed)&&!resumed);
  assert(!update_take_prompt(true,&resumed));
@@ -107,9 +108,9 @@ int main(void){
  assert(update_offer_action(UPDATE_OFFER_LATER));update_defer_prompt();assert(!update_take_prompt(true,&resumed));
  update_startup_poll(true,true,31099);assert(launch_calls==1);
  update_startup_poll(true,true,31100);assert(launch_calls==2&&active);
- complete(UPDATE_AVAILABLE,"9.8.7",31200);assert(!update_take_prompt(true,&resumed));
+ complete(UPDATE_AVAILABLE,"9.8.7",31200);assert(!update_take_prompt(true,&resumed)&&policy.notice_count==1);
  update_startup_poll(true,true,61200);assert(launch_calls==3);
- complete(UPDATE_AVAILABLE,"9.8.7-fix2",61300);assert(update_take_prompt(true,&resumed)&&!resumed);
+ complete(UPDATE_AVAILABLE,"9.8.7-fix2",61300);assert(update_take_prompt(true,&resumed)&&!resumed&&policy.notice_count==2);
  assert(update_offer_action(UPDATE_OFFER_OPEN));
  update_startup_poll(true,true,91300);assert(launch_calls==4);
  complete(UPDATE_ERROR,"",91400);assert(view.phase==UPDATE_AVAILABLE&&!strcmp(view.version,"9.8.7-fix2"));
@@ -123,14 +124,25 @@ int main(void){
  update_startup_poll(true,true,781600);assert(launch_calls==7);
  assert(update_promote_background()&&!auto_job&&view.phase==UPDATE_CHECKING);
  complete(UPDATE_AVAILABLE,"9.8.8",781700);assert(!update_take_prompt(true,&resumed));
- ++now;update_init("sd");assert(policy.snooze_until==0);
- assert(cc_policy_offer(&policy,"9.8.7",now));assert(cc_policy_offer(&policy,"9.8.8",now));
+ ++now;update_init("sd");assert(policy.snooze_until>now&&!strcmp(policy.snoozed,"9.8.7"));
+ assert(!cc_policy_offer(&policy,"9.8.7",now));assert(cc_policy_offer(&policy,"9.8.8",now));
+ assert(policy.notice_count==3&&update_notice_flag("9.8.8",CC_UPDATE_NOTICE_READ,true));
+ assert(update_set_notification_popups(false));update_init("sd");assert(policy.notice_count==3&&!policy.popups&&(policy.notices[2].flags&CC_UPDATE_NOTICE_READ));
+ assert(update_set_notification_popups(true));assert(update_notice_flag("9.8.7-fix2",CC_UPDATE_NOTICE_DISMISSED,true));
+ update_init("sd");assert(policy.popups&&!update_notice_visible(policy.notices+1));
  strcpy(view.version,"9.8.7");assert(update_offer_action(UPDATE_OFFER_SKIP));update_init("sd");
  assert(!cc_policy_offer(&policy,"9.8.7",1000000));assert(cc_policy_offer(&policy,"9.8.8",now));
  assert(update_set_automatic(false));update_init("sd");assert(!policy.automatic);
  update_startup_poll(true,true,900000);assert(launch_calls==7);
  assert(update_check()&&launch_calls==8&&!auto_job&&!boot_session.offer_pending);
  complete(UPDATE_CURRENT,CREAM_UPDATE_VERSION,900100);
+ /* Popup preference does not stop metadata nor erase important center records. */
+ assert(update_set_automatic(true)&&update_set_notification_popups(false));
+ int prior=launch_calls;update_startup_poll(true,true,930100);assert(launch_calls==prior+1&&auto_job);
+ complete(UPDATE_AVAILABLE,"9.8.9",930200);assert(policy.notice_count==4&&update_notice_visible(policy.notices+3)&&!update_take_prompt(true,&resumed));
+ assert(update_set_automatic(false)&&update_set_notification_popups(true));
+ FILE *old=tmpfile();assert(old);fputs("CCUP1 5 1 100 0\n\n\n\nEND\n",old);rewind(old);CcUpdatePolicy migrated;
+ assert(cc_policy_decode(old,&migrated)&&migrated.automatic&&migrated.popups&&!migrated.notice_count);fclose(old);
  /* Failed starts also back off; deadlines saturate safely and never wrap. */
  CcUpdateSession schedule={0};CcUpdatePolicy enabled=cc_policy_defaults();
  uint64_t t=1;
