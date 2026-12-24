@@ -15,9 +15,9 @@ assert privacy.count('card(')==1 and 'settings_panel_heading(' in privacy and 's
 assert 'if(count>PRIVACY_ROWS)' not in privacy and 'pill(track' not in privacy
 assert 'sc_open(SC_PRIVACY' in privacy and 'sc_open(SC_CACHE_SETTINGS' in cache
 base=page[page.index('static void draw_online_settings('):]
-assert base.count('card(')==1 and base.count('settings_panel_heading(')==1 and base.count('settings_panel_row(')==3
+assert base.count('card(')==1 and base.count('settings_panel_heading(')==2 and base.count('settings_panel_row(')==1 and 'for(unsigned i=0;i<3;i++)' in base
 assert 'CC_TX_ONLINE_SECTION_RESULT' in base and 'if(view->online_plan_stage)draw_online_plan(view);' in base
-assert 'sc_open(' not in page
+assert page.count('sc_open(')==1 and 'sc_open(SC_SETTINGS_OTHER,online_settings_viewport' in page
 layout=cut(ui,'enum { CACHE_DOC_H=','/* Full-screen update wizard;')
 a=ui.index('        if(view->cache_page){',ui.index('if (view->settings_open && !view->queue_open) {',ui.index('static int ui_touch_at(int x,int y,const UiView *view)')))
 hit=ui[a:ui.index('        if(!view->cache_page && view->settings_page==UI_DEBUG_PAGE)',a)]
@@ -64,8 +64,10 @@ int main(void){
  assert(online_settings_status.y>=online_settings_cache.y+online_settings_cache.h+16);
  Rect online[]={online_settings_info,online_settings_export,online_settings_share,online_settings_cache,online_settings_status};
  for(unsigned i=0;i<sizeof online/sizeof online[0];++i){
-  assert(contains(online_settings_panel,online[i].x,online[i].y));
-  assert(contains(online_settings_panel,online[i].x+online[i].w-1,online[i].y+online[i].h-1));
+  const int pos=settings_document_reveal(0,online[i],ONLINE_DOC_TOP,ONLINE_DOC_H,ONLINE_DOC_RANGE);
+  Rect shown=settings_document_row(online[i],pos);
+  assert(contains(online_settings_viewport,shown.x,shown.y));
+  assert(contains(online_settings_viewport,shown.x+shown.w-1,shown.y+shown.h-1));
   for(unsigned prev=0;prev<i;++prev)assert(disjoint(online[i],online[prev]));
  }
  assert(disjoint(online_settings_panel,proto_settings_back));

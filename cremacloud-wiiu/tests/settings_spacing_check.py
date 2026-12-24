@@ -153,11 +153,13 @@ int main(void){
     Rect online[]={online_settings_info,online_settings_export,online_settings_share,online_settings_cache,online_settings_status};
     for(unsigned i=0;i<sizeof online/sizeof online[0];++i){
         Rect a=online[i];assert(a.x>=online_settings_panel.x&&a.x+a.w<=online_settings_panel.x+online_settings_panel.w);
-        assert(a.y>=online_settings_panel.y&&a.y+a.h<=online_settings_panel.y+online_settings_panel.h);
+        const int pos=settings_document_reveal(0,a,ONLINE_DOC_TOP,ONLINE_DOC_H,ONLINE_DOC_RANGE);
+        assert(settings_document_fully_visible(a,ONLINE_DOC_TOP,ONLINE_DOC_H,pos));
+        Rect shown=settings_document_row(a,pos);assert(shown.x>=online_settings_viewport.x&&shown.x+shown.w<=online_settings_viewport.x+online_settings_viewport.w);
         if(i)assert(a.y>=online[i-1].y+online[i-1].h+4);
         for(unsigned j=0;j<i;++j)assert(!overlap(a,online[j]));
     }
-    assert(online_settings_panel.y+online_settings_panel.h-(online_settings_status.y+online_settings_status.h)>=8);
+    assert(ONLINE_DOC_END-(online_settings_status.y+online_settings_status.h)>=SETTINGS_PAD);
     Rect power=controller_option_rect(CONTROL_POWER_SETTINGS),sensor=controller_option_rect(CONTROL_SENSOR_BAR);
     assert(power.y-(145+CONTROL_POWER_HEADING+SETTINGS_SECTION_H)==SETTINGS_PAD);
     assert(sensor.y-power.y-power.h==14);

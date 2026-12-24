@@ -41,7 +41,7 @@ assert "draw_pointer_os(screen,view" in ui
 assert "wiimote_owner_accept(&owner,channel,now)" in main
 assert "WIIMOTE_OWNER_TIMEOUT_MS" in (root/"wiimote_pointer.h").read_text(encoding="utf-8")
 assert "(in & WPAD_BUTTON_PLUS) buttons |= VPAD_BUTTON_ZL" not in main
-assert "external_plus_poll(channel,CC_PAD_REMOTE,cup.pressed,cup.held,cup.released,now)" in main
+assert "external_plus_poll(channel,CC_PAD_REMOTE,combined&&!previous,combined,!combined&&previous,now)" in main
 assert "wii_rest_keys(&track->rest,(held&WPAD_BUTTON_PLUS)!=0,(held&WPAD_BUTTON_MINUS)!=0)" in main
 assert "if(remote_rest_hold.source==1)remote_rest_hold=(RestHold){0};" in main
 assert "last_external_plus_epoch!=external_plus_epoch" in main
@@ -172,3 +172,6 @@ with tempfile.TemporaryDirectory() as d:
         "cc","-std=c11","-I",str(root),"check.c","-o",exe]
     subprocess.run(cmd,cwd=folder,check=True)
     subprocess.run([str(folder/exe)],cwd=folder,check=True)
+
+assert "WPAD_NUNCHUK_BUTTON_C" in main and "WPAD_NUNCHUK_BUTTON_Z" in main and "pad.nunchuk.stick.x" in main
+assert "nunchuk.plus_tap)buttons|=VPAD_BUTTON_ZR" in main and "nunchuk.minus_tap)buttons|=VPAD_BUTTON_ZL" in main

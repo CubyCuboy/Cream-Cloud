@@ -102,7 +102,7 @@ assert "draw_gamepad_eyelids(pad_renderer,view,start)" in ui
 assert "draw_gamepad_eyelids(renderer,view,start)" not in ui
 assert "const uint32_t lcd_chord=VPAD_BUTTON_STICK_L|VPAD_BUTTON_STICK_R;" in main
 assert "gamepad_chord=rest_lcd_chord_edge(pad_sample" in main
-assert "gamepad_chord,gamepad_live && hit==UI_REST_SLEEP" in main
+assert "gamepad_chord,gamepad_live && (hit==UI_REST_SLEEP||external_lcd_request)" in main
 assert "buttons=(buttons&~lcd_chord)|(external_buttons&lcd_chord)" in main
 assert "gamepad_plus=pad_sample && (pad.trigger&VPAD_BUTTON_PLUS)" in main
 assert "gamepad_plus,vpad_plus_held,gamepad_plus_release" in main

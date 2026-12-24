@@ -48,61 +48,69 @@ static void draw_online_plan(const UiView *view)
 static void draw_online_settings(const UiView *view)
 {
 #include "workspace_begin.inc"
-    draw_proto_shell(view,7);draw_notch(view);
-    label(169,81,648,1,muted,cc_text(CC_TX_ONLINE_SETTINGS_BREADCRUMB));
-    fit_label(169,101,512,3,ink,cc_text(CC_TX_ONLINE_FILES_0189));
-    pill((Rect){695,102,142,25},12,beige);
-    fit_label(710,109,113,1,accent,cc_text(CC_TX_ONLINE_ONLY_SD));
-
-    const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
-    const int section_x=pane_x(pane_wide,180),section_w=pane_x(pane_wide,826)-section_x;
-    card(online_settings_panel,border,cream);
-    settings_panel_heading(section_x,140,section_w,p,cc_text(CC_TX_ONLINE_SECTION_ACTIONS));
-    action_icon(190,188,2,ICON_INFO,accent);
-    fit_label(226,182,591,1,ink,cc_text(CC_TX_ONLINE_NO_DIRECT_UPLOAD));
-    fit_label(226,198,591,1,muted,cc_text(CC_TX_ONLINE_PRIVATE_SUB));
-
-    bool focus=view->settings_selected==0&&!view->workspace_nav;
-    settings_panel_row(pane_rect(pane_wide,online_settings_export),p,focus,true);
-    pill((Rect){185,220,34,34},9,icon_mix(cream,accent,78));
-    action_icon(193,228,2,ICON_SAVE,accent);
-    fit_label(231,219,552,2,ink,cc_text(CC_TX_ONLINE_EXPORT_ACTION));
-    fit_label(231,240,552,1,muted,cc_text(CC_TX_ONLINE_CHOOSE_THEN_CONFIRM));
-    action_icon(797,230,2,ICON_PLAY,focus?accent:muted);
-
-    focus=view->settings_selected==1&&!view->workspace_nav;
-    Rect sharing=pane_rect(pane_wide,online_settings_share);
-    settings_panel_row(sharing,p,focus,true);
-    pill((Rect){185,268,34,34},9,beige);action_icon(193,276,2,ICON_INFO,accent);
-    fit_label(231,265,490,2,ink,cc_text(CC_TX_ONLINE_ALLOW_SHARING));
-    fit_label(231,287,490,1,muted,cc_text(CC_TX_ONLINE_ALLOW_SHARING_HINT));
-    setting_switch((Rect){sharing.x+sharing.w-66,sharing.y+8,52,28},p,view->online_sharing,true);
-
-    focus=view->settings_selected==2&&!view->workspace_nav;
-    settings_panel_row(pane_rect(pane_wide,online_settings_cache),p,focus,false);
-    pill((Rect){185,314,34,34},9,beige);action_icon(193,322,2,ICON_TRASH,accent);
-    fit_label(231,313,552,2,ink,cc_text(CC_TX_ONLINE_CACHE_TITLE));
-    fit_label(231,334,552,1,muted,cc_text(CC_TX_CLEARING_THE_CACHE_PRESERVES_BACKUPS_A_0219));
-    action_icon(797,323,2,ICON_PLAY,focus?accent:muted);
-
-    const unsigned phase=view->online_export_phase;
-    const bool ready=phase==ONLINE_OK&&view->online_export_receipt.valid,bad=phase==ONLINE_FAILED;
-    const uint32_t tone=ready?green:bad?theme_error():muted;
-    fit_label(180,356,646,1,muted,cc_text(CC_TX_ONLINE_SECTION_RESULT));
-    horizontal(section_x+119,364,section_w-127,p->outline);
-    pill((Rect){185,382,34,34},9,icon_mix(cream,tone,52));
-    action_icon(193,390,2,ready?ICON_CHECK:bad?ICON_INFO:phase==ONLINE_CANCELED?ICON_STOP:ICON_FOLDER,tone);
-    fit_label(232,373,592,2,ready||bad?tone:ink,cc_text(ready?(view->online_export_receipt.manual_export?CC_TX_ONLINE_MANUAL_READY:CC_TX_ONLINE_LAST_READY):
-        bad?CC_TX_ONLINE_LAST_FAILED:phase==ONLINE_CANCELED?CC_TX_ONLINE_LAST_CANCELED:CC_TX_ONLINE_DESTINATION));
-    if(ready){
-        fit_label(232,396,592,1,muted,ONLINE_DESTINATION_DIR);
-        fit_label(232,414,592,1,ink,view->online_export_receipt.name);
-    }else if(bad||phase==ONLINE_CANCELED){
-        cloud_wrap(232,397,592,1,ink,view->online_export_message,2);
-    }else{
-        fit_label(232,396,592,1,ink,ONLINE_DESTINATION_DIR);
-        fit_label(232,414,592,1,muted,cc_text(CC_TX_ONLINE_NO_RECEIPT));
+    if(!sc_partial_rows){
+        draw_proto_shell(view,7);draw_notch(view);
+        label(169,81,648,1,muted,cc_text(CC_TX_ONLINE_SETTINGS_BREADCRUMB));
+        fit_label(169,101,512,3,ink,cc_text(CC_TX_ONLINE_FILES_0189));
+        pill((Rect){695,102,142,25},12,beige);
+        fit_label(710,109,113,1,accent,cc_text(CC_TX_ONLINE_ONLY_SD));
+        card(online_settings_panel,border,cream);
     }
+    if(online_doc_last!=view->settings_selected){
+        online_doc_pos=settings_document_reveal(online_doc_pos,online_setting_row((unsigned)view->settings_selected),
+            ONLINE_DOC_TOP,ONLINE_DOC_H,ONLINE_DOC_RANGE);online_doc_last=view->settings_selected;
+    }
+    online_doc_pos=(int)sc_open(SC_SETTINGS_OTHER,online_settings_viewport,1,1,ONLINE_DOC_H,0,ONLINE_DOC_H+ONLINE_DOC_RANGE,(size_t)online_doc_pos);
+    if(!sc_paint)sc_clip=pane_rect(pane_wide,online_settings_viewport);
+    const unsigned panel_clip=material_content_begin(pane_rect(pane_wide,online_settings_panel),solid_style,false,false,0);
+    const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
+    const int sx=pane_x(pane_wide,180),sw=pane_x(pane_wide,810)-sx;
+    const int dy=-online_doc_pos;
+    if(140+dy>=ONLINE_DOC_TOP&&140+dy+SETTINGS_SECTION_H<=ONLINE_DOC_TOP+ONLINE_DOC_H)
+        settings_panel_heading(sx,140+dy,sw,p,cc_text(CC_TX_ONLINE_SECTION_ACTIONS));
+    Rect info=settings_document_row(online_settings_info,online_doc_pos);
+    if(settings_document_visible(info,ONLINE_DOC_TOP,ONLINE_DOC_H)){
+        action_icon(190,192+dy,2,ICON_INFO,accent);
+        fit_label(226,184+dy,577,1,ink,cc_text(CC_TX_ONLINE_NO_DIRECT_UPLOAD));
+        fit_label(226,202+dy,577,1,muted,cc_text(CC_TX_ONLINE_PRIVATE_SUB));
+    }
+    for(unsigned i=0;i<3;i++){
+        Rect row=settings_document_row(online_setting_row(i),online_doc_pos);
+        if(!settings_document_visible(row,ONLINE_DOC_TOP,ONLINE_DOC_H))continue;
+        const bool focus=view->settings_selected==i&&!view->workspace_nav;
+        Rect physical=pane_rect(pane_wide,row);
+        settings_panel_row(physical,p,focus,i<2);
+        pill((Rect){row.x+10,row.y+10,36,36},9,beige);
+        action_icon(row.x+19,row.y+19,2,i==0?ICON_SAVE:i==1?ICON_INFO:ICON_TRASH,accent);
+        const CcTextId titles[]={CC_TX_ONLINE_EXPORT_ACTION,CC_TX_ONLINE_ALLOW_SHARING,CC_TX_ONLINE_CACHE_TITLE};
+        const CcTextId details[]={CC_TX_ONLINE_CHOOSE_THEN_CONFIRM,CC_TX_ONLINE_ALLOW_SHARING_HINT,CC_TX_CLEARING_THE_CACHE_PRESERVES_BACKUPS_A_0219};
+        fit_label(row.x+59,row.y+7,row.w-(i==1?145:110),2,ink,cc_text(titles[i]));
+        fit_label(row.x+59,row.y+32,row.w-(i==1?145:110),1,muted,cc_text(details[i]));
+        if(i==1)setting_switch((Rect){physical.x+physical.w-66,physical.y+15,52,28},p,view->online_sharing,true);
+        else action_icon(row.x+row.w-40,row.y+22,2,ICON_PLAY,focus?accent:muted);
+    }
+    if(437+dy>=ONLINE_DOC_TOP&&437+dy+SETTINGS_SECTION_H<=ONLINE_DOC_TOP+ONLINE_DOC_H)
+        settings_panel_heading(sx,437+dy,sw,p,cc_text(CC_TX_ONLINE_SECTION_RESULT));
+    Rect status=settings_document_row(online_settings_status,online_doc_pos);
+    if(settings_document_visible(status,ONLINE_DOC_TOP,ONLINE_DOC_H)){
+        const unsigned phase=view->online_export_phase;
+        const bool ready=phase==ONLINE_OK&&view->online_export_receipt.valid,bad=phase==ONLINE_FAILED;
+        const uint32_t tone=ready?green:bad?theme_error():muted;
+        pill((Rect){status.x+10,status.y+12,36,36},9,icon_mix(cream,tone,52));
+        action_icon(status.x+19,status.y+21,2,ready?ICON_CHECK:bad?ICON_INFO:phase==ONLINE_CANCELED?ICON_STOP:ICON_FOLDER,tone);
+        fit_label(status.x+59,status.y+2,status.w-71,2,ready||bad?tone:ink,cc_text(ready?(view->online_export_receipt.manual_export?CC_TX_ONLINE_MANUAL_READY:CC_TX_ONLINE_LAST_READY):
+            bad?CC_TX_ONLINE_LAST_FAILED:phase==ONLINE_CANCELED?CC_TX_ONLINE_LAST_CANCELED:CC_TX_ONLINE_DESTINATION));
+        if(ready){
+            fit_label(status.x+59,status.y+25,status.w-71,1,muted,ONLINE_DESTINATION_DIR);
+            fit_label(status.x+59,status.y+43,status.w-71,1,ink,view->online_export_receipt.name);
+        }else if(bad||phase==ONLINE_CANCELED)cloud_wrap(status.x+59,status.y+28,status.w-71,1,ink,view->online_export_message,2);
+        else{
+            fit_label(status.x+59,status.y+25,status.w-71,1,ink,ONLINE_DESTINATION_DIR);
+            fit_label(status.x+59,status.y+43,status.w-71,1,muted,cc_text(CC_TX_ONLINE_NO_RECEIPT));
+        }
+    }
+    material_content_end(panel_clip);sc_close();
+    if(sc_partial_rows)return;
     shortcut_id(proto_settings_back,CC_TX_B_BACK_0208);
     fit_label(282,451,554,1,muted,view->settings_notice[0]?view->settings_notice:cc_text(CC_TX_PRESS_A_OR_TAP_AN_OPTION_0809));
 #include "workspace_end.inc"

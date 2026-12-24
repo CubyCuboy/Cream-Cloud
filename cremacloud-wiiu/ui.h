@@ -77,6 +77,7 @@ typedef struct {
     const char *notice, *own_ip;
     const LanServer *devices, *peer, *target, *links;
     const QueueView *queue;
+    uint64_t key_pulse_at;size_t key_pulse_key;
     size_t count, selected, game_selected, profile_selected, account_selected, key_selected, link_count, queue_selected, queue_cursor;
     unsigned account_network;
     bool account_games, account_panel, account_favorite_pending;
@@ -97,7 +98,8 @@ typedef struct {
     unsigned audio_slider_active,rest_seek_preview;
     unsigned rest_order_phase,rest_order_selected;
     uint64_t rest_order_since;
-    bool rest_controller_menu,rest_disconnect_on_sleep,sensor_bar_auto;
+    bool rest_controller_menu,rest_disconnect_on_sleep,sensor_bar_auto,rest_sleep_prompt,rest_sleep_disconnect;
+    unsigned rest_sleep_choice;
     unsigned sensor_bar_status;
     unsigned rest_controller_cursor,rest_controller_mask,rest_disconnect_target;
     unsigned rest_controller_kinds[4];
@@ -106,7 +108,8 @@ typedef struct {
     char rest_music_notice[144];
     uint64_t rest_started, rest_pour_started;
     TouchFx touch_fx;
-    bool gamepad_control,wiimote_control;
+    bool gamepad_control,wiimote_control,nunchuk_control;
+    unsigned rest_nunchuk_mask;
     unsigned controller_kind,controller_battery,controller_battery_max;
     bool controller_battery_valid,controller_charging;
     unsigned clock_hour,clock_minute;
@@ -394,3 +397,5 @@ bool ui_toggle_tv_hd(const char *mount);
 
 int ui_received_tab(const UiView *view);
 size_t ui_settings_count(const UiView *view);
+
+enum { UI_REST_SLEEP_KEEP=-8100,UI_REST_SLEEP_DISCONNECT=-8101,UI_REST_SLEEP_CANCEL=-8102 };

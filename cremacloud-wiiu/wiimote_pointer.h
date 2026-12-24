@@ -110,7 +110,7 @@ static inline bool wiimote_pointer_sample(WiiPointerTrack *track,uint64_t now,bo
        contradictory release+hold packet. Keep timestamp for release dispatch. */
     const bool clean_up=!held&&!trigger;
     const bool accepted=!released && track->armed && (trigger || (held && track->clean_up));
-    const bool held_accepted=!released && held && (accepted || track->cursor.held);
+    const bool held_accepted=!released && (held||accepted) && (accepted || track->cursor.held);
     const uint64_t press=accepted?(now?now:1):track->cursor.pressed_ms;
     track->cursor=(WiiPointerCursor){.visible=true,.x=px,.y=py,.clicked=accepted,
                                      .held=held_accepted,.pressed_ms=press};

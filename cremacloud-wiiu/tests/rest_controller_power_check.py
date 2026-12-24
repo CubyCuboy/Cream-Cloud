@@ -5,7 +5,7 @@ root=Path(__file__).resolve().parents[1]
 m=(root/'main.c').read_text('utf8');u=(root/'ui.c').read_text('utf8')
 auto=m[m.index('if(VPADSetLcdMode(VPAD_CHAN_0,VPAD_LCD_OFF)==0)'):m.index('display->phase==REST_DISPLAY_ASLEEP && power==REST_POWER_WAKE')]
 assert auto.index('display->phase=REST_DISPLAY_ASLEEP;')<auto.index('rest_controller_auto_allowed')
-assert 'WPADDisconnect' not in auto and 'rest_disconnect_controller(ch)' in auto
+assert 'WPADDisconnect' not in auto and 'rest_disconnect_controller(ch,gamepad_live)' in auto
 helper=m[m.index('static void rest_disconnect_controller('):m.index('static void external_plus_lost(')]
 assert 'WPADDisconnect((WPADChan)channel);' in helper and 'VPADSetLcdMode' not in helper and 'OSShutdown' not in helper
 assert 'rest_controller_single_allowed(mask,target,gamepad_live,!view.resting&&view.rest_display.phase==REST_DISPLAY_LIVE)' in m
@@ -34,7 +34,9 @@ for i,b in enumerate(bars):
     assert all(disjoint(b,a) for a in bars[:i])
 order=extract('rest_order_panel');controller=extract('rest_controller_panel')
 for i in range(3):assert contains(order,(473,268+43*i,318,36))
-for i in range(5):assert contains(controller,(190,149+44*i,474,40))
+for i in range(5):assert contains(controller,(117,126+52*i,620,46))
+assert 'view.rest_sleep_disconnect=view.rest_sleep_choice!=0;' in m
+assert 'rest_controller_auto_allowed(view.rest_sleep_disconnect,true,gamepad_live,' in m
 fixture=r"""
 #include <assert.h>
 #include <stdbool.h>

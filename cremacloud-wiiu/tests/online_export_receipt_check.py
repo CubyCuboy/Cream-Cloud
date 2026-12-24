@@ -20,15 +20,15 @@ assert present.count('draw_online_motion(')==3 # both GPU outputs and software
 scope_start=ui.index('static int sc_scope(const UiView *v){')
 scope_guard=ui[scope_start:ui.index('\n}',scope_start)]
 assert 'if(update_view()->phase==UPDATE_READY||v->online_exporting||' in scope_guard
-assert 'if(v->now_playing||v->online_plan_stage||v->rest_controller_menu)return SC_NONE;' in scope_guard
+assert 'if(v->now_playing||v->online_plan_stage||v->rest_controller_menu||v->rest_sleep_prompt)return SC_NONE;' in scope_guard
 screen_start=ui.index('static void draw_screen_base(const UiView *view)')
 base=ui[screen_start:ui.index('\n}',screen_start)]
 assert base.index('if(view->online_exporting)')<base.index('if(view->setup.active)')
 assert 'sc_close();draw_online_export(view);return;' in base
 assert 'if(ui_update_sheet(view)||view->online_exporting||view->online_plan_stage||view->rest_controller_menu)return -1;' in ui
-assert 'sc_open(' not in page and 'sc_open(' not in modal
+assert page.count('sc_open(')==1 and 'sc_open(SC_SETTINGS_OTHER,online_settings_viewport' in page and 'sc_open(' not in modal
 settings_page=page[page.index('static void draw_online_settings'):];assert settings_page.count('card(')==1 and 'card(online_settings_panel,border,cream)' in settings_page
-assert settings_page.count('settings_panel_heading(')==1 and settings_page.count('settings_panel_row(')==3
+assert settings_page.count('settings_panel_heading(')==2 and settings_page.count('settings_panel_row(')==1 and 'for(unsigned i=0;i<3;i++)' in settings_page
 assert 'online_show_until' not in main # terminal result displayed at actual completion
 assert 'online_exporting=false;dirty=true;' in main and 'online_exporting=false;view.online_export_phase=0;' not in main
 worker=main[main.index('static bool prepare_online_export('):main.index('static void *online_export_run(')]
@@ -45,6 +45,7 @@ a=ui.index('    if(view->online_plan_stage){',ui.index('int ui_touch(int x, int 
 touch=ui[a:ui.index('    if(view->setup.active)',a)]
 a=ui.index('        if(!view->cache_page && view->settings_page==6){')
 settings=ui[a:ui.index('        if (!view->cache_page && (!view->settings_page',a)]
+geometry=ui[ui.index("static int settings_document_reveal("):ui.index("static const Rect cache_detail_action=")]
 fixture=r"""
 #include <assert.h>
 #include <stdbool.h>
@@ -56,6 +57,7 @@ enum { WIDTH=854,HEIGHT=480,UI_NONE=-1,UI_BACK=-2,UI_ONLINE_DUMP=-2480,UI_ONLINE
 typedef struct {int x,y,w,h;} Rect;
 static const Rect proto_settings_back={168,442,101,32};
 #include "online_export_layout.h"
+""" + geometry + r"""
 enum CCIds {
 #define CC_ITEM(id, num, es, en) id=num,
 #include "localization_catalog.inc"
@@ -106,6 +108,16 @@ static int cloud_wrap(int x,int y,int w,int n,uint32_t c,const char *s,int max){
 static void shortcut_id(Rect r,CcTextId id){bounded(r);last_box=r;last_button=id;++buttons;}
 static void settings_panel_heading(int x,int y,int w,const Palette *p,const char *title){fit_label(x,y,w,3,p->text,title);}
 static void settings_panel_row(Rect r,const Palette *p,bool focus,bool divider){bounded(r);}
+enum {SC_SETTINGS_OTHER=1,SETTINGS_SECTION_H=36};
+static bool sc_partial_rows,sc_paint;
+static Rect sc_clip;
+static size_t sc_open(int scope,Rect r,int pitch,int columns,int h,int gap,size_t count,size_t pos){
+    assert(scope==SC_SETTINGS_OTHER&&pitch==1&&columns==1&&h==ONLINE_DOC_H&&count==ONLINE_DOC_H+ONLINE_DOC_RANGE);
+    assert(r.x==online_settings_viewport.x&&r.y==ONLINE_DOC_TOP&&r.w==online_settings_viewport.w);return pos;
+}
+static void sc_close(void){}
+static unsigned material_content_begin(Rect r,unsigned style,bool a,bool b,unsigned c){bounded(r);return 0;}
+static void material_content_end(unsigned scope){}
 static void focus_line(Rect r){}
 static void activity_line(int x,int y,int w){}
 static void draw_proto_shell(const UiView *v,unsigned page){}
@@ -157,13 +169,19 @@ int main(void){
   assert(shown("CC_TX_ONLINE_RESULT_CANCELED")==(phase==ONLINE_CANCELED));
   assert(online_export_action(phase,false,true,false,false,true,false)==ONLINE_ACTION_DISMISS);
   assert(online_export_action(phase,false,true,false,false,false,true)==ONLINE_ACTION_DISMISS);
-  v.online_exporting=false;new_frame();draw_online_settings(&v);
-  assert(outer_cards==1&&shown("CC_TX_ONLINE_SECTION_ACTIONS")&&shown("CC_TX_ONLINE_SECTION_RESULT"));
+  v.online_exporting=false;online_doc_pos=0;online_doc_last=v.settings_selected;new_frame();draw_online_settings(&v);
+  assert(outer_cards==1&&shown("CC_TX_ONLINE_SECTION_ACTIONS")&&!shown("CC_TX_ONLINE_SECTION_RESULT"));
+  for(unsigned i=0;i<3;++i){
+    Rect raw=online_setting_row(i);online_doc_pos=settings_document_reveal(online_doc_pos,raw,ONLINE_DOC_TOP,ONLINE_DOC_H,ONLINE_DOC_RANGE);
+    Rect row=settings_document_row(raw,online_doc_pos);
+    assert(touch(row.x+2,row.y+2,&v)==(int)i);
+    assert(touch(online_settings_viewport.x+online_settings_viewport.w-1,row.y+2,&v)==UI_NONE);
+  }
+  online_doc_pos=ONLINE_DOC_RANGE;new_frame();draw_online_settings(&v);assert(outer_cards==1&&shown("CC_TX_ONLINE_SECTION_RESULT"));
   assert(shown("CC_TX_ONLINE_LAST_READY")==(phase==ONLINE_OK));
   assert(shown("CC_TX_ONLINE_LAST_FAILED")==(phase==ONLINE_FAILED));
   assert(shown("CC_TX_ONLINE_LAST_CANCELED")==(phase==ONLINE_CANCELED));
-  assert(touch(online_settings_export.x+2,online_settings_export.y+2,&v)==0&&touch(online_settings_share.x+2,online_settings_share.y+2,&v)==1&&touch(online_settings_cache.x+2,online_settings_cache.y+2,&v)==2);
-  assert(touch(online_settings_status.x+2,online_settings_status.y+2,&v)==UI_NONE&&touch(online_settings_info.x+2,online_settings_info.y+2,&v)==UI_NONE&&touch(180,450,&v)==UI_BACK);
+  assert(touch(online_settings_status.x+2,online_settings_status.y+2-online_doc_pos,&v)==UI_NONE&&touch(180,450,&v)==UI_BACK);
   v.online_exporting=true;
  }
  v.online_exporting=false;v.online_plan_stage=1;

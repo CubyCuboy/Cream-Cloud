@@ -48,6 +48,12 @@ bool ui_cloud_entrance_active(const UiView *v){(void)v;return false;}
 bool ui_concentration_rect(const UiView *v,int row,int x,int y,CcFocusRect *r){(void)v;(void)row;(void)x;(void)y;*r=(CcFocusRect){10,130,200,50};return true;}
 void ui_scroll_abort(int i){(void)i;}
 void audio_play(SoundCue c){(void)c;}
+const char *cc_text(CcTextId id){(void)id;return "synthetic";}
+bool audio_has_tracks(void){return true;}
+bool audio_music_output_available(void){return true;}
+static MusicOrder order=MUSIC_ORDER_SEQUENTIAL;
+MusicOrder audio_music_order(void){return order;}
+bool audio_set_music_order(MusicOrder value){order=value;return true;}
 unsigned audio_effect_bank(void){return chosen_bank;}
 unsigned audio_effect_choice(SoundCue c){(void)c;return chosen_bank;}
 bool audio_choose_effect_bank(SoundCue c,unsigned b){assert(c==SOUND_KEY);chosen_bank=b;return true;}
@@ -81,7 +87,23 @@ int main(void){
  assert(t.kind==CC_FOCUS_EFFECT&&t.count==AUDIO_EFFECT_CHOICE_COUNT&&concentration_open(&v,t,-1,-1,125));
  hit=UI_NONE;assert(concentration_execute(&v,2,&hit)&&chosen_bank==2&&previews==1&&v.concentration.target.kind==CC_FOCUS_EFFECT&&hit==UI_NONE);
  assert(concentration_execute(&v,4,&hit)&&chosen_bank==4&&previews==2&&v.concentration.target.kind==CC_FOCUS_EFFECT&&hit==UI_NONE);
- puts("Concentration catalog: 8 actual contexts, command-only dispatch, stale Drive ID/private IP guards, file delete availability and repeated bank previews.");
+ v=(UiView){.resting=true};
+ t=concentration_target(&v,UI_REST_ORDER_OPEN,false);
+ assert(t.kind==CC_FOCUS_ORDER&&t.short_hit==UI_REST_ORDER_OPEN&&t.count==3);
+ bool dirty=false;CcFocusHold touch={0};
+ assert(concentration_poll(&v,&touch,t,true,true,false,50,145,100,&dirty)==CC_FOCUS_DEFER);
+ assert(concentration_poll(&v,&touch,(CcFocusTarget){0},false,true,false,52,146,580,&dirty)==CC_FOCUS_LONG);
+ assert(v.concentration.target.kind==CC_FOCUS_ORDER&&v.concentration.source.x==10&&dirty);
+ assert(concentration_poll(&v,&touch,(CcFocusTarget){0},false,false,false,52,146,588,&dirty)==CC_FOCUS_SWALLOW);
+ hit=UI_NONE;assert(concentration_execute(&v,2,&hit)&&order==MUSIC_ORDER_MANUAL&&hit==UI_NONE);
+ v=(UiView){.settings_open=true,.settings_page=2,.settings_selected=12};
+ t=concentration_target(&v,12,false);assert(t.kind==CC_FOCUS_ORDER);
+ assert(concentration_poll(&v,&concentration_ir,t,true,true,false,50,145,1000,&dirty)==CC_FOCUS_DEFER);
+ assert(concentration_poll(&v,&concentration_ir,(CcFocusTarget){0},false,true,false,70,146,1480,&dirty)==CC_FOCUS_LONG);
+ assert(v.concentration.target.kind==CC_FOCUS_ORDER);
+ assert(concentration_poll(&v,&concentration_ir,(CcFocusTarget){0},false,false,false,70,146,1490,&dirty)==CC_FOCUS_SWALLOW);
+ assert(concentration_execute(&v,1,&hit)&&order==MUSIC_ORDER_SHUFFLE);
+ puts("Concentration catalog: 9 actual contexts, command-only dispatch, stale Drive ID/private IP guards, file delete availability and repeated bank previews.");
 }
 '''
 with tempfile.TemporaryDirectory() as tmp:

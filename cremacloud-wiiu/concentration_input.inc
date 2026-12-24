@@ -14,20 +14,35 @@ static void concentration_add(CcFocusTarget *t,int command,int label,bool enable
 }
 static CcFocusTarget concentration_target(const UiView *v,int hit,bool key){
     CcFocusTarget t={0};
-    if(v->now_playing||v->online_plan_stage||v->rest_controller_menu||v->setup.active||v->resting||v->workspace_nav||v->queue_open||v->alerts_modal||v->offer_open||v->notch_demo||
+    if(v->now_playing||v->online_plan_stage||v->rest_controller_menu||v->setup.active||v->workspace_nav||v->queue_open||v->alerts_modal||v->offer_open||v->notch_demo||
        v->drop_plan||v->delete_dialog||v->transfer.page!=TRANSFER_NONE||v->update_layer||v->online_exporting||
        v->file_preview||v->file_delete||v->media_info||v->gallery_full||v->save_search||v->save_panel||v->account_panel||
-       (v->saved&&v->save_control)||(v->gallery&&(v->gallery_filter_nav||v->gallery_action_focus))||v->drive_rename_open||v->cloud_account_open||v->cloud_inspect||
+       (key&&v->saved&&v->save_control)||(key&&v->gallery&&(v->gallery_filter_nav||v->gallery_action_focus))||v->drive_rename_open||v->cloud_account_open||v->cloud_inspect||
        v->lan_ip_open||v->lan_detail_open||v->target||ui_update_sheet(v)||update_view()->phase==UPDATE_READY)return t;
     size_t row=hit>=0?(size_t)hit:SIZE_MAX;
+    if(v->resting){
+        if(key||hit!=UI_REST_ORDER_OPEN||v->rest_rockola||v->rest_volume_open||v->rest_seek_open||v->rest_order_phase||
+            v->rest_display.phase!=REST_DISPLAY_LIVE||!audio_has_tracks()||!audio_music_output_available())return t;
+        t.kind=CC_FOCUS_ORDER;t.row=0;t.short_hit=UI_REST_ORDER_OPEN;t.identity=0xCCA1u;
+        concentration_add(&t,MUSIC_ORDER_SEQUENTIAL,CC_TX_ORDER_SEQUENTIAL,true);
+        concentration_add(&t,MUSIC_ORDER_SHUFFLE,CC_TX_ORDER_SHUFFLE,true);
+        concentration_add(&t,MUSIC_ORDER_MANUAL,CC_TX_ORDER_MANUAL,true);
+        return t;
+    }
     if(v->settings_open){
+        if(v->settings_page==2&&!v->cache_page&&(key?v->settings_selected==12:row==12)&&audio_has_tracks()&&audio_music_output_available()){
+            t.kind=CC_FOCUS_ORDER;t.row=12;t.short_hit=12;t.identity=0xCCA2u;
+            concentration_add(&t,MUSIC_ORDER_SEQUENTIAL,CC_TX_ORDER_SEQUENTIAL,true);
+            concentration_add(&t,MUSIC_ORDER_SHUFFLE,CC_TX_ORDER_SHUFFLE,true);
+            concentration_add(&t,MUSIC_ORDER_MANUAL,CC_TX_ORDER_MANUAL,true);return t;
+        }
         if(v->settings_page!=UI_EFFECTS_PAGE||v->cache_page)return t;
         if(key)row=v->settings_selected;
         if(row<1||row>=2+SOUND_REST_POUR)return t;
         t.kind=CC_FOCUS_EFFECT;t.row=row;t.identity=row+1;
         if(row==1){for(unsigned i=0;i<4;++i)concentration_add(&t,(int)i,(int)i+1,true);}
         else for(unsigned i=0;i<AUDIO_EFFECT_CHOICE_COUNT;++i)concentration_add(&t,(int)i,(int)i,true);
-    }else if(v->files_open&&!v->file_storage&&!v->file_storage_focus){
+    }else if(v->files_open&&!v->file_storage&&(!key||!v->file_storage_focus)){
         const BrowserView *b=file_browser_view();if(key)row=v->files_selected;
         if(b->loading||row>=b->count)return t;
         const BrowserEntry *e=&b->entries[row];
@@ -96,23 +111,43 @@ static CcFocusTarget concentration_target(const UiView *v,int hit,bool key){
             concentration_add(&t,UI_MARK,CC_TX_MARK_0594,true);
         }
     }
-    return t;
+    t.short_hit=(int)t.row;return t;
 }
 static CcFocusTarget concentration_revalidate(const UiView *v,CcFocusTarget original){
-    CcFocusTarget current=concentration_target(v,(int)original.row,false);
+    CcFocusTarget current=concentration_target(v,original.short_hit,false);
     if(!cc_focus_same(original,current))return (CcFocusTarget){0};return current;
 }
-static bool concentration_open(UiView *v,CcFocusTarget t,int x,int y,uint64_t now){
-    if(v->concentration.target.kind||!cc_focus_available(t))return false;
-    const int hit=(int)t.row;CcFocusRect r={0};if(!ui_concentration_rect(v,hit,x,y,&r))return false;
+static bool concentration_open_source(UiView *v,CcFocusTarget t,CcFocusRect r,uint64_t now){
+    if(v->concentration.target.kind||!cc_focus_available(t)||r.w<8||r.h<8)return false;
     v->concentration=(CcFocusModal){.target=t,.source=r,.opened=now};
     if(t.kind==CC_FOCUS_EFFECT)v->concentration.selected=t.row==1?audio_effect_bank():audio_effect_choice((SoundCue)(t.row-2));
+    else if(t.kind==CC_FOCUS_ORDER)v->concentration.selected=(unsigned)audio_music_order();
     else if(!t.actions[0].enabled)v->concentration.selected=cc_focus_step(t,0,1);
     ui_scroll_abort(1);ui_scroll_abort(2);audio_play(SOUND_OPEN);return true;
 }
+static bool concentration_open(UiView *v,CcFocusTarget t,int x,int y,uint64_t now){
+    CcFocusRect r={0};if(!ui_concentration_rect(v,t.short_hit,x,y,&r))return false;
+    return concentration_open_source(v,t,r,now);
+}
 static unsigned concentration_poll(UiView *v,CcFocusHold *h,CcFocusTarget t,bool begin,bool down,bool blocked,int x,int y,uint64_t now,bool *dirty){
+    const bool start=!h->active&&begin&&down&&cc_focus_available(t);
+    CcFocusRect source={0};
+    if(start&&!blocked)(void)ui_concentration_rect(v,t.short_hit,x,y,&source);
+    /* Lock identity and actual rectangle at contact start, not a later transient
+       scroll-hit or IR jitter sample. Genuine drag/chord/lost contact cancels. */
+    if(h->active){
+        t=concentration_revalidate(v,h->target);
+        if(x>=0&&h->source.w>0){
+            CcFocusRect safe={h->source.x-4,h->source.y-4,h->source.w+8,h->source.h+8};
+            if(!cc_focus_contains(safe,x,y))blocked=true;
+        }
+    }
     unsigned result=cc_focus_hold(h,t,begin,down,blocked||v->concentration.target.kind,x,y,now);
-    if(result==CC_FOCUS_LONG){if(concentration_open(v,h->target,x,y,now))*dirty=true;else h->consumed=false;}
+    if(start&&h->active){h->source=source;h->slop=h==&concentration_ir?CC_FOCUS_IR_SLOP:CC_FOCUS_SLOP;}
+    if(result==CC_FOCUS_LONG){
+        if(concentration_open_source(v,h->target,h->source,now))*dirty=true;
+        else h->consumed=true; /* Never leak a failed long press as a short action. */
+    }
     return result;
 }
 static bool concentration_execute(UiView *v,unsigned choice,int *hit){
@@ -125,6 +160,13 @@ static bool concentration_execute(UiView *v,unsigned choice,int *hit){
         else audio_preview_cue(SOUND_MOVE);
         m->selected=t.row==1?audio_effect_bank():audio_effect_choice((SoundCue)(t.row-2));
         if(!accepted&&m->selected!=choice)audio_play(SOUND_ERROR);return true;
+    }
+    if(t.kind==CC_FOCUS_ORDER){
+        const bool saved=audio_set_music_order((MusicOrder)action);
+        if(!saved){char *notice=v->resting?v->rest_music_notice:v->settings_notice;
+            size_t capacity=v->resting?sizeof(v->rest_music_notice):sizeof(v->settings_notice);
+            snprintf(notice,capacity,"%s",cc_text(CC_TX_COULD_NOT_SAVE_PREFERENCE_0677));}
+        audio_play(saved?SOUND_TAB:SOUND_ERROR);v->concentration=(CcFocusModal){0};return true;
     }
     v->concentration=(CcFocusModal){0};
     switch(t.kind){

@@ -86,6 +86,7 @@ static uint32_t icon_mix(uint32_t a,uint32_t b,unsigned t)
     return c;
 }
 enum {PAD_MINUS,PAD_X,PAD_A,PAD_ZR,PAD_R,PAD_Y,PAD_B,PAD_LEFT};
+enum {CONTROL_WIIU,CONTROL_XBOX,CONTROL_PS4};
 """ + step + atlas_def + phase + cap + layout + liquid + r"""
 int main(void)
 {
@@ -191,6 +192,16 @@ int main(void)
     for(int y=0;y<REST_PLUS_H;++y)for(int x=0;x<REST_PLUS_W;++x)
         dif+=rest_plus_pixel(x,y,1,face,edge,legend)!=rest_plus_pixel(x,y,2,face,edge,legend);
     assert(dif>=5);
+    /* C and Z remain physical labels under each of the three chosen schemes. */
+    for(unsigned family=0;family<3;++family){
+        unsigned changed=0,opaque=0;
+        for(int y=0;y<REST_PLUS_H;++y)for(int x=0;x<REST_PLUS_W;++x){
+            uint32_t c=rest_plus_pixel(x,y,10+family*2,face,edge,legend),z=rest_plus_pixel(x,y,11+family*2,face,edge,legend);
+            changed+=c!=z;opaque+=(c&255)>0;
+        }
+        assert(changed>12&&opaque>200);
+    }
+
     return 0;
 }
 """

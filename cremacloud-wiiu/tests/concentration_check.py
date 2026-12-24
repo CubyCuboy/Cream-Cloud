@@ -60,6 +60,19 @@ int main(void){
  assert(cc_focus_click(&c,10,false,false,false,90,120,action,none)==none);
  assert(cc_focus_click(&c,9,true,true,false,90,120,action,none)==none);
  assert(cc_focus_click(&c,9,false,false,false,95,125,close,none)==none);
+ CcFocusModal modal={.target=target(CC_FOCUS_MEDIA),.opened=1000};
+ assert(!cc_focus_interactive(&modal,1000,false));
+ assert(cc_focus_travel(&modal,1000,false)==0&&cc_focus_travel(&modal,1210,false)==256);
+ assert(cc_focus_action_progress(&modal,1,1102,false)==0);
+ assert(cc_focus_action_progress(&modal,0,1200,false)==256);
+ assert(cc_focus_interactive(&modal,1500,false));
+ cc_focus_close(&modal,1500,2,false);
+ assert(!cc_focus_interactive(&modal,1501,false)&&!cc_focus_closed(&modal,1501,false));
+ assert(cc_focus_travel(&modal,1510,false)<256&&cc_focus_closed(&modal,1685,false));
+ assert(modal.close_choice==2);
+ modal=(CcFocusModal){.target=target(CC_FOCUS_MEDIA),.opened=2000};
+ cc_focus_close(&modal,2010,-1,false);
+ assert(!cc_focus_action_progress(&modal,0,2011,false)); /* no ghost actions while early closing */
  puts("Concentration: short/long exactly once, drag/chord/stale identity fences, disabled hits, side geometry and outside dismiss.");
 }
 '''
@@ -72,7 +85,7 @@ main=(root/'main.c').read_text('utf8');ui=(root/'ui.c').read_text('utf8');catalo
 assert 'cc_focus_hold(h,t,begin,down,blocked||v->concentration.target.kind' in catalog
 assert 'concentration_revalidate(v,m->target)' in catalog and 'm->target.actions[choice].command!=t.actions[choice].command' in catalog
 assert 'drive_cloud_item_id(row)' in catalog and 'snprintf(t.stable,sizeof(t.stable),"%s",id)' in catalog
-assert 'view.concentration.target.kind||hit==UI_NONE)goto update_input_finished' in main
+assert 'if(cc_focus_closed(m,controller_now,reduced))' in main and 'if(hit!=UI_NONE)goto concentration_dispatch;' in main
 assert 'focus_ir_block=gamepad_action||!ir.visible||ir.grab_block||ir_drawer||ir_grip||ir_rail_grip' in main
 assert 'ui_modal_cached_blur(1);draw_concentration(view)' in ui
 for context in ('GAME','PROFILE','ACCOUNT','MEDIA','CLOUD','FILE','PEER','EFFECT'):
