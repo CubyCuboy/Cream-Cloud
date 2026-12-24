@@ -9,7 +9,11 @@ enum { SC_NONE,SC_DOCK_SUM,SC_DOCK_PEER,SC_DOCK_TX,SC_ALERTS,SC_SETTINGS,
 typedef struct {Rect r;int pitch,per,visible,horiz;size_t count,base;} ScZone;
 static ScZone sc_z[SC_TOTAL];static KineticScroll sc_pan;
 static int sc_owner,sc_key,sc_pointer,sc_paint,sc_diff,sc_extra,sc_hit,sc_output_px;
-static uint64_t sc_deadline30;
+static uint64_t sc_deadline30; /* shared phase, period is measured 30/60Hz */
+static CcScrollPacing sc_pacing;
+static CcScrollFollow sc_follow;static bool sc_follow_owned;
+static struct {int kind,key;ScZone zone;float from;uint64_t ms;bool active;} sc_nav;
+static uint64_t sc_sound_at;static bool sc_sound_played;
 static size_t sc_hit_first,sc_mapped_base;
 static bool sc_dock_target,sc_rail;static unsigned sc_revoked; /* bit per physical source */
 static unsigned sc_bit(int id){return id==1?1u:id==2?2u:0u;}
@@ -81,6 +85,36 @@ static Rect sc_clip={0,0,WIDTH,HEIGHT};
 static int sc_scope(const UiView *v);
 static int sc_context(const UiView *v);
 static int sc_pos(void){return (int)(sc_pan.p+0.5f);}
+/* Physical grip follows raw axis; only sound feedback is discretized.
+ * A continuous document registered as pitch=1 must not lock the audio
+ * device on EVERY pixel, nor queue a burst after a fast swipe. */
+static void sc_feedback(const ScZone *z,int before,int after,uint64_t ms){
+ const int stride=z->pitch<32?32:z->pitch;
+ int delta=after/stride-before/stride;
+ if(!delta)return;
+ if(sc_sound_played&&ms>=sc_sound_at&&ms-sc_sound_at<55u)return;
+ audio_scroll_step(z->horiz,delta);sc_sound_played=true;sc_sound_at=ms;
+}
+static bool sc_follow_kind(int k){
+ /* The LAN topology pages atomically and Debug fetches a bounded row
+  * window. The three animated shelves already have their own transitions. */
+ return k!=SC_LAN_MAP&&k!=SC_DEBUG&&k!=SC_SAVES&&k!=SC_ACCOUNTS&&k!=SC_GALLERY&&k!=SC_RECEIVED&&k!=SC_SAVE_LEGACY;
+}
+static void sc_nav_capture(const UiView *v,uint64_t ms,float from){
+ int k=sc_scope(v);
+ sc_nav.active=false;
+ if(!sc_scrollable(k)||!sc_follow_kind(k))return;
+ const ScZone *z=&sc_z[k];
+ sc_nav.kind=k;sc_nav.key=sc_context(v);sc_nav.zone=*z;sc_nav.ms=ms;
+ sc_nav.from=from<0?(float)(z->base/z->per)*z->pitch:from;sc_nav.active=true;
+}
+static void sc_nav_validate(const UiView *v,uint64_t ms){
+ if(sc_nav.active&&(sc_nav.kind!=sc_scope(v)||sc_nav.key!=sc_context(v)||ms<sc_nav.ms||ms-sc_nav.ms>180u))sc_nav.active=false;
+}
+static bool sc_nav_same(const ScZone *a,const ScZone *b){
+ return a->r.x==b->r.x&&a->r.y==b->r.y&&a->r.w==b->r.w&&a->r.h==b->r.h&&
+       a->pitch==b->pitch&&a->per==b->per&&a->visible==b->visible&&a->horiz==b->horiz&&a->count==b->count;
+}
 static size_t sc_index(size_t nominal){return sc_hit?sc_hit_first:nominal;}
 /* LAN's topology has six fixed nodes around a console. Gestures page the
   * graph as a unit; unlike a list, per-row hit coordinates must not move. */
@@ -104,6 +138,21 @@ size_t ui_scroll_dock_base(size_t nominal){return sc_dock_target?sc_mapped_base:
 static size_t sc_open(int kind,Rect viewport,int pitch,int per,int visible,int horiz,size_t count,size_t native){
  ScZone *z=&sc_z[kind];*z=(ScZone){viewport,pitch,per,visible,horiz,count,native};
  sc_paint=0;sc_diff=0;sc_extra=0;
+ if(sc_nav.active&&sc_nav.kind==kind){
+  sc_nav.active=false;
+  if(!sc_owner&&sc_nav_same(z,&sc_nav.zone)&&sc_scrollable(kind)){
+   const size_t rows=(count+per-1)/(size_t)per;
+   const float limit=(float)(rows-visible)*pitch;
+   const float target=ks_clamp((float)(native/per)*pitch,limit),from=ks_clamp(sc_nav.from,limit);
+   const float distance=fabsf(target-from);
+   /* A jump between distant pages is a real jump, not a long scrolling show. */
+   if(distance>=2.f&&distance<=(float)(horiz?viewport.w:viewport.h)*1.5f){
+    sc_owner=kind;sc_key=sc_nav.key;sc_follow_owned=true;sc_follow=(CcScrollFollow){0};
+    cc_scroll_follow_begin(&sc_follow,from,target,sc_nav.ms);
+    sc_pan=(KineticScroll){.p=from,.limit=limit};sc_output_px=sc_pos();sc_deadline30=0;
+   }
+  }
+ }
  if(sc_owner!=kind || pitch<=0)return native;
  size_t rows=(count+per-1)/(size_t)per;
  sc_pan.limit=rows>(size_t)visible?(float)(rows-visible)*pitch:0;
@@ -123,7 +172,8 @@ static void sc_close(void){
 #endif
  sc_paint=0;sc_extra=sc_diff=0;sc_clip=(Rect){0,0,WIDTH,HEIGHT};}
 static bool sc_point(int x,int y){return x>=sc_clip.x && y>=sc_clip.y && x<sc_clip.x+sc_clip.w && y<sc_clip.y+sc_clip.h;}
-static void sc_reset(void){if(sc_pointer&&sc_pan.down)sc_revoked|=sc_bit(sc_pointer);sc_rail=false;sc_owner=0;sc_pointer=0;sc_deadline30=0;sc_pan=(KineticScroll){0};}
+static void sc_reset(void){if(sc_pointer&&sc_pan.down)sc_revoked|=sc_bit(sc_pointer);sc_rail=false;sc_owner=0;sc_pointer=0;sc_deadline30=0;sc_pan=(KineticScroll){0};
+ sc_follow=(CcScrollFollow){0};sc_follow_owned=false;sc_nav.active=false;sc_pacing=(CcScrollPacing){0};}
 static int sc_gesture_type(int kind){return kind>0 && kind<SC_TOTAL;}
 bool ui_scroll_at(const UiView *v,int x,int y){
  int k=sc_scope(v);if(!sc_scrollable(k))return false;
@@ -166,10 +216,14 @@ static bool sc_press(const UiView *v,int pointer,int x,int y,uint64_t ms){
  bool same=sc_owner==k&&sc_key==ctx;
  float p=same?sc_pan.p:(float)(z->base/z->per)*z->pitch;
  if(!same)sc_pan=(KineticScroll){0};
- sc_rail=sc_is_rail(k,&r,x,y);sc_deadline30=0;sc_owner=k;sc_key=ctx;sc_pointer=pointer;
+ /* Catch the last presented position if a D-pad easing is in flight. */
+ if(sc_follow_owned&&same)p=(float)sc_output_px;
+ sc_follow=(CcScrollFollow){0};sc_follow_owned=false;sc_nav.active=false;
+ sc_rail=sc_is_rail(k,&r,x,y);sc_deadline30=0;sc_pacing=(CcScrollPacing){0};sc_owner=k;sc_key=ctx;sc_pointer=pointer;
+ sc_sound_played=false;
  ks_begin(&sc_pan,p,(float)(rows-z->visible)*z->pitch,z->horiz?x:y,z->horiz?y:x,ms);
  if(!same)sc_output_px=sc_pos();
- if(sc_rail){const int before=sc_pos()/z->pitch;
+ if(sc_rail){const int before=sc_pos();
   Rect thumb=sc_rail_thumb(k,false);int along=z->horiz?x:y;
   int start=z->horiz?thumb.x:thumb.y,len=z->horiz?thumb.w:thumb.h;
   Rect track=sc_track(k,&r);
@@ -182,7 +236,7 @@ static bool sc_press(const UiView *v,int pointer,int x,int y,uint64_t ms){
   }else{
    sc_rail_offset=len*.5f;sc_rail_position(z,along);
   }
-  const int delta=sc_pos()/z->pitch-before;if(delta)audio_scroll_step(z->horiz,delta);}
+  sc_feedback(z,before,sc_pos(),ms);}
  return true;
 }
 static bool sc_map(const UiView *v,int *x,int *y){
@@ -201,12 +255,10 @@ bool ui_scroll_drag(int id,int x,int y,uint64_t ms){
  if(sc_pointer!=id || !sc_owner)return false;
  if(!sc_scrollable(sc_owner)){sc_reset();return true;}
  const ScZone *z=&sc_z[sc_owner];
- const int stride=z->pitch>0?z->pitch:1;
- const int before=sc_pos()/stride;
+ const int before=sc_pos();
  const bool used=sc_rail || ks_drag(&sc_pan,z->horiz?x:y,z->horiz?y:x,ms);
  if(sc_rail)sc_rail_position(z,z->horiz?x:y);
- const int after=sc_pos()/stride;
- if(after!=before)audio_scroll_step(z->horiz,after-before);
+ sc_feedback(z,before,sc_pos(),ms);
  return used;
 }
 bool ui_scroll_release(int id,uint64_t ms,bool reduce){
@@ -217,7 +269,7 @@ bool ui_scroll_release(int id,uint64_t ms,bool reduce){
  bool used=ks_release(&sc_pan,ms,reduce);return used;
 }
 void ui_scroll_abort(int id){if(sc_pointer==id){sc_revoked|=sc_bit(id);sc_pointer=0;sc_rail=false;sc_pan.down=false;sc_pan.v=0;}}
-static bool sc_moving(void){return (sc_pan.drag&&sc_pan.down) || (!sc_pan.down&&sc_pan.v!=0);}
+static bool sc_moving(void){return sc_follow.active||(sc_pan.drag&&sc_pan.down) || (!sc_pan.down&&sc_pan.v!=0);}
 static size_t sc_reveal_target(size_t old,const ScZone *z){
  size_t base=(size_t)(sc_pos()/z->pitch)*z->per;
  size_t end=base+(size_t)z->per*z->visible;

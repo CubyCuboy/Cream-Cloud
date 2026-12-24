@@ -21,7 +21,7 @@ typedef struct{int x,y,w,h;}Rect;
 enum{WIDTH=854,HEIGHT=480,LOG_LINE=208};
 static uint32_t canvas[WIDTH*HEIGHT],reference[WIDTH*HEIGHT],store[WIDTH*HEIGHT];
 static int sc_owner,sc_output_px,pos;static bool moving=true;
-static uint64_t sc_deadline30;
+static uint64_t sc_deadline30;static CcScrollPacing sc_pacing;
 static int sc_pos(void){return pos;}
 static bool sc_moving(void){return moving;}
 static char log_line[LOG_LINE];static bool running=true;
@@ -30,8 +30,8 @@ static void enqueue(const char *s){snprintf(log_line,sizeof(log_line),"%s",s);}
 int main(void){
   /* A pointer-only/steam present must not consume the next list deadline.
      Both types of controller share these exact production entry points. */
-  for(int pointer=1;pointer<=2;pointer++){
-    sc_owner=1;sc_output_px=0;pos=0;sc_deadline30=0;
+  for(int fast=0;fast<2;fast++)for(int pointer=1;pointer<=2;pointer++){
+    sc_owner=1;sc_output_px=0;pos=0;sc_deadline30=0;sc_pacing=(CcScrollPacing){.fast=fast};
     unsigned delivered=0,repeats=0;
     for(uint64_t ms=0;ms<1000;ms++){
       if(ms%17==1)pos+=pointer;
@@ -41,7 +41,7 @@ int main(void){
         uint64_t old=sc_deadline30;ui_scroll_did_animate(ms);assert(old==sc_deadline30);++repeats;
       }else if(pos!=sc_output_px){assert(!ui_scroll_overlay_allowed(ms));}
     }
-    assert(delivered>=29&&delivered<=31&&repeats);
+    if(fast)assert(delivered>=58&&delivered<=60&&repeats);else assert(delivered>=29&&delivered<=31&&repeats);
   }
   /* A patterned backdrop and previous scrollbar cursor must restore exactly,
      without overwriting stationary pixels on the left, top or bottom. */
@@ -64,4 +64,4 @@ with tempfile.TemporaryDirectory() as tmp:
     cmd=(["cl","/nologo","/std:c11","/O2",f"/I{root}","check.c"] if shutil.which("cl")
          else ["cc","-std=c11","-O2","-I",str(root),"check.c","-lm","-o",exe])
     subprocess.run(cmd,cwd=d,check=True);subprocess.run([str(d/exe)],cwd=d,check=True)
-print("Retained scroll: steady 30Hz model, interleaved overlay fairness, exact patterned background and rail, and post-present unique-position diagnostics passed.")
+print("Retained scroll: adaptive 30/60Hz deadlines, interleaved overlay fairness, exact patterned background and rail, and post-present unique-position diagnostics passed.")

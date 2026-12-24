@@ -11,15 +11,46 @@ typedef struct {
  uint64_t stamp, moved, tick;
  bool down, drag, stopped, rejected;
 } KineticScroll;
-/* One phase-locked 30 Hz deadline (thirds of a millisecond). Rendering time
- * is part of each period, not a delay to add after presentation. Long stalls
- * re-anchor without replaying stale positions or burst-redrawing old frames. */
+/* Phase-locked 30/60 Hz deadlines (thirds of a millisecond).
+ * Promote only after several actually completed light GPU frames. One
+ * expensive frame drops back to 30Hz; a short retry cooldown prevents oscillation.
+ * No queued catch-up frames; a long stall re-anchors to the current time. */
+typedef struct {unsigned good,cooldown;bool fast;} CcScrollPacing;
+static inline unsigned cc_scroll_period(const CcScrollPacing *p){return p->fast?50u:100u;}
+static inline void cc_scroll_observe(CcScrollPacing *p,unsigned work_us,unsigned frame_us){
+ if(p->fast){
+  if(work_us>13500u||frame_us>20500u){p->fast=false;p->good=0;p->cooldown=8;}
+  return;
+ }
+ if(p->cooldown){--p->cooldown;return;}
+ if(work_us<=10000u&&frame_us<=18000u){
+  if(++p->good>=4u){p->fast=true;p->good=0;}
+ }else p->good=0;
+}
 static inline bool cc_scroll_due(uint64_t due,uint64_t ms){return !due||ms*3u+2u>=due;}
-static inline uint64_t cc_scroll_presented(uint64_t due,uint64_t ms){
+static inline uint64_t cc_scroll_advance(uint64_t due,uint64_t ms,unsigned period){
  const uint64_t t=ms*3u;
- if(!due||t>=due+100u)return t+100u;
+ if(!due||(t>due&&t-due>period/2u))return t+period; /* skip late slots, never burst */
  if(t+2u<due)return due; /* unrelated, urgent model redraw before this slot */
- return due+100u;
+ return due+period;
+}
+static inline uint64_t cc_scroll_presented(uint64_t due,uint64_t ms){return cc_scroll_advance(due,ms,100u);}
+/* A controller step moves directly to its next focus; only the viewport
+ * follows over a short easing curve. A repeated step retargets from the
+ * current position, and a drag interrupts without waiting for the curve. */
+typedef struct {float from,to;uint64_t at;unsigned duration;bool active;} CcScrollFollow;
+static inline void cc_scroll_follow_begin(CcScrollFollow *f,float from,float to,uint64_t ms){
+ float distance=fabsf(to-from);
+ unsigned duration=120u+(unsigned)(distance<120.f?distance/2.f:60.f);
+ *f=(CcScrollFollow){from,to,ms,duration,from!=to};
+}
+static inline float cc_scroll_follow_at(CcScrollFollow *f,uint64_t ms){
+ if(!f->active)return f->to;
+ uint64_t elapsed=ms>=f->at?ms-f->at:0;
+ if(elapsed>=f->duration){f->active=false;return f->to;}
+ /* Time-based ease-out: immediate response, progressively smaller steps. */
+ float u=1.f-(float)elapsed/(float)f->duration;
+ return f->to+(f->from-f->to)*u*u;
 }
 static inline float ks_clamp(float p,float ceiling){return p<0?0:p>ceiling?ceiling:p;}
 static inline void ks_begin(KineticScroll *s,float position,float limit,int along,int across,uint64_t ms){
@@ -42,8 +73,10 @@ static inline bool ks_drag(KineticScroll *s,int along,int across,uint64_t ms) {
   float iv=(float)delta/(float)dt;
   if(iv>3.4f)iv=3.4f;if(iv< -3.4f)iv=-3.4f;
   const float weight=dt>80?0.90f:(float)dt/((float)dt+16.f);
+  if(iv*s->v<0.f && (delta>=2||delta<=-2))s->v=0.f; /* a real reversal cannot fling in the old direction */
   s->v+=(iv-s->v)*weight;
-  s->p=ks_clamp(s->p+delta,s->limit);
+  const float next=s->p+delta;
+  s->p=ks_clamp(next,s->limit);if(next!=s->p)s->v=0.f;
   s->last=along;s->moved=ms;
  }
  s->stamp=ms;return true;
@@ -51,7 +84,11 @@ static inline bool ks_drag(KineticScroll *s,int along,int across,uint64_t ms) {
 static inline bool ks_release(KineticScroll *s,uint64_t ms,bool reduce) {
  if(!s->down)return false;
  s->down=false;s->tick=ms;
- if(!s->drag || reduce || ms<s->moved || ms-s->moved>85 || fabsf(s->v)<0.12f)s->v=0;
+ if(!s->drag || reduce || ms<s->moved || ms-s->moved>=85 || fabsf(s->v)<0.12f)s->v=0;
+ else if(ms-s->moved>16){ /* paused finger, progressively shorter coast */
+  const float remaining=(85.f-(float)(ms-s->moved))/69.f;
+  s->v*=remaining*remaining;if(fabsf(s->v)<.12f)s->v=0;
+ }
  return s->drag || s->stopped;
 }
 static inline bool ks_tick(KineticScroll *s,uint64_t ms) {

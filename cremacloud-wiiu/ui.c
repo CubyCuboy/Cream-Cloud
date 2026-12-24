@@ -546,7 +546,8 @@ static struct {
 static struct {uint32_t *bg;size_t cap,count,rejected;Rect r,back;int owner,ctx;unsigned birth;bool valid;} scroll_tile;
 static bool sc_partial_rows;
 static bool scroll_tile_kind(int k){return k==SC_SAVES||k==SC_SETTINGS||k==SC_GALLERY||
-    k==SC_ACCOUNTS||k==SC_DOCK_PEER||k==SC_DOCK_TX;}
+    k==SC_ACCOUNTS||k==SC_DOCK_PEER||k==SC_DOCK_TX||k==SC_APPEARANCE||k==SC_INPUT_SETTINGS||
+    k==SC_CONNECTION_SETTINGS||k==SC_CACHE_SETTINGS||k==SC_PRIVACY||(k==SC_SETTINGS_OTHER&&sc_z[k].pitch==1);}
 static void scroll_tile_copy(Rect r,uint32_t *bg,bool store){
     for(int y=0;y<r.h;y++){
         uint32_t *row=canvas+(size_t)(r.y+y)*WIDTH+r.x,*cache=bg+(size_t)y*r.w;
@@ -5055,9 +5056,11 @@ static void draw_cache_settings(const UiView *v)
     const bool can_clear=v->cache.ready && count[g]>0;
     char size[48],detail[156];
     const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
+    if(!sc_partial_rows){
     draw_proto_shell(v,7);draw_notch(v);
     fit_label(169,81,642,1,muted,cc_text(CC_TX_SETTINGS_0154));
     fit_label(169,101,628,3,ink,cc_text(CC_TX_CACHE_AND_STORAGE_0241));
+    }
     if(busy){
         card((Rect){168,165,670,211},border,cream);
         settings_panel_heading(pane_x(pane_wide,182),172,pane_x(pane_wide,823)-pane_x(pane_wide,182),p,
@@ -5080,10 +5083,12 @@ static void draw_cache_settings(const UiView *v)
     format_cache_size(size,sizeof(size),overview?bytes[0]+bytes[1]+bytes[2]+bytes[4]:bytes[g]);
     if(overview){
         const Rect viewport={180,CACHE_DOC_TOP,634,CACHE_DOC_H};
+        if(!sc_partial_rows){
         card((Rect){168,130,670,270},border,cream); /* one panel for all cache categories */
         settings_panel_heading(pane_x(pane_wide,180),132,pane_x(pane_wide,823)-pane_x(pane_wide,180),p,cc_text(CC_TX_CACHE_OVERVIEW));
         snprintf(detail,sizeof(detail),"%s: %s",cc_text(CC_TX_TOTAL_1218),size);
         fit_label(654,146,165,1,accent,detail);
+        }
         if(cache_doc_last!=v->settings_selected){
             cache_doc_pos=settings_document_reveal(cache_doc_pos,cache_list_card(v->settings_selected<5?v->settings_selected:0),CACHE_DOC_TOP,CACHE_DOC_H,CACHE_DOC_RANGE);
             cache_doc_last=v->settings_selected;
@@ -5098,6 +5103,7 @@ static void draw_cache_settings(const UiView *v)
             settings_panel_tile(pane_rect(pane_wide,r),p,v->settings_selected==i&&!v->workspace_nav,icons[i],cc_text(names[i]),detail);
         }
         sc_close();
+        if(sc_partial_rows)return;
         if(v->settings_notice[0]){
             format_cache_size(size,sizeof(size),v->cache_reclaimed);
             snprintf(detail,sizeof(detail),cc_text(CC_TX_CACHE_RECLAIMED),size);
@@ -5242,10 +5248,12 @@ static const char *connection_global_rule(unsigned rule)
 static void draw_connections_settings(const UiView *view)
 {
 #include "workspace_begin.inc"
+    if(!sc_partial_rows){
     draw_proto_shell(view,7);
     draw_notch(view);
     label(169,82,648,1,muted,cc_text(CC_TX_SETTINGS_NETWORK_AND_PRIVACY_0109));
     label(169,100,648,3,ink,cc_text(CC_TX_CONNECTION_SETTINGS_0302));
+    }
     const bool server=view->hosting;
     const bool linked=view->link_count!=0;
     const bool shown=!view->lan_private_ips && view->lan_show_ip && view->own_ip && *view->own_ip;
@@ -5258,6 +5266,7 @@ static void draw_connections_settings(const UiView *view)
     snprintf(permissions,sizeof(permissions),"%u %s",(unsigned)saved,saved==1?cc_text(CC_TX_SAVED_NAME_1176):cc_text(CC_TX_SAVED_NAMES_1177));
     const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
     /* Network summary and all grouped options share one continuous panel. */
+    if(!sc_partial_rows){
     card((Rect){connection_status.x,135,connection_status.w,296},border,cream);
     settings_panel_row(pane_rect(pane_wide,connection_status),p,false,true);
     pill((Rect){181,150,39,39},10,beige);
@@ -5276,6 +5285,7 @@ static void draw_connections_settings(const UiView *view)
         action_icon(connection_ip.x+10,connection_ip.y+4,2,shown?ICON_EYE_OFF:ICON_EYE,accent);
     }
 
+    }
     const char *titles[]={cc_text(CC_TX_LAN_RECEIVING_0844),cc_text(CC_TX_IP_VISIBILITY_1079),cc_text(CC_TX_REAL_TIME_STATUS_0448),cc_text(CC_TX_INTERNET_SPEED_TEST_0798),cc_text(CC_TX_SAVED_DEVICES_0376)};
     const char *values[]={connection_global_rule(lan_global_rule()),
         view->lan_private_ips?cc_text(CC_TX_ALWAYS_HIDDEN_0718):cc_text(CC_TX_HIDDEN_BY_DEFAULT_0723),view->lan_live_status?cc_text(CC_TX_ENABLED_0138):cc_text(CC_TX_DISABLED_0348),
@@ -5300,6 +5310,7 @@ static void draw_connections_settings(const UiView *view)
         settings_panel_tile(pane_rect(pane_wide,r),p,view->settings_selected==i&&!view->workspace_nav,icons[i],titles[i],values[i]);
     }
     sc_close();
+    if(sc_partial_rows)return;
     shortcut_id(proto_settings_back,CC_TX_B_BACK_0208);
     fit_label(249,451,585,1,muted,view->settings_notice[0]?view->settings_notice:cc_text(CC_TX_PRESS_A_OR_TAP_AN_OPTION_0809));
 #include "workspace_end.inc"
@@ -5308,23 +5319,27 @@ static void draw_connections_settings(const UiView *view)
 static void draw_privacy_settings(const UiView *view)
 {
 #include "workspace_begin.inc"
+    if(!sc_partial_rows){
     draw_proto_shell(view,7);
     draw_notch(view);
     label(169,82,648,1,muted,cc_text(CC_TX_CONNECTION_SETTINGS_PRIVACY_0236));
+    }
     const bool detail=view->lan_rule_addresses;
     const bool show_ip=!view->lan_private_ips && view->lan_rules_show_ip;
     LanServer group={0};
     if(detail)lan_permission_group_peer(view->lan_rule_group,0,&group);
-    fit_label(169,100,648,3,ink,detail&&*group.name?group.name:cc_text(CC_TX_SAVED_DEVICES_0376));
+    if(!sc_partial_rows)fit_label(169,100,648,3,ink,detail&&*group.name?group.name:cc_text(CC_TX_SAVED_DEVICES_0376));
     const unsigned rule=lan_global_rule();
     const char *subtitle=rule?cc_text(CC_TX_THE_GLOBAL_RULE_TAKES_PRECEDENCE_OVER_0550):detail?
         cc_text(CC_TX_EVERY_ADDRESS_HAS_ITS_OWN_RULE_PERMISS_0242):
         cc_text(CC_TX_THE_DEVICE_RULE_APPLIES_IF_NONE_EXISTS_0916);
     const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
+    if(!sc_partial_rows){
     card((Rect){privacy_policy.x,privacy_policy.y,privacy_policy.w,251},border,cream);
     char info[96];snprintf(info,sizeof(info),cc_text(CC_TX_RECEPTION_S_0846),connection_global_rule(rule));
     settings_panel_heading(pane_x(pane_wide,180),140,pane_x(pane_wide,824)-pane_x(pane_wide,180),p,info);
     fit_label(184,180,635,1,muted,subtitle);
+    }
     const size_t count=privacy_count(view),first=sc_open(SC_PRIVACY,(Rect){180,205,640,180},46,1,4,0,count,privacy_first(view->settings_selected,count));
     for(unsigned i=0;i<(PRIVACY_ROWS+sc_extra) && first+i<count;++i) {
         const size_t index=first+i;
@@ -5355,6 +5370,7 @@ static void draw_privacy_settings(const UiView *view)
         }
     }
     sc_close();
+    if(sc_partial_rows)return;
     if(!count) {
         action_icon(191,241,3,ICON_LAN,accent);
         fit_label(233,235,569,2,ink,cc_text(CC_TX_NO_SAVED_PERMISSIONS_0637));
@@ -5640,17 +5656,19 @@ static void draw_language_settings(const UiView *view)
 static void draw_controller_settings(const UiView *view)
 {
 #include "workspace_begin.inc"
+    if(!sc_partial_rows){
     draw_proto_shell(view,7);draw_notch(view);
     label(168,78,670,1,muted,cc_text(CC_TX_SETTINGS_INPUT_0106));
     action_icon(170,97,3,ICON_GAMEPAD,accent);
     label(208,96,608,3,ink,cc_text(CC_TX_CONTROLS_0314));
     fit_label(168,126,650,1,muted,cc_text(CC_TX_CONTROL_SETTINGS_DETAIL));
+    }
     if(input_doc_last!=view->settings_selected){
         input_doc_pos=settings_document_reveal(input_doc_pos,controller_option_rect(view->settings_selected<CONTROL_OPTION_COUNT?view->settings_selected:0),145,CONTROL_DOC_H,CONTROL_DOC_RANGE);
         input_doc_last=view->settings_selected;
     }
     Rect viewport={168,145,654,CONTROL_DOC_H};
-    card(viewport,border,cream); /* single parent for the complete controls document */
+    if(!sc_partial_rows)card(viewport,border,cream); /* single parent for the complete controls document */
     input_doc_pos=(int)sc_open(SC_INPUT_SETTINGS,viewport,1,1,CONTROL_DOC_H,0,CONTROL_DOC_H+CONTROL_DOC_RANGE,(size_t)input_doc_pos);
     if(!sc_paint)sc_clip=pane_rect(pane_wide,viewport);
     const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
@@ -5662,6 +5680,7 @@ static void draw_controller_settings(const UiView *view)
             (notch_options&NOTCH_REDUCE_MOTION)!=0,view->gamepad_control,cc_language_mode(),solid_style);
     }
     sc_close();
+    if(sc_partial_rows)return;
     /* Shared scrollbar is drawn once by the HUD. No second baked rail. */
     shortcut_id(proto_settings_back,CC_TX_B_BACK_0208);
     fit_label(284,441,550,1,muted,view->settings_notice[0]?view->settings_notice:cc_text(CC_TX_PRESS_A_OR_TAP_TO_CHANGE_LIVE_PREVIEW_0101));
@@ -5677,16 +5696,18 @@ static bool sound_control_enabled(size_t i){
 }
 static void draw_sound_settings(const UiView *view){
 #include "workspace_begin.inc"
+    if(!sc_partial_rows){
     draw_proto_shell(view,7);draw_notch(view);
     label(168,78,670,1,muted,cc_text(CC_TX_SETTINGS_0154));
     action_icon(170,97,3,ICON_SPEAKER,accent);
     fit_label(208,96,608,3,ink,cc_text(CC_TX_SOUND_AND_VIBRATION_0992));
     fit_label(168,126,650,1,muted,cc_text(CC_TX_SOUND_SETTINGS_DETAIL));
+    }
     if(sound_last!=view->settings_selected && view->settings_selected<12){
         sound_pos=settings_document_reveal(sound_pos,player_controls[view->settings_selected],sound_viewport.y,sound_viewport.h,SOUND_DOC_RANGE);
         sound_last=view->settings_selected;
     }
-    card(sound_viewport,border,cream); /* one surface; all sound groups are internal */
+    if(!sc_partial_rows)card(sound_viewport,border,cream); /* one surface; all sound groups are internal */
     sound_pos=(int)sc_open(SC_SETTINGS_OTHER,sound_viewport,1,1,sound_viewport.h,0,sound_viewport.h+SOUND_DOC_RANGE,(size_t)sound_pos);
     if(!sc_paint)sc_clip=pane_rect(pane_wide,sound_viewport);
     const int sy=sound_pos;
@@ -5763,6 +5784,7 @@ static void draw_sound_settings(const UiView *view){
         }
     }
     sc_close();
+    if(sc_partial_rows)return;
     shortcut_id(sound_back,CC_TX_B_BACK_0208);
     if(view->settings_notice[0])fit_label(284,441,550,1,ink,cc_tr(view->settings_notice));
     else if(!output||!has_music)fit_label(284,441,550,1,muted,!output?cc_text(CC_TX_AUDIO_UNAVAILABLE_RESTART_CREAMCLOUD_0194):cc_text(CC_TX_THE_LIBRARY_IS_EMPTY_ADD_A_TRACK_FROM_0539));
@@ -6259,7 +6281,7 @@ static void draw_settings(const UiView *view)
                 appearance_last=view->settings_selected;
             }
             const Rect viewport={168,APP_DOC_TOP,672,APP_DOC_HEIGHT};
-            card(viewport,border,cream); /* one scrolling appearance document */
+            if(!sc_partial_rows)card(viewport,border,cream); /* one scrolling appearance document */
             appearance_pos=(int)sc_open(SC_APPEARANCE,viewport,1,1,APP_DOC_HEIGHT,0,APP_DOC_HEIGHT+APP_DOC_RANGE,(size_t)appearance_pos);
             if(!sc_paint)sc_clip=pane_rect(pane_wide,viewport);
             appearance_heading(132-appearance_pos,CC_TX_STYLE_COLORS);
@@ -6319,6 +6341,7 @@ static void draw_settings(const UiView *view)
             if(settings_document_visible(r,APP_DOC_TOP,APP_DOC_HEIGHT))
                 shared_appearance_choice(pane_rect(pane_wide,r),appearance_material_palette(current_theme,dark_mode,solid_style),view->settings_selected==APPEARANCE_DRAWER,2,&staged,cc_language_mode());
             sc_close();
+            if(sc_partial_rows)return;
         } else {
             const char *labels[]={cc_text(CC_TX_SHOW_NOTCH_0611),cc_text(CC_TX_ALLOW_EXPANSION_0764),cc_text(CC_TX_HIGHLIGHT_ALERTS_0891),cc_text(CC_TX_SHOW_DEVICES_0610),
                 cc_text(CC_TX_COUNT_UPLOADS_AND_DOWNLOADS_0313),cc_text(CC_TX_SHOW_PINNED_TRANSFER_0612),cc_text(CC_TX_REDUCE_MOTION_0866),cc_text(CC_TX_RESET_NOTCH_0900)};
@@ -14339,7 +14362,8 @@ static bool scroll_tile_paint(const UiView *v,unsigned now,bool changing){
         case SC_SAVES:draw_proto_saves(v);break;
         case SC_ACCOUNTS:draw_save_accounts(v);break;
         case SC_GALLERY:draw_proto_gallery(v);break;
-        case SC_SETTINGS:draw_settings(v);break;
+        case SC_SETTINGS:case SC_APPEARANCE:case SC_INPUT_SETTINGS:case SC_CONNECTION_SETTINGS:
+        case SC_CACHE_SETTINGS:case SC_PRIVACY:case SC_SETTINGS_OTHER:draw_settings(v);break;
         case SC_DOCK_PEER:case SC_DOCK_TX:draw_dock_panel(v);break;
         default:sc_partial_rows=false;return false;
     }
@@ -14366,7 +14390,11 @@ static void gpu_frame(const UiView *view, bool redraw)
     if(view->setup.active || view->update_layer || ui_update_sheet(view) || update_view()->phase==UPDATE_READY){
         /* No prior notch/scroll transitions or live movie layer over the modal. */
         if(redraw || !have_frame || needs_buffers){draw_screen(view);update_scene();needs_buffers=false;}
-        present_flat(view);have_frame=true;last_present=last_tv_present=OSGetSystemTime();return;
+        const OSTime painted=OSGetSystemTime();
+        present_flat(view);have_frame=true;last_present=last_tv_present=OSGetSystemTime();
+        if(redraw&&sc_owner&&sc_moving()&&sc_pos()!=sc_output_px)
+            cc_scroll_observe(&sc_pacing,(unsigned)OSTicksToMicroseconds(painted-start),(unsigned)OSTicksToMicroseconds(last_present-start));
+        return;
     }
     /* The software fallback needs a selected image to build its CPU canvas.
        On the GPU choose the frame after building the UI: a settings/notch
@@ -14637,6 +14665,10 @@ static void gpu_frame(const UiView *view, bool redraw)
         unsigned elapsed=(unsigned)OSTicksToMicroseconds(submitted-start);
         video_note_output(tv_swap,pad_swap,elapsed>tv_swap+pad_swap?elapsed-tv_swap-pad_swap:0);
     }
+    if(redraw&&sc_owner&&sc_moving()&&sc_pos()!=sc_output_px){
+        const unsigned total=(unsigned)OSTicksToMicroseconds(submitted-start),wait=tv_swap+pad_swap;
+        cc_scroll_observe(&sc_pacing,total>wait?total-wait:0,total);
+    }
     cc_runtime_scroll_present(sc_moving()?(unsigned)sc_owner:0u,(unsigned)sc_pointer,redraw?sc_pos():sc_output_px,
         retained_scroll,scroll_paint_us,scroll_upload_us,tv_swap+pad_swap,(uint64_t)OSTicksToMicroseconds(submitted));
     const unsigned live_target=ui_live_target(view);
@@ -14651,13 +14683,16 @@ static void gpu_frame(const UiView *view, bool redraw)
 void ui_draw(const UiView *view)
 {
     if(!sc_frame_only)scroll_tile.valid=sc_under_ready=sc_rail_ready=sc_plane.valid=false;
+    sc_nav_validate(view,OSTicksToMilliseconds(OSGetSystemTime()));
     view=notch_preview_view(view);
     if (renderer) gpu_frame(view, true);
-    else {video_present_picture();draw_frame(view,true);}
+    else {sc_pacing.fast=false;video_present_picture();draw_frame(view,true);}
+    sc_nav.active=false;
 }
 
 void ui_animate(const UiView *view)
 {
+    sc_nav_validate(view,OSTicksToMilliseconds(OSGetSystemTime()));
     view=notch_preview_view(view);
     if (renderer) {
         static OSTime demo_refresh;
@@ -14669,6 +14704,7 @@ void ui_animate(const UiView *view)
         gpu_frame(view,header_motion || demo_due || lan_probe_scene_changed || notch_motion_repaint || rest_repaint || storage_due);
     }
     else {video_present_picture();draw_frame(view,true);}
+    sc_nav.active=false;
 }
 
 void ui_idle(const UiView *view)
@@ -14794,8 +14830,12 @@ void ui_draw_scroll(const UiView *view){
 }
 bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
  sc_dock_target=false;
- if(!sc_owner)return false;
+ if(!sc_owner){
+    if(controller&&!(notch_options&NOTCH_REDUCE_MOTION))sc_nav_capture(v,ms,-1.f);
+    return false;
+ }
  if(compact_drawer && (v->workspace_nav||rail_motion.px)){
+    if(sc_follow_owned){sc_reset();return false;}
     if(sc_pointer)ui_scroll_abort(sc_pointer);
     sc_pan.v=0;sc_output_px=sc_pos();return false;
  }
@@ -14807,7 +14847,37 @@ bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
   sc_reset();return true;}
  if(!sc_scrollable(sc_owner)){sc_reset();return true;}
 
+ if(sc_follow_owned){
+    if(controller){
+        /* D-pad focus already belongs to the logical target. Retarget from
+         * the screen, not an intermediate row that was never selected. */
+        const float shown=(float)sc_output_px;
+        /* Continuous documents store the offset produced by their previous
+         * paint. Restore the intended logical target before the next input
+         * (including A on the currently selected item); no hidden focus. */
+        const int target=(int)(ks_clamp(sc_follow.to,sc_pan.limit)+.5f);
+        switch(sc_owner){
+         case SC_SETTINGS:v->settings_top=(unsigned)target;break;
+         case SC_APPEARANCE:appearance_pos=target;break;
+         case SC_INPUT_SETTINGS:input_doc_pos=target;break;
+         case SC_CONNECTION_SETTINGS:connection_doc_pos=target;break;
+         case SC_CACHE_SETTINGS:cache_doc_pos=target;break;
+         case SC_SETTINGS_OTHER:if(v->settings_page==2)sound_pos=target;break;
+         default:break;
+        }
+        sc_reset();
+        if(!(notch_options&NOTCH_REDUCE_MOTION))sc_nav_capture(v,ms,shown);
+        return true;
+    }
+    if(sc_follow.active){
+        if(notch_options&NOTCH_REDUCE_MOTION)sc_follow.active=false;
+        sc_pan.p=ks_clamp(cc_scroll_follow_at(&sc_follow,ms),sc_pan.limit);
+    }
+    return false;
+ }
  if(controller){
+  const float shown=ks_clamp((float)sc_output_px,sc_pan.limit);
+  sc_pan.p=shown; /* focus handoff must use the viewport actually presented */
   if(sc_owner==SC_GALLERY||sc_owner==SC_RECEIVED)gallery_capture_bookmark(v,sc_owner);
   ScZone *z=&sc_z[sc_owner];
   if(z->count&&z->per){
@@ -14863,14 +14933,15 @@ bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
    }
 #undef SC_SYNC
   }
-  sc_reset();return true;
+  sc_reset();
+  if(!(notch_options&NOTCH_REDUCE_MOTION))sc_nav_capture(v,ms,shown);
+  return true;
  }
  if(notch_options&NOTCH_REDUCE_MOTION)sc_pan.v=sc_pan.down?sc_pan.v:0;
  const ScZone *zone=&sc_z[sc_owner];
- const int stride=zone->pitch>0?zone->pitch:1,before=sc_pos()/stride;
+ const int stride=zone->pitch>0?zone->pitch:1,before=sc_pos();
  ks_tick(&sc_pan,ms);
- const int delta=sc_pos()/stride-before;
- if(!sc_pan.down && delta)audio_scroll_step(zone->horiz,delta);
+ if(!sc_pan.down)sc_feedback(zone,before,sc_pos(),ms);
  if(sc_owner==SC_DEBUG){
   unsigned offset=(unsigned)(sc_pos()/stride);
   if(offset!=v->debug.offset){
@@ -14905,6 +14976,6 @@ void ui_scroll_did_animate(uint64_t ms){
 void ui_scroll_did_draw(uint64_t ms){
  if(sc_owner){
      const int px=sc_pos();const bool moved=px!=sc_output_px;sc_output_px=px;
-     if(!sc_moving())sc_deadline30=0;else if(moved)sc_deadline30=cc_scroll_presented(sc_deadline30,ms);
+     if(!sc_moving())sc_deadline30=0;else if(moved||!sc_deadline30)sc_deadline30=cc_scroll_advance(sc_deadline30,ms,cc_scroll_period(&sc_pacing));
  }
 }
