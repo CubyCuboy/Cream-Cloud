@@ -177,7 +177,7 @@ int main(void)
     assert(plus.x*2+plus.w==rest_hold_button.x*2+rest_hold_button.w);
     const int cup_y=rest_hold_button.y+1;
     assert(plus.y>=cup_y+REST_CUP_SHOWN_H+2 && plus.y+plus.h<=rest_hold_button.y+rest_hold_button.h);
-    assert(rest_hold_button.y+rest_hold_button.h<=49 && rest_hold_button.x+rest_hold_button.w<=52);
+    assert(rest_hold_button.y+rest_hold_button.h<=59 && rest_hold_button.x+rest_hold_button.w<=64);
     assert(rest_cup_liquid_alpha(30,0)==0 && rest_cup_liquid_alpha(30,1)>0);
     assert(rest_cup_liquid_alpha(12,99)<255 && rest_cup_liquid_alpha(12,100)==255);
     for(unsigned y=12;y<=30;++y)for(unsigned n=1;n<=100;++n)

@@ -29,7 +29,7 @@ static void draw_online_export(const UiView *view)
         card(online_export_hero,status,icon_mix(cream,status,24));
         pill((Rect){67,115,68,68},26,icon_mix(cream,status,72));
         action_icon(82,130,4,ready?ICON_CHECK:canceled?ICON_STOP:ICON_INFO,status);
-        fit_label(154,114,635,3,ink,cc_text(ready?CC_TX_ONLINE_RESULT_READY:
+        fit_label(154,114,635,3,ink,cc_text(ready?(view->online_export_receipt.manual_export?CC_TX_ONLINE_MANUAL_READY:CC_TX_ONLINE_RESULT_READY):
             canceled?CC_TX_ONLINE_RESULT_CANCELED:CC_TX_ONLINE_RESULT_FAILED));
         cloud_wrap(154,153,631,1,ink,cc_text(ready?CC_TX_ONLINE_RESULT_SAVED:
             canceled?CC_TX_ONLINE_CANCEL_SUMMARY:CC_TX_ONLINE_FAIL_SUMMARY),2);

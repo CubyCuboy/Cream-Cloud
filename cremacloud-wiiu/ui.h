@@ -91,7 +91,8 @@ typedef struct {
     bool rest_volume_open,rest_rockola;
     unsigned rest_order_phase,rest_order_selected;
     uint64_t rest_order_since;
-    bool rest_controller_menu,rest_disconnect_on_sleep;
+    bool rest_controller_menu,rest_disconnect_on_sleep,sensor_bar_auto;
+    unsigned sensor_bar_status;
     unsigned rest_controller_cursor,rest_controller_mask,rest_disconnect_target;
     unsigned rest_controller_kinds[4];
     size_t rest_rockola_cursor;
@@ -198,7 +199,10 @@ typedef struct {
     uint64_t cache_reclaimed,cache_feedback_until;
     bool cache_failed,cache_from_storage,cache_measuring_storage,online_exporting;
     unsigned online_export_bytes,online_export_phase;
-    bool online_export_cancel_requested;
+    bool online_export_cancel_requested,online_sharing;
+    unsigned online_plan_stage,online_plan_cursor;
+    OnlineExportPlan online_plan;
+    char online_plan_profile[64];
     OnlineExportReceipt online_export_receipt;
     char online_export_message[256];
     uint8_t marked_games[SAVE_GAME_LIMIT], marked_profiles[SAVE_PROFILE_LIMIT];
@@ -332,6 +336,7 @@ enum { UI_EFFECT_PREVIEW_0=-2350 };
 enum { UI_REST_ORDER_OPEN=-2380, UI_REST_ORDER_0=-2381, UI_REST_ORDER_CLOSE=-2384,
        UI_REST_CONTROLLERS=-2385, UI_REST_CONTROLLER_0=-2386, UI_REST_CONTROLLER_CLOSE=-2391,
        UI_REST_DISCONNECT_ACCEPT=-2392, UI_REST_DISCONNECT_CANCEL=-2393 };
+enum { UI_ONLINE_DUMP=-2480,UI_ONLINE_ACTIVE=-2481,UI_ONLINE_TARGET=-2482,UI_ONLINE_CONFIRM=-2483,UI_ONLINE_PLAN_BACK=-2484 };
 enum { UPDATE_LAYER_NONE,UPDATE_LAYER_OFFER,UPDATE_LAYER_DIAGNOSTICS,UPDATE_LAYER_RECOVERY };
 enum { UI_UP_DIAG=-3100, UI_UP_ACTION0=-3101, UI_UPDATE_NOTES_INSTALLED=-3110, UI_UPDATE_RESTART=-3111, UI_UPDATE_VERSION_PREV=-3112, UI_UPDATE_VERSION_NEXT=-3113 };
 enum { UI_UPDATE_PAGE=16, UI_UPDATE_SETTINGS_TILE=8, UI_LANGUAGE_SETTINGS_TILE=9 };

@@ -8,10 +8,25 @@
 
 enum { ONLINE_PREPARE=1,ONLINE_COPY,ONLINE_VERIFY,ONLINE_PUBLISH,ONLINE_OK,ONLINE_FAILED,ONLINE_CANCELED };
 typedef struct {
-    bool valid,active_account;
+    bool valid,active_account,manual_export;
     uint64_t verified_bytes; /* Published copy, not an estimate or partial operation. */
     char name[64]; /* Exact relative output below ONLINE_DESTINATION_DIR. */
 } OnlineExportReceipt;
+typedef enum { ONLINE_SCOPE_NONE,ONLINE_SCOPE_DUMPLING,ONLINE_SCOPE_ACTIVE } OnlineExportScope;
+typedef struct {
+    OnlineExportScope scope;
+    uint32_t profile;
+    bool manual,confirmed;
+} OnlineExportPlan;
+/* No external transfer capability exists for archives containing console keys.
+ * Explicitly selected and confirmed source -> SD (normal or manual export);
+ * never change scope silently when the desired source is unavailable. */
+static inline bool online_plan_can_start(const OnlineExportPlan *p,bool sharing_allowed)
+{
+    return p && p->confirmed && (!p->manual||sharing_allowed) &&
+        ((p->scope==ONLINE_SCOPE_DUMPLING&&p->profile==0) ||
+         (p->scope==ONLINE_SCOPE_ACTIVE&&p->profile>=0x80000000u&&p->profile!=0xffffffffu));
+}
 #define ONLINE_DESTINATION_DIR "SD:" CREAM_CONFIG_DIR "/Online/"
 
 static inline bool online_terminal(unsigned phase)

@@ -19,10 +19,10 @@ assert 'online_visual_presented(' in present
 assert present.count('draw_online_motion(')==3 # both GPU outputs and software
 scope_guard=ui[ui.index('static int sc_scope(const UiView *v){'):].split('return SC_NONE;',1)[0]
 assert 'v->online_exporting' in scope_guard and 'update_view()->phase==UPDATE_READY' in scope_guard and '||' in scope_guard
-assert 'if(ui_update_sheet(view)||view->online_exporting)return -1;' in ui
+assert 'if(ui_update_sheet(view)||view->online_exporting||view->online_plan_stage||view->rest_controller_menu)return -1;' in ui
 assert 'sc_open(' not in page and 'sc_open(' not in modal
-assert page.count('card(')==1 and 'card(online_settings_panel,border,cream)' in page
-assert page.count('settings_panel_heading(')==2 and page.count('settings_panel_row(')==2
+settings_page=page[page.index('static void draw_online_settings'):];assert settings_page.count('card(')==1 and 'card(online_settings_panel,border,cream)' in settings_page
+assert settings_page.count('settings_panel_heading(')==1 and settings_page.count('settings_panel_row(')==3
 assert 'online_show_until' not in main # terminal result displayed at actual completion
 assert 'online_exporting=false;dirty=true;' in main and 'online_exporting=false;view.online_export_phase=0;' not in main
 worker=main[main.index('static bool prepare_online_export('):main.index('static void *online_export_run(')]
@@ -35,7 +35,7 @@ assert 'online_result_phase(online_job.ok&&online_job.receipt.valid' in main
 assert 'online_export_action(phase,online_job.active' in main
 # Use the exact hit tests of the production pointer dispatcher, not a
 # duplicated layout computation. Header and destination cards are read-only.
-a=ui.index('    if(view->online_exporting)return (')
+a=ui.index('    if(view->online_plan_stage){',ui.index('int ui_touch(int x, int y'))
 touch=ui[a:ui.index('    if(view->setup.active)',a)]
 a=ui.index('        if(!view->cache_page && view->settings_page==6){')
 settings=ui[a:ui.index('        if (!view->cache_page && (!view->settings_page',a)]
@@ -46,7 +46,7 @@ fixture=r"""
 #include <stdio.h>
 #include <string.h>
 #include "online_export_state.h"
-enum { WIDTH=854,HEIGHT=480,UI_NONE=-1,UI_BACK=-2 };
+enum { WIDTH=854,HEIGHT=480,UI_NONE=-1,UI_BACK=-2,UI_ONLINE_DUMP=-2480,UI_ONLINE_ACTIVE=-2481,UI_ONLINE_TARGET=-2482,UI_ONLINE_CONFIRM=-2483,UI_ONLINE_PLAN_BACK=-2484 };
 typedef struct {int x,y,w,h;} Rect;
 static const Rect proto_settings_back={168,442,101,32};
 #include "online_export_layout.h"
@@ -64,7 +64,7 @@ static const char *cc_text(CcTextId id){
  default:return "?";
  }
 }
-enum {ICON_SAVE,ICON_INFO,ICON_TRASH,ICON_PLAY,ICON_CHECK,ICON_STOP,ICON_FOLDER};
+enum {ICON_SAVE,ICON_INFO,ICON_TRASH,ICON_PLAY,ICON_CHECK,ICON_STOP,ICON_FOLDER,ICON_MII};
 typedef struct {uint32_t primary,outline,text,surface,panel;} Palette;
 static const Palette palette={5,2,7,3,4};
 static unsigned current_theme,solid_style;static bool dark_mode,pane_wide;
@@ -76,7 +76,8 @@ static uint32_t theme_error(void){return 9;}
 static uint32_t icon_mix(uint32_t a,uint32_t b,int m){return b;}
 typedef struct {
  unsigned online_export_phase,online_export_bytes,settings_selected,settings_page,cache_page;
- bool online_exporting,online_export_cancel_requested,workspace_nav;
+ bool online_exporting,online_export_cancel_requested,workspace_nav,online_sharing;
+ unsigned online_plan_stage,online_plan_cursor;OnlineExportPlan online_plan;char online_plan_profile[64];
  OnlineExportReceipt online_export_receipt;
  char online_export_message[256],settings_notice[120];
 } UiView;
@@ -87,6 +88,8 @@ static void record(const char *s){assert(text_n<96);snprintf(texts[text_n++],256
 static bool shown(const char *s){for(unsigned i=0;i<text_n;i++)if(!strcmp(texts[i],s))return true;return false;}
 static void new_frame(void){text_n=buttons=last_button=outer_cards=0;last_box=(Rect){0};}
 static void horizontal(int x,int y,int w,uint32_t c){}
+static void dim_zone(Rect r,uint32_t c,int alpha){}
+static void setting_switch(Rect r,const Palette *p,bool value,bool enabled){}
 static void bounded(Rect r){assert(r.x>=0&&r.y>=0&&r.x+r.w<=WIDTH&&r.y+r.h<=HEIGHT);}
 static void card(Rect r,uint32_t tone,uint32_t bg){bounded(r);++outer_cards;}
 static void pill(Rect r,int radius,uint32_t c){bounded(r);}
@@ -153,10 +156,26 @@ int main(void){
   assert(shown("CC_TX_ONLINE_LAST_READY")==(phase==ONLINE_OK));
   assert(shown("CC_TX_ONLINE_LAST_FAILED")==(phase==ONLINE_FAILED));
   assert(shown("CC_TX_ONLINE_LAST_CANCELED")==(phase==ONLINE_CANCELED));
-  assert(touch(online_settings_export.x+2,online_settings_export.y+2,&v)==0&&touch(online_settings_cache.x+2,online_settings_cache.y+2,&v)==1);
+  assert(touch(online_settings_export.x+2,online_settings_export.y+2,&v)==0&&touch(online_settings_share.x+2,online_settings_share.y+2,&v)==1&&touch(online_settings_cache.x+2,online_settings_cache.y+2,&v)==2);
   assert(touch(online_settings_status.x+2,online_settings_status.y+2,&v)==UI_NONE&&touch(online_settings_info.x+2,online_settings_info.y+2,&v)==UI_NONE&&touch(180,450,&v)==UI_BACK);
   v.online_exporting=true;
  }
+ v.online_exporting=false;v.online_plan_stage=1;
+ new_frame();draw_online_settings(&v);
+ assert(shown("CC_TX_ONLINE_SCOPE_TITLE")&&shown("CC_TX_ONLINE_TARGET_SD"));
+ assert(touch(online_plan_dump.x+1,online_plan_dump.y+1,&v)==UI_ONLINE_DUMP);
+ assert(touch(online_plan_active.x+1,online_plan_active.y+1,&v)==UI_ONLINE_ACTIVE);
+ assert(touch(online_plan_target.x+1,online_plan_target.y+1,&v)==UI_NONE);
+ assert(touch(online_plan_confirm.x+1,online_plan_confirm.y+1,&v)==UI_NONE);
+ v.online_sharing=true;v.online_plan.manual=true;new_frame();draw_online_settings(&v);
+ assert(shown("CC_TX_ONLINE_TARGET_MANUAL")&&touch(online_plan_target.x+1,online_plan_target.y+1,&v)==UI_ONLINE_TARGET);
+ v.online_plan_stage=2;v.online_plan.scope=ONLINE_SCOPE_ACTIVE;v.online_plan.profile=0x80000001;
+ snprintf(v.online_plan_profile,sizeof(v.online_plan_profile),"Synthetic profile");new_frame();draw_online_settings(&v);
+ assert(shown("CC_TX_ONLINE_CONFIRM_PRIVATE")&&shown("CC_TX_ONLINE_SENSITIVE_WARNING")&&shown("Synthetic profile (80000001)"));
+ assert(touch(online_plan_confirm.x+1,online_plan_confirm.y+1,&v)==UI_ONLINE_CONFIRM);
+ assert(touch(online_plan_back.x+1,online_plan_back.y+1,&v)==UI_ONLINE_PLAN_BACK);
+ assert(touch(online_settings_export.x+1,online_settings_export.y+1,&v)==UI_NONE);
+ v.online_plan_stage=0;v.online_exporting=true;
  /* Account ZIP is labeled different from full Dumpling, and exact name is
     known before publish but may only be displayed when receipt is valid. */
  assert(online_receipt_prepare(&v.online_export_receipt,0xffffffffffffffffull,false));

@@ -139,6 +139,7 @@ static struct {
     bool active,ok;
     char mount[192],notice[256];
     OnlineExportReceipt receipt;
+    OnlineExportPlan plan;
 } online_job;
 
 /* Some SD FAT devoptab versions have no lstat implementation. */
@@ -289,11 +290,17 @@ extern uint32_t online_act_finish(void) asm("Finalize__Q2_2nn3actFv");
 extern uint32_t online_act_current(void) asm("GetPersistentId__Q2_2nn3actFv");
 static bool online_running(void){return !atomic_load(&online_stop);}
 static void online_verifying(void){atomic_store(&online_phase,ONLINE_VERIFY);}
-static bool prepare_active_account_export(const char *mount,const char *part)
+static uint32_t online_current_profile(void)
 {
-    if(!online_running()||online_act_init()!=0)return false;
+    if(online_act_init()!=0)return 0;
     const uint32_t id=online_act_current();online_act_finish();
-    if(id<0x80000000u||id==0xffffffffu)return false;
+    return id>=0x80000000u&&id!=0xffffffffu?id:0;
+}
+static bool prepare_active_account_export(const char *mount,const char *part,uint32_t expected)
+{
+    if(!online_running())return false;
+    const uint32_t id=online_current_profile();
+    if(!id||id!=expected)return false;
     ArchiveProfile account={.id=id};snprintf(account.name,sizeof(account.name),"Active profile");
     char file[600];int n=snprintf(file,sizeof(file),"%s/Active-account.zip",part);
     if(n<=0||n>=(int)sizeof(file))return false;
@@ -314,14 +321,20 @@ static bool prepare_active_account_export(const char *mount,const char *part)
     if(!ok)remove(file);
     return ok&&online_running();
 }
-static bool prepare_online_export(const char *mount,char *notice,size_t capacity,OnlineExportReceipt *receipt)
+static bool prepare_online_export(const char *mount,const OnlineExportPlan *plan,char *notice,size_t capacity,OnlineExportReceipt *receipt)
 {
     memset(receipt,0,sizeof(*receipt));
     if(!mount){
         snprintf(notice,capacity,"%s",cc_text(CC_TX_COULD_NOT_MOUNT_THE_SD_CARD_0693));return false;
     }
     char source[360];
-    const bool dumpling=online_find_dump(mount,source,sizeof(source));
+    const bool dumpling=plan->scope==ONLINE_SCOPE_DUMPLING;
+    if(dumpling&&!online_find_dump(mount,source,sizeof(source))){
+        snprintf(notice,capacity,"%s",cc_text(CC_TX_ONLINE_DUMP_MISSING));return false;
+    }
+    if(!dumpling&&plan->scope!=ONLINE_SCOPE_ACTIVE){
+        snprintf(notice,capacity,"%s",cc_text(CC_TX_ONLINE_START_FAILED));return false;
+    }
     char root[400],part[450],final[450];struct stat existing;
     unsigned long long id=(unsigned long long)OSGetTime();
     OnlineExportReceipt candidate;
@@ -338,7 +351,7 @@ static bool prepare_online_export(const char *mount,char *notice,size_t capacity
     if(online_stat(part,&existing)==0||errno!=ENOENT)goto failed;
     /* Create the staging root ourselves before any cleanup can be authorized. */
     if(mkdir(part,0777)!=0)goto failed;
-    if(!dumpling){ok=prepare_active_account_export(mount,part);}
+    if(!dumpling){ok=prepare_active_account_export(mount,part,plan->profile);}
     else {
     atomic_store(&online_phase,ONLINE_COPY);
     DIR *dir=opendir(source);ok=dir!=NULL;
@@ -363,7 +376,7 @@ static bool prepare_online_export(const char *mount,char *notice,size_t capacity
         ok=!atomic_load(&online_stop) && online_stat(final,&existing)!=0 && errno==ENOENT && rename(part,final)==0;
     }else ok=false;
     if(ok){
-        candidate.verified_bytes=atomic_load(&online_bytes);
+        candidate.verified_bytes=atomic_load(&online_bytes);candidate.manual_export=plan->manual;
         candidate.valid=true;*receipt=candidate;
         snprintf(notice,capacity,"%s",cc_text(CC_TX_ONLINE_RESULT_SAVED));return true;
     }
@@ -379,14 +392,16 @@ static void *online_export_run(void *unused)
     OSThread *worker=OSGetCurrentThread();
     OSSetThreadAffinity(worker,OS_THREAD_ATTRIB_AFFINITY_ANY);
     if(OSGetThreadPriority(worker)<23)OSSetThreadPriority(worker,23);
-    online_job.ok=prepare_online_export(online_job.mount,online_job.notice,sizeof(online_job.notice),&online_job.receipt);
+    online_job.ok=prepare_online_export(online_job.mount,&online_job.plan,online_job.notice,sizeof(online_job.notice),&online_job.receipt);
     atomic_store_explicit(&online_done,true,memory_order_release);
     return NULL;
 }
 
-static bool online_export_start(const char *mount)
+static bool online_export_start(const char *mount,OnlineExportPlan plan,bool sharing)
 {
+    if(!online_plan_can_start(&plan,sharing))return false;
     if(online_job.active || !mount || !*mount || strlen(mount)>=sizeof(online_job.mount))return false;
+    online_job.plan=plan;
     snprintf(online_job.mount,sizeof(online_job.mount),"%s",mount);
     online_job.ok=false;online_job.receipt=(OnlineExportReceipt){0};online_job.notice[0]=0;
     atomic_store(&online_stop,false);atomic_store(&online_done,false);atomic_store(&online_bytes,0);atomic_store(&online_phase,ONLINE_PREPARE);
@@ -2462,7 +2477,8 @@ int main(int argc, char **argv)
     int ir_hold_target=UI_NONE,ir_hold_x=0,ir_hold_y=0;
     uint64_t ir_hold_started=0;
     bool vpad_plus_held=false,touch_rest_held=false;
-    bool rest_lcd_owned=false;
+    bool rest_lcd_owned=false,rest_lcd_chord_latched=false;
+    RestSensorAuto sensor_auto={0};uint64_t sensor_poll_at=0;
     uint64_t rest_display_query=0;
     OSTime last_vpad_read=0;
     int touch_x = 0, touch_y = 0, last_touch_x = 0, last_touch_y = 0;
@@ -2481,6 +2497,8 @@ int main(int argc, char **argv)
     view = (UiView){.home = true,.gamepad_control=true, .notice = notice, .own_ip = own_ip, .devices = visible, .links = links, .queue = &queue_view};
     lan_read_connection_prefs(&view.lan_private_ips,&view.lan_live_status);
     view.rest_disconnect_on_sleep=rest_disconnect_preference(sd?WHBGetSdCardMountPath():NULL);
+    view.sensor_bar_auto=rest_sensor_preference(sd?WHBGetSdCardMountPath():NULL);
+    view.online_sharing=rest_read_power_bool(sd?WHBGetSdCardMountPath():NULL,"online-sharing.cfg");
     if(setup_kind!=SETUP_EXISTING){
         view.setup=startup_setup;view.setup.first=view.setup.active=true;
         if(setup_kind!=SETUP_RESUME){
@@ -3345,7 +3363,8 @@ int main(int argc, char **argv)
         }
         const bool gamepad_touch_hit=hit!=UI_NONE;
         const bool gamepad_a=pad_sample && (pad.trigger&VPAD_BUTTON_A)!=0;
-        const bool gamepad_y=pad_sample && (pad.trigger&VPAD_BUTTON_Y)!=0;
+        const uint32_t lcd_chord=VPAD_BUTTON_STICK_L|VPAD_BUTTON_STICK_R;
+        const bool gamepad_chord=rest_lcd_chord_edge(pad_sample,!!(pad.hold&VPAD_BUTTON_STICK_L),!!(pad.hold&VPAD_BUTTON_STICK_R),&rest_lcd_chord_latched);
         const bool gamepad_plus=pad_sample && (pad.trigger&VPAD_BUTTON_PLUS)!=0;
         const bool gamepad_plus_release=pad_sample && (pad.release&VPAD_BUTTON_PLUS)!=0;
         gamepad_action=gamepad_touch_hit || fresh_touch || gamepad_stick ||
@@ -3356,6 +3375,18 @@ int main(int argc, char **argv)
         const uint64_t controller_now=OSTicksToMilliseconds(OSGetSystemTime());
         static uint64_t last_explicit_input;
         const bool gamepad_live=gamepad_seen && controller_now>=gamepad_seen && controller_now-gamepad_seen<=2500;
+        if(!view.sensor_bar_auto){
+            sensor_auto.attempted=false;sensor_poll_at=0;
+            if(view.sensor_bar_status!=REST_SENSOR_DISABLED){view.sensor_bar_status=REST_SENSOR_DISABLED;dirty=true;}
+        }else if(!sensor_poll_at || controller_now<sensor_poll_at || controller_now-sensor_poll_at>=750u){
+            sensor_poll_at=controller_now;
+            const bool remote=controller_preview_remote(controller_now)>=0;
+            unsigned status=view.sensor_bar_status;
+            if(!gamepad_live||!remote)status=REST_SENSOR_WAITING;
+            if(rest_sensor_should_enable(&sensor_auto,true,gamepad_live,remote))
+                status=VPADSetSensorBar(VPAD_CHAN_0,TRUE)==0?REST_SENSOR_REQUESTED:REST_SENSOR_FAILED;
+            if(status!=view.sensor_bar_status){view.sensor_bar_status=status;dirty=true;}
+        }
         const bool active_external_live=active_controller_channel>=0 && active_controller_channel<4 &&
             external_seen[active_controller_channel] && controller_now>=external_seen[active_controller_channel] &&
             controller_now-external_seen[active_controller_channel]<=2500;
@@ -3548,6 +3579,95 @@ int main(int argc, char **argv)
         if(gamepad_action)ir=(WiiPointerCursor){0};
         ir.grabbing=ir_drawer_grip || ir_rail_grip || (ir_scroll && ir.grabbing && !gamepad_action);
         view.controller_pointer=ir;
+        if(view.rest_controller_menu){
+            if(!view.settings_open||view.settings_page!=UI_INPUT_SETTINGS_PAGE){view.rest_controller_menu=false;view.rest_disconnect_target=0;dirty=true;}
+            else {
+                rest_abort_hold(&rest_hold);rest_abort_hold(&remote_rest_hold);audio_rest_fill(false);
+                if(view.rest_progress||view.rest_arc_progress){view.rest_progress=view.rest_arc_progress=0;dirty=true;}
+                if(hit!=UI_NONE||buttons)dirty=true;
+                static uint64_t last_controller_poll;
+                if(controller_now-last_controller_poll>=300u){
+                    unsigned old=view.rest_controller_mask;last_controller_poll=controller_now;rest_probe_controllers(&view);dirty|=old!=view.rest_controller_mask;
+                }
+                if(view.rest_disconnect_target){
+                    unsigned target=view.rest_disconnect_target-1;
+                    if(hit==UI_REST_DISCONNECT_CANCEL || (buttons&VPAD_BUTTON_B))view.rest_disconnect_target=0;
+                    else if(hit==UI_REST_DISCONNECT_ACCEPT || (buttons&VPAD_BUTTON_A)){
+                        unsigned mask=rest_probe_controllers(&view);
+                        if(rest_controller_single_allowed(mask,target,gamepad_live,!view.resting&&view.rest_display.phase==REST_DISPLAY_LIVE)){
+                            rest_disconnect_controller(target);view.settings_notice[0]=0;audio_play(SOUND_ACCEPT);
+                        }else{audio_play(SOUND_ERROR);snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(CC_TX_REST_KEEP_CONTROLLER));}
+                        view.rest_disconnect_target=0;view.rest_controller_cursor=0;
+                    }
+                }else if(hit==UI_REST_CONTROLLER_CLOSE || (buttons&VPAD_BUTTON_B)){
+                    view.rest_controller_menu=false;audio_play(SOUND_BACK);
+                }else{
+                    if(hit<=UI_REST_CONTROLLER_0&&hit>UI_REST_CONTROLLER_0-5)view.rest_controller_cursor=(unsigned)(UI_REST_CONTROLLER_0-hit);
+                    if(buttons&(VPAD_BUTTON_UP|VPAD_BUTTON_DOWN)){
+                        for(unsigned i=0;i<5;++i){
+                            view.rest_controller_cursor=(view.rest_controller_cursor+5+((buttons&VPAD_BUTTON_UP)?-1:1))%5;
+                            if(!view.rest_controller_cursor||(view.rest_controller_mask&(1u<<(view.rest_controller_cursor-1))))break;
+                        }
+                    }
+                    if((buttons&VPAD_BUTTON_A)||(hit<=UI_REST_CONTROLLER_0&&hit>UI_REST_CONTROLLER_0-5)){
+                        if(!view.rest_controller_cursor){
+                            view.rest_disconnect_on_sleep=!view.rest_disconnect_on_sleep;
+                            bool ok=rest_save_disconnect_preference(sd?WHBGetSdCardMountPath():NULL,view.rest_disconnect_on_sleep);
+                            snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",ok?"":cc_text(CC_TX_COULD_NOT_SAVE_PREFERENCE_0677));
+                            audio_play(ok?SOUND_TAB:SOUND_KEY);
+                        }else if(view.rest_controller_mask&(1u<<(view.rest_controller_cursor-1)))view.rest_disconnect_target=view.rest_controller_cursor;
+                    }
+                }
+                hit=UI_NONE;buttons=0;goto update_input_finished;
+            }
+        }
+        if(view.online_plan_stage){
+            rest_abort_hold(&rest_hold);rest_abort_hold(&remote_rest_hold);audio_rest_fill(false);
+            if(view.rest_progress||view.rest_arc_progress){view.rest_progress=view.rest_arc_progress=0;dirty=true;}
+            if(hit!=UI_NONE||buttons)dirty=true;
+            if(hit==UI_ONLINE_PLAN_BACK||(buttons&VPAD_BUTTON_B)){
+                if(view.online_plan_stage==2){view.online_plan_stage=1;view.online_plan.confirmed=false;}
+                else {view.online_plan_stage=0;view.online_plan=(OnlineExportPlan){0};}
+                audio_play(SOUND_BACK);
+            }else if(view.online_plan_stage==1){
+                if(buttons&VPAD_BUTTON_UP&&view.online_plan_cursor)view.online_plan_cursor--;
+                if(buttons&VPAD_BUTTON_DOWN&&view.online_plan_cursor< (view.online_sharing?2u:1u))view.online_plan_cursor++;
+                if(hit==UI_ONLINE_DUMP)view.online_plan_cursor=0;
+                else if(hit==UI_ONLINE_ACTIVE)view.online_plan_cursor=1;
+                else if(hit==UI_ONLINE_TARGET&&view.online_sharing)view.online_plan_cursor=2;
+                if(hit==UI_ONLINE_DUMP||hit==UI_ONLINE_ACTIVE||hit==UI_ONLINE_TARGET||(buttons&VPAD_BUTTON_A)){
+                    if(view.online_plan_cursor==2){
+                        if(view.online_sharing)view.online_plan.manual=!view.online_plan.manual;
+                        audio_play(SOUND_TAB);
+                    }else{
+                        view.online_plan.scope=view.online_plan_cursor==0?ONLINE_SCOPE_DUMPLING:ONLINE_SCOPE_ACTIVE;
+                        view.online_plan.profile=0;view.online_plan_profile[0]=0;
+                        if(view.online_plan.scope==ONLINE_SCOPE_ACTIVE){
+                            view.online_plan.profile=online_current_profile();
+                            if(view.online_plan.profile)saves_account_label(view.online_plan.profile,view.online_plan_profile,sizeof(view.online_plan_profile));
+                        }
+                        if(view.online_plan.scope==ONLINE_SCOPE_ACTIVE&&!view.online_plan.profile){
+                            snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(CC_TX_ONLINE_ACTIVE_UNAVAILABLE));
+                            audio_play(SOUND_ERROR);
+                        }else{
+                            view.online_plan_stage=2;view.settings_notice[0]=0;audio_play(SOUND_OPEN);
+                        }
+                    }
+                }
+            }else if(hit==UI_ONLINE_CONFIRM||(buttons&VPAD_BUTTON_A)){
+                const char *mount=sd?WHBGetSdCardMountPath():NULL;
+                view.online_plan.confirmed=true;
+                home_menu_protect();
+                bool ok=online_export_start(mount,view.online_plan,view.online_sharing);
+                view.online_exporting=true;view.online_export_bytes=0;view.online_export_phase=ok?ONLINE_PREPARE:ONLINE_FAILED;
+                view.online_export_cancel_requested=false;view.online_export_receipt=(OnlineExportReceipt){0};
+                view.online_plan_stage=0;view.online_plan=(OnlineExportPlan){0};
+                view.online_export_message[0]=0;view.settings_notice[0]=0;
+                if(!ok)snprintf(view.online_export_message,sizeof(view.online_export_message),"%s",cc_text(mount?CC_TX_ONLINE_START_FAILED:CC_TX_COULD_NOT_MOUNT_THE_SD_CARD_0693));
+                audio_play(ok?SOUND_ACCEPT:SOUND_ERROR);
+            }
+            hit=UI_NONE;buttons=0;goto update_input_finished;
+        }
         if(view.online_exporting){
             rest_abort_hold(&rest_hold);rest_abort_hold(&remote_rest_hold);audio_rest_fill(false);
             if(view.rest_progress||view.rest_arc_progress){view.rest_progress=view.rest_arc_progress=0;dirty=true;}
@@ -3614,9 +3734,9 @@ int main(int argc, char **argv)
             RestDisplay *display=&view.rest_display;
             const RestPowerAction power=rest_power_action(display,view.resting,
                 view.queue_open || view.offer_open || view.rest_rockola || view.rest_controller_menu || view.rest_order_phase,
-                gamepad_y,gamepad_touch_hit && hit==UI_REST_SLEEP);
+                gamepad_chord,gamepad_live && hit==UI_REST_SLEEP);
             const bool active_display=display->phase!=REST_DISPLAY_LIVE;
-            const bool lcd_trigger_released=pad_sample && !(pad.hold&VPAD_BUTTON_Y) && !pad.tpNormal.touched;
+            const bool lcd_trigger_released=pad_sample && !(pad.hold&lcd_chord) && !pad.tpNormal.touched;
             if(!view.resting && (active_display || rest_lcd_owned)) {
                 if(rest_wake_gamepad(&rest_lcd_owned))*display=(RestDisplay){0};
                 dirty=true;
@@ -3667,9 +3787,9 @@ int main(int argc, char **argv)
                 dirty=true;
             }
             if(rest_display_update_wake_hint(display,view.resting,vpad_plus_held || wiimote_plus_held,display_now))dirty=true;
-            if(power!=REST_POWER_NONE || (gamepad_y && display->phase==REST_DISPLAY_OPENING)) {
-                /* The LCD command is not an action in whichever notebook/notch panel is open. */
-                if(gamepad_y && !(external_buttons&VPAD_BUTTON_Y))buttons&=~VPAD_BUTTON_Y;
+            if(view.resting&&rest_lcd_chord_latched)
+                buttons=(buttons&~lcd_chord)|(external_buttons&lcd_chord);
+            if(power!=REST_POWER_NONE || (gamepad_chord && display->phase==REST_DISPLAY_OPENING)){
                 if(hit==UI_REST_SLEEP)hit=UI_NONE;
             }
         }
@@ -4117,43 +4237,6 @@ int main(int argc, char **argv)
                         view.rest_order_phase=2;view.rest_order_since=rest_now;audio_play(SOUND_TAB);
                     }
                 }
-            }else if(view.rest_controller_menu){
-                static uint64_t last_controller_poll;
-                if(rest_now-last_controller_poll>=300u){
-                    unsigned old=view.rest_controller_mask;last_controller_poll=rest_now;rest_probe_controllers(&view);dirty|=old!=view.rest_controller_mask;
-                }
-                if(view.rest_disconnect_target){
-                    unsigned target=view.rest_disconnect_target-1;
-                    if(hit==UI_REST_DISCONNECT_CANCEL || (buttons&VPAD_BUTTON_B))view.rest_disconnect_target=0;
-                    else if(hit==UI_REST_DISCONNECT_ACCEPT || (buttons&VPAD_BUTTON_A)){
-                        unsigned mask=rest_probe_controllers(&view);
-                        if(rest_controller_single_allowed(mask,target,gamepad_live,view.rest_display.phase==REST_DISPLAY_LIVE)){
-                            rest_disconnect_controller(target);view.rest_music_notice[0]=0;audio_play(SOUND_ACCEPT);
-                        }else{audio_play(SOUND_ERROR);snprintf(view.rest_music_notice,sizeof(view.rest_music_notice),"%s",cc_text(CC_TX_REST_KEEP_CONTROLLER));}
-                        view.rest_disconnect_target=0;view.rest_controller_cursor=0;
-                    }
-                }else if(hit==UI_REST_CONTROLLER_CLOSE || (buttons&VPAD_BUTTON_B)){
-                    view.rest_controller_menu=false;audio_play(SOUND_BACK);
-                }else{
-                    if(hit<=UI_REST_CONTROLLER_0&&hit>UI_REST_CONTROLLER_0-5)view.rest_controller_cursor=(unsigned)(UI_REST_CONTROLLER_0-hit);
-                    if(buttons&(VPAD_BUTTON_UP|VPAD_BUTTON_DOWN)){
-                        for(unsigned i=0;i<5;++i){
-                            view.rest_controller_cursor=(view.rest_controller_cursor+5+((buttons&VPAD_BUTTON_UP)?-1:1))%5;
-                            if(!view.rest_controller_cursor||(view.rest_controller_mask&(1u<<(view.rest_controller_cursor-1))))break;
-                        }
-                    }
-                    if((buttons&VPAD_BUTTON_A)||(hit<=UI_REST_CONTROLLER_0&&hit>UI_REST_CONTROLLER_0-5)){
-                        if(!view.rest_controller_cursor){
-                            view.rest_disconnect_on_sleep=!view.rest_disconnect_on_sleep;
-                            bool ok=rest_save_disconnect_preference(sd?WHBGetSdCardMountPath():NULL,view.rest_disconnect_on_sleep);
-                            snprintf(view.rest_music_notice,sizeof(view.rest_music_notice),"%s",ok?"":cc_text(CC_TX_COULD_NOT_SAVE_PREFERENCE_0677));
-                            audio_play(ok?SOUND_TAB:SOUND_KEY);
-                        }else if(view.rest_controller_mask&(1u<<(view.rest_controller_cursor-1)))view.rest_disconnect_target=view.rest_controller_cursor;
-                    }
-                }
-            }else if(!view.rest_rockola && (hit==UI_REST_CONTROLLERS || (!view.rest_volume_open&&(buttons&VPAD_BUTTON_UP)))){
-                view.rest_controller_menu=true;view.rest_controller_cursor=0;view.rest_disconnect_target=0;
-                view.rest_volume_open=false;view.rest_volume_tap=0;view.rest_music_notice[0]=0;rest_probe_controllers(&view);audio_play(SOUND_OPEN);
             }else if(!view.rest_rockola && audio_has_tracks() && audio_music_output_available() &&
                      (hit==UI_REST_ORDER_OPEN || (buttons&VPAD_BUTTON_ZL) || (view.wiimote_control&&(buttons&VPAD_BUTTON_Y)))){
                 view.rest_order_phase=1;view.rest_order_since=rest_now;view.rest_order_selected=audio_music_order();
@@ -5324,22 +5407,23 @@ int main(int argc, char **argv)
                              cc_text(CC_TX_OPEN_ON_YOUR_PC_OR_PHONE_S_0114), "github.com/CubyCuboy/Cream-Cloud");
                     audio_play(SOUND_ACCEPT);
                 } else if (view.settings_page==6) {
-                    home_menu_protect();
-                    const char *mount=sd ? WHBGetSdCardMountPath() : NULL;
-                    bool ok;
-                    if (index==1) {
-                        ok=archive_clear_online_cache(mount);
+                    const char *mount=sd?WHBGetSdCardMountPath():NULL;
+                    if(index==1){
+                        view.online_sharing=!view.online_sharing;
+                        bool ok=rest_write_power_bool(mount,"online-sharing.cfg",view.online_sharing);
+                        snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(ok?CC_TX_PREFERENCE_SAVED_0775:CC_TX_APPLIED_FOR_THIS_SESSION_ONLY_COULD_NO_0172));
+                        audio_play(ok?SOUND_TAB:SOUND_KEY);
+                    }else if(index==2){
+                        home_menu_protect();
+                        bool ok=archive_clear_online_cache(mount);
                         snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",ok ?
-                            cc_text(CC_TX_CACHE_CLEARED_REBUILT_WHEN_YOU_EXPORT_0239) :
+                            cc_text(CC_TX_CACHE_CLEARED_REBUILT_WHEN_YOU_EXPORT_0239):
                             cc_text(CC_TX_WAIT_FOR_TRANSFER_TO_FINISH_OR_CHECK_S_0435));
-                    } else {
-                        ok=online_export_start(mount);
-                        view.online_exporting=true;view.online_export_bytes=0;view.online_export_phase=ok?ONLINE_PREPARE:ONLINE_FAILED;
-                        view.online_export_cancel_requested=false;view.online_export_receipt=(OnlineExportReceipt){0};
-                        view.online_export_message[0]=0;view.settings_notice[0]=0;
-                        if(!ok)snprintf(view.online_export_message,sizeof(view.online_export_message),"%s",cc_text(mount?CC_TX_ONLINE_START_FAILED:CC_TX_COULD_NOT_MOUNT_THE_SD_CARD_0693));
+                        audio_play(ok?SOUND_ACCEPT:SOUND_ERROR);
+                    }else{
+                        view.online_plan_stage=1;view.online_plan_cursor=0;view.online_plan=(OnlineExportPlan){0};
+                        view.online_plan_profile[0]=0;view.settings_notice[0]=0;audio_play(SOUND_OPEN);
                     }
-                    audio_play(ok ? SOUND_ACCEPT : SOUND_ERROR);
                 } else if (view.settings_page==5) {
                     view.settings_notice[0]=0;
                     if(index==0) {
@@ -5391,7 +5475,16 @@ int main(int argc, char **argv)
                         }
                     }
                 } else if(view.settings_page==UI_INPUT_SETTINGS_PAGE) {
-                    if(index==CONTROL_TOUCH_OPTION && !gamepad_a && !gamepad_touch_hit) {
+                    if(index==CONTROL_POWER_SETTINGS){
+                        view.rest_controller_menu=true;view.rest_controller_cursor=0;view.rest_disconnect_target=0;
+                        view.settings_notice[0]=0;rest_probe_controllers(&view);audio_play(SOUND_OPEN);
+                    }else if(index==CONTROL_SENSOR_BAR){
+                        view.sensor_bar_auto=!view.sensor_bar_auto;sensor_poll_at=0;sensor_auto.attempted=false;
+                        view.sensor_bar_status=view.sensor_bar_auto?REST_SENSOR_WAITING:REST_SENSOR_DISABLED;
+                        bool ok=rest_save_sensor_preference(sd?WHBGetSdCardMountPath():NULL,view.sensor_bar_auto);
+                        snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(ok?CC_TX_PREFERENCE_SAVED_0775:CC_TX_APPLIED_FOR_THIS_SESSION_ONLY_COULD_NO_0172));
+                        audio_play(ok?SOUND_ACCEPT:SOUND_KEY);
+                    }else if(index==CONTROL_TOUCH_OPTION && !gamepad_a && !gamepad_touch_hit) {
                         snprintf(view.settings_notice,sizeof(view.settings_notice),
                             cc_text(CC_TX_TOUCH_CAN_ONLY_BE_CHANGED_FROM_THE_GAM_0988));
                         audio_play(SOUND_KEY);

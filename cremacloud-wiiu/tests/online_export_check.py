@@ -39,9 +39,10 @@ static uint64_t mock_time=0x123;
 static uint64_t OSGetTime(){return mock_time;}
 enum {CC_TX_COULD_NOT_MOUNT_THE_SD_CARD_0693,CC_TX_ONLINE_RESULT_SAVED,
  CC_TX_ONLINE_EXPORT_CANCELLED,CC_TX_COPY_INCOMPLETE_CHECK_FREE_SPACE_ON_SD_0317,
- CC_TX_ONLINE_ACTIVE_UNAVAILABLE};
+ CC_TX_ONLINE_ACTIVE_UNAVAILABLE,CC_TX_ONLINE_DUMP_MISSING,CC_TX_ONLINE_START_FAILED};
 static const char *cc_text(int id){return "synthetic result";}
-static bool prepare_active_account_export(const char *,const char *){return false;} // no live account access
+static unsigned active_calls;static uint32_t last_profile;
+static bool prepare_active_account_export(const char *,const char *,uint32_t profile){++active_calls;last_profile=profile;return false;} // no live account access
 struct dirent {char d_name[512];};
 struct DIR {vector<string> names;size_t pos=0;dirent entry;};
 DIR *opendir(const char *p){
@@ -97,28 +98,47 @@ int main(int argc,char**argv){
  put(root+"/Synthetic user/mlc01/usr/synthetic.txt","abcde");
  filesystem::create_directories(dir+CREAM_CONFIG_DIR);
  OnlineExportReceipt receipt={};
+ OnlineExportPlan plan={ONLINE_SCOPE_DUMPLING,0,false,true};
+ assert(online_plan_can_start(&plan,false));
+ plan.confirmed=false;assert(!online_plan_can_start(&plan,true));plan.confirmed=true;
+ plan.manual=true;assert(!online_plan_can_start(&plan,false)&&online_plan_can_start(&plan,true));
+ plan.manual=false;
+ OnlineExportPlan active={ONLINE_SCOPE_ACTIVE,0x80000001,false,true};
+ assert(online_plan_can_start(&active,false));active.profile=0;assert(!online_plan_can_start(&active,true));
+ active.profile=0x80000001;
  char notice[256]={};
  atomic_store(&online_bytes,0);
- assert(prepare_online_export(dir.c_str(),notice,sizeof(notice),&receipt));
- assert(receipt.valid&&!receipt.active_account&&receipt.verified_bytes==1541);
+ assert(prepare_online_export(dir.c_str(),&plan,notice,sizeof(notice),&receipt));
+ assert(receipt.valid&&!receipt.active_account&&!receipt.manual_export&&receipt.verified_bytes==1541);
  assert(!strcmp(receipt.name,"Online-123"));
  string result=dir+CREAM_CONFIG_DIR+"/Online/"+receipt.name;
  assert(read(result+"/Synthetic user/mlc01/usr/synthetic.txt")=="abcde");
  assert(read(root+"/Synthetic user/mlc01/usr/synthetic.txt")=="abcde");
  // Collision does not replace an existing verified copy.
  atomic_store(&online_bytes,0);
- assert(!prepare_online_export(dir.c_str(),notice,sizeof(notice),&receipt));
+ assert(!prepare_online_export(dir.c_str(),&plan,notice,sizeof(notice),&receipt));
  assert(!receipt.valid&&receipt.verified_bytes==0&&read(result+"/otp.bin")==string(1024,'x'));
  // Cancel cannot publish a new directory or modify either source/previous copy.
  mock_time=0x124;online_stop=true;atomic_store(&online_bytes,0);
- assert(!prepare_online_export(dir.c_str(),notice,sizeof(notice),&receipt));
+ assert(!prepare_online_export(dir.c_str(),&plan,notice,sizeof(notice),&receipt));
  assert(!receipt.valid&&!filesystem::exists(dir+CREAM_CONFIG_DIR+"/Online/Online-124"));
  assert(!filesystem::exists(dir+CREAM_CONFIG_DIR+"/Online/.preparando-124"));
  assert(read(root+"/otp.bin")==string(1024,'x')&&read(result+"/otp.bin")==string(1024,'x'));
- puts("Bounded verified local copy, recent per-user Dumpling layout, cancellation and source preservation passed.");
+ online_stop=false;mock_time=0x125;atomic_store(&online_bytes,0);
+ // Even when a valid Dumpling exists, choosing active does not copy it.
+ assert(!prepare_online_export(dir.c_str(),&active,notice,sizeof(notice),&receipt));
+ assert(active_calls==1&&last_profile==0x80000001&&!receipt.valid);
+ assert(!filesystem::exists(dir+CREAM_CONFIG_DIR+"/Online/Online-125"));
+ // Missing explicit dump never silently exports active profile.
+ put(root+"/seeprom.bin","invalid");mock_time=0x126;
+ assert(!prepare_online_export(dir.c_str(),&plan,notice,sizeof(notice),&receipt));
+ assert(active_calls==1&&!receipt.valid);
+ put(root+"/seeprom.bin",string(512,'y'));mock_time=0x127;plan.manual=true;
+ assert(prepare_online_export(dir.c_str(),&plan,notice,sizeof(notice),&receipt)&&receipt.valid&&receipt.manual_export);
+ puts("Explicit scope, manual receipt, bounded verified local copy, cancellation and source preservation passed.");
 }
 """
-assert 'online_export_start(mount)' in main and 'online_export_shutdown();' in main
+assert 'online_export_start(mount,view.online_plan,view.online_sharing)' in main and 'online_export_shutdown();' in main
 assert 'rename(part,final)==0' in main and 'online_clear_stage(part,0)' in main
 assert 'audio_play(view.online_export_phase==ONLINE_OK?SOUND_SUCCESS' in main
 modal=(root/'online_export_modal.inc').read_text('utf8')

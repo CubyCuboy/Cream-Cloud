@@ -74,6 +74,7 @@ static void sc_cached_end(void);
 static bool compact_drawer; /* classic rail is the default for legacy installs */
 #include "drawer_motion.h"
 #include "appearance_document.h"
+#include "rest_controller_power.h"
 #include "workspace_width.h"
 #define CC_NATIVE_PANE
 static bool pane_wide;
@@ -91,11 +92,12 @@ static void player_repeat_glyph(int x,int y,uint32_t color);
 static const Rect rest_lcd_button={801,54,48,35};
 static const Rect rest_battery_badge={520,54,275,35};
 static const Rect corner_clock={786,4,64,44};
+static void draw_rest_controllers(const UiView *view);
 enum { HUD_EDGE=8, HUD_TOP=4, HUD_SIDE=44 };
 /* One hit target for the coffee and + capsule. Both fit above the notch sheet. */
-static const Rect rest_hold_button={HUD_EDGE,1,HUD_SIDE,48};
-enum { REST_CUP_SHOWN_W=35, REST_CUP_SHOWN_H=31 };
-static Rect rest_plus_rect(Rect cup){return (Rect){cup.x+(cup.w-30)/2,cup.y+34,30,14};}
+static const Rect rest_hold_button={10,3,52,56};
+enum { REST_CUP_SHOWN_W=40, REST_CUP_SHOWN_H=34 };
+static Rect rest_plus_rect(Rect cup){return (Rect){cup.x+(cup.w-30)/2,cup.y+42,30,14};}
 enum { EFFECT_SETTINGS_COUNT=SOUND_REST_POUR+2 };
 static const Rect rest_player={42,355,770,116};
 static const Rect rest_music_prev={55,414,78,40},rest_music_play={139,414,78,40},
@@ -2369,18 +2371,22 @@ static int language_touch(int x,int y)
 }
 static Rect touch_pref_card(void){return control_document_box(CONTROL_TOUCH_OPTION,168,145,654);}
 static Rect input_effect_card(unsigned option){return control_document_box(option,168,145,654);}
+enum { CONTROL_POWER_HEADING=CONTROL_DOC_END, CONTROL_POWER_TOP=CONTROL_POWER_HEADING+SETTINGS_SECTION_H+SETTINGS_PAD,
+       CONTROL_SETTINGS_DOC_RANGE=CONTROL_POWER_TOP+2*CONTROL_ROW_STEP+SETTINGS_PAD-CONTROL_DOC_H };
 static Rect controller_option_rect(unsigned id){
+    if(id>=CONTROL_OPTION_COUNT&&id<CONTROL_SETTINGS_COUNT)
+        return (Rect){168+CONTROL_DOC_INSET,145+CONTROL_POWER_TOP+(int)(id-CONTROL_OPTION_COUNT)*CONTROL_ROW_STEP,654-2*CONTROL_DOC_INSET,CONTROL_OPTION_H};
     return id<CONTROL_STYLE_COUNT?controller_tile(id):id==CONTROL_TOUCH_OPTION?touch_pref_card():input_effect_card(id);
 }
 /* Move to the adjacent visual row/column, not enum order. */
 static size_t controls_move(size_t current,int dx,int dy){
-    if(current>=CONTROL_OPTION_COUNT)return CONTROL_WIIU;
+    if(current>=CONTROL_SETTINGS_COUNT)return CONTROL_WIIU;
     if(!dx&&!dy)return current;
     /* Enter a two-column group at its first reading-order item. */
     if(current==CONTROL_REDUCE_MOTION&&dy>0)return CONTROL_TOUCH_TRAIL;
     Rect a=controller_option_rect(current);int cx=a.x+a.w/2,cy=a.y+a.h/2;
     unsigned best=0xFFFFFFFFu;size_t next=current;
-    for(unsigned i=0;i<CONTROL_OPTION_COUNT;++i){
+    for(unsigned i=0;i<CONTROL_SETTINGS_COUNT;++i){
         Rect b=controller_option_rect(i);int x=b.x+b.w/2-cx,y=b.y+b.h/2-cy;
         if(dy){if(y*dy<=0)continue;}else if(x*dx<=0||abs(y)>10)continue;
         unsigned distance=dy?(unsigned)(abs(y)*8+abs(x)):(unsigned)abs(x);
@@ -3170,7 +3176,7 @@ static const Rect proto_media_prev={265,442,46,31},proto_media_next={318,442,46,
 static bool proto_media_grid(const UiView *view){return view->gallery && !view->media_detail && !view->media_info && !view->received_images;}
 int ui_workspace_section(const UiView *view)
 {
-    if(ui_update_sheet(view)||view->online_exporting)return -1;
+    if(ui_update_sheet(view)||view->online_exporting||view->online_plan_stage||view->rest_controller_menu)return -1;
     if(view->resting || (view->queue_open&&(!compact_drawer||view->queue_detail||view->dock_close_confirm||view->dock_stop_confirm)) ||
        view->offer_open || view->delete_dialog || view->target ||
        view->lan_ip_open || view->drive_rename_open || view->upload_prompt_step ||
@@ -3221,7 +3227,7 @@ static bool legacy_pane(const UiView *v){
        p==UI_NOTCH_PREVIEW_PAGE || p==UI_UPDATE_PAGE || (p>=7 && p<=10);
 }
 static bool drawer_available(const UiView *v){
-    return compact_drawer && !v->queue_open && !v->alerts_modal&&!v->drop_plan&&!v->setup.active&&!v->update_layer&&
+    return compact_drawer && !v->online_plan_stage && !v->rest_controller_menu && !v->queue_open && !v->alerts_modal&&!v->drop_plan&&!v->setup.active&&!v->update_layer&&
         !v->update_notes_full&&!v->update_confirm&&update_view()->phase!=UPDATE_READY&&ui_workspace_section(v)>=0;
 }
 bool ui_drawer_at(const UiView *v,int x,int y){
@@ -3333,6 +3339,27 @@ static int up_layer_hit(unsigned layer,int x,int y){
 static const Rect drop_no_box={97,386,311,43},drop_yes_box={446,386,311,43},drop_prev_box={645,148,54,32},drop_next_box={704,148,54,32};
 int ui_touch(int x, int y, const UiView *view)
 {
+    if(view->rest_controller_menu){
+            if(view->rest_disconnect_target){
+                if(contains(rest_disconnect_yes,x,y))return UI_REST_DISCONNECT_ACCEPT;
+                if(contains(rest_disconnect_no,x,y))return UI_REST_DISCONNECT_CANCEL;
+                return UI_NONE;
+            }
+            if(contains(rest_controller_back,x,y))return UI_REST_CONTROLLER_CLOSE;
+            for(unsigned i=0;i<5;++i)if((!i||(view->rest_controller_mask&(1u<<(i-1))))&&contains(rest_controller_row(i),x,y))
+                return UI_REST_CONTROLLER_0-(int)i;
+            return UI_NONE;
+        }
+
+    if(view->online_plan_stage){
+        if(contains(online_plan_back,x,y))return UI_ONLINE_PLAN_BACK;
+        if(view->online_plan_stage==1){
+            if(contains(online_plan_dump,x,y))return UI_ONLINE_DUMP;
+            if(contains(online_plan_active,x,y))return UI_ONLINE_ACTIVE;
+            if(view->online_sharing&&contains(online_plan_target,x,y))return UI_ONLINE_TARGET;
+        }else if(contains(online_plan_confirm,x,y))return UI_ONLINE_CONFIRM;
+        return UI_NONE;
+    }
     if(view->online_exporting)return (online_terminal(view->online_export_phase) ||
         online_cancel_allowed(view->online_export_phase,view->online_export_cancel_requested)) &&
         contains(online_export_action_box,x,y)?UI_BACK:UI_NONE;
@@ -3549,17 +3576,6 @@ static int ui_touch_at(int x,int y,const UiView *view)
         return UI_NONE;
     }
     if(view->resting && !view->queue_open) {
-        if(view->rest_controller_menu){
-            if(view->rest_disconnect_target){
-                if(contains(rest_disconnect_yes,x,y))return UI_REST_DISCONNECT_ACCEPT;
-                if(contains(rest_disconnect_no,x,y))return UI_REST_DISCONNECT_CANCEL;
-                return UI_NONE;
-            }
-            if(contains(rest_controller_back,x,y))return UI_REST_CONTROLLER_CLOSE;
-            for(unsigned i=0;i<5;++i)if((!i||(view->rest_controller_mask&(1u<<(i-1))))&&contains(rest_controller_row(i),x,y))
-                return UI_REST_CONTROLLER_0-(int)i;
-            return UI_NONE;
-        }
         if(view->rest_order_phase){
             if(view->rest_order_phase!=1)return UI_NONE;
             int dy=rest_order_offset(view,OSTicksToMilliseconds(OSGetSystemTime()),(notch_options&NOTCH_REDUCE_MOTION)!=0);
@@ -3569,7 +3585,6 @@ static int ui_touch_at(int x,int y,const UiView *view)
         if(contains(notch_bell,x,y))return UI_DOCK_ALERTS;
         if(ui_dock_allows_expansion() && (view->queue_open||ui_dock_has_content(view)) && contains(notch_toggle,x,y))return UI_QUEUE;
         if(contains(rest_lcd_button,x,y))return UI_REST_SLEEP;
-        if(!view->rest_rockola&&contains(rest_battery_badge,x,y))return UI_REST_CONTROLLERS;
         if(view->rest_rockola){
             if(contains(rockola_back,x,y))return UI_REST_ROCKOLA_CLOSE;
             if(audio_picker_busy())return UI_NONE;
@@ -3804,7 +3819,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
             return saved_layout_hit(view->saved_preview_grid,view->saved_preview_cursor,x,y);
         if(!view->cache_page && view->settings_page==UI_INPUT_SETTINGS_PAGE) {
             if(contains(proto_settings_back,x,y))return UI_BACK;
-            if(contains((Rect){173,150,644,CONTROL_DOC_H-10},x,y))for(unsigned i=0;i<CONTROL_OPTION_COUNT;++i)
+            if(contains((Rect){173,150,644,CONTROL_DOC_H-10},x,y))for(unsigned i=0;i<CONTROL_SETTINGS_COUNT;++i)
                 if(contains(settings_document_row(controller_option_rect(i),input_doc_pos),x,y))return (int)i;
             return UI_NONE;
         }
@@ -3813,7 +3828,8 @@ static int ui_touch_at(int x,int y,const UiView *view)
         if(!view->cache_page && view->settings_page==6){
             if(contains(proto_settings_back,x,y))return UI_BACK;
             if(contains(online_settings_export,x,y))return 0;
-            if(contains(online_settings_cache,x,y))return 1;
+            if(contains(online_settings_share,x,y))return 1;
+            if(contains(online_settings_cache,x,y))return 2;
             return UI_NONE; /* destination and status are read-only */
         }
         if (!view->cache_page && (!view->settings_page || view->settings_page==1 || view->settings_page==11) &&
@@ -5881,8 +5897,8 @@ size_t ui_settings_count(const UiView *v)
     if (v->settings_page==5) return CONNECTION_OPTIONS;
     if (v->settings_page==12) return 1;
     if (v->settings_page==13) return privacy_count(v);
-    if (v->settings_page==UI_INPUT_SETTINGS_PAGE) return CONTROL_OPTION_COUNT;
-    if (v->settings_page==6) return 2;
+    if (v->settings_page==UI_INPUT_SETTINGS_PAGE) return CONTROL_SETTINGS_COUNT;
+    if (v->settings_page==6) return 3;
     if (v->settings_page == UI_EFFECTS_PAGE) return EFFECT_SETTINGS_COUNT;
     if (v->settings_page == 2) return SOUND_OPTION_COUNT;
     if (v->settings_page == 4) return v->music_count;
@@ -6420,22 +6436,45 @@ static void draw_controller_settings(const UiView *view)
     fit_label(168,126,650,1,muted,cc_text(CC_TX_CONTROL_SETTINGS_DETAIL));
     }
     if(input_doc_last!=view->settings_selected){
-        input_doc_pos=settings_document_reveal(input_doc_pos,controller_option_rect(view->settings_selected<CONTROL_OPTION_COUNT?view->settings_selected:0),150,CONTROL_DOC_H-10,CONTROL_DOC_RANGE);
+        input_doc_pos=settings_document_reveal(input_doc_pos,controller_option_rect(view->settings_selected<CONTROL_SETTINGS_COUNT?view->settings_selected:0),150,CONTROL_DOC_H-10,CONTROL_SETTINGS_DOC_RANGE);
         input_doc_last=view->settings_selected;
     }
     const Rect panel={168,145,654,CONTROL_DOC_H};
     const Rect viewport={173,150,644,CONTROL_DOC_H-10};
     if(!sc_partial_rows)card(panel,border,cream); /* single parent, stationary rim */
-    input_doc_pos=(int)sc_open(SC_INPUT_SETTINGS,viewport,1,1,CONTROL_DOC_H-10,0,CONTROL_DOC_H-10+CONTROL_DOC_RANGE,(size_t)input_doc_pos);
+    input_doc_pos=(int)sc_open(SC_INPUT_SETTINGS,viewport,1,1,CONTROL_DOC_H-10,0,CONTROL_DOC_H-10+CONTROL_SETTINGS_DOC_RANGE,(size_t)input_doc_pos);
     if(!sc_paint)sc_clip=pane_rect(pane_wide,viewport);
     const unsigned panel_clip=material_content_begin(pane_rect(pane_wide,panel),solid_style,false,false,0);
     const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
     shared_controls_headings(pane_x(pane_wide,168+CONTROL_DOC_INSET),145-input_doc_pos,pane_x(pane_wide,822-CONTROL_DOC_INSET)-pane_x(pane_wide,168+CONTROL_DOC_INSET),p,cc_language_mode(),145,425);
-    for(unsigned i=0;i<CONTROL_OPTION_COUNT;++i){
+    const int power_heading=145+CONTROL_POWER_HEADING-input_doc_pos;
+    if(power_heading>=150&&power_heading+SETTINGS_SECTION_H<=425)
+        settings_panel_heading(pane_x(pane_wide,168+CONTROL_DOC_INSET),power_heading,
+            pane_x(pane_wide,822-CONTROL_DOC_INSET)-pane_x(pane_wide,168+CONTROL_DOC_INSET),p,cc_text(CC_TX_POWER_SECTION));
+    for(unsigned i=0;i<CONTROL_SETTINGS_COUNT;++i){
         Rect r=settings_document_row(controller_option_rect(i),input_doc_pos);
         if(!settings_document_visible(r,145,CONTROL_DOC_H))continue;
-        shared_control_tile(pane_rect(pane_wide,r),p,view->settings_selected==i, i,control_prefs,
+        if(i<CONTROL_OPTION_COUNT)shared_control_tile(pane_rect(pane_wide,r),p,view->settings_selected==i, i,control_prefs,
             (notch_options&NOTCH_REDUCE_MOTION)!=0,view->gamepad_control,cc_language_mode(),solid_style);
+        else{
+            Rect q=pane_rect(pane_wide,r);bool focused=view->settings_selected==i;
+            settings_panel_row(q,p,focused,i==CONTROL_POWER_SETTINGS);
+            const unsigned scope=material_content_begin(q,solid_style,true,focused,1);
+            pill((Rect){q.x+12,q.y+12,34,34},9,p->panel);
+            action_icon(q.x+20,q.y+20,2,ICON_GAMEPAD,p->primary);
+            fit_label(r.x+55,r.y+7,r.w-154,2,ink,cc_text(i==CONTROL_POWER_SETTINGS?CC_TX_POWER_MANAGEMENT:CC_TX_SENSOR_AUTO_TITLE));
+            if(i==CONTROL_POWER_SETTINGS){
+                fit_label(r.x+55,r.y+32,r.w-125,1,muted,cc_text(CC_TX_POWER_MANAGEMENT_DETAIL));
+                action_icon(r.x+r.w-45,r.y+22,2,ICON_PLAY,accent);
+            }else {
+                const CcTextId detail=view->sensor_bar_status==REST_SENSOR_REQUESTED?CC_TX_SENSOR_REQUESTED:
+                    view->sensor_bar_status==REST_SENSOR_FAILED?CC_TX_SENSOR_FAILED:
+                    view->sensor_bar_auto?CC_TX_SENSOR_WAITING:CC_TX_SENSOR_AUTO_DETAIL;
+                fit_label(r.x+55,r.y+32,r.w-145,1,muted,cc_text(detail));
+                setting_switch((Rect){q.x+q.w-66,q.y+(q.h-28)/2,52,28},p,view->sensor_bar_auto,true);
+            }
+            material_content_end(scope);
+        }
     }
     material_content_end(panel_clip);
     sc_close();
@@ -6446,6 +6485,7 @@ static void draw_controller_settings(const UiView *view)
     fit_label(284,459,550,1,muted,private_hand_kind==1?cc_text(CC_TX_LOCAL_PNG_POINTER_0816):
         private_hand_kind==2?cc_text(CC_TX_PRIVATE_TEST_REFERENCE_0867):cc_text(CC_TX_INCLUDED_ALTERNATE_POINTER_0817));
 #include "workspace_end.inc"
+    if(view->rest_controller_menu)draw_rest_controllers(view);
 }
 
 /* Physical drawing rectangles are shared with input. Use pane_rect once so
@@ -11155,7 +11195,7 @@ static void rest_glyph_draw(SDL_Renderer *out,bool eye,int x,int y,unsigned valu
  * scale. Paint only the branded cup pixels, not its pale cloud backing. */
 static Rect rest_brand_body(Rect r)
 {
-    return (Rect){r.x+(r.w-REST_CUP_SHOWN_W)/2,r.y+14,REST_CUP_SHOWN_W,19};
+    return (Rect){r.x+(r.w-REST_CUP_SHOWN_W)/2,r.y+9,REST_CUP_SHOWN_W,22};
 }
 static void brand_cup_pixels(uint32_t *pixels,unsigned progress,uint32_t base,uint32_t liquid)
 {
@@ -11593,7 +11633,7 @@ static bool rest_brand_steam(SDL_Renderer *out,Rect cup,unsigned fill,uint64_t m
     const uint8_t *mask=rest_brand_steam_masks+(size_t)frame*BRAND_STEAM_W*BRAND_STEAM_H;
     const Rect body=rest_brand_body(cup);
     const Rect dest={body.x+(BRAND_STEAM_X-BRAND_CUP_X)*body.w/BRAND_CUP_W,
-        cup.y,BRAND_STEAM_W*body.w/BRAND_CUP_W,15};
+        cup.y,BRAND_STEAM_W*body.w/BRAND_CUP_W,11};
     const unsigned strength=150u+(fill>100u?100u:fill)*105u/100u;
     if(!out){
         for(int y=0;y<dest.h;++y)for(int x=0;x<dest.w;++x){
@@ -11774,7 +11814,7 @@ static void draw_rest_controls_layer(SDL_Renderer *out,const UiView *view,OSTime
     if(view && (view->setup.active||view->update_layer))return;
     if(update_view()->phase==UPDATE_READY)return;
     if(!view)return;
-    if((ui_update_sheet(view)||view->drop_plan||(compact_drawer&&view->workspace_nav)||(view->alerts_modal&&!view->offer_open))&&!alerts_composing)return;
+    if((ui_update_sheet(view)||view->online_plan_stage||view->rest_controller_menu||view->drop_plan||(compact_drawer&&view->workspace_nav)||(view->alerts_modal&&!view->offer_open))&&!alerts_composing)return;
     const uint64_t ms=OSTicksToMilliseconds(now);
     SDL_BlendMode blend=SDL_BLENDMODE_NONE;
     if(out){SDL_GetRenderDrawBlendMode(out,&blend);SDL_SetRenderDrawBlendMode(out,SDL_BLENDMODE_BLEND);}
@@ -11789,13 +11829,13 @@ static void draw_rest_controls_layer(SDL_Renderer *out,const UiView *view,OSTime
     if(view->resting && fill==100u)rest_steam(out,rest_hold_button,100u,ms);
     /* Subpixel angular endpoint, not a 24-step timer. The cup fill & audio
        still use the original three-second hold and percent. */
-    if(view->rest_arc_progress)hud_ring_fraction(out,rest_hold_button.x+rest_hold_button.w/2,rest_hold_button.y+17,17,view->rest_arc_progress,accent,232);
+    if(view->rest_arc_progress)hud_ring_fraction(out,rest_hold_button.x+rest_hold_button.w/2,rest_hold_button.y+20,21,view->rest_arc_progress,accent,232);
     rest_gpu_progress=view->rest_progress;rest_gpu_arc=view->rest_arc_progress;
     Rect key=rest_plus_rect(rest_hold_button);
     const bool chord=view->wiimote_control;
     if(chord){
-        key.w=(rest_hold_button.w-5)/2;
-        key.x=rest_hold_button.x+1;
+        key.w=20;
+        key.x=rest_hold_button.x+(rest_hold_button.w-43)/2;
     }
     draw_rest_key(out,key,view->resting,view->rest_progress!=0,view->controller_kind<4,false);
     if(chord){
@@ -12751,7 +12791,7 @@ static const struct { CcTextId kind,text; int key; } rest_hints[]={
     {CC_TX_FUN_FACT_0341,CC_TX_THUMBNAILS_ARE_CACHED_FOR_FASTER_LOADI_0560,-1},
     {CC_TX_TIP_0237,CC_TX_ENABLE_REPEAT_TO_HEAR_THE_SAME_TRACK_A_0136,PAD_ZR},
     {CC_TX_TIP_0237,CC_TX_NEXT_TRACK_USE_THE_OTHER_SHOULDER_BUTT_0772,PAD_R},
-    {CC_TX_TIP_0237,CC_TX_PRESS_Y_TO_TURN_ON_THE_GAMEPAD_SCREEN_0814,PAD_Y},
+    {CC_TX_TIP_0237,CC_TX_LCD_CHORD_WAKE,-1},
     {CC_TX_FUN_FACT_0341,CC_TX_IMPORTED_MUSIC_STAYS_IN_CREAMCLOUD_EVE_0545,-1},
     {CC_TX_JOKE_BREAK_0736,CC_TX_MY_EMERGENCY_BACKUP_IS_A_DOUBLE_ESPRES_0601,-1}
 };
@@ -12805,8 +12845,18 @@ static void draw_rest_lcd_control(const UiView *view,uint32_t base,uint32_t halo
     pill((Rect){r.x+1,r.y+1,r.w-2,r.h-2},12,base);
     if(!renderer || capture)
         rest_glyph_draw(NULL,true,r.x+(r.w-EYE_MASK_W)/2,r.y+(r.h-EYE_MASK_H)/2,cover,light,0,0);
+    if(view->wiimote_control){
+        fit_label(773,93,76,1,light,cc_text(CC_TX_GAMEPAD_ONLY_0983));
+    }else{
+    const int left=pad_width(PAD_L3),right=pad_width(PAD_R3),legend_w=left+right+8;
+    const int x=r.x+r.w-legend_w;
+    const PadColors colors=pad_colors(false);
+    draw_pad_button_as(x,r.y+r.h+3,PAD_L3,colors,ui_controller_style());
+    fit_label(x+left,r.y+r.h+5,8,1,light,"+");
+    draw_pad_button_as(x+left+8,r.y+r.h+3,PAD_R3,colors,ui_controller_style());
+    }
     if(view->rest_display.phase==REST_DISPLAY_ASLEEP && !view->rest_display.wake_hint_until_ms)
-        fit_label(524,94,327,1,light,cc_text(CC_TX_PRESS_Y_ON_THE_GAMEPAD_TO_TURN_IT_ON_0812));
+        fit_label(460,94,290,1,light,cc_text(CC_TX_LCD_CHORD_WAKE));
 }
 
 static void rest_hint_button(int y,PadButton key,CcTextId id,uint32_t light)
@@ -12935,8 +12985,9 @@ static const char *rest_controller_name(unsigned kind)
 }
 static void draw_rest_controllers(const UiView *view)
 {
+    dim_zone((Rect){0,0,WIDTH,HEIGHT},background,132);
     card(rest_controller_panel,accent,cream);
-    fit_label(194,112,466,3,ink,cc_text(CC_TX_REST_CONTROLLERS));
+    fit_label(194,112,466,3,ink,cc_text(CC_TX_POWER_MANAGEMENT));
     fit_label(194,136,466,1,muted,cc_text(CC_TX_REST_CONTROLLER_HINT));
     for(unsigned i=0;i<5;++i){
         Rect row=rest_controller_row(i);bool enabled=!i||(view->rest_controller_mask&(1u<<(i-1)));
@@ -12954,7 +13005,7 @@ static void draw_rest_controllers(const UiView *view)
         }
     }
     shortcut_id(rest_controller_back,CC_TX_B_BACK_0208);
-    if(view->rest_music_notice[0])fit_label(327,391,330,1,muted,cc_tr(view->rest_music_notice));
+    if(view->settings_notice[0])fit_label(327,391,330,1,muted,cc_tr(view->settings_notice));
     if(view->rest_disconnect_target){
         card((Rect){195,208,464,171},accent,cream);
         fit_label(215,223,424,3,ink,cc_text(CC_TX_REST_DISCONNECT_ASK));
@@ -13026,7 +13077,7 @@ static void draw_rest_battery(const UiView *view)
         for(unsigned i=0;i<12;++i)for(unsigned j=0;j<7;++j)
             if(bolt[i]&(0x40u>>j))horizontal(cell.x+15+(int)j,cell.y+3+(int)i,1,ink);
     }
-    draw_pad_button(r.x+r.w-pad_width(PAD_UP)-5,r.y+8,PAD_UP,pad_colors(false));
+    /* Status only; controller management is in Settings. */
 }
 
 static void draw_rest(const UiView *view)
@@ -13106,7 +13157,6 @@ static void draw_rest(const UiView *view)
     if(view->rest_rockola)draw_rockola(view);
     else if(audio_picker_busy())progress_bar((Rect){55,463,743,4},-1,accent);
     if(view->rest_order_phase)draw_rest_order(view);
-    if(view->rest_controller_menu)draw_rest_controllers(view);
 }
 
 static void draw_page(const UiView *view)
@@ -15154,7 +15204,7 @@ static void draw_screen(const UiView *view)
         const Rect advice={414,y,426,34};
         card(advice,accent,cream);
         action_icon(advice.x+12,advice.y+9,2,ICON_GAMEPAD,accent);
-        fit_label(advice.x+39,advice.y+7,advice.w-49,2,ink,cc_text(CC_TX_PRESS_Y_ON_THE_GAMEPAD_THEN_HOLD_0813));
+        fit_label(advice.x+39,advice.y+7,advice.w-49,2,ink,cc_text(CC_TX_LCD_CHORD_THEN_HOLD));
     }
     if (!view->resting && view->list_edge) {
         unsigned ms=(unsigned)OSTicksToMilliseconds(OSGetSystemTime()-view->list_edge);
@@ -17476,6 +17526,7 @@ static int sc_scope(const UiView *v){
   if(!(demo?v->notch_preview_level==2:v->dock_details))return SC_DOCK_SUM;
   return tab==DOCK_LINKS?SC_DOCK_PEER:SC_DOCK_TX;
  }
+ if(v->rest_controller_menu||v->online_plan_stage)return SC_NONE;
  if(v->resting)return v->rest_rockola&&!v->rest_controller_menu&&!v->rest_order_phase?SC_ROCKOLA:SC_NONE;
  if(v->settings_open){
   if(v->cache_page)return v->cache_page==1?SC_CACHE_SETTINGS:SC_NONE;
@@ -17606,8 +17657,8 @@ bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
      }
      case SC_INPUT_SETTINGS:{
          input_doc_pos=sc_pos();
-         if(v->settings_selected>=CONTROL_OPTION_COUNT || !settings_document_fully_visible(controller_option_rect(v->settings_selected),150,CONTROL_DOC_H-10,input_doc_pos))
-             for(unsigned j=0;j<CONTROL_OPTION_COUNT;++j){unsigned i=control_document_order[j];
+         if(v->settings_selected>=CONTROL_SETTINGS_COUNT || !settings_document_fully_visible(controller_option_rect(v->settings_selected),150,CONTROL_DOC_H-10,input_doc_pos))
+             for(unsigned j=0;j<CONTROL_SETTINGS_COUNT;++j){unsigned i=j<CONTROL_OPTION_COUNT?control_document_order[j]:j;
                  if(settings_document_fully_visible(controller_option_rect(i),150,CONTROL_DOC_H-10,input_doc_pos)){v->settings_selected=i;break;}}
          input_doc_last=v->settings_selected;break;
      }

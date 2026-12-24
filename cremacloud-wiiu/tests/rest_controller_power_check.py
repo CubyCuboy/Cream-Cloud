@@ -8,7 +8,12 @@ assert auto.index('display->phase=REST_DISPLAY_ASLEEP;')<auto.index('rest_contro
 assert 'WPADDisconnect' not in auto and 'rest_disconnect_controller(ch)' in auto
 helper=m[m.index('static void rest_disconnect_controller('):m.index('static void external_plus_lost(')]
 assert 'WPADDisconnect((WPADChan)channel);' in helper and 'VPADSetLcdMode' not in helper and 'OSShutdown' not in helper
-assert 'rest_controller_single_allowed(mask,target,gamepad_live,view.rest_display.phase==REST_DISPLAY_LIVE)' in m
+assert 'rest_controller_single_allowed(mask,target,gamepad_live,!view.resting&&view.rest_display.phase==REST_DISPLAY_LIVE)' in m
+assert "if(index==CONTROL_POWER_SETTINGS)" in m
+assert "if(index==CONTROL_SENSOR_BAR)" in m
+assert "VPADSetSensorBar(VPAD_CHAN_0,TRUE)" in m and "VPADSetSensorBar(VPAD_CHAN_0,FALSE)" not in m
+assert "view.settings_page!=UI_INPUT_SETTINGS_PAGE" in m
+assert "hit==UI_REST_CONTROLLERS" not in m
 assert 'view.rest_order_phase=2;view.rest_order_since=rest_now' in m
 assert 'audio_set_music_order((MusicOrder)view.rest_order_selected)' in m
 assert 'UI_REST_ORDER_OPEN' in u and 'UI_REST_ORDER_0-(int)i' in u
@@ -39,6 +44,21 @@ int main(int argc,char **argv){
  assert(!rest_disconnect_preference(argv[1]));
  assert(rest_save_disconnect_preference(argv[1],true)&&rest_disconnect_preference(argv[1]));
  assert(rest_save_disconnect_preference(argv[1],false)&&!rest_disconnect_preference(argv[1]));
+ assert(!rest_sensor_preference(argv[1]));
+ assert(rest_save_sensor_preference(argv[1],true)&&rest_sensor_preference(argv[1]));
+ assert(!rest_disconnect_preference(argv[1]));
+ assert(rest_save_sensor_preference(argv[1],false)&&!rest_sensor_preference(argv[1]));
+ RestSensorAuto sensor={0};
+ assert(!rest_sensor_should_enable(&sensor,false,true,true));
+ assert(!rest_sensor_should_enable(&sensor,true,true,false));
+ assert(rest_sensor_should_enable(&sensor,true,true,true));
+ assert(!rest_sensor_should_enable(&sensor,true,true,true));
+ assert(!rest_sensor_should_enable(&sensor,true,false,true));
+ assert(rest_sensor_should_enable(&sensor,true,true,true));
+ assert(!rest_sensor_should_enable(&sensor,true,true,false));
+ assert(rest_sensor_should_enable(&sensor,true,true,true));
+ assert(!rest_sensor_should_enable(&sensor,false,true,true));
+ assert(rest_sensor_should_enable(&sensor,true,true,true));
  for(unsigned e=0;e<2;++e)for(unsigned l=0;l<2;++l)for(unsigned g=0;g<2;++g)for(unsigned o=0;o<2;++o)
     assert(rest_controller_auto_allowed(e,l,g,o)==(e&&l&&g&&!o));
  for(unsigned mask=0;mask<16;++mask)for(unsigned channel=0;channel<5;++channel)
