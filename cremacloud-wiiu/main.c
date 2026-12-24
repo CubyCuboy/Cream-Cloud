@@ -3215,7 +3215,7 @@ int main(int argc, char **argv)
                     buttons &= ~VPAD_BUTTON_ZL;
                     /* Cup and on-screen + own the full contact; moving off
                      * cancels the hold, never turns into a page tap or swipe. */
-                    touch_started_in_saves = !touch_rest_held && !view.resting && (view.saved || view.issues_open || view.gallery || view.queue_open || view.settings_open || view.cloud || view.sent_open || view.files_open);
+                    touch_started_in_saves = !view.now_playing && !touch_rest_held && !view.resting && (view.saved || view.issues_open || view.gallery || view.queue_open || view.settings_open || view.cloud || view.sent_open || view.files_open);
                     if(view.resting && view.queue_open && !touch_rest_held)touch_started_in_saves=true;
                     touch_begin = OSGetSystemTime();
                     long_touch = false;
@@ -3665,6 +3665,55 @@ int main(int argc, char **argv)
                 view.online_export_message[0]=0;view.settings_notice[0]=0;
                 if(!ok)snprintf(view.online_export_message,sizeof(view.online_export_message),"%s",cc_text(mount?CC_TX_ONLINE_START_FAILED:CC_TX_COULD_NOT_MOUNT_THE_SD_CARD_0693));
                 audio_play(ok?SOUND_ACCEPT:SOUND_ERROR);
+            }
+            hit=UI_NONE;buttons=0;goto update_input_finished;
+        }
+        if(hit==UI_NOW_OPEN&&!view.now_playing&&np_visible(&view.now_music,controller_now)){
+            np_open(&view.now_music,controller_now,ui_notice_reduced_motion());view.now_playing=true;
+            view.now_music.last_level_paint=0;dirty=true;hit=UI_NONE;buttons=0;goto update_input_finished;
+        }
+        if(view.now_playing){
+            NowPlayingState *n=&view.now_music;
+            const bool ready=np_open_progress(n,controller_now,ui_notice_reduced_motion())==1000;
+            const bool pointer_touch=touched&&pad_sample;
+            const bool pointer_ir=ir.visible&&ir.held&&!ir.grabbing&&!ir.grab_block&&!gamepad_action;
+            int px=pointer_touch?last_touch_x:ir.x,py=pointer_touch?last_touch_y:ir.y;
+            const bool pointer=pointer_touch||pointer_ir;
+            uint32_t pos=0,dur=0;bool timeline=audio_music_timeline(&pos,&dur)&&dur;
+            if(ready&&pointer&&!n->drag&&(fresh_touch||ir.clicked)){
+                if(np_contains(np_control(3),px,py)){n->drag=1;n->focus=3;}
+                else if(timeline&&np_contains(np_control(4),px,py)){n->drag=2;n->focus=4;n->preview_position=pos;}
+            }
+            if(n->drag){
+                if(pointer){
+                    unsigned pct=np_percent(px,NP_SLIDER_X,NP_SLIDER_W);
+                    if(n->drag==1){if(audio_set_level(0,(int)pct,false))dirty=true;}
+                    else if(timeline){uint32_t next=(uint32_t)((uint64_t)dur*pct/100);if(n->preview_position!=next){n->preview_position=next;dirty=true;}}
+                }else if(pad_sample||!ir.held){
+                    if(n->drag==1)audio_set_level(0,audio_level(0),true);
+                    else if(timeline)audio_music_seek(n->preview_position);
+                    n->drag=0;dirty=true;
+                }
+                hit=UI_NONE;buttons=0;goto update_input_finished;
+            }
+            if(hit==UI_NOW_CLOSE||(buttons&VPAD_BUTTON_B)){
+                np_close(n);view.now_playing=false;dirty=true;
+            }else if(ready){
+                unsigned f=n->focus;
+                if(buttons&VPAD_BUTTON_UP)f=f>=3?(f==4?3:1):f;
+                if(buttons&VPAD_BUTTON_DOWN)f=f<3?3:f==3&&timeline?4:f;
+                int delta=buttons&VPAD_BUTTON_RIGHT?1:buttons&VPAD_BUTTON_LEFT?-1:0;
+                if(delta){
+                    if(f<3)f=(unsigned)((int)f+delta+3)%3;
+                    else if(f==3){int value=audio_level(0)+delta*5;if(value<0)value=0;if(value>100)value=100;audio_set_level(0,value,true);dirty=true;}
+                    else if(timeline){int64_t next=(int64_t)pos+delta*5000;if(next<0)next=0;if(next>dur)next=dur;audio_music_seek((uint32_t)next);dirty=true;}
+                }
+                if(f!=n->focus){n->focus=f;dirty=true;}
+                if(hit==UI_NOW_PREVIOUS||(f==0&&(buttons&VPAD_BUTTON_A))){audio_skip_track(-1);dirty=true;}
+                if(hit==UI_NOW_PAUSE||(f==1&&(buttons&VPAD_BUTTON_A))){audio_toggle_music();dirty=true;}
+                if(hit==UI_NOW_NEXT||(f==2&&(buttons&VPAD_BUTTON_A))){audio_skip_track(1);dirty=true;}
+                if(hit==UI_NOW_VOLUME){n->focus=3;dirty=true;}
+                if(hit==UI_NOW_SEEK&&timeline){n->focus=4;dirty=true;}
             }
             hit=UI_NONE;buttons=0;goto update_input_finished;
         }
@@ -6994,6 +7043,20 @@ int main(int argc, char **argv)
         audio_update_preview_art(has_clip && !strncmp(media_mime(clip->name),"audio/",6)?clip->path:NULL);
         if(audio_music_tick())dirty=true;
         if(audio_cover_tick())dirty=true;
+        {
+            uint64_t np_now=OSTicksToMilliseconds(OSGetSystemTime());
+            const bool eligible=!view.resting&&!view.setup.active&&!view.queue_open&&!view.alerts_modal&&!view.offer_open&&
+                !view.delete_dialog&&!view.gallery_full&&!watching_video&&!view.online_exporting&&!view.workspace_nav&&
+                !view.update_layer&&!ui_update_sheet(&view)&&view.transfer.page==TRANSFER_NONE&&!view.drive_rename_open&&
+                !view.drop_plan&&!view.online_plan_stage&&!view.rest_controller_menu&&!view.lan_ip_open&&!view.file_delete&&!view.music_remove&&!view.cloud_account_confirm&&
+                !view.cloud_progress&&!view.notch_demo&&!view.notch_preview_level&&
+                !(view.settings_open&&view.settings_page==UI_EFFECTS_PAGE);
+            if(np_observe(&view.now_music,&view.now_playing,audio_music_revision(),audio_has_tracks()&&!audio_music_silenced(),eligible,np_now))dirty=true;
+            if(view.now_playing){
+                unsigned wait=np_open_progress(&view.now_music,np_now,ui_notice_reduced_motion())<1000?32:500;
+                if((wait==500&&view.now_music.last_level_paint<view.now_music.opened+NP_OPEN_MS)||np_elapsed(np_now,view.now_music.last_level_paint)>=wait){view.now_music.last_level_paint=np_now;dirty=true;}
+            }
+        }
         audio_video_focus(watching_video && !view.resting);
         const bool resume_changed=has_clip?
             strcmp(resume_clip.path,clip->path) || resume_clip.bytes!=clip->bytes || resume_clip.date!=clip->date:

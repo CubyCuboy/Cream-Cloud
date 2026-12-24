@@ -70,6 +70,7 @@ static bool switch_reduced;
 #define CC_SCROLL_PLANES
 static Rect sc_cached_begin(int,Rect,int,int,size_t);
 static void sc_cached_end(void);
+static int np_touch(const UiView *,int,int);
 #include "scroll_viewport.inc"
 static bool compact_drawer; /* classic rail is the default for legacy installs */
 #include "drawer_motion.h"
@@ -908,9 +909,11 @@ static bool ui_set_tv_resolution(const char *mount,unsigned next)
 }
 bool ui_toggle_tv_hd(const char *mount){return ui_set_tv_resolution(mount,tv_height==HEIGHT?720:tv_height==720?1080:HEIGHT);}
 
+static void np_release(SDL_Renderer *out);
+static void np_draw_overlay(SDL_Renderer *,const UiView *,OSTime);
 static void release_output(SDL_Window **output, SDL_Renderer **gpu, SDL_Texture **scene)
 {
-    if (*gpu) SDL_DestroyRenderer(*gpu);
+    if (*gpu) {np_release(*gpu);SDL_DestroyRenderer(*gpu);}
     if (*output) SDL_DestroyWindow(*output);
     *scene = NULL;
     *gpu = NULL;
@@ -1528,20 +1531,26 @@ static void present_flat(const UiView *view)
     clear_output(renderer);
     SDL_RenderCopy(renderer,texture,NULL,NULL);
     const OSTime now=OSGetSystemTime();
+    if(!view->now_playing){
     draw_shared_scroll(renderer,view);
     draw_clock_layer(renderer,view,now);
     draw_rest_controls_layer(renderer,view,now);
     pour_overlay(view,renderer,now);
+    }
+    np_draw_overlay(renderer,view,now);
     draw_controller_pointer(renderer,view);
     SDL_RenderPresent(renderer);
     if (pad_renderer) {
         clear_output(pad_renderer);
         SDL_RenderCopy(pad_renderer,pad_texture,NULL,NULL);
+        if(!view->now_playing){
         draw_shared_scroll(pad_renderer,view);
         draw_clock_layer(pad_renderer,view,now);
         draw_rest_controls_layer(pad_renderer,view,now);
         pour_overlay(view,pad_renderer,now);
+        }
         draw_gamepad_eyelids(pad_renderer,view,now);
+        np_draw_overlay(pad_renderer,view,now);
         draw_controller_pointer(pad_renderer,view);
         SDL_RenderPresent(pad_renderer);
     }
@@ -3366,6 +3375,8 @@ int ui_touch(int x, int y, const UiView *view)
     if(view->setup.active)return setup_hit(view,x,y);
     if(update_view()->phase==UPDATE_READY)return update_page_touch(view,x,y);
     if(view->update_layer)return up_layer_hit(view->update_layer,x,y);
+    if(view->now_playing)return np_touch(view,x,y);
+    int np_key=np_touch(view,x,y);if(np_key!=UI_NONE)return np_key;
     if(workspace_body_hit_blocked(x,y))return UI_NONE; /* destination controls are not visible yet */
     if(ui_scroll_handle_at(view,x,y))return UI_NONE; /* the visible rail owns its complete hit strip */
     if(ui_update_sheet(view))return update_page_touch(view,x,y); /* before drawer, notch, pan remap or another dialog */
@@ -14679,6 +14690,7 @@ static void blur_backdrop(uint32_t **pixels,bool *ready,unsigned shade){
 }
 static void alerts_blur_level(unsigned shade){blur_backdrop(&alerts_backdrop,&alerts_backdrop_ready,shade);}
 static void alerts_blur(void){alerts_blur_level(148);}
+#include "now_playing_ui.inc"
 static CcTextId inbox_action_label(unsigned a){
     static const CcTextId ids[]={CC_TX_NC_ACCEPT_ONCE,CC_TX_NC_DENY,CC_TX_NC_WITHDRAW,CC_TX_NC_RETRY,CC_TX_NC_CONNECT,CC_TX_NC_PROBE,CC_TX_NC_DISCONNECT,CC_TX_NC_OPEN_FILE,CC_TX_NC_NO_ACTIONS};return ids[a];
 }
@@ -15046,7 +15058,7 @@ static bool switch_paint_due(const UiView *view,OSTime now){
     for(unsigned i=0;i<CC_SWITCH_COUNT;++i)if(cc_switch_due(&switch_motion[i],ms))return true;
     return false;
 }
-static void draw_screen(const UiView *view)
+static void draw_screen_base(const UiView *view)
 {
     /* Every full scene starts without an inherited content mask. A scoped
        clip is balanced locally after the surface and all its contents. */
@@ -15242,6 +15254,13 @@ static void draw_screen(const UiView *view)
 #endif
 }
 
+static void draw_screen(const UiView *view){
+    static bool np_blur_ready;static uint32_t *np_blur_pixels;
+    if(!view->now_playing)np_blur_ready=false;
+    draw_screen_base(view);
+    if(view->now_playing){blur_backdrop(&np_blur_pixels,&np_blur_ready,142);np_draw_modal(view);}
+}
+
 static bool media_grid_page_id(int page){return page>=90 && page<90+3*MEDIA_FILTER_COUNT;}
 
 static int page_id(const UiView *view)
@@ -15391,6 +15410,7 @@ static bool sd_reveal_due(const UiView *view,OSTime now){
 
 bool ui_animating(const UiView *view)
 {
+    if(np_show(view,np_time())&&OSGetSystemTime()-last_present>=OSMillisecondsToTicks(30))return true;
     /* Do not spend the next VSync presenting the OLD list position with
        a freshly moved cursor while the scroll frame is due a few ms later. */
     if(sc_owner && sc_moving()){
@@ -15719,7 +15739,7 @@ static void draw_frame(const UiView *view, bool redraw)
         redraw = true;
     }
     if(present_online_modal(view,redraw))return;
-    if(view->setup.active || view->update_layer || ui_update_sheet(view) || update_view()->phase==UPDATE_READY){
+    if(view->now_playing || view->setup.active || view->update_layer || ui_update_sheet(view) || update_view()->phase==UPDATE_READY){
         transition_start=0;
         if(redraw || !have_frame)draw_screen(view);
         else update_motion_partial(view);
@@ -15787,6 +15807,7 @@ static void draw_frame(const UiView *view, bool redraw)
     if(!renderer)draw_clock_layer(NULL,view,now);
     if(!renderer)draw_rest_controls_layer(NULL,view,now);
     if(!renderer)pour_overlay(view,NULL,now);
+    if(!renderer)np_draw_overlay(NULL,view,now);
     if (renderer) {
         update_scene();
         OSTime before_present = OSGetSystemTime();
@@ -16985,7 +17006,7 @@ static void gpu_frame(const UiView *view, bool redraw)
     }
     last_layout=(int)compact_drawer;last_sim=view->notch_demo;
     if(present_online_modal(view,redraw))return;
-    if(view->setup.active || view->update_layer || ui_update_sheet(view) || update_view()->phase==UPDATE_READY){
+    if(view->now_playing || view->setup.active || view->update_layer || ui_update_sheet(view) || update_view()->phase==UPDATE_READY){
         workspace_painted_ready=workspace_snapshot_valid=false;
         gallery_painted_safe=gallery_snapshot_valid=gallery_slide_pending=false;context_painted_ready=context_pending=false;
         workspace_entry_pending=cloud_entry_pending=false;transition_start=0;
@@ -17371,6 +17392,7 @@ static void gpu_frame(const UiView *view, bool redraw)
     draw_clock_layer(renderer,view,start);
     draw_rest_controls_layer(renderer,view,start);
     draws += pour_overlay(view,renderer,start);
+    np_draw_overlay(renderer,view,start);
     draws += draw_controller_pointer(renderer,view);
     unsigned tv_swap=0,pad_swap=0;
     if (pad_renderer) {
@@ -17401,6 +17423,7 @@ static void gpu_frame(const UiView *view, bool redraw)
         draw_rest_controls_layer(pad_renderer,view,start);
         draws += pour_overlay(view,pad_renderer,start);
         draws += draw_gamepad_eyelids(pad_renderer,view,start);
+        np_draw_overlay(pad_renderer,view,start);
         draws += draw_controller_pointer(pad_renderer,view);
     }
     OSTime before_present = OSGetSystemTime();
@@ -17511,6 +17534,7 @@ bool ui_save_capture(const char *path, const UiView *view)
 
 
 static int sc_scope(const UiView *v){
+    if(v->now_playing||v->online_plan_stage||v->rest_controller_menu)return SC_NONE;
     if(v->setup.active)return v->setup.step==SETUP_APPEARANCE||v->setup.step==SETUP_CONTROLS?SC_SETUP:SC_NONE;
     if(update_view()->phase==UPDATE_READY||v->online_exporting||v->update_layer==UPDATE_LAYER_DIAGNOSTICS||v->update_layer==UPDATE_LAYER_RECOVERY)return SC_NONE;
     if(ui_update_sheet(v))return v->update_notes_full?SC_NOTES_FULL:SC_NONE;
