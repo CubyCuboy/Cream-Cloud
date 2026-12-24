@@ -4,6 +4,10 @@ import com.cremacloud.core.tr
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -31,9 +35,7 @@ internal fun WorkspaceCueProvider(prefs: WorkspaceSoundPrefs? = null, content: @
     val latest = rememberUpdatedState(prefs ?: stored)
     val play: (WorkspaceCue) -> Unit = remember {
         { cue ->
-            latest.value?.takeIf { it.effects }?.let { settings ->
-                playWorkspaceCue(cue, workspaceGain(settings.masterVolume, settings.effectsVolume), settings.effectBank)
-            }
+            latest.value?.let { settings -> playConfiguredWorkspaceCue(settings,cue) }
         }
     }
     CompositionLocalProvider(LocalWorkspaceCue provides play, content = content)
@@ -120,25 +122,40 @@ internal fun <T> WorkspaceTransitionSound(state: T, cue: (T, T) -> WorkspaceCue?
 internal fun workspaceGain(master: Int, channel: Int): Float =
     (master.coerceIn(0, 100) / 100f) * (channel.coerceIn(0, 100) / 100f)
 
+/** A muted action or an inaudible channel resolves to no playback, including previews. */
+internal fun effectiveWorkspaceBank(prefs:WorkspaceSoundPrefs,cue:WorkspaceCue):String? {
+    val override=prefs.cueOverrides[cue]
+    return if(override==WORKSPACE_EFFECT_MUTE)null else
+        override?.takeIf{it in workspaceEffectBanks} ?: prefs.effectBank.takeIf{it in workspaceEffectBanks} ?: "system"
+}
+
+internal fun playConfiguredWorkspaceCue(
+    prefs:WorkspaceSoundPrefs,cue:WorkspaceCue,
+    player:(WorkspaceCue,Float,String)->Unit = ::playWorkspaceCue
+):Boolean {
+    val gain=workspaceGain(prefs.masterVolume,prefs.effectsVolume)
+    val bank=effectiveWorkspaceBank(prefs,cue)
+    if(!prefs.effects||gain<=0f||bank==null)return false
+    player(cue,gain,bank)
+    return true
+}
+
 @Composable
-internal fun WorkspaceSoundsSettings(wide: Boolean, onOpenLibrary: () -> Unit) {
+internal fun WorkspaceSoundsSettings(onOpenLibrary: () -> Unit, onOpenEffects:()->Unit) {
     val prefs by remember { workspaceSoundPreferences }.collectAsState(WorkspaceSoundPrefs())
     val scope = rememberCoroutineScope()
-    var showEffects by remember { mutableStateOf(false) }
     val system: @Composable () -> Unit = {
         PreferencePanel(tr("ui_sonidos_del_sistema_be2b706a"), InteriorIcon.REPRODUCIR) {
             SoundVolume(tr("ui_volumen_general_6deb4ce2"), tr("ui_afecta_todo_el_audio_c202a14b"), prefs.masterVolume) {
-                val gain=workspaceGain(it,prefs.effectsVolume)
                 scope.launch { setWorkspaceMasterVolume(it) }
-                if(prefs.effects&&gain>0f)playWorkspaceCue(WorkspaceCue.ACCEPT,gain,prefs.effectBank)
+                playConfiguredWorkspaceCue(prefs.copy(masterVolume=it),WorkspaceCue.ACCEPT)
             }
             PreferenceSwitch(tr("ui_efectos_de_sonido_24e936fc"), tr("ui_activa_los_efectos_de_20ed98c4"), prefs.effects) {
                 scope.launch { setWorkspaceSoundEnabled(music = false, enabled = it) }
             }
             SoundVolume(tr("ui_volumen_de_efectos_17b7173a"), tr("ui_independiente_de_la_musica_cff67e99"), prefs.effectsVolume, prefs.effects) {
-                val gain=workspaceGain(prefs.masterVolume,it)
                 scope.launch { setWorkspaceSoundVolume(music = false, level = it) }
-                if(prefs.effects&&gain>0f)playWorkspaceCue(WorkspaceCue.ACCEPT,gain,prefs.effectBank)
+                playConfiguredWorkspaceCue(prefs.copy(effectsVolume=it),WorkspaceCue.ACCEPT)
             }
             Text(tr("sound_bank_title"), style = MaterialTheme.typography.titleSmall)
             workspaceEffectBanks.forEach { bank ->
@@ -146,12 +163,12 @@ internal fun WorkspaceSoundsSettings(wide: Boolean, onOpenLibrary: () -> Unit) {
                     Text(workspaceBankTitle(bank), Modifier.weight(1f))
                     TextButton(cue = null, onClick = {
                         scope.launch { setWorkspaceEffectBank(bank) }
-                        if (prefs.effects) playWorkspaceCue(WorkspaceCue.ACCEPT, workspaceGain(prefs.masterVolume, prefs.effectsVolume), bank)
+                        playConfiguredWorkspaceCue(prefs.copy(effectBank=bank),WorkspaceCue.ACCEPT)
                     }) { Text(tr(if (prefs.effectBank == bank) "ui_elegida_5241097c" else "ui_elegir_1c4c8859")) }
                 }
             }
-            PreferenceLink(tr("ui_biblioteca_de_efectos_2db4c6da"), tr("ui_escucha_los_sonidos_del_71c7630d"),
-                InteriorIcon.REPRODUCIR) { showEffects = true }
+            PreferenceLink(tr("effects_configure_actions"), tr("effects_configure_actions_detail"),
+                InteriorIcon.REPRODUCIR,onOpenEffects)
         }
     }
     val music: @Composable () -> Unit = {
@@ -175,39 +192,74 @@ internal fun WorkspaceSoundsSettings(wide: Boolean, onOpenLibrary: () -> Unit) {
                 InteriorIcon.ARCHIVOS, onOpenLibrary)
         }
     }
-    if (showEffects) androidx.compose.material3.AlertDialog(
-        onDismissRequest = { showEffects = false },
-        title = { Text(tr("ui_biblioteca_de_efectos_2db4c6da")) },
-        text = {
-            val audible = prefs.effects && prefs.masterVolume > 0 && prefs.effectsVolume > 0
-            val added = WorkspaceCue.entries.filter { it.name.startsWith("NOTICE_") || it.name.startsWith("NOTCH_") || it.name.startsWith("CONTROL_") }
-            androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 420.dp)) {
-                if (!audible) item {
-                    Text(tr("ui_activa_los_efectos_y_15e37a29"), Modifier.padding(bottom = 8.dp))
-                }
-                item { Text(tr("ui_controles_notch_y_avisos_e46d2586"), style = MaterialTheme.typography.titleSmall) }
-                added.forEach { cue -> item(cue.name) { EffectPreviewRow(cue, prefs, audible) } }
-                item { Text(tr("ui_coleccion_de_wii_u_d2b7b408"), Modifier.padding(top = 10.dp), style = MaterialTheme.typography.titleSmall) }
-                WorkspaceCue.entries.filterNot { it in added }.forEach { cue ->
-                    item(cue.name) { EffectPreviewRow(cue, prefs, audible) }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = { showEffects = false }) { Text(tr("ui_cerrar_4b0816bb")) } }
+    system()
+    music()
+}
+
+internal val workspaceEffectGroups=listOf(
+        "effects_group_navigation" to listOf(WorkspaceCue.KEY,WorkspaceCue.MOVE,WorkspaceCue.ACCEPT,WorkspaceCue.BACK,WorkspaceCue.START,WorkspaceCue.OPEN,WorkspaceCue.TAB,WorkspaceCue.MARK,WorkspaceCue.UNMARK),
+        "effects_group_operations" to listOf(WorkspaceCue.SEARCH,WorkspaceCue.RESULTS,WorkspaceCue.PROFILE,WorkspaceCue.DISCONNECT,WorkspaceCue.SUCCESS,WorkspaceCue.ERROR),
+        "effects_group_notch" to listOf(WorkspaceCue.NOTCH_OPEN,WorkspaceCue.NOTCH_CLOSE,WorkspaceCue.NOTICE_INFO,WorkspaceCue.NOTICE_SUCCESS,WorkspaceCue.NOTICE_ERROR,WorkspaceCue.NOTICE_LEAVE,WorkspaceCue.NOTICE_DELETE,WorkspaceCue.NOTICE_CLEAR),
+        "effects_group_controls" to listOf(WorkspaceCue.CONTROL_ON,WorkspaceCue.CONTROL_OFF)
     )
-    if (wide) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Box(Modifier.weight(1f)) { system() }
-        Box(Modifier.weight(1f)) { music() }
-    } else { system(); music() }
+
+@Composable
+internal fun WorkspaceEffectSettings() {
+    val prefs by remember { workspaceSoundPreferences }.collectAsState(WorkspaceSoundPrefs())
+    val scope=rememberCoroutineScope()
+    val audible=prefs.effects && prefs.masterVolume>0 && prefs.effectsVolume>0
+    PreferencePanel(tr("effects_general"),InteriorIcon.REPRODUCIR) {
+        PreferenceSwitch(tr("ui_efectos_de_sonido_24e936fc"),tr("ui_activa_los_efectos_de_20ed98c4"),prefs.effects) {
+            scope.launch { setWorkspaceSoundEnabled(music=false,enabled=it) }
+        }
+        SoundVolume(tr("ui_volumen_de_efectos_17b7173a"),tr("ui_independiente_de_la_musica_cff67e99"),prefs.effectsVolume,prefs.effects) {
+            scope.launch { setWorkspaceSoundVolume(music=false,level=it) }
+            playConfiguredWorkspaceCue(prefs.copy(effectsVolume=it),WorkspaceCue.ACCEPT)
+        }
+        Text(tr("effects_current_bank",workspaceBankTitle(prefs.effectBank)),style=MaterialTheme.typography.bodyMedium)
+        Text(tr("effects_preview_explanation"),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        if(!audible) Text(tr("ui_activa_los_efectos_y_15e37a29"),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    workspaceEffectGroups.forEach { (key,cues) ->
+        PreferencePanel(tr(key),InteriorIcon.REPRODUCIR) {
+            cues.forEachIndexed { index,cue ->
+                if(index>0)HorizontalDivider(color=MaterialTheme.colorScheme.outlineVariant.copy(alpha=.55f))
+                EffectPreviewRow(cue,prefs,audible){value->scope.launch {setWorkspaceCueOverride(cue,value)}}
+            }
+        }
+    }
 }
 
 @Composable
-private fun EffectPreviewRow(cue: WorkspaceCue, prefs: WorkspaceSoundPrefs, enabled: Boolean) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(cue.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        TextButton(enabled = enabled, cue = null, onClick = {
-            playWorkspaceCue(cue, workspaceGain(prefs.masterVolume, prefs.effectsVolume), prefs.effectBank)
-        }) { Text(tr("ui_escuchar_dd30c5e6")) }
+private fun EffectPreviewRow(cue:WorkspaceCue,prefs:WorkspaceSoundPrefs,audible:Boolean,onChoose:(String?)->Unit) {
+    var show by remember{mutableStateOf(false)}
+    val override=prefs.cueOverrides[cue]
+    fun title(value:String?)=when(value){
+        null->tr("effects_inherit",workspaceBankTitle(prefs.effectBank))
+        WORKSPACE_EFFECT_MUTE->tr("effects_mute")
+        else->workspaceBankTitle(value)
+    }
+    Column(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+        Text(cue.label,style=MaterialTheme.typography.bodyLarge,fontWeight=FontWeight.Medium)
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.weight(1f)) {
+                OutlinedButton(onClick={show=true},modifier=Modifier.fillMaxWidth().heightIn(min=48.dp),cue=null) {
+                    Text(title(override),Modifier.weight(1f))
+                    Text("▾")
+                }
+                DropdownMenu(expanded=show,onDismissRequest={show=false}) {
+                    (listOf<String?>(null)+workspaceEffectBanks+WORKSPACE_EFFECT_MUTE).forEach { choice ->
+                        DropdownMenuItem(text={Text(title(choice),fontWeight=if(choice==override) FontWeight.Bold else FontWeight.Normal)},
+                            onClick={show=false;onChoose(choice)})
+                    }
+                }
+            }
+            OutlinedButton(enabled=audible&&effectiveWorkspaceBank(prefs,cue)!=null,modifier=Modifier.heightIn(min=48.dp),cue=null,
+                onClick={playConfiguredWorkspaceCue(prefs,cue)}) {
+                InteriorGlyph(InteriorIcon.REPRODUCIR,Modifier.size(18.dp))
+                Spacer(Modifier.width(5.dp));Text(tr("ui_escuchar_dd30c5e6"))
+            }
+        }
     }
 }
 

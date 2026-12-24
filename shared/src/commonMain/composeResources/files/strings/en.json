@@ -1750,5 +1750,16 @@
   "lan_connected_age_hours": "Connected {0} h {1} min",
   "notch_close_lan": "Close LAN",
   "notch_idle_detail": "Active connections and transfers appear here.",
-  "workspace_open_blocked": "CreamCloud does not run or install programs from Files."
+  "workspace_open_blocked": "CreamCloud does not run or install programs from Files.",
+  "effects_configure_actions": "Action sounds",
+  "effects_configure_actions_detail": "Choose a sound bank per action or test it",
+  "effects_general": "Effects and volume",
+  "effects_current_bank": "Default bank: {0}",
+  "effects_preview_explanation": "The preview plays only this sound at your chosen volume. It never executes the action.",
+  "effects_inherit": "Use default ({0})",
+  "effects_mute": "Silent",
+  "effects_group_navigation": "Navigation and selection",
+  "effects_group_operations": "Operations and results",
+  "effects_group_notch": "Notch and notifications",
+  "effects_group_controls": "Switches and controls"
 }

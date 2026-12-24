@@ -57,10 +57,9 @@ import com.cremacloud.ui.transferCategory
 import com.cremacloud.ui.formatByteSize
 import com.cremacloud.ui.workspaceNavPreferences
 import com.cremacloud.ui.WorkspaceRouteSound
-import com.cremacloud.ui.workspaceGain
+import com.cremacloud.ui.playConfiguredWorkspaceCue
 import com.cremacloud.ui.workspaceSoundPreferences
 import kotlinx.coroutines.flow.first
-import com.cremacloud.core.playWorkspaceReadyEffect
 import com.cremacloud.ui.resolveFirstRun
 import com.cremacloud.core.getConfiguredStorageFolderLabel
 import com.cremacloud.ui.persistFirstRun
@@ -492,7 +491,7 @@ private fun CreamCloudWorkspace(
             AppLocalization.applyPersistedPreference(choices.language)
             markLocalFirstRunConfirmed()
             vm.applyCompletedSetup(choices)
-            if (choices.effects) playWorkspaceReadyEffect(workspaceGain(workspaceSoundPreferences.first().masterVolume, choices.effectsVolume))
+            playConfiguredWorkspaceCue(workspaceSoundPreferences.first().copy(effects=choices.effects,effectsVolume=choices.effectsVolume),WorkspaceCue.START)
             kotlinx.coroutines.delay(520)
             setupComplete = true
         }

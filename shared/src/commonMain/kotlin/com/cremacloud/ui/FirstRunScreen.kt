@@ -127,7 +127,7 @@ internal fun FirstRunScreen(
     var musicUnavailable by remember { mutableStateOf(false) }
     val soundPrefs by remember { workspaceSoundPreferences }.collectAsState(WorkspaceSoundPrefs())
     val cue: (WorkspaceCue) -> Unit = { effect ->
-        if (effects) playWorkspaceCue(effect, workspaceGain(soundPrefs.masterVolume, effectsVolume), soundPrefs.effectBank)
+        playConfiguredWorkspaceCue(soundPrefs.copy(effects=effects,effectsVolume=effectsVolume),effect)
     }
     WorkspaceMusicLoop(coffeeTimeTrack.takeIf { music }, workspaceGain(soundPrefs.masterVolume, musicVolume)) {
         musicUnavailable = it

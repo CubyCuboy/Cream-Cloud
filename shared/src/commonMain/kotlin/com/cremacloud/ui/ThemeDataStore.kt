@@ -1,6 +1,8 @@
 package com.cremacloud.ui
 
 import com.cremacloud.core.tr
+import com.cremacloud.core.WorkspaceCue
+import com.cremacloud.core.workspaceEffectBanks
 
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
@@ -199,13 +201,31 @@ internal data class WorkspaceSoundPrefs(
     val hiddenSystemTracks: Set<String> = emptySet(),
     val musicLoop: Boolean = true,
     val masterVolume: Int = 100,
-    val effectBank: String = "system"
+    val effectBank: String = "system",
+    val cueOverrides: Map<WorkspaceCue,String> = emptyMap()
 )
 private val soundBankKey = stringPreferencesKey("sound_effect_bank")
 internal suspend fun setWorkspaceEffectBank(id: String) {
     require(id in com.cremacloud.core.workspaceEffectBanks)
     themeDataStore.edit { it[soundBankKey] = id }
 }
+internal const val WORKSPACE_EFFECT_MUTE = "mute"
+private fun workspaceCueKey(cue:WorkspaceCue) = stringPreferencesKey("sound_cue_" + cue.name.lowercase())
+internal fun readWorkspaceCueOverrides(prefs:Preferences):Map<WorkspaceCue,String> =
+    WorkspaceCue.entries.mapNotNull { cue ->
+        prefs[workspaceCueKey(cue)]?.takeIf { it==WORKSPACE_EFFECT_MUTE || it in workspaceEffectBanks }?.let { cue to it }
+    }.toMap()
+
+internal suspend fun setWorkspaceCueOverride(
+    cue:WorkspaceCue, bank:String?, store:DataStore<Preferences> = themeDataStore
+) {
+    require(bank==null||bank==WORKSPACE_EFFECT_MUTE||bank in workspaceEffectBanks)
+    store.edit { prefs ->
+        val key=workspaceCueKey(cue)
+        if(bank==null)prefs.remove(key) else prefs[key]=bank
+    }
+}
+
 private val soundMasterKey = intPreferencesKey("sound_master_volume")
 private val musicHiddenKey = androidx.datastore.preferences.core.stringSetPreferencesKey("workspace_music_hidden_system")
 private val musicLoopKey = booleanPreferencesKey("workspace_music_loop")
@@ -232,7 +252,8 @@ internal val workspaceSoundPreferences get() = themeDataStore.data.map {
         it[musicLibraryKey].orEmpty().mapNotNull(::decodeWorkspaceTrack).sortedBy { track -> track.name.lowercase() },
         hiddenSystemTracks = it[musicHiddenKey].orEmpty(), musicLoop = it[musicLoopKey] ?: true,
         masterVolume = it[soundMasterKey] ?: 100,
-        effectBank = it[soundBankKey]?.takeIf { id -> id in com.cremacloud.core.workspaceEffectBanks } ?: "system"
+        effectBank = it[soundBankKey]?.takeIf { id -> id in workspaceEffectBanks } ?: "system",
+        cueOverrides = readWorkspaceCueOverrides(it)
     )
 }
 internal suspend fun setWorkspaceMasterVolume(level: Int) {

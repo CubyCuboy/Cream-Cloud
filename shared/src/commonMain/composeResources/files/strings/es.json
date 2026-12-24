@@ -1750,5 +1750,16 @@
   "lan_connected_age_hours": "Conectado {0} h {1} min",
   "notch_close_lan": "Cerrar LAN",
   "notch_idle_detail": "Las conexiones y transferencias activas aparecerán aquí.",
-  "workspace_open_blocked": "CreamCloud no ejecuta ni instala programas desde Archivos."
+  "workspace_open_blocked": "CreamCloud no ejecuta ni instala programas desde Archivos.",
+  "effects_configure_actions": "Sonidos por acción",
+  "effects_configure_actions_detail": "Elige un banco para cada acción o escucha su sonido",
+  "effects_general": "Efectos y volumen",
+  "effects_current_bank": "Banco predeterminado: {0}",
+  "effects_preview_explanation": "La prueba reproduce solo el sonido al volumen elegido. Nunca ejecuta la acción.",
+  "effects_inherit": "Predeterminado ({0})",
+  "effects_mute": "Silencio",
+  "effects_group_navigation": "Navegación y selección",
+  "effects_group_operations": "Operaciones y resultados",
+  "effects_group_notch": "Notch y notificaciones",
+  "effects_group_controls": "Interruptores y controles"
 }

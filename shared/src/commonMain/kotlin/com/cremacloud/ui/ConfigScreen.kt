@@ -121,7 +121,7 @@ internal fun ConfigScreen(
     val scope = rememberCoroutineScope()
     fun back() = when (route) {
         PreferencePage.ROOT -> onBack()
-        PreferencePage.MUSIC -> route = PreferencePage.SOUND
+        PreferencePage.MUSIC, PreferencePage.EFFECTS -> route = PreferencePage.SOUND
         else -> route = PreferencePage.ROOT
     }
     WorkspaceRouteSound(route, returning = route == PreferencePage.ROOT || route == PreferencePage.SOUND)
@@ -133,7 +133,7 @@ internal fun ConfigScreen(
     AnimatedContent(targetState = route, modifier = Modifier.fillMaxSize().clipToBounds(),
         transitionSpec = {
             val direction = if (targetState == PreferencePage.ROOT ||
-                (initialState == PreferencePage.MUSIC && targetState == PreferencePage.SOUND)) -1 else 1
+                (initialState in setOf(PreferencePage.MUSIC,PreferencePage.EFFECTS) && targetState == PreferencePage.SOUND)) -1 else 1
             workspacePanelMotion(direction * readingDirection, maxTravel, settings = true,reduced=reduce)
         }, label = tr("ui_seccion_de_ajustes_c9d763a1")) { page ->
         // The updater owns its scroll viewport; don't nest it in the general Settings scroll.
@@ -143,7 +143,7 @@ internal fun ConfigScreen(
         WorkspaceSectionHeader(page.title, page.detail, page.icon,
             Modifier.padding(top = 13.dp, bottom = 9.dp), onBack = ::back)
         if (page != PreferencePage.ROOT) CollectionLabel(
-            if (page == PreferencePage.MUSIC) tr("ui_ajustes_sonidos_2ccc62ac") else tr("ui_ajustes_9751f876"),
+            if (page in setOf(PreferencePage.MUSIC,PreferencePage.EFFECTS)) tr("ui_ajustes_sonidos_2ccc62ac") else tr("ui_ajustes_9751f876"),
             Modifier.padding(bottom = 8.dp)
         )
         pages.SaveableStateProvider(page.name) {
@@ -202,7 +202,8 @@ internal fun ConfigScreen(
                         PreferencePage.NOTCH -> WorkspaceNotchSettings(wide)
                         PreferencePage.LANGUAGE -> LanguagePreferences()
                         PreferencePage.NAVIGATION -> NavigationPreferences(mobile)
-                        PreferencePage.SOUND -> WorkspaceSoundsSettings(wide) { route = PreferencePage.MUSIC }
+                        PreferencePage.SOUND -> WorkspaceSoundsSettings({ route=PreferencePage.MUSIC },{ route=PreferencePage.EFFECTS })
+                        PreferencePage.EFFECTS -> WorkspaceEffectSettings()
                         PreferencePage.MUSIC -> WorkspaceMusicLibrarySettings()
                         PreferencePage.FILES -> IncomingFilePreferences(
                             always = receiveAlways, allowThisSession = receiveSession,
@@ -324,6 +325,7 @@ private enum class PreferencePage(
     ROOT("preference_page_root_title", "preference_page_root_detail", InteriorIcon.AJUSTES),
     NOTCH("preference_page_notch_title", "preference_page_notch_detail", InteriorIcon.EXPANDIR),
     SOUND("preference_page_sound_title", "preference_page_sound_detail", InteriorIcon.REPRODUCIR),
+    EFFECTS("effects_configure_actions","effects_configure_actions_detail",InteriorIcon.REPRODUCIR),
     MUSIC("preference_page_music_title", "preference_page_music_detail", InteriorIcon.REPRODUCIR),
     NAVIGATION("preference_page_navigation_title", "preference_page_navigation_detail", InteriorIcon.INICIO),
     FILES("preference_page_files_title", "preference_page_files_detail", InteriorIcon.RECIBIDOS),

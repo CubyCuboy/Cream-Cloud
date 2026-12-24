@@ -55,6 +55,39 @@ class WorkspaceSoundsTest {
         assertEquals(0f, workspaceGain(0, 100))
         assertEquals(0f, workspaceGain(100, 0))
     }
+    @Test fun actionSoundUsesRealCueAndRespectsEveryMute() {
+        val calls=mutableListOf<Triple<WorkspaceCue,Float,String>>()
+        val player:(WorkspaceCue,Float,String)->Unit={cue,gain,bank->calls+=Triple(cue,gain,bank)}
+        val prefs=WorkspaceSoundPrefs(effectBank="qvantor",masterVolume=80,effectsVolume=50,
+            cueOverrides=mapOf(WorkspaceCue.MOVE to "nsfrl", WorkspaceCue.ERROR to WORKSPACE_EFFECT_MUTE))
+        assertTrue(playConfiguredWorkspaceCue(prefs,WorkspaceCue.ACCEPT,player))
+        assertTrue(playConfiguredWorkspaceCue(prefs,WorkspaceCue.MOVE,player))
+        assertEquals(false,playConfiguredWorkspaceCue(prefs,WorkspaceCue.ERROR,player))
+        assertEquals(false,playConfiguredWorkspaceCue(prefs.copy(effects=false),WorkspaceCue.ACCEPT,player))
+        assertEquals(false,playConfiguredWorkspaceCue(prefs.copy(masterVolume=0),WorkspaceCue.ACCEPT,player))
+        assertEquals(false,playConfiguredWorkspaceCue(prefs.copy(effectsVolume=0),WorkspaceCue.ACCEPT,player))
+        assertEquals(listOf(Triple(WorkspaceCue.ACCEPT,.4f,"qvantor"),Triple(WorkspaceCue.MOVE,.4f,"nsfrl")),calls)
+        val cues=workspaceEffectGroups.flatMap{it.second}
+        assertEquals(WorkspaceCue.entries.size,cues.size)
+        assertEquals(WorkspaceCue.entries.toSet(),cues.toSet())
+        assertEquals("system",effectiveWorkspaceBank(prefs.copy(effectBank="unknown"),WorkspaceCue.ACCEPT))
+    }
+
+    @Test fun cuePreferencesPersistSeparatelyAndReturnToInheritance() = kotlinx.coroutines.runBlocking {
+        val dir=java.nio.file.Files.createTempDirectory("cream-sound-overrides-test-").toFile()
+        val file=dir.resolve("temp.preferences_pb")
+        val job=kotlinx.coroutines.SupervisorJob()
+        val scope=kotlinx.coroutines.CoroutineScope(job+kotlinx.coroutines.Dispatchers.IO)
+        val store=androidx.datastore.preferences.core.PreferenceDataStoreFactory.create(scope=scope){file}
+        try {
+            setWorkspaceCueOverride(WorkspaceCue.MOVE,"nsfrl",store)
+            setWorkspaceCueOverride(WorkspaceCue.ACCEPT,WORKSPACE_EFFECT_MUTE,store)
+            assertEquals(mapOf(WorkspaceCue.MOVE to "nsfrl", WorkspaceCue.ACCEPT to WORKSPACE_EFFECT_MUTE),readWorkspaceCueOverrides(store.data.first()))
+            setWorkspaceCueOverride(WorkspaceCue.MOVE,null,store)
+            assertEquals(mapOf(WorkspaceCue.ACCEPT to WORKSPACE_EFFECT_MUTE),readWorkspaceCueOverrides(store.data.first()))
+        } finally {job.cancel();job.join();file.delete();dir.delete()}
+    }
+
     @Test fun noticeRemovalIsScopedIdempotentAndKeepsOtherPreferences() = kotlinx.coroutines.runBlocking {
         val dir = java.nio.file.Files.createTempDirectory("creamcloud-notices-test-").toFile()
         val file = dir.resolve("temp.preferences_pb")
