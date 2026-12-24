@@ -1,6 +1,7 @@
 #include "restore_feedback.h"
 #include "cream_paths.h"
 #include "cloud_entrance.h"
+#include "cloud_size.h"
 #include "update_motion.h"
 #include "workspace_slide.h"
 #include "gallery_slide.h"
@@ -329,6 +330,18 @@ static const Rect cloud_link={404,278,199,39};
 static Rect cloud_profile_rect(void){return (Rect){482,80,357,47};}
 static Rect cloud_profile_back(void){return pane_rect(compact_drawer,(Rect){168,442,100,31});}
 static const Rect cloud_profile_change={560,442,279,31};
+static bool contains(Rect rect,int x,int y);
+static Rect cloud_zone_rect(unsigned i,int y)
+{
+    int left=compact_drawer?68:190,w=compact_drawer?754:628,side=145,center=w-2*side-16;
+    return i==0?(Rect){left,y,center,56}:(Rect){left+center+8+(int)(i-1)*(side+8),y,side,56};
+}
+static int cloud_zone_hit(int y,int x,int py)
+{
+    static const int actions[]={UI_CLOUD_TZ_CYCLE,UI_CLOUD_TZ_DEC,UI_CLOUD_TZ_INC};
+    for(unsigned i=0;i<3;i++)if(contains(cloud_zone_rect(i,y),x,py))return actions[i];
+    return UI_NONE;
+}
 static bool cloud_empty_layout(const DriveView *d)
 {
     return d->page==DRIVE_CLOUD && !d->linked && !d->busy && !d->pending &&
@@ -530,7 +543,7 @@ bool ui_select_appearance_choice(const char *mount,size_t choice)
 
 static bool ui_set_tv_resolution(const char *mount,unsigned next);
 SetupOptions ui_setup_current(bool privacy,bool live){
-    return (SetupOptions){(unsigned)cc_language_mode(),current_theme,dark_mode,compact_drawer,solid_style,privacy,live,control_prefs.hover,(notch_options&NOTCH_REDUCE_MOTION)!=0,(unsigned)control_prefs.style,(notch_options&NOTCH_QUIET_BELL)!=0,control_prefs,true,save_grid_mode,clock_mode,ui_tv_height()<=480?0:ui_tv_height()<=720?1:2,true,current_wallpaper,current_pattern};
+    return (SetupOptions){(unsigned)cc_language_mode(),current_theme,dark_mode,compact_drawer,solid_style,privacy,live,control_prefs.hover,(notch_options&NOTCH_REDUCE_MOTION)!=0,(unsigned)control_prefs.style,(notch_options&NOTCH_QUIET_BELL)!=0,control_prefs,true,save_grid_mode,clock_mode,ui_tv_height()<=480?0:ui_tv_height()<=720?1:2,true,current_wallpaper,current_pattern,drive_timezone()};
 }
 bool ui_setup_apply(const char *mount,SetupOptions o){
     if(!setup_valid(o))return false;
@@ -541,6 +554,7 @@ bool ui_setup_apply(const char *mount,SetupOptions o){
         save_grid_mode=o.grid!=0;clock_mode=o.clock;
     }
     apply_theme(o.theme);bool ok=write_appearance(mount);
+    ok=drive_timezone_set(o.cloud_zone)&&ok;
     if(o.display_staged){
         const unsigned heights[]={480,720,1080};unsigned next=heights[o.tv];
         if(ui_tv_height()!=next)ok=ui_set_tv_resolution(mount,next)&&ok;
@@ -2057,7 +2071,7 @@ static const Rect credit_prev={182,342,156,38},credit_next={348,342,156,38},cred
 
 #include "setup_layout.h"
 enum { CACHE_DOC_H=204,CACHE_DOC_TOP=186,CACHE_ROW_H=60,CACHE_ROW_PITCH=68,
-       CACHE_DOC_RANGE=4*CACHE_ROW_PITCH+CACHE_ROW_H-CACHE_DOC_H, CONNECTION_DOC_TOP=221,CONNECTION_DOC_H=200,CONNECTION_DOC_RANGE=406-CONNECTION_DOC_H };
+       CACHE_DOC_RANGE=4*CACHE_ROW_PITCH+CACHE_ROW_H-CACHE_DOC_H, CONNECTION_DOC_TOP=221,CONNECTION_DOC_H=200,CONNECTION_DOC_RANGE=646-CONNECTION_DOC_H };
 static Rect cache_list_card(unsigned row){return (Rect){180,CACHE_DOC_TOP+(int)row*CACHE_ROW_PITCH,634,CACHE_ROW_H};}
 static int input_doc_pos,cache_doc_pos,connection_doc_pos;
 static size_t input_doc_last=(size_t)-1;
@@ -2090,15 +2104,16 @@ static const Rect update_confirm_cancel={101,350,259,50},update_confirm_ok={374,
 static const Rect update_diag_entry={586,20,244,44};
 static const Rect internet_run={583,442,256,32};
 static const Rect internet_ip={672,168,150,31};
-enum { CONNECTION_OPTIONS=5, PRIVACY_ROWS=4 };
+enum { CONNECTION_OPTIONS=8, PRIVACY_ROWS=4 };
 static const Rect connection_status={180,145,646,66},privacy_policy={168,137,671,60};
 static const Rect connection_ip={794,184,32,24};
 static const Rect privacy_ip={609,442,230,32};
-/* IDs are stable: receive, IP, live status, speed test, saved devices.
- * The two section headings are document content, never hit targets. */
-static const int connection_headings[]={221,461};
+/* IDs 0–4 are stable; timezone controls are appended. The section
+ * headings are document content, never hit targets. */
+static const int connection_headings[]={221,461,637};
 static const Rect connection_options[CONNECTION_OPTIONS]={
-    {180,267,642,56}, {180,331,642,56}, {180,395,642,56}, {180,507,642,56}, {180,571,642,56}
+    {180,267,642,56}, {180,331,642,56}, {180,395,642,56}, {180,507,642,56}, {180,571,642,56},
+    {180,683,642,56}, {180,747,642,56}, {180,811,642,56}
 };
 static Rect privacy_row(unsigned slot){return (Rect){180,215+(int)slot*46,640,42};}
 static Rect internet_metric(unsigned slot){return (Rect){180+(int)slot*218,267,210,85};}
@@ -3177,6 +3192,7 @@ static int cloud_library_touch(const UiView *view,const DriveView *drive,int x,i
     if(view->cloud_account_open){
         if(contains(cloud_profile_back(),x,y))return UI_BACK;
         if(!drive->busy&&!drive->transfer&&contains(cloud_profile_change,x,y))return UI_CLOUD_ACCOUNT_CHANGE;
+        if(!view->cloud_account_confirm){int hit=cloud_zone_hit(314,x,y);if(hit!=UI_NONE)return hit;}
         return UI_NONE;
     }
     if(contains(cloud_profile_rect(),x,y))return UI_CLOUD_ACCOUNT;
@@ -3645,6 +3661,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
         if(view->cloud && cloud_empty_layout(drive)) {
             if(contains(cloud_link,x,y))return UI_DRIVE;
             if(contains(pane_rect(compact_drawer,cloud_back),x,y))return UI_BACK;
+            int zone=cloud_zone_hit(325,x,y);if(zone!=UI_NONE)return zone;
             return UI_NONE;
         }
         if (view->cloud && cloud_library_layout(drive))return cloud_library_touch(view,drive,x,y);
@@ -5905,11 +5922,16 @@ static void draw_connections_settings(const UiView *view)
     }
 
     }
-    const char *titles[]={cc_text(CC_TX_LAN_RECEIVING_0844),cc_text(CC_TX_IP_VISIBILITY_1079),cc_text(CC_TX_REAL_TIME_STATUS_0448),cc_text(CC_TX_INTERNET_SPEED_TEST_0798),cc_text(CC_TX_SAVED_DEVICES_0376)};
+    CloudZonePreference tz=drive_timezone();
+    char zone[100],fixed[100];drive_timezone_label(tz,cc_language_mode(),zone,sizeof(zone));
+    CloudZonePreference fixed_pref=tz.zone==CC_ZONE_FIXED?tz:(CloudZonePreference){CC_ZONE_FIXED,CC_ZONE_OFF_ZERO};
+    drive_timezone_label(fixed_pref,cc_language_mode(),fixed,sizeof(fixed));
+    const char *titles[]={cc_text(CC_TX_LAN_RECEIVING_0844),cc_text(CC_TX_IP_VISIBILITY_1079),cc_text(CC_TX_REAL_TIME_STATUS_0448),cc_text(CC_TX_INTERNET_SPEED_TEST_0798),cc_text(CC_TX_SAVED_DEVICES_0376),
+        cc_text(CC_TX_CLOUD_TZ_CYCLE),cc_text(CC_TX_CLOUD_TZ_OFFSET_DEC),cc_text(CC_TX_CLOUD_TZ_OFFSET_INC)};
     const char *values[]={connection_global_rule(lan_global_rule()),
         view->lan_private_ips?cc_text(CC_TX_ALWAYS_HIDDEN_0718):cc_text(CC_TX_HIDDEN_BY_DEFAULT_0723),view->lan_live_status?cc_text(CC_TX_ENABLED_0138):cc_text(CC_TX_DISABLED_0348),
-        cc_text(CC_TX_LATENCY_DOWNLOAD_AND_UPLOAD_0565),permissions};
-    const Icon icons[]={ICON_TRAY,view->lan_private_ips?ICON_EYE_OFF:ICON_EYE,ICON_MOTION,ICON_NETWORK,ICON_LAN};
+        cc_text(CC_TX_LATENCY_DOWNLOAD_AND_UPLOAD_0565),permissions,zone,fixed,fixed};
+    const Icon icons[]={ICON_TRAY,view->lan_private_ips?ICON_EYE_OFF:ICON_EYE,ICON_MOTION,ICON_NETWORK,ICON_LAN,ICON_CLOUD,ICON_INFO,ICON_INFO};
     if(connection_doc_last!=view->settings_selected){
         connection_doc_pos=settings_document_reveal(connection_doc_pos,connection_options[view->settings_selected<CONNECTION_OPTIONS?view->settings_selected:0],CONNECTION_DOC_TOP,CONNECTION_DOC_H,CONNECTION_DOC_RANGE);
         connection_doc_last=view->settings_selected;
@@ -5917,8 +5939,8 @@ static void draw_connections_settings(const UiView *view)
     Rect viewport={168,CONNECTION_DOC_TOP,654,CONNECTION_DOC_H};
     connection_doc_pos=(int)sc_open(SC_CONNECTION_SETTINGS,viewport,1,1,CONNECTION_DOC_H,0,CONNECTION_DOC_H+CONNECTION_DOC_RANGE,(size_t)connection_doc_pos);
     if(!sc_paint)sc_clip=pane_rect(pane_wide,viewport);
-    const CcTextId sections[]={CC_TX_LAN_CONNECTION_0298,CC_TX_CONNECTION_DIAGNOSTIC_GROUP};
-    for(unsigned h=0;h<2;++h){
+    const CcTextId sections[]={CC_TX_LAN_CONNECTION_0298,CC_TX_CONNECTION_DIAGNOSTIC_GROUP,CC_TX_CLOUD_TZ_TITLE};
+    for(unsigned h=0;h<3;++h){
         int y=connection_headings[h]-connection_doc_pos;
         if(y>=viewport.y && y+SETTINGS_SECTION_H<=viewport.y+viewport.h)
             settings_panel_heading(pane_x(pane_wide,180),y,pane_x(pane_wide,822)-pane_x(pane_wide,180),p,cc_text(sections[h]));
@@ -5931,7 +5953,8 @@ static void draw_connections_settings(const UiView *view)
     sc_close();
     if(sc_partial_rows)return;
     shortcut_id(proto_settings_back,CC_TX_B_BACK_0208);
-    fit_label(249,451,585,1,muted,view->settings_notice[0]?view->settings_notice:cc_text(CC_TX_PRESS_A_OR_TAP_AN_OPTION_0809));
+    fit_label(249,451,585,1,muted,view->settings_notice[0]?view->settings_notice:
+        view->settings_selected>=5?drive_timezone_hint():cc_text(CC_TX_PRESS_A_OR_TAP_AN_OPTION_0809));
 #include "workspace_end.inc"
 }
 
@@ -12163,11 +12186,13 @@ static int cloud_fact(int x,int y,int width,const char *name,const char *value,c
     return y+cloud_wrap(x+name_width,y,width-name_width,1,ink,*value?value:fallback,rows);
 }
 
-static const char *cloud_short_date(const char *iso,char short_date[20])
+static const char *cloud_short_date(const char *iso,char short_date[32])
 {
-    if(strlen(iso)!=19)return "";
-    snprintf(short_date,20,"%.2s/%.2s %.5s",iso+8,iso+5,iso+11);
-    return short_date;
+    return drive_cloud_local_stamp(iso,true,short_date)?short_date:"";
+}
+static const char *cloud_full_date(const char *iso,char date[32])
+{
+    return drive_cloud_local_stamp(iso,false,date)?date:"";
 }
 
 static void cloud_action(Rect rect,const char *text)
@@ -12216,9 +12241,9 @@ static void draw_cloud_overview(const DriveView *d,size_t i)
     if(name_lines>3)name_lines=3;
     y+=cloud_wrap(x,y,width,2,ink,d->files[i],name_lines)+6;
     horizontal(x,y-3,width,border);
-    y=cloud_fact(x,y,width,d->listed_size[i]?cc_text(CC_TX_SIZE_READ_1014):cc_text(CC_TX_SIZE_1011),d->sizes[i],cc_text(CC_TX_UNAVAILABLE_0629),1);
+    y=cloud_fact(x,y,width,drive_cloud_size_caption(i,false),drive_cloud_size_value(i),cc_text(CC_TX_UNAVAILABLE_0629),1);
     y=cloud_fact(x,y,width,cc_text(CC_TX_SOURCE_0729),d->uploaded_from[i],cc_text(CC_TX_NOT_RECORDED_0645),2);
-    char date[20];
+    char date[32];
     y=cloud_fact(x,y,width,cc_text(CC_TX_UPLOAD_0996),cloud_short_date(d->uploaded_utc[i],date),cc_text(CC_TX_NOT_RECORDED_0644),1);
     y=cloud_fact(x,y,width,cc_text(CC_TX_EDITED_0381),cloud_short_date(d->modified_utc[i],date),cc_text(CC_TX_NOT_RECORDED_0644),1);
     cloud_fact(x,y,width,cc_text(CC_TX_UPDATED_0143),cloud_short_date(d->updated_utc[i],date),cc_text(CC_TX_NOT_RECORDED_0644),1);
@@ -12229,6 +12254,25 @@ static void cloud_panel(Rect r,bool active)
     pill((Rect){r.x+4,r.y+4,r.w-8,29},8,icon_mix(cream,accent,active?44:23));
     pill((Rect){r.x+8,r.y+35,r.w-16,1},0,icon_mix(cream,accent,active?104:51));
     if(active)pill((Rect){r.x+2,r.y+10,3,15},1,accent);
+}
+
+static void draw_cloud_zone_controls(const UiView *view,int y)
+{
+    char zone[100];drive_timezone_label(drive_timezone(),cc_language_mode(),zone,sizeof(zone));
+    static const CcTextId titles[]={CC_TX_CLOUD_TZ_TITLE,CC_TX_CLOUD_TZ_OFFSET_DEC,CC_TX_CLOUD_TZ_OFFSET_INC};
+    static const PadButton buttons[]={PAD_X,PAD_LEFT,PAD_RIGHT};
+    for(unsigned i=0;i<3;i++){
+        Rect r=cloud_zone_rect(i,y);card(r,border,cream);
+        draw_pad_button(r.x+9,r.y+17,buttons[i],pad_colors(false));
+        int left=r.x+37,w=r.w-46;
+        if(!i){
+            fit_label(left,r.y+7,w,1,muted,cc_text(titles[i]));
+            fit_label(left,r.y+31,w,2,ink,zone);
+        }else fit_label(left,r.y+22,w,1,ink,cc_text(titles[i]));
+    }
+    Rect first=cloud_zone_rect(0,y),last=cloud_zone_rect(2,y);
+    fit_label(first.x,y+65,last.x+last.w-first.x,1,muted,
+        view->cloud_timezone_unsaved?cc_text(CC_TX_APPLIED_FOR_THIS_SESSION_ONLY_COULD_NO_0172):drive_timezone_hint());
 }
 
 static void cloud_empty_state(Rect box,Icon icon,const char *title,const char *detail)
@@ -12323,7 +12367,11 @@ static void draw_cloud_library(const UiView *view,const DriveView *d)
         fit_label(x+102,163,w-120,3,ink,profile&&profile->name[0]?profile->name:cc_text(CC_TX_GOOGLE_DRIVE_1256));
         fit_label(x+102,199,w-120,1,muted,cc_text(d->list_error||d->auth_error?CC_TX_OFFLINE_0940:CC_TX_SETUP_30));
         label(x+22,254,w-44,2,ink,cc_text(CC_TX_ACT_ACCOUNT_DETAILS));
-        cloud_wrap(x+22,288,w-44,2,muted,cc_text(view->cloud_account_confirm?CC_TX_ACT_CHANGE_CONFIRM:CC_TX_ACT_ACCOUNT_HINT),4);
+        if(view->cloud_account_confirm)cloud_wrap(x+22,288,w-44,2,muted,cc_text(CC_TX_ACT_CHANGE_CONFIRM),4);
+        else{
+            cloud_wrap(x+22,276,w-44,1,muted,cc_text(CC_TX_CLOUD_TZ_ACCOUNT_HINT),1);
+            draw_cloud_zone_controls(view,314);
+        }
         shortcut_id(cloud_profile_back(),CC_TX_B_BACK_0208);
         if(!d->busy&&!d->transfer)shortcut_id(cloud_profile_change,view->cloud_account_confirm?CC_TX_ACT_CHANGE_ACCEPT:CC_TX_ACT_CHANGE_ACCOUNT);
         return;
@@ -12349,23 +12397,28 @@ static void draw_cloud_library(const UiView *view,const DriveView *d)
         else if(bundle)action_icon(777,146,5,ICON_ACCOUNT_PACK,accent);
         int y=151+cloud_wrap(left,151,avatar||bundle?w-95:w-32,2,ink,d->files[i],name_lines)+9;
         if((avatar||bundle)&&y<194)y=194;
-        int a=cloud_field(left,y,col,d->listed_size[i]?cc_text(CC_TX_SIZE_AT_LAST_LISTING_1013):cc_text(CC_TX_SIZE_1011),d->sizes[i],cc_text(CC_TX_UNAVAILABLE_0629),1);
+        int a=cloud_field(left,y,col,drive_cloud_size_caption(i,true),drive_cloud_size_value(i),cc_text(CC_TX_UNAVAILABLE_0629),1);
         int b=cloud_field(right,y,col,cc_text(CC_TX_SOURCE_DEVICE_0373),d->uploaded_from[i],cc_text(CC_TX_NOT_RECORDED_0645),2);
         y=(a>b?a:b)+8;
-        cloud_field(left,y,col,d->drive_created[i]?cc_text(CC_TX_UPLOAD_TO_DRIVE_UTC_0997):cc_text(CC_TX_ORIGINAL_UPLOAD_UTC_0998),
-                    d->uploaded_utc[i],cc_text(CC_TX_NOT_RECORDED_0644),1);
-        cloud_field(right,y,col,cc_text(CC_TX_LAST_EDITED_IN_DRIVE_UTC_1199),d->modified_utc[i],cc_text(CC_TX_NOT_RECORDED_0644),1);
+        char date[32];
+        cloud_field(left,y,col,d->drive_created[i]?cc_text(CC_TX_CLOUD_UPLOAD_DRIVE_LOCAL):cc_text(CC_TX_CLOUD_UPLOAD_ORIGINAL_LOCAL),
+                    cloud_full_date(d->uploaded_utc[i],date),cc_text(CC_TX_NOT_RECORDED_0644),1);
+        cloud_field(right,y,col,cc_text(CC_TX_CLOUD_LAST_EDITED_LOCAL),cloud_full_date(d->modified_utc[i],date),cc_text(CC_TX_NOT_RECORDED_0644),1);
         y+=row;
-        a=cloud_field(left,y,col,cc_text(CC_TX_CREAMCLOUD_UPDATE_UTC_0144),d->updated_utc[i],cc_text(CC_TX_NOT_RECORDED_0644),1);
+        a=cloud_field(left,y,col,cc_text(CC_TX_CLOUD_UPDATE_LOCAL),cloud_full_date(d->updated_utc[i],date),cc_text(CC_TX_NOT_RECORDED_0644),1);
         b=cloud_field(right,y,col,cc_text(CC_TX_DEVICE_THAT_UPDATED_0374),d->updated_from[i],cc_text(CC_TX_NOT_RECORDED_0645),2);
         const int note_y=(a>b?a:b)+7;
         if(note_y+cloud_font_height(1)<422) {
-            if(d->listed_contents[i]) {
+            if(d->size_state[i]==CC_SIZE_PARTIAL)
+                cloud_wrap(left,note_y,w-32,1,muted,cc_text(CC_TX_CLOUD_SIZE_PARTIAL_NOTE),1);
+            else if(d->listed_contents[i]) {
                 char summary[126];
                 snprintf(summary,sizeof(summary),cc_text(CC_TX_LAST_LISTING_U_ITEMS_U_BACKUPS_1207),
                          d->contents_count[i],d->slot_count[i]);
                 cloud_wrap(left,note_y,w-32,1,muted,summary,1);
-            } else if(d->kinds[i]==DRIVE_FOLDER)
+            } else if(d->size_directory[i]&&d->size_state[i]==CC_SIZE_KNOWN)
+                cloud_wrap(left,note_y,w-32,1,muted,cc_text(CC_TX_CLOUD_SIZE_SCOPE_NOTE),1);
+            else if(d->kinds[i]==DRIVE_FOLDER)
                 cloud_wrap(left,note_y,w-32,1,muted,cc_text(CC_TX_OPEN_FOLDER_TO_SEE_ITS_CONTENTS_AND_SL_0115),1);
             else if(d->details[i][0])cloud_wrap(left,note_y,w-32,1,muted,d->details[i],1);
         }
@@ -12426,7 +12479,12 @@ static void draw_cloud_library(const UiView *view,const DriveView *d)
                 pill((Rect){area.x+10,area.y+15,26,17},3,accent);
             } else action_icon(area.x+11,area.y+12,2,icons[section],accent);
             fit_label(area.x+44,area.y+9,area.w-53,2,ink,d->files[i]);
-            fit_label(area.x+44,area.y+29,area.w-53,1,muted,d->details[i]);
+            char row_meta[216],row_date[32];
+            const char *stamp=cloud_short_date(d->uploaded_utc[i],row_date);
+            snprintf(row_meta,sizeof(row_meta),"%s%s%s%s · %.90s",
+                d->size_state[i]==CC_SIZE_PARTIAL?"≥ ":"",drive_cloud_size_value(i),
+                *stamp?" · ":"",stamp,cc_tr(d->details[i]));
+            fit_label(area.x+44,area.y+29,area.w-53,1,muted,row_meta);
         }
     sc_close();
     }
@@ -12919,11 +12977,12 @@ static void draw_page(const UiView *view)
         draw_notch(view);
         label(169,82,500,1,muted,cc_text(CC_TX_GOOGLE_DRIVE_1256));
         label(169,102,500,3,ink,cc_text(CC_TX_CLOUD_0713));
-        card((Rect){168,151,672,243},border,cream);
+        card((Rect){compact_drawer?48:168,151,compact_drawer?792:672,270},border,cream);
         action_icon(486,183,5,ICON_CLOUD,accent);
         label(394,233,314,2,ink,cc_text(CC_TX_LINK_GOOGLE_DRIVE_1072));
         fit_label(306,255,460,1,muted,cc_text(CC_TX_ACCESS_YOUR_SAVES_ACCOUNTS_AND_MEDIA_0122));
         shortcut_id(cloud_link,CC_TX_A_LINK_DRIVE_0100);
+        draw_cloud_zone_controls(view,325);
         shortcut_id(pane_rect(compact_drawer,cloud_back),CC_TX_B_BACK_0208);
         return;
     }

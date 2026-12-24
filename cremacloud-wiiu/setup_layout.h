@@ -35,6 +35,11 @@ static inline Rect setup_box(const SetupWizard *w,unsigned i){
         }
         if(w->step==SETUP_PRIVACY)return (Rect){27,114+(int)i*85,800,78};
         if(w->step==SETUP_CONTROLS)return control_document_box(control_document_order[i],27,111-w->control_scroll,780);
+        if(w->step==SETUP_DRIVE){
+            if(i==0)return (Rect){27,114,800,66};
+            if(i==1)return (Rect){27,189,422,68};
+            return (Rect){i==2?459:647,189,i==2?178:180,68};
+        }
         return (Rect){27,118,800,83};
     }
     if(i==n){

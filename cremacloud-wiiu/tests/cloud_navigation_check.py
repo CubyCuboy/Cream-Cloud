@@ -40,6 +40,7 @@ static bool compact_drawer;
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "cloud_zone.h"
 enum { DRIVE_LOCAL,DRIVE_CLOUD,DRIVE_RECEIVED,DRIVE_INCIDENTS };
 enum { DRIVE_FILE,DRIVE_FOLDER,DRIVE_ZIP,DRIVE_SAVE_FOLDER,DRIVE_MEDIA };
 enum { DRIVE_LIB_SAVES,DRIVE_LIB_MEDIA,DRIVE_LIB_ACCOUNTS,DRIVE_LIB_DEBUG,DRIVE_LIB_COUNT };
@@ -49,12 +50,12 @@ enum { ROWS_SHOWN=4 };
 enum { VPAD_BUTTON_A=1,VPAD_BUTTON_B=2,VPAD_BUTTON_DOWN=4,VPAD_BUTTON_UP=8,
        VPAD_BUTTON_LEFT=16,VPAD_BUTTON_RIGHT=32,VPAD_BUTTON_ZR=64,VPAD_BUTTON_X=128,
        VPAD_BUTTON_Y=256,VPAD_BUTTON_PLUS=512 };
-enum { SOUND_TAB,SOUND_BACK,SOUND_OPEN,SOUND_ACCEPT };
+enum { SOUND_TAB,SOUND_BACK,SOUND_OPEN,SOUND_ACCEPT,SOUND_KEY,SOUND_ERROR };
 typedef struct { int x,y,w,h; } Rect;
 #include "workspace_width.h"
 typedef struct {
     bool cloud,cloud_workspace,workspace_nav,queue_open,offer_open,settings_open,delete_dialog,target,
-      drive_rename_open,upload_prompt_step,cloud_inspect,numeric_keys,cloud_account_open,cloud_account_confirm;
+      drive_rename_open,upload_prompt_step,cloud_inspect,numeric_keys,cloud_account_open,cloud_account_confirm,cloud_timezone_unsaved;
     unsigned cloud_progress,cloud_column,cloud_location,shift_mode,last_shift,key_selected;
     char rename[241];
     struct { unsigned page; } transfer;
@@ -67,6 +68,9 @@ typedef struct {
 static UiView view;
 static DriveView state;
 static unsigned current_library, loads, opened, downloaded, backs, section, refreshed, unlinked;
+static CloudZonePreference zone={CC_ZONE_CONSOLE,CC_ZONE_OFF_ZERO};
+static CloudZonePreference drive_timezone(void){return zone;}
+static bool drive_timezone_set(CloudZonePreference p){zone=p;return true;}
 static bool listing,entering;
 static bool ui_cloud_entrance_active(const UiView *v){return entering;}
 static const DriveView *drive_view(void){return &state;}
@@ -95,7 +99,7 @@ rects = "\n".join(line(ui,prefix) for prefix in (
     "static const Rect cloud_inspect_download=", "static const Rect cloud_rename=",
     "static const Rect cloud_back=", "static const Rect cloud_refresh=", "static Rect cloud_library_row(", "static Rect cloud_location_tab(",
     "static Rect cloud_profile_rect(", "static Rect cloud_profile_back(", "static const Rect cloud_profile_change=",
-))
+)) + "\n" + cut(ui,"static Rect cloud_zone_rect(","static bool cloud_empty_layout(")
 handlers = cut(main,"static bool cloud_selection_is_folder(","static void toggle_mark(") + cut(ui,"static int cloud_library_touch(","/* Shared by touch, stylus and pointer")
 tests = r"""
 static void input(int hit,uint32_t buttons) {
@@ -197,7 +201,12 @@ int main(void)
     assert(touch(cloud_profile_change)==UI_NONE);
     input(UI_NONE,VPAD_BUTTON_A);assert(!view.cloud_account_confirm&&!unlinked);
     state.busy=state.transfer=false;
+    assert(touch(cloud_zone_rect(0,314))==UI_CLOUD_TZ_CYCLE);
+    input(touch(cloud_zone_rect(0,314)),0);assert(zone.zone==CC_ZONE_UTC&&!unlinked);
+    input(UI_NONE,VPAD_BUTTON_LEFT);assert(zone.zone==CC_ZONE_FIXED&&zone.offset==CC_ZONE_OFF_ZERO-1);
+    input(UI_NONE,VPAD_BUTTON_RIGHT);assert(zone.offset==CC_ZONE_OFF_ZERO);
     input(touch(cloud_profile_change),0);assert(view.cloud_account_confirm&&!unlinked);
+    assert(touch(cloud_zone_rect(0,314))==UI_NONE);
     input(UI_NONE,VPAD_BUTTON_B);assert(view.cloud_account_open&&!view.cloud_account_confirm&&!unlinked);
     input(UI_NONE,VPAD_BUTTON_B);assert(!view.cloud_account_open);
     /* D-pad focus and explicit confirmation match touch. */
@@ -207,6 +216,7 @@ int main(void)
     input(UI_NONE,VPAD_BUTTON_A);assert(view.cloud_account_open);
     input(UI_NONE,VPAD_BUTTON_A);assert(view.cloud_account_confirm&&!unlinked);
     input(UI_NONE,VPAD_BUTTON_A);assert(!view.cloud_account_open&&unlinked==1&&!state.linked&&loads==5&&downloaded==3);
+    input(UI_CLOUD_TZ_CYCLE,0);assert(zone.zone==CC_ZONE_CONSOLE&&unlinked==1&&downloaded==3);
     return 0;
 }
 """

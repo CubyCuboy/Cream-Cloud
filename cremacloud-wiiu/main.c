@@ -1723,6 +1723,19 @@ static void cloud_row_move(const DriveView *d,int step)
     else if(step>0 && d->selected+1<d->count)drive_select(1);
 }
 
+static bool cloud_timezone_input(int hit,uint32_t buttons)
+{
+    int choice=hit==UI_CLOUD_TZ_CYCLE?0:hit==UI_CLOUD_TZ_DEC?1:hit==UI_CLOUD_TZ_INC?2:-1;
+    if(choice<0){
+        if(buttons&VPAD_BUTTON_X)choice=0;
+        else if(buttons&VPAD_BUTTON_LEFT)choice=1;
+        else if(buttons&VPAD_BUTTON_RIGHT)choice=2;
+    }
+    if(choice<0)return false;
+    view.cloud_timezone_unsaved=!drive_timezone_set(cloud_zone_edit(drive_timezone(),(unsigned)choice));
+    audio_play(view.cloud_timezone_unsaved?SOUND_ERROR:SOUND_KEY);return true;
+}
+
 /* Handle the modern Drive browser before the shared legacy Drive/Recibidos
  * shortcuts. The D-pad only moves focus; a location loads on A or a tap. */
 static bool cloud_browser_input(int *input,uint32_t *keys,bool *network,bool *ac)
@@ -1735,6 +1748,10 @@ static bool cloud_browser_input(int *input,uint32_t *keys,bool *network,bool *ac
     const bool entering=ui_cloud_entrance_active(&view);
     const bool old_workspace=d->linked&&listing&&(d->page!=DRIVE_CLOUD||d->detail)&&
         !d->pending&&!d->slot_source;
+    if(!entering&&!old_workspace&&d->page==DRIVE_CLOUD&&!d->linked&&!d->busy&&!d->pending&&!d->auth_error&&
+       !d->detail&&!d->slot_source&&!(*keys&VPAD_BUTTON_B)&&*input!=UI_BACK&&cloud_timezone_input(*input,*keys)){
+        *input=UI_NONE;*keys=0;return true;
+    }
     if(!old_workspace&&!entering&&(d->slot_source || d->detail || d->pending || (d->page==DRIVE_CLOUD && !d->linked)))return false;
     const int hit=*input;
     const uint32_t buttons=*keys;
@@ -1754,6 +1771,7 @@ static bool cloud_browser_input(int *input,uint32_t *keys,bool *network,bool *ac
     const bool ready=!listing&&!d->busy && !d->transfer && !d->list_error && !d->auth_error;
     if(view.cloud_account_open){
         if(back){if(view.cloud_account_confirm)view.cloud_account_confirm=false;else view.cloud_account_open=false;audio_play(SOUND_BACK);}
+        else if(!view.cloud_account_confirm&&cloud_timezone_input(hit,buttons)){}
         else if(!d->busy&&!d->transfer&&(hit==UI_CLOUD_ACCOUNT_CHANGE||(buttons&VPAD_BUTTON_A))){
             if(!view.cloud_account_confirm)view.cloud_account_confirm=true;
             else{
@@ -5333,6 +5351,10 @@ int main(int argc, char **argv)
                         view.settings_page=13;view.settings_selected=0;
                         view.lan_rule_addresses=false;view.lan_rules_show_ip=false;
                         audio_play(SOUND_OPEN);
+                    } else if(index>=5&&index<=7){
+                        const bool ok=drive_timezone_set(cloud_zone_edit(drive_timezone(),(unsigned)index-5));
+                        if(!ok)snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(CC_TX_APPLIED_FOR_THIS_SESSION_ONLY_COULD_NO_0172));
+                        audio_play(ok?SOUND_KEY:SOUND_ERROR);dirty=true;
                     }
                     if(index==1 || index==2) {
                         const bool ok=lan_save_connection_prefs(view.lan_private_ips,view.lan_live_status);
@@ -6688,6 +6710,8 @@ int main(int argc, char **argv)
         while(media_take_sent_notice(&delivered)){
             dirty=true; /* Activity journal supplies the rows, no duplicate success alert. */
         }
+        drive_cloud_measure_visible(view.cloud&&view.cloud_workspace&&!view.setup.active&&
+            !view.settings_open&&!view.resting&&!view.cloud_progress&&!view.cloud_account_open);
         if (drive_tick()) dirty = true;
         static unsigned heard_trash;
         const DriveView *trash_feedback=drive_view();

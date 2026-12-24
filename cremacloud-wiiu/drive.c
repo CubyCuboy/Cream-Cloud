@@ -16,6 +16,7 @@
 #include <mbedtls/sha256.h>
 #include "third_party/cJSON.h"
 #include "cloud_trash_policy.h"
+#include "cloud_size.h"
 #include "third_party/qrcodegen.h"
 #include <sys/stat.h>
 #include <time.h>
@@ -217,11 +218,14 @@ static char mount_path[192], client[180], secret[180], device[500], access_token
 static struct {
     char body[65536], location[2048];
     size_t size;
-    bool truncated;
+    bool truncated,date_valid;
+    int64_t utc_date;
     /* Pointer to an allowlisted constant, not a captured header. */
     const char *auth_reason;
 } response;
 static CURLcode result;
+
+#include "drive_timezone.inc"
 
 const DriveView *drive_view(void) { return &view; }
 bool drive_cloud_loading(void) { return active && (action == LIST || pending_library >= 0); }
@@ -264,6 +268,11 @@ static size_t headers(char *data,size_t size,size_t count,void *unused)
 {
     (void)unused;
     size_t n=size*count;
+    if(n>=5&&!strncasecmp(data,"HTTP/",5))response.date_valid=false;
+    else if(n>5&&!strncasecmp(data,"Date:",5)){
+        size_t pos=5;while(pos<n&&(data[pos]==' '||data[pos]=='\t'))++pos;
+        response.date_valid=cloud_http_date(data+pos,n-pos,&response.utc_date);
+    }
     if(action==TRASH){
         /* Reset intermediate challenges on a fresh HTTP status line. */
         if(n>=5&&!strncasecmp(data,"HTTP/",5))response.auth_reason=NULL;
@@ -336,7 +345,11 @@ static void perform(CURL *curl)
     /* Only file I/O requests can be paused; metadata and commit requests
        retain their original semantics. Curl handle stays on the worker. */
     const bool pausable=(file_payload&&(action==UPLOAD||action==REPLACE_SLOT))||action==DOWNLOAD;
-    if(!pausable){result=curl_easy_perform(curl);curl_easy_getinfo(curl,CURLINFO_RESPONSE_CODE,&http);return;}
+    if(!pausable){
+        result=curl_easy_perform(curl);curl_easy_getinfo(curl,CURLINFO_RESPONSE_CODE,&http);
+        if(result==CURLE_OK&&http>=200&&http<=599&&response.date_valid)drive_clock_observe(response.utc_date);
+        return;
+    }
     result=CURLE_FAILED_INIT;
     CURLM *multi=curl_multi_init();
     if(multi && curl_multi_add_handle(multi,curl)==CURLM_OK){
@@ -364,6 +377,7 @@ static void perform(CURL *curl)
     atomic_store(&transfer_paused,false);
     atomic_store(&transfer_pause_requested,false);
     curl_easy_getinfo(curl,CURLINFO_RESPONSE_CODE,&http);
+    if(result==CURLE_OK&&http>=200&&http<=599&&response.date_valid)drive_clock_observe(response.utc_date);
 }
 
 static const char *string(const cJSON *object, const char *key)
@@ -426,6 +440,8 @@ static bool request_json(const char *url, const char *data)
 {
     return request_method(url, data, NULL);
 }
+
+#include "drive_cloud_size.inc"
 
 static bool lookup_cloud_root(void)
 {
@@ -1002,8 +1018,11 @@ static bool pending_cloud_folder(const cJSON *file)
 }
 static void cloud_iso_now(char label[28])
 {
-    time_t now=time(NULL);struct tm utc;label[0]=0;
-    if(gmtime_r(&now,&utc))strftime(label,28,"%Y-%m-%dT%H:%M:%SZ",&utc);
+    int64_t now;label[0]=0;
+    /* The console wall clock may be local; do not serialize it as UTC.
+       Drive supplies authoritative createdTime/modifiedTime if its HTTPS
+       UTC clock has not been sampled yet. */
+    if(drive_verified_utc(&now))cloud_utc_text(now,label,true);
 }
 static bool cloud_record_text_valid(const char *text,size_t size)
 {
@@ -2094,6 +2113,7 @@ static void *run(void *unused)
 static bool start(int job)
 {
     if(active) return false;
+    drive_size_interrupt();
     home_menu_protect();
     action=job;
     if(job==TRASH){trash_confirmed=false;trash_already=false;trash_preflight_error=CLOUD_TRASH_ERROR_NONE;
@@ -2391,38 +2411,12 @@ bool drive_take_received_media(void)
 
 static bool cloud_parse_bytes(const char *value,uint64_t *amount)
 {
-    uint64_t bytes=0;
-    if(!*value)return false;
-    for(;*value;++value) {
-        if(*value<'0'||*value>'9')return false;
-        const unsigned digit=(unsigned)(*value-'0');
-        if(bytes>(UINT64_MAX-digit)/10)return false;
-        bytes=bytes*10+digit;
-    }
-    *amount=bytes;
-    return true;
+    return cloud_size_parse(value,amount);
 }
 
 static bool cloud_display_date(char out[21],const char *date)
 {
-    out[0]=0;
-    if(strlen(date)<20 || date[4]!='-' || date[7]!='-' || date[10]!='T' || date[13]!=':' || date[16]!=':')return false;
-    const unsigned digits[]={0,1,2,3,5,6,8,9,11,12,14,15,17,18};
-    for(size_t i=0;i<sizeof(digits)/sizeof(digits[0]);++i)
-        if(date[digits[i]]<'0' || date[digits[i]]>'9')return false;
-    const unsigned month=(date[5]-'0')*10+date[6]-'0',day=(date[8]-'0')*10+date[9]-'0';
-    if(!month || month>12 || !day || day>31 || (date[11]-'0')*10+date[12]-'0'>23 ||
-       (date[14]-'0')*10+date[15]-'0'>59 || (date[17]-'0')*10+date[18]-'0'>60)return false;
-    const char *suffix=date+19;
-    if(*suffix=='.') {
-        ++suffix;
-        if(*suffix<'0'||*suffix>'9')return false;
-        while(*suffix>='0'&&*suffix<='9')++suffix;
-    }
-    /* Drive and our clients store UTC. Never print another offset as UTC. */
-    if(strcmp(suffix,"Z") && strcmp(suffix,"+00:00") && strcmp(suffix,"+0000"))return false;
-    memcpy(out,date,19);out[10]=' ';out[19]=0;
-    return true;
+    return cloud_normalize_utc(date,out);
 }
 
 static void cloud_copy_text(char *out,size_t capacity,const char *text)
@@ -2438,20 +2432,39 @@ static void cloud_copy_text(char *out,size_t capacity,const char *text)
 
 static bool cloud_entry_bytes(const cJSON *entry,uint64_t *bytes)
 {
-    const cJSON *props=cJSON_GetObjectItemCaseSensitive(entry,"appProperties");
-    /* Google's direct byte size is authoritative for a binary; folders may have a saved total. */
-    return cloud_parse_bytes(string(entry,"size"),bytes) ||
-        cloud_parse_bytes(string(props,"sizeBytes"),bytes);
+    /* Never substitute the app's upload-time estimate for actual file size. */
+    return cloud_parse_bytes(string(entry,"size"),bytes);
+}
+
+const char *drive_cloud_size_caption(size_t row,bool full)
+{
+    if(row>=view.count)return cc_text(CC_TX_SIZE_1011);
+    if(view.size_state[row]==CC_SIZE_PARTIAL)return cc_text(full?CC_TX_CLOUD_SIZE_MIN_FULL:CC_TX_CLOUD_SIZE_MIN_SHORT);
+    if(full&&view.size_directory[row]&&view.size_state[row]==CC_SIZE_KNOWN)
+        return cc_text(CC_TX_CLOUD_SIZE_AGGREGATE);
+    return cc_text(CC_TX_SIZE_1011);
+}
+const char *drive_cloud_size_value(size_t row)
+{
+    if(row>=view.count)return cc_text(CC_TX_UNAVAILABLE_0629);
+    if(view.size_state[row]==CC_SIZE_PENDING)return cc_text(CC_TX_CLOUD_SIZE_CALCULATING);
+    return view.sizes[row][0]?view.sizes[row]:cc_text(CC_TX_UNAVAILABLE_0629);
 }
 
 typedef struct {
     char id[160];
     unsigned count,slots;
-    uint64_t bytes;
-    bool count_known,bytes_known;
+    bool count_known;
 } FolderMetadata;
 static FolderMetadata listed_folders[12];
 static unsigned next_listed_folder;
+static void invalidate_listed_metadata(void)
+{
+    memset(listed_folders,0,sizeof(listed_folders));next_listed_folder=0;
+    if(view.page==DRIVE_CLOUD)for(size_t i=0;i<view.count;i++){
+        view.listed_contents[i]=false;view.contents_count[i]=view.slot_count[i]=0;
+    }
+}
 
 static const FolderMetadata *known_folder(const char *id)
 {
@@ -2468,16 +2481,13 @@ static void remember_listed_folder(const char *id)
        &listed_folders[next_listed_folder++%(sizeof(listed_folders)/sizeof(listed_folders[0]))];
     FolderMetadata observed={0};
     snprintf(observed.id,sizeof(observed.id),"%s",id);
-    observed.bytes_known=observed.count_known=!remote_more;
+    observed.count_known=!remote_more;
     const cJSON *entry;
     cJSON_ArrayForEach(entry,remote_entries) {
         const char *kind=string(cJSON_GetObjectItemCaseSensitive(entry,"appProperties"),"kind");
         if(internal_metadata(entry)||pending_cloud_folder(entry)||!strcmp(kind,"pending"))continue;
         ++observed.count;
         if(!strcmp(kind,"save")||zip_name(string(entry,"name")))++observed.slots;
-        uint64_t bytes;
-        if(!cloud_entry_bytes(entry,&bytes)||bytes>UINT64_MAX-observed.bytes)observed.bytes_known=false;
-        else observed.bytes+=bytes;
     }
     *cached=observed;
 }
@@ -2511,14 +2521,20 @@ static void update_list(void)
         const FolderMetadata *previous=known_folder(id);
         view.sizes[i][0]=0;
         view.listed_size[i]=false;
+        view.size_directory[i]=!strcmp(mime,"application/vnd.google-apps.folder");
+        view.size_state[i]=CC_SIZE_UNKNOWN;
         view.listed_contents[i]=previous && previous->count_known;
         view.contents_count[i]=previous?(unsigned short)previous->count:0;
         view.slot_count[i]=previous?(unsigned short)previous->slots:0;
         uint64_t bytes;
-        if(cloud_entry_bytes(entry,&bytes))file_browser_size(view.sizes[i],sizeof(view.sizes[i]),bytes);
-        else if(previous && previous->bytes_known) {
-            file_browser_size(view.sizes[i],sizeof(view.sizes[i]),previous->bytes);
-            view.listed_size[i]=true;
+        if(view.size_directory[i]){
+            const DriveSizeCache *cached=drive_size_known(id,OSGetSystemTime());
+            if(cached)drive_size_apply(i,cached->result);
+            else if(size_active&&!atomic_load(&size_cancel)&&size_job.generation==size_generation&&!strcmp(size_job.id,id))
+                view.size_state[i]=CC_SIZE_PENDING;
+        }else if(cloud_entry_bytes(entry,&bytes)){
+            file_browser_size(view.sizes[i],sizeof(view.sizes[i]),bytes);
+            view.size_state[i]=CC_SIZE_KNOWN;
         }
         const char *kind = string(props,"kind");
         if (!strcmp(kind,"pending")) { --view.count; continue; }
@@ -2528,24 +2544,22 @@ static void update_list(void)
                         zip_name(name) ? DRIVE_ZIP : !strncmp(mime,"application/vnd.google-apps.",28) ? DRIVE_FILE : DRIVE_MEDIA;
         if (drive_cloud_media()) {
             if (view.kinds[i] == DRIVE_FOLDER) {
-                snprintf(view.details[i],sizeof(view.details[i]),"Carpeta · %.10s",string(entry,"createdTime"));
+                snprintf(view.details[i],sizeof(view.details[i]),"Carpeta");
                 continue;
             }
             if (view.kinds[i] != DRIVE_MEDIA) { --view.count; continue; }
-            snprintf(view.details[i],sizeof(view.details[i]),"%.38s · %s bytes · %.10s · %.45s",mime,
-                     *string(entry,"size") ? string(entry,"size") : "?",string(entry,"modifiedTime"),
+            snprintf(view.details[i],sizeof(view.details[i]),"%.38s · %.45s",mime,
                      sources[i][0] ? sources[i] : "Drive");
             continue;
         }
-        snprintf(view.details[i], sizeof(view.details[i]), "%s · %.10s",
+        snprintf(view.details[i], sizeof(view.details[i]), "%s",
                  view.kinds[i] == DRIVE_FOLDER ? "Carpeta" : (view.kinds[i] == DRIVE_ZIP || view.kinds[i] == DRIVE_SAVE_FOLDER || view.kinds[i] == DRIVE_MEDIA) ?
-                 (sources[i][0] ? sources[i] : "Respaldo ZIP") : "Archivo",
-                 string(entry, "createdTime"));
+                 (sources[i][0] ? sources[i] : "Respaldo ZIP") : "Archivo");
         if (view.kinds[i] == DRIVE_SAVE_FOLDER) {
             const char *description = string(entry, "description");
             const char *summary = description[0] ? description : string(entry,"slotSummary");
-            snprintf(view.details[i],sizeof(view.details[i]),"%.95s · %.25s · %.10s",
-                     *summary ? summary : view.folder, sources[i][0] ? sources[i] : "Drive",string(entry,"createdTime"));
+            snprintf(view.details[i],sizeof(view.details[i]),"%.95s · %.25s",
+                     *summary ? summary : view.folder, sources[i][0] ? sources[i] : "Drive");
         }
     }
     if(reselect_on_up[0]) {
@@ -2562,6 +2576,9 @@ void drive_refresh(void)
     if (active) return;
     if (view.page == DRIVE_CLOUD) {
         const char *requested=folder_depth?folders[folder_depth-1].id:"";
+        /* Explicit reload of the current folder also refreshes its aggregates;
+           entering or leaving a different directory retains the account cache. */
+        if(cached_library==(int)cloud_library&&!strcmp(cached_folder_id,requested))drive_size_invalidate();
         if (cached_library!=(int)cloud_library || strcmp(cached_folder_id,requested))
             view.count=view.selected=0;
         snprintf(view.folder, sizeof(view.folder), "%s", folder_depth ? folders[folder_depth - 1].name : "");
@@ -2655,6 +2672,7 @@ void drive_init(const char *mount, const char *executable)
     snprintf(view.status,sizeof(view.status),"A  Vincular Google Drive");
     if(!mount) return;
     snprintf(mount_path,sizeof(mount_path),"%s",mount);
+    drive_zone_init();
     snprintf(received_dir,sizeof(received_dir),"%s" CREAM_RECEIVED_DIR,mount);
     snprintf(received_media_dir,sizeof(received_media_dir),"%s" CREAM_MEDIA_DIR,mount);
     snprintf(received_index,sizeof(received_index),"%s" CREAM_SD_DIR "/.recibidos-v1",mount);
@@ -2820,6 +2838,7 @@ int drive_take_upload_result(void)
 bool drive_tick(void)
 {
     OSTime now=OSGetSystemTime();
+    if(drive_size_publish(now))return true;
     if(dp_tick(now))return true;
     if (!active && atomic_exchange(&new_receipt, false)) {
         if (view.page == DRIVE_RECEIVED && !view.detail) drive_refresh();
@@ -2827,6 +2846,8 @@ bool drive_tick(void)
     }
     if(active && atomic_load(&done)) {
         pthread_join(thread,NULL);
+        if(action==UPLOAD||action==REPLACE_SLOT||action==RENAME||action==TRASH)
+            drive_size_invalidate(); /* even interrupted mutations may change metadata */
         if(setup_auth_discard && (action==CODE || action==TOKEN)){
             setup_auth_discard=false;view.busy=active=false;view.pending=false;
             *device=*access_token=*refresh_token=0;view.url[0]=view.code[0]=0;view.qr[0]=0;
@@ -3007,6 +3028,8 @@ bool drive_tick(void)
             snprintf(view.status,sizeof(view.status),"Introduce el código en tu teléfono o PC.");
         } else if(action==TOKEN && result==CURLE_OK && http==200 &&
                   field(response.body,"access_token",access_token,sizeof(access_token))) {
+            drive_size_invalidate();
+            memset(mii_cache,0,sizeof(mii_cache));cached_library=-1;cached_folder_id[0]=0;
             dp_reset();
             view.pending=false;view.linked=!setup_auth_owned;
             field(response.body,"refresh_token",refresh_token,sizeof(refresh_token));
@@ -3082,6 +3105,8 @@ bool drive_tick(void)
                 char path[360];
                 session_path(path,"");
                 remove(path);
+                drive_size_invalidate();memset(mii_cache,0,sizeof(mii_cache));
+                cached_library=-1;cached_folder_id[0]=0;
                 dp_reset();view.linked = false;
                 folder_depth = 0;
                 view.folder[0] = 0;
@@ -3241,7 +3266,7 @@ bool drive_tick(void)
         } else if(!start(TOKEN)) view.pending=false;
         return true;
     }
-    return false;
+    return drive_size_queue(now);
 }
 
 void drive_select(int direction)
@@ -3263,6 +3288,7 @@ void drive_choose(size_t index)
     else if (view.detail && !active && index < view.backup.count) view.profile = index;
     else if (!view.detail && index < view.count) {
         if (view.selected != index) {
+            if(view.page==DRIVE_CLOUD&&size_active&&drive_size_folder(index)&&strcmp(size_job.id,file_ids[index]))drive_size_interrupt();
             if (view.page == DRIVE_INCIDENTS) view.review = false;
             view.slot_review = false;
         }
@@ -3344,6 +3370,8 @@ void drive_unlink(void)
         remove(path);
     }
     dp_reset();
+    drive_size_invalidate();memset(mii_cache,0,sizeof(mii_cache));
+    cached_library=-1;cached_folder_id[0]=0;
     view.pending = view.linked = view.auth_error = false;
     folder_depth = 0;
     view.folder[0] = 0;
@@ -4126,6 +4154,7 @@ bool drive_transfer_control(TransferControl requested)
 
 void drive_shutdown(void)
 {
+    drive_size_shutdown();
     dp_shutdown();
     if (active) {
         atomic_store(&cancel,true);

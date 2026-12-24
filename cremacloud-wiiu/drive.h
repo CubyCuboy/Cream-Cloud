@@ -6,6 +6,7 @@
 #include "lan.h"
 #include "account_export_choice.h"
 #include "cloud_delete.h"
+#include "cloud_zone.h"
 enum { DRIVE_LOCAL, DRIVE_CLOUD, DRIVE_RECEIVED, DRIVE_INCIDENTS, DRIVE_HISTORY };
 enum { DRIVE_ENTRIES = 256 };
 enum { DRIVE_FILE, DRIVE_FOLDER, DRIVE_ZIP, DRIVE_SAVE_FOLDER, DRIVE_MEDIA };
@@ -36,6 +37,8 @@ typedef struct {
     char uploaded_utc[DRIVE_ENTRIES][21], uploaded_from[DRIVE_ENTRIES][61];
     char updated_from[DRIVE_ENTRIES][61];
     bool drive_created[DRIVE_ENTRIES], listed_contents[DRIVE_ENTRIES], listed_size[DRIVE_ENTRIES];
+    unsigned char size_state[DRIVE_ENTRIES]; /* CC_SIZE_* metadata completeness */
+    bool size_directory[DRIVE_ENTRIES]; /* authoritative MIME, not app properties */
     unsigned short contents_count[DRIVE_ENTRIES], slot_count[DRIVE_ENTRIES];
     char modified_utc[DRIVE_ENTRIES][21], updated_utc[DRIVE_ENTRIES][21],
          sizes[DRIVE_ENTRIES][25];
@@ -67,6 +70,14 @@ typedef struct { char name[161]; bool photo; uint8_t rgba[48*48*4]; } DriveProfi
 /* UI thread: requests an asynchronous refresh, returns snapshot or NULL if unlinked. */
 const DriveProfile *drive_profile(void);
 const DriveView *drive_view(void);
+CloudZonePreference drive_timezone(void);
+bool drive_timezone_set(CloudZonePreference next);
+void drive_timezone_label(CloudZonePreference p,unsigned locale,char *out,size_t capacity);
+const char *drive_timezone_hint(void);
+bool drive_cloud_local_stamp(const char *utc,bool short_form,char out[32]);
+const char *drive_cloud_size_caption(size_t index,bool full);
+const char *drive_cloud_size_value(size_t index);
+void drive_cloud_measure_visible(bool visible);
 typedef struct {const char *origin,*key,*channel;int64_t date;uint64_t elapsed_ms;} ActivityReceipt;
 void drive_note_session_receipt(const char *key,int64_t completed);
 size_t drive_activity_session_count(void);

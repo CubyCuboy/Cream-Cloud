@@ -41,7 +41,7 @@ if(view.setup.active){
     }else if(choice>=0 || (keys&VPAD_BUTTON_A)){
         unsigned i=choice>=0?(unsigned)choice:w->focus;w->focus=i;dirty=true;
         if(i<n){
-            if(w->step==SETUP_DRIVE){const DriveView *d=drive_view();
+            if(w->step==SETUP_DRIVE&&i==0){const DriveView *d=drive_view();
                 if(!drive_setup_ready()&&!d->pending&&!d->busy){w->auth_attempt=true;w->error=mount && drive_setup_begin()?0:3;audio_play(w->error?SOUND_ERROR:SOUND_OPEN);}
             }else {changed=setup_edit(w,i,1);audio_play(SOUND_KEY);}
         }else if(i==n){

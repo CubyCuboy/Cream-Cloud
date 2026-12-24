@@ -1,0 +1,15 @@
+# Wii U cloud metadata
+
+## Sizes
+
+File sizes use the Drive v3 `size` metadata exactly. A folder total sums the accessible, reachable files in its tree, including package metadata. It uses only metadata listing (no downloads, no resolving shortcut targets), under the existing `drive.file` permission. Items outside that permission cannot be measured, so the UI describes folder totals as accessible sizes, not an assertion about all of Drive. An empty accessible directory has size zero. Malformed sizes, missing metadata, incomplete listing, pagination errors, or limits yield an unknown size or a partial lower bound (`≥`), never a guessed exact total. Duplicate IDs and repeated page tokens are checked. The walk is capped at 2,048 distinct items, 48 pages, depth 16, and 18 seconds, with a per-request timeout of at most 6.5 seconds. The selected directory and nearby visible entries are measured by a separate cancellable worker; the foreground is not blocked by remote requests. Results are held in a bounded in-memory cache for 120 seconds, fenced by the linked account generation and cleared on authorization changes, mutation attempts and explicit same-folder reload. Credentials and identifiers are not logged; no additional scopes are required.
+
+## Timestamps
+
+Remote RFC 3339 timestamps with explicit timezone offsets are normalized to UTC; invalid or offset-less strings do not become invented timestamps. The display preference is available when linking Drive (also in setup) and in Connection settings. Named regions use IANA tzdb 2026f rules for 1970–2050, including separate Chilean regions (Santiago, Coyhaique and Punta Arenas). Fixed UTC offsets range from −12 to +14 in 15-minute increments. Beyond the transition table, the display falls back to UTC (marked `Z`). Regional rules may change and require future updates of the generated table.
+
+The default console mode compares a recent verified HTTPS server Date/UTC sample with console wall time. An observable, plausible quarter-hour offset is used for display; this is a current console-clock offset, not a claim about the console’s historical DST region. Named zones should be selected for historical DST correctness. If no reliable sample exists, the display uses UTC. Full timestamps include an offset or `Z`. New upload timestamps use verified server UTC plus elapsed monotonic time or omit the custom timestamp until an authoritative Drive timestamp is available. Older custom metadata is not rewritten. Zone preferences live locally and do not alter the console’s clock or remote records.
+
+The HTTP 403 trash diagnostic remains in place. A real failing Drive operation on the user’s Wii U is required to establish which provider authorization or capability condition applies; no real remote mutations are necessary for these metadata tests.
+
+References: [Drive file resource](https://developers.google.com/workspace/drive/api/reference/rest/v3/files), [Drive files.list](https://developers.google.com/workspace/drive/api/reference/rest/v3/files/list), [IANA timezone database](https://www.iana.org/time-zones).

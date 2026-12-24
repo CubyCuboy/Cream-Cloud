@@ -41,6 +41,8 @@ stub = r"""
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "cloud_zone.h"
+#include "cloud_size.h"
 typedef struct { int x,y,w,h; } Rect;
 typedef struct { unsigned char dummy; } TTF_Font;
 static TTF_Font f,*body_font=&f,*title_font=&f;
@@ -88,6 +90,11 @@ typedef struct {
     char files[1][160],sizes[1][25],uploaded_from[1][61],
          uploaded_utc[1][21],modified_utc[1][21],updated_utc[1][21];
 } DriveView;
+static bool drive_cloud_local_stamp(const char *utc,bool short_form,char out[32]){
+    return cloud_local_stamp(utc,(CloudZonePreference){CC_ZONE_SANTIAGO,CC_ZONE_OFF_ZERO},false,0,short_form,out);
+}
+static const char *drive_cloud_size_caption(size_t row,bool full){(void)row;(void)full;return "Tamaño";}
+static const char *drive_cloud_size_value(size_t row){(void)row;return "No disponible";}
 """
 # The update reader also forward-declares these text helpers: take the cloud definitions only.
 ui_funcs = cut(ui,"static int cloud_measure(const char *text,int size)\n{","static void cloud_action(") + cut(ui,"static void draw_cloud_overview(","static void cloud_panel(")
@@ -114,7 +121,7 @@ int main(void) {
     assert(!cloud_parse_bytes("",&bytes) && !cloud_parse_bytes("-1",&bytes));
     assert(cloud_display_date(date,"2026-12-21T17:07:53.777Z") && !strcmp(date,"2026-12-21 17:07:53"));
     assert(cloud_display_date(date,"2026-12-21T17:07:53+00:00"));
-    assert(!cloud_display_date(date,"2026-12-21T17:07:53-03:00") && !*date);
+    assert(cloud_display_date(date,"2026-12-21T17:07:53-03:00") && !strcmp(date,"2026-12-21 20:07:53"));
     assert(!cloud_display_date(date,"2026-12-21T27:07:53Z") && !*date);
     assert(!cloud_display_date(date,"2026-12-21T17:07:53junkZ") && !*date);
     cloud_copy_text(out,sizeof(out),"abcññ");assert(!strcmp(out,"abcñ"));
@@ -148,7 +155,7 @@ with tempfile.TemporaryDirectory() as td:
     dst=Path(td)
     (dst/"check.c").write_text(spanish_c(stub+decl+ui_funcs+meta_funcs+checks),encoding="utf-8")
     exe = "check.exe" if os.name=="nt" else "check"
-    cmd=["cl","/nologo","/std:c11","/utf-8","check.c"] if shutil.which("cl") else ["cc","-std=c11","check.c","-o",exe]
+    cmd=["cl","/nologo","/std:c11","/utf-8","/I"+str(root),"check.c",str(root/'third_party/cJSON.c')] if shutil.which("cl") else ["cc","-std=c11","-I",str(root),"check.c",str(root/'third_party/cJSON.c'),"-o",exe]
     subprocess.run(cmd,cwd=dst,check=True)
     subprocess.run([str(dst/exe)],cwd=dst,check=True)
 print("Drive timestamps, missing legacy metadata, UTF-8 wrapping and non-overlapping actions passed with measured 16 pt typography.")

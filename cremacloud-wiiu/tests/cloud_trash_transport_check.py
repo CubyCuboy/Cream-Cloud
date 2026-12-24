@@ -13,6 +13,7 @@ def cut(a,b):
 
 prefix=r"""
 #include "cloud_delete.h"
+#include "cloud_zone.h"
 #include "cloud_trash_policy.h"
 #include <assert.h>
 #include <stdio.h>
@@ -39,7 +40,7 @@ static CloudTrashError trash_preflight_error;
 static CloudTrashDiagnostic trash_diagnostic;
 #define atomic_load(x) (*(x))
 #define atomic_store(x,y) (*(x)=(y))
-static struct {char body[65536],location[2048];size_t size;bool truncated;const char *auth_reason;} response;
+static struct {char body[65536],location[2048];size_t size;bool truncated,date_valid;int64_t utc_date;const char *auth_reason;} response;
 typedef long long curl_off_t;
 typedef struct curl_slist {char data[2400];struct curl_slist *next;} curl_slist;
 typedef size_t (*write_cb)(char *,size_t,size_t,void *);

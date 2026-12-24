@@ -164,6 +164,7 @@ typedef struct {
     unsigned cache_page, settings_page, delete_dialog;
     bool movement_open,movement_detail,movement_confirm,movement_errors;size_t movement_page;unsigned movement_cursor,movement_filter;int movement_filter_focus;
     bool cloud_account_open,cloud_account_confirm;
+    bool cloud_timezone_unsaved;
     /* Isolated settings demo; never shared with live queue or LAN. */
     unsigned notch_preview_scenario,notch_preview_level,notch_preview_tab;
     uint64_t notch_preview_started,notch_preview_changed;
@@ -270,7 +271,7 @@ enum { HISTORY_RECEIVED,HISTORY_SENT,HISTORY_PENDING,HISTORY_TAB_COUNT };
 enum { HISTORY_NONE,HISTORY_OFFER,HISTORY_INCOMING,HISTORY_CLOUD,HISTORY_SEND };
 enum { UI_HISTORY_PREV=-350,UI_HISTORY_NEXT=-351,UI_HISTORY_PAUSE=-352,
        UI_HISTORY_PRIORITY=-353,UI_HISTORY_CANCEL=-354,UI_HISTORY_ARCHIVE=-355,UI_HISTORY_FILTER_DEVICE=-356,UI_HISTORY_FILTER_STATE=-357,UI_HISTORY_CONTINUE=-358,UI_LAN_DETAIL_TEST=-359,UI_LAN_DETAIL_DROP=-370,UI_LAN_DETAIL_PREV=-371,UI_LAN_DETAIL_NEXT=-372 };
-enum { UI_CLOUD_ACCOUNT=-2370, UI_CLOUD_ACCOUNT_CHANGE=-2371, UI_SCOPE_PREV=-3200, UI_SCOPE_NEXT=-3201, UI_SCOPE_CONFIRM=-3202, UI_CLOUD_CANCEL_PROGRESS=-3203, UI_ACCOUNT_WITHOUT_ONLINE=-3204, UI_ACCOUNT_WITH_ONLINE=-3205, UI_ACCOUNT_FAVORITE=-3206 };
+enum { UI_CLOUD_ACCOUNT=-2370, UI_CLOUD_ACCOUNT_CHANGE=-2371, UI_CLOUD_TZ_CYCLE=-2372, UI_CLOUD_TZ_DEC=-2373, UI_CLOUD_TZ_INC=-2374, UI_SCOPE_PREV=-3200, UI_SCOPE_NEXT=-3201, UI_SCOPE_CONFIRM=-3202, UI_CLOUD_CANCEL_PROGRESS=-3203, UI_ACCOUNT_WITHOUT_ONLINE=-3204, UI_ACCOUNT_WITH_ONLINE=-3205, UI_ACCOUNT_FAVORITE=-3206 };
 int ui_history_pending_kind(const UiView *view,size_t ordinal);
 bool ui_history_control_available(const UiView *view,size_t ordinal,TransferControl action);
 bool ui_history_paused(const UiView *view,size_t ordinal);

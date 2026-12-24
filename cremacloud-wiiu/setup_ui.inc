@@ -378,10 +378,20 @@ static void draw_setup(const UiView *v){
             InputPrefs prefs=o->input_staged?o->input:input_defaults();
             prefs.style=(ControllerStyle)o->button_style;prefs.hover=o->hover;
             shared_control_tile(r,p,focus,control_document_order[i],prefs,o->reduce,true,(CcLanguageMode)o->lang,o->solid);
+        }else if(page==SETUP_DRIVE&&i){
+            setup_outline(r,p,focus,o->solid);
+            if(i==1){
+                char zone[100];drive_timezone_label(o->cloud_zone,o->lang,zone,sizeof(zone));
+                setup_copy((Rect){r.x+12,r.y+4,r.w-24,27},1,p->secondary,setup_text(w,CC_TX_CLOUD_TZ_TITLE),false);
+                setup_copy((Rect){r.x+12,r.y+30,r.w-24,34},2,p->text,zone,false);
+            }else{
+                setup_copy((Rect){r.x+7,r.y+6,r.w-14,r.h-12},1,p->text,
+                    setup_text(w,i==2?CC_TX_CLOUD_TZ_OFFSET_DEC:CC_TX_CLOUD_TZ_OFFSET_INC),true);
+            }
         }else{
             setup_outline(r,p,focus,o->solid);
-            pill((Rect){r.x+16,r.y+17,49,49},15,p->panel);
-            action_icon(r.x+29,r.y+30,3,drive_setup_ready()?ICON_CHECK:ICON_CLOUD,p->primary);
+            pill((Rect){r.x+16,r.y+8,49,49},15,p->panel);
+            action_icon(r.x+29,r.y+21,3,drive_setup_ready()?ICON_CHECK:ICON_CLOUD,p->primary);
             setup_copy((Rect){r.x+81,r.y+7,r.w-105,r.h-14},3,p->text,setup_text(w,drive_setup_ready()?2030:drive_view()->pending?2031:2029),false);
         }
     }
@@ -401,16 +411,16 @@ static void draw_setup(const UiView *v){
         pill((Rect){813,112+(278-h)*w->control_scroll/CONTROL_DOC_RANGE,13,h},6,p->primary);
     }
     if(page==SETUP_DRIVE){
-        const DriveView *d=drive_view();Rect panel={27,213,800,144};setup_outline(panel,p,false,o->solid);
+        const DriveView *d=drive_view();Rect panel={27,267,800,92};setup_outline(panel,p,false,o->solid);
         if(d->pending){
-            setup_copy((Rect){47,224,760,45},2,p->text,d->url,true);
-            setup_copy((Rect){47,275,760,66},3,p->primary,d->code,true);
+            setup_copy((Rect){47,271,760,31},2,p->text,d->url,true);
+            setup_copy((Rect){47,307,760,43},3,p->primary,d->code,true);
         }else if(drive_setup_ready()){
             const DriveProfile *account=drive_profile();
-            draw_drive_face(account,53,247,70,p->panel,p->primary);
-            setup_copy((Rect){145,228,644,39},1,p->secondary,setup_text(w,2005),false);
-            setup_copy((Rect){145,261,644,73},3,p->text,account&&*account->name?account->name:setup_text(w,2030),false);
-        }else setup_copy((Rect){50,230,754,109},2,p->secondary,d->auth_error||d->busy?cc_tr(d->status):setup_text(w,2035),true);
+            draw_drive_face(account,53,283,56,p->panel,p->primary);
+            setup_copy((Rect){128,271,660,31},1,p->secondary,setup_text(w,2005),false);
+            setup_copy((Rect){128,305,660,43},3,p->text,account&&*account->name?account->name:setup_text(w,2030),false);
+        }else setup_copy((Rect){50,271,754,83},1,p->secondary,d->auth_error||d->busy?cc_tr(d->status):setup_text(w,CC_TX_CLOUD_TZ_SETUP_HINT),true);
     }
     if(page==SETUP_REVIEW){
         const unsigned lang=o->lang==2?1227:o->lang==1?1226:2012;
@@ -422,7 +432,8 @@ static void draw_setup(const UiView *v){
         snprintf(captions[1],sizeof captions[1],"%s / %s / %s / %up / %s",setup_text(w,themes[o->theme].name),setup_text(w,setup_value_id(o,1,SETUP_APPEARANCE)),setup_text(w,wallpaper_names[o->wallpaper]),heights[o->tv],setup_text(w,o->grid?CC_TX_GRID_0330:CC_TX_CAROUSEL_0276));
         snprintf(captions[2],sizeof captions[2],"IP: %s / %s: %s",setup_text(w,setup_value_id(o,0,SETUP_PRIVACY)),setup_text(w,2026),setup_text(w,setup_value_id(o,1,SETUP_PRIVACY)));
         snprintf(captions[3],sizeof captions[3],"%s / %s: %s",setup_text(w,setup_value_id(o,0,SETUP_CONTROLS)),setup_text(w,CC_TX_REDUCE_MOTION_0866),setup_text(w,o->reduce?138:348));
-        snprintf(captions[4],sizeof captions[4],"%s",setup_text(w,drive_setup_ready()?2030:2036));
+        char zone[100];drive_timezone_label(o->cloud_zone,o->lang,zone,sizeof(zone));
+        snprintf(captions[4],sizeof captions[4],"%s / %s",setup_text(w,drive_setup_ready()?2030:2036),zone);
         for(unsigned i=0;i<5;++i){
             Rect r=i==4?(Rect){27,292,800,85}:(Rect){27+(int)(i%2)*405,112+(int)(i/2)*90,395,85};
             shared_setting_tile(r,p,false,marks[i],setup_text(w,heads[i]),captions[i],o->solid);

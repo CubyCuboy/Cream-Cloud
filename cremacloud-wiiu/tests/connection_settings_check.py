@@ -68,7 +68,7 @@ int main(void){
     /* Section headings and their separators have no invisible controls,
        even when the scroll owner has moved the document. */
     for(connection_doc_pos=0;connection_doc_pos<=CONNECTION_DOC_RANGE;++connection_doc_pos)
-        for(unsigned h=0;h<2;++h){
+        for(unsigned h=0;h<sizeof(connection_headings)/sizeof(*connection_headings);++h){
             int y=connection_headings[h]+7-connection_doc_pos;
             if(y>=CONNECTION_DOC_TOP && y<CONNECTION_DOC_TOP+CONNECTION_DOC_H)
                 assert(connection_settings_touch(&view,240,y)==UI_NONE);
