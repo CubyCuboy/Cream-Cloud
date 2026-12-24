@@ -858,6 +858,15 @@ static bool music_new_system(const char *id)
 {
     return id && (system_song_index(id)>=0 || (!*id && !strcmp(CREAM_SYSTEM_DEFAULT_NAME,"Morning Pour")));
 }
+static bool music_same_system(const char *a,const char *b)
+{
+    if(!a||!b)return false;
+    if(!strcmp(a,b))return true;
+    /* The public default PCM is the same CC0 Morning Pour as this named MP3.
+       Do not queue the same song for another three passes on rotation. */
+    return !strcmp(CREAM_SYSTEM_DEFAULT_NAME,"Morning Pour") &&
+        ((!*a&&!strcmp(b,"@system:saucer-lane-01")) || (!*b&&!strcmp(a,"@system:saucer-lane-01")));
+}
 static void scan_tracks(const char *path,bool incoming)
 {
     DIR *dir=opendir(path);
@@ -2090,7 +2099,9 @@ static bool advance_system_track(void)
         for(size_t step=current<count?1:0;step<count;++step){
             const size_t next=(current+step)%count;
             int song=rockola_song(next);
-            if(music_new_system(song<0?"":system_songs[song].id) && !(audio_rockola_flags(next)&AUDIO_ROCKOLA_EXCLUDED) &&
+            const char *id=song<0?"":system_songs[song].id;
+            if(music_new_system(id) && !music_same_system(rockola.entry,id) &&
+               !(audio_rockola_flags(next)&AUDIO_ROCKOLA_EXCLUDED) &&
                rockola_start_builtin(next))return true;
         }
         return false;
@@ -2100,7 +2111,8 @@ static bool advance_system_track(void)
     for(size_t i=0;i<count;++i)if(audio_library_current(i)){current=i;break;}
     for(size_t step=current<count?1:0;step<count;++step){
         const size_t next=(current+step)%count;
-        if(music_new_system(audio_library_id(next)) && audio_library_select(next))return true;
+        const char *id=audio_library_id(next);
+        if(music_new_system(id) && !music_same_system(selected_track,id) && audio_library_select(next))return true;
     }
     return false;
 }
