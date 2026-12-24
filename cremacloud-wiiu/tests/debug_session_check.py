@@ -38,15 +38,33 @@ int main(int argc,char **argv){
     anchors a manually scrolled page across new appends, and supplies a
     prefetched fifth record to the shared pixel-scroll renderer. */
  for(unsigned i=0;i<10;++i){char line[96];snprintf(line,sizeof(line),"time=%u event=14 result=1 tick=%u",1700000100+i,i);dbg_observe(0,line);}
- CcDebugView live={.follow=true,.focus=DBG_UI_CURRENT};assert(cc_debug_view(&live));
+ CcDebugView live={.oldest=true,.follow=true,.focus=DBG_UI_CURRENT};assert(cc_debug_view(&live));
+ assert(live.offset==cc_debug_max_offset(live.window.total)&&!live.window.has_next);
+ assert(live.window.rows[CC_DBG_ROWS-1].epoch==1700000109);
+ unsigned end=live.offset;
+ cc_debug_manual_offset(&live,end);assert(live.follow); // tapping the end does not pause
+ live.focus=DBG_UI_ROW+CC_DBG_ROWS-1;cc_debug_nav(&live,0,-1);assert(live.follow&&live.offset==end);
+ cc_debug_manual_offset(&live,end-1);assert(!live.follow&&cc_debug_view(&live));
+ CcDbgEvent earlier=live.window.rows[0];
+ dbg_observe(0,"time=1700000110 event=14 result=1 tick=10");
+ assert(cc_debug_view(&live)&&live.window.rows[0].epoch==earlier.epoch);
+ cc_debug_manual_offset(&live,cc_debug_max_offset(live.window.total));
+ assert(live.follow&&cc_debug_view(&live)&&live.window.rows[CC_DBG_ROWS-1].epoch==1700000110);
+ dbg_observe(0,"time=1700000111 event=14 result=1 tick=11");
+ assert(cc_debug_view(&live)&&live.window.rows[CC_DBG_ROWS-1].epoch==1700000111);
+ cc_debug_manual_offset(&live,live.offset-1);assert(!live.follow);
+ cc_debug_resume(&live);assert(live.follow&&cc_debug_view(&live)&&live.offset==cc_debug_max_offset(live.window.total));
+
+ /* Explicit reverse-order view remains compatible and follows its own edge. */
+ live.oldest=false;live.focus=DBG_UI_CURRENT;assert(cc_debug_view(&live));
  assert(live.offset==0&&live.window.count==CC_DBG_ROWS&&live.window.has_next);
- assert(live.window.rows[0].epoch==1700000109&&live.window.next.epoch==1700000105);
+ assert(live.window.rows[0].epoch==1700000111&&live.window.next.epoch==1700000107);
  cc_debug_manual_offset(&live,2);assert(!live.follow&&cc_debug_view(&live));
- CcDbgEvent anchor=live.window.rows[0];dbg_observe(0,"time=1700000110 event=14 result=1 tick=10");
+ CcDbgEvent anchor=live.window.rows[0];dbg_observe(0,"time=1700000112 event=14 result=1 tick=12");
  assert(cc_debug_view(&live)&&live.offset==3&&live.window.rows[0].epoch==anchor.epoch);
- live.follow=true;assert(cc_debug_view(&live)&&live.offset==0&&live.window.rows[0].epoch==1700000110);
+ live.follow=true;assert(cc_debug_view(&live)&&live.offset==0&&live.window.rows[0].epoch==1700000112);
  live.oldest=true;assert(cc_debug_view(&live)&&live.offset==cc_debug_max_offset(live.window.total));
- assert(live.window.rows[CC_DBG_ROWS-1].epoch==1700000110&&!live.window.has_next);
+ assert(live.window.rows[CC_DBG_ROWS-1].epoch==1700000112&&!live.window.has_next);
  /* Controller navigation advances the selected event, then scrolls the
     list rather than opening detail for always the first row. */
  live.oldest=false;live.follow=false;live.offset=0;live.focus=DBG_UI_ROW;assert(cc_debug_view(&live));
@@ -54,6 +72,17 @@ int main(int argc,char **argv){
  cc_debug_nav(&live,0,1);cc_debug_nav(&live,0,1);cc_debug_nav(&live,0,1);
  assert(live.focus==DBG_UI_ROW+CC_DBG_ROWS-1&&live.offset==1&&cc_debug_view(&live));
  cc_debug_nav(&live,0,-1);assert(live.focus==DBG_UI_ROW+CC_DBG_ROWS-2);
+ struct tm wall={.tm_year=126,.tm_mon=11,.tm_mday=23,.tm_hour=21,.tm_min=0,.tm_sec=0},local,utc;
+ const long long now=1798070400LL; // 2026-12-24 00:00 UTC
+ assert(cc_dbg_console_time(now,now,&wall,&local));
+ assert(local.tm_year==126&&local.tm_mon==11&&local.tm_mday==23&&local.tm_hour==21);
+ assert(cc_dbg_console_time(now-22*3600,now,&wall,&local));
+ assert(local.tm_mday==22&&local.tm_hour==23);
+ assert(cc_dbg_time((time_t)now,&utc)&&utc.tm_mday==24&&utc.tm_hour==0);
+ wall.tm_mday=24;wall.tm_hour=5;wall.tm_min=30;
+ assert(cc_dbg_console_time(now+19*3600,now,&wall,&local));
+ assert(local.tm_mday==25&&local.tm_hour==0&&local.tm_min==30);
+ wall.tm_mday=32;assert(!cc_dbg_console_time(now,now,&wall,&local));
  return 0;
 }
 """

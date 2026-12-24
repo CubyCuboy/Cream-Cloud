@@ -215,6 +215,8 @@ bool ui_scroll_drag(int,int,int,uint64_t);
 bool ui_scroll_release(int,uint64_t,bool);
 void ui_scroll_abort(int);
 bool ui_scroll_frame(UiView *,uint64_t,bool);
+void ui_debug_scroll_reset(void);
+bool ui_debug_scroll_sync(UiView *);
 bool ui_scroll_draw_due(uint64_t);
 bool ui_scroll_overlay_allowed(uint64_t ms);
 void ui_scroll_did_animate(uint64_t ms);

@@ -21,6 +21,32 @@ static inline bool cc_dbg_time(time_t t,struct tm *out){
     return gmtime_r(&t,out)!=NULL;
 #endif
 }
+/* Convert using the same wall clock as the console HUD, independent of the
+ * C library's configured timezone. The persisted epoch and UTC exporter
+ * remain unchanged. Older records use the console's current local offset. */
+static inline bool cc_dbg_console_time(long long epoch,long long now,const struct tm *wall,struct tm *out){
+    if(epoch<=0||now<=0||!wall||wall->tm_year<70||wall->tm_year>300||wall->tm_mon<0||wall->tm_mon>11||
+       wall->tm_hour<0||wall->tm_hour>23||wall->tm_min<0||wall->tm_min>59||wall->tm_sec<0||wall->tm_sec>59)return false;
+    static const unsigned month_days[]={31,28,31,30,31,30,31,31,30,31,30,31};
+    const unsigned year=(unsigned)wall->tm_year+1900;
+    const bool leap=year%4==0&&(year%100!=0||year%400==0);
+    unsigned days=month_days[wall->tm_mon]+(wall->tm_mon==1&&leap);
+    if(wall->tm_mday<1||(unsigned)wall->tm_mday>days)return false;
+    long long naive=0;
+    for(unsigned y=1970;y<year;y++)naive+=365+(y%4==0&&(y%100!=0||y%400==0));
+    for(int m=0;m<wall->tm_mon;m++)naive+=month_days[m]+(m==1&&leap);
+    naive+=wall->tm_mday-1;
+    naive=naive*86400+wall->tm_hour*3600+wall->tm_min*60+wall->tm_sec;
+    /* Clock samples may straddle a second boundary. Modern console UTC
+       offsets are minute-aligned; round only when the mismatch is tiny. */
+    long long offset=naive-now;
+    if(offset< -86401||offset>86401||epoch>INT64_MAX-86401)return false;
+    long long rounded=(offset>=0?(offset+30)/60:(offset-30)/60)*60;
+    if(offset-rounded>=-1&&offset-rounded<=1)offset=rounded;
+    long long corrected=epoch+offset;
+    time_t t=(time_t)corrected;
+    return corrected>0&&(long long)t==corrected&&cc_dbg_time(t,out);
+}
 static inline bool cc_dbg_key(const char *s,size_t n){
     static const char *const keys[]={"epoch","stale-scratch","event","result","tick","interval","present","max-render-us","slow","audio-buffer","jobs","backend","fallbacks","dropped-log","target-hz","decoded","unique-presented","skipped","decode-us","convert-us","upload-us","scene-redraws","seek","rate","late","pts-backwards","decoder-late","queue-late","hw-reordered","time","code","dual-core-pictures","presenter-queue-full-ms",
         "scope","input","us","presented","moves","retained","max-gap-us","paint-us","swap-us",

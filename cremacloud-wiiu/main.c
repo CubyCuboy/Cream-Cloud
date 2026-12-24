@@ -4779,7 +4779,7 @@ int main(int argc, char **argv)
                         .prefs=ui_setup_current(view.lan_private_ips,view.lan_live_status)};
                     view.settings_notice[0]=0;audio_play(SOUND_OPEN);
                 } else if(!view.settings_page && index==UI_DEBUG_SETTINGS_TILE) {
-                    view.settings_page=UI_DEBUG_PAGE;view.debug=(CcDebugView){.follow=true,.focus=DBG_UI_CURRENT};cc_debug_view(&view.debug);
+                    view.settings_page=UI_DEBUG_PAGE;view.debug=(CcDebugView){.oldest=true,.follow=true,.focus=DBG_UI_ROW+CC_DBG_ROWS-1};cc_debug_view(&view.debug);
                     view.settings_notice[0]=0;audio_play(SOUND_OPEN);
                 } else if (!view.settings_page && index==UI_LANGUAGE_SETTINGS_TILE) {
                     view.settings_page=UI_LANGUAGE_PAGE;
@@ -6340,6 +6340,7 @@ int main(int argc, char **argv)
         perf_logic(logic_begin, (unsigned)discovery.started + link_job.active +
                    saves_loading() + saves_thumbnails_loading() + (queue_view.active != 0));
 #endif
+        if(ui_debug_scroll_sync(&view))dirty=true;
         if(graphics)ui_hover_sample(&view,ir.visible && remote_current && !ir.held && !ir.grab_block && !gamepad_action,
                 ir.x,ir.y,OSTicksToMilliseconds(OSGetSystemTime()));
         const bool scroll_redraw=ui_scroll_draw_due(OSTicksToMilliseconds(OSGetSystemTime()));

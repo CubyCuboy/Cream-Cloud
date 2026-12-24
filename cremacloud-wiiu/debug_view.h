@@ -22,15 +22,25 @@ static inline bool cc_debug_control_enabled(const CcDebugView *v,unsigned i){
     return i<=DBG_UI_REVIEW&&(i!=DBG_UI_FOLLOW||!v->previous)&&(i!=DBG_UI_REVIEW||v->window.count);
 }
 static inline unsigned cc_debug_first_row(const CcDebugView *v){return v->window.count?DBG_UI_ROW:(v->preview?DBG_UI_SD:DBG_UI_REVIEW);}
+static inline bool cc_debug_live(const CcDebugView *v){return !v->previous&&!v->preview;}
+static inline unsigned cc_debug_latest_offset(const CcDebugView *v){
+    return v->oldest?cc_debug_max_offset(v->window.total):0;
+}
+static inline void cc_debug_resume(CcDebugView *v){
+    if(!cc_debug_live(v))return;
+    v->follow=true;v->offset=cc_debug_latest_offset(v);
+}
 static inline void cc_debug_manual_offset(CcDebugView *v,unsigned offset){
-    unsigned max=cc_debug_max_offset(v->window.total);v->offset=offset>max?max:offset;v->follow=false;
+    unsigned max=cc_debug_max_offset(v->window.total);v->offset=offset>max?max:offset;
+    v->follow=cc_debug_live(v)&&v->offset==cc_debug_latest_offset(v);
 }
 static inline void cc_debug_page(CcDebugView *v,int direction){
     if(direction<0)cc_debug_manual_offset(v,v->offset>CC_DBG_ROWS?v->offset-CC_DBG_ROWS:0);
     else cc_debug_manual_offset(v,v->offset+CC_DBG_ROWS);
 }
 static inline void cc_debug_reveal_focus(CcDebugView *v){
-    if(v->focus>=DBG_UI_ROW && v->focus-DBG_UI_ROW>=v->window.count)v->focus=cc_debug_first_row(v);
+    if(v->focus>=DBG_UI_ROW && v->focus-DBG_UI_ROW>=v->window.count)
+        v->focus=v->window.count?DBG_UI_ROW+v->window.count-1:cc_debug_first_row(v);
     if(!cc_debug_control_enabled(v,v->focus) && !v->state)
         v->focus=v->preview?cc_debug_first_row(v):v->previous?DBG_UI_PREVIOUS:DBG_UI_CURRENT;
 }
@@ -42,23 +52,23 @@ static inline void cc_debug_nav(CcDebugView *v,int dx,int dy){
         unsigned row=i-DBG_UI_ROW;
         if(dx){cc_debug_page(v,dx);return;}
         if(dy<0){
-            if(row){v->focus--;v->follow=false;}
+            if(row){v->focus--;}
             else if(v->offset){cc_debug_manual_offset(v,v->offset-1);}
             else if(!v->preview)v->focus=DBG_UI_ALL+v->filter;
         }else if(dy>0){
-            if(row+1<v->window.count){v->focus++;v->follow=false;}
+            if(row+1<v->window.count){v->focus++;}
             else if(v->offset<cc_debug_max_offset(v->window.total))cc_debug_manual_offset(v,v->offset+1);
             else v->focus=v->preview?DBG_UI_SD:DBG_UI_REVIEW;
         }
         return;
     }
     if(v->preview){
-        if(dy<0 && v->window.count){v->focus=DBG_UI_ROW+v->window.count-1;v->follow=false;}
+        if(dy<0 && v->window.count){v->focus=DBG_UI_ROW+v->window.count-1;}
         else if(dx){int j=(int)i+dx;if(j>=DBG_UI_SD&&j<=DBG_UI_DRIVE)v->focus=(unsigned)j;}
         return;
     }
     if(i==DBG_UI_REVIEW){
-        if(dy<0){v->focus=v->window.count?DBG_UI_ROW+v->window.count-1:DBG_UI_ALL+v->filter;v->follow=false;}
+        if(dy<0){v->focus=v->window.count?DBG_UI_ROW+v->window.count-1:DBG_UI_ALL+v->filter;}
         return;
     }
     if(i<=DBG_UI_VERBOSE){
@@ -67,7 +77,7 @@ static inline void cc_debug_nav(CcDebugView *v,int dx,int dy){
             if(cc_debug_control_enabled(v,(unsigned)j)){v->focus=(unsigned)j;break;}
     }else{
         if(dy<0)v->focus=v->previous?DBG_UI_PREVIOUS:DBG_UI_CURRENT;
-        else if(dy>0&&v->window.count){v->focus=DBG_UI_ROW;v->follow=false;}
+        else if(dy>0&&v->window.count){v->focus=DBG_UI_ROW;}
         else if(dx){int j=(int)i+dx;if(j>=DBG_UI_ALL&&j<=DBG_UI_ACTIVITY)v->focus=(unsigned)j;}
     }
 }

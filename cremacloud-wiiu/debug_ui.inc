@@ -32,7 +32,7 @@ static unsigned debug_label(const CcDebugView *d,unsigned i){
     case DBG_UI_CURRENT:return CC_TX_CURRENT_0141;
     case DBG_UI_PREVIOUS:return CC_TX_PREVIOUS_0165;
     case DBG_UI_ORDER:return d->oldest?CC_TX_DBG_1814:CC_TX_DBG_1813;
-    case DBG_UI_FOLLOW:return d->follow?CC_TX_DEBUG_LIVE:CC_TX_PAUSED_0753;
+    case DBG_UI_FOLLOW:return d->follow?CC_TX_DEBUG_LIVE:CC_TX_RESUME_0841;
     case DBG_UI_VERBOSE:return CC_TX_DEBUG_VERBOSE;
     case DBG_UI_ALL:return CC_TX_ALL_1031;
     case DBG_UI_ERRORS:return CC_TX_DEBUG_ERRORS;
@@ -53,8 +53,14 @@ static uint32_t debug_severity_tone(const CcDbgEvent *e){
     return e->kind==DBG_ERROR?theme_error():e->kind==DBG_SESSION?green:e->kind==DBG_VIDEO?accent:muted;
 }
 static void debug_stamp(const CcDbgEvent *e,char *stamp,size_t n,bool full){
-    snprintf(stamp,n,"--");time_t t=(time_t)e->epoch;struct tm ts;struct tm *dt=cc_dbg_time(t,&ts)?&ts:NULL;
-    if(dt)strftime(stamp,n,full?"%Y-%m-%d %H:%M:%S UTC":"%H:%M:%S",dt);
+    snprintf(stamp,n,"--");
+    if(e->epoch<=0)return;
+    const time_t now=time(NULL);OSCalendarTime calendar={0};
+    OSTicksToCalendarTime(OSGetTime(),&calendar);
+    struct tm wall={.tm_year=calendar.tm_year-1900,.tm_mon=calendar.tm_mon,.tm_mday=calendar.tm_mday,
+        .tm_hour=calendar.tm_hour,.tm_min=calendar.tm_min,.tm_sec=calendar.tm_sec},local;
+    if(cc_dbg_console_time(e->epoch,(long long)now,&wall,&local))
+        strftime(stamp,n,full?"%Y-%m-%d %H:%M:%S":"%H:%M:%S",&local);
 }
 static const char *debug_event_title(const CcDbgEvent *e){
     if(!strncmp(e->detail,"session-start",13))return cc_text(1830);
@@ -126,6 +132,7 @@ static void draw_debug(const UiView *v){
     fit_label(730,190,82,1,muted,cc_text(CC_TX_DEBUG_TIME_COL));
     horizontal(pane_x(pane_wide,180),207,pane_x(pane_wide,812)-pane_x(pane_wide,180),border);
     sc_open(SC_DEBUG,debug_viewport,DEBUG_ROW_PITCH,1,CC_DBG_ROWS,0,d->window.total,d->offset);
+    if(!sc_paint)sc_clip=pane_rect(pane_wide,debug_viewport);
     if(!d->window.count){
         action_icon(491,276,4,ICON_INFO,muted);
         cloud_wrap(215,317,550,2,muted,cc_text(CC_TX_DBG_1821),2);

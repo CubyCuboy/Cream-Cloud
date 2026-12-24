@@ -26,19 +26,19 @@
                     if(cc_debug_control_enabled(d,i)||(partial&&i==DBG_UI_ROW+CC_DBG_ROWS)){
                         if(i>=DBG_UI_ROW){
                             d->selected_event=i-DBG_UI_ROW<d->window.count?d->window.rows[i-DBG_UI_ROW]:d->window.next;
-                            d->detail=true;d->follow=false;
+                            ui_debug_scroll_reset();d->detail=true;
                         }
                         else if(d->preview){
                             if(cc_debug_export(i==DBG_UI_SD?1:i==DBG_UI_LAN?2:3)){d->state=1;snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(1824));}
                         }else if(i==DBG_UI_CURRENT||i==DBG_UI_PREVIOUS){
                             bool previous=i==DBG_UI_PREVIOUS;
-                            if(d->previous!=previous){d->previous=previous;d->follow=!previous;d->offset=0;view.settings_notice[0]=0;}
-                        }else if(i==DBG_UI_ORDER){d->oldest=!d->oldest;d->offset=0;}
-                        else if(i==DBG_UI_FOLLOW){d->follow=!d->follow;if(d->follow)d->offset=d->oldest?CC_DBG_CAP:0;}
+                            if(d->previous!=previous){ui_debug_scroll_reset();d->previous=previous;d->follow=!previous;d->offset=0;view.settings_notice[0]=0;}
+                        }else if(i==DBG_UI_ORDER){ui_debug_scroll_reset();d->oldest=!d->oldest;if(cc_debug_live(d))cc_debug_resume(d);else d->offset=0;}
+                        else if(i==DBG_UI_FOLLOW){ui_debug_scroll_reset();cc_debug_resume(d);}
                         else if(i==DBG_UI_VERBOSE)cc_debug_set_verbose(!cc_debug_verbose());
-                        else if(i>=DBG_UI_ALL&&i<=DBG_UI_ACTIVITY){d->filter=i-DBG_UI_ALL;d->offset=0;view.settings_notice[0]=0;}
+                        else if(i>=DBG_UI_ALL&&i<=DBG_UI_ACTIVITY){ui_debug_scroll_reset();d->filter=i-DBG_UI_ALL;if(cc_debug_live(d))cc_debug_resume(d);else d->offset=0;view.settings_notice[0]=0;}
                         else if(i==DBG_UI_REVIEW){
-                            if(cc_debug_freeze(d))view.settings_notice[0]=0;
+                            if(cc_debug_freeze(d)){ui_debug_scroll_reset();view.settings_notice[0]=0;}
                             else snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(1821));
                         }
                         audio_play(SOUND_KEY);changed=true;

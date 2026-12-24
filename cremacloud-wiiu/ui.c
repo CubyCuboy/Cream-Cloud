@@ -3181,8 +3181,9 @@ void ui_hover_sample(const UiView *view,bool valid,int x,int y,uint64_t ms){
     /* Back has a generous input box, but some layouts paint just a 70px cap. */
     if(rad<0 && hit==UI_BACK && r.w>70){Rect cap=r;cap.w=70;rad=hc_radius(&hover_surfaces,cap,-1);if(rad>=0)r=cap;}
     if(rad<0)rad=12;hover_clip=(Rect){0,0,WIDTH,HEIGHT};
-    if(hit!=UI_NONE && sc_owner){
-        const ScZone *z=&sc_z[sc_owner];Rect c=z->r;
+    const int hover_scope=sc_scope(view);
+    if(hit!=UI_NONE && hover_scope>SC_NONE && hover_scope<SC_TOTAL){
+        const ScZone *z=&sc_z[hover_scope];Rect c=z->r;
         if(x>=c.x && x<c.x+c.w && y>=c.y && y<c.y+c.h){
             hover_clip=c; /* clip the painted curve; don't round a sliced edge */
         }
@@ -3533,7 +3534,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
             return saved_layout_hit(view->saved_preview_grid,view->saved_preview_cursor,x,y);
         if(!view->cache_page && view->settings_page==UI_INPUT_SETTINGS_PAGE) {
             if(contains(proto_settings_back,x,y))return UI_BACK;
-            if(y>=145&&y<145+CONTROL_DOC_H)for(unsigned i=0;i<CONTROL_OPTION_COUNT;++i)
+            if(contains((Rect){168,145,654,CONTROL_DOC_H},x,y))for(unsigned i=0;i<CONTROL_OPTION_COUNT;++i)
                 if(contains(settings_document_row(controller_option_rect(i),input_doc_pos),x,y))return (int)i;
             return UI_NONE;
         }
@@ -4566,53 +4567,65 @@ static PadColors pad_colors(bool focused)
     return focused ? (PadColors){accent,ink,cream} : (PadColors){cream,accent,ink};
 }
 
+#include "control_symbols.h"
 static void draw_pad_symbol(int cx,int cy,ControlSymbol symbol,PadColors colors)
 {
-    const uint32_t tone=colors.legend;
-    switch(symbol) {
-        case CONTROL_CROSS:
-            for(int row=-5;row<=5;++row) {
-                horizontal(cx+row-1,cy+row,3,tone);
-                horizontal(cx-row-1,cy+row,3,tone);
-            }
-            break;
-        case CONTROL_CIRCLE:
-            pill((Rect){cx-7,cy-7,14,14},7,tone);
-            pill((Rect){cx-5,cy-5,10,10},5,colors.surface);
-            break;
-        case CONTROL_SQUARE:
-            pill((Rect){cx-6,cy-6,13,13},1,tone);
-            pill((Rect){cx-4,cy-4,9,9},0,colors.surface);
-            break;
-        case CONTROL_TRIANGLE:
-            for(int row=0;row<11;++row) {
-                const int edge=(row+1)/2;
-                horizontal(cx-edge-1,cy+row-6,2,tone);
-                horizontal(cx+edge,cy+row-6,2,tone);
-            }
-            horizontal(cx-7,cy+5,15,tone);
-            horizontal(cx-6,cy+4,13,tone);
-            break;
-        case CONTROL_MENU:
-            for(int row=-4;row<=4;row+=4)pill((Rect){cx-6,cy+row,13,2},1,tone);
-            break;
-        case CONTROL_VIEW:
-            pill((Rect){cx-7,cy-4,10,8},2,tone);
-            pill((Rect){cx-6,cy-3,8,6},1,colors.surface);
-            pill((Rect){cx-2,cy-1,10,8},2,tone);
-            pill((Rect){cx-1,cy,8,6},1,colors.surface);
-            break;
-        case CONTROL_SHARE:
-            for(int step=0;step<6;++step) {
-                horizontal(cx-3+step,cy-step,2,tone);
-                horizontal(cx-3+step,cy+step,2,tone);
-            }
-            pill((Rect){cx-7,cy-2,5,5},2,tone);
-            pill((Rect){cx+2,cy-7,5,5},2,tone);
-            pill((Rect){cx+2,cy+3,5,5},2,tone);
-            break;
-        case CONTROL_TEXT: break;
+    if(symbol<CONTROL_CROSS||symbol>CONTROL_SHARE)return;
+    static uint8_t masks[CONTROL_SHARE+1][CC_PAD_SYMBOL_SIDE*CC_PAD_SYMBOL_SIDE];
+    static bool ready[CONTROL_SHARE+1];
+    uint8_t *mask=masks[symbol];
+    if(!ready[symbol]){
+        for(unsigned y=0;y<CC_PAD_SYMBOL_SIDE;y++)for(unsigned x=0;x<CC_PAD_SYMBOL_SIDE;x++)
+            mask[y*CC_PAD_SYMBOL_SIDE+x]=cc_pad_symbol_alpha(symbol,x,y);
+        ready[symbol]=true;
     }
+    for(int y=0;y<CC_PAD_SYMBOL_SIDE;y++)for(int x=0;x<CC_PAD_SYMBOL_SIDE;x++){
+        unsigned a=mask[y*CC_PAD_SYMBOL_SIDE+x];
+        if(a)hud_pixel(cx-CC_PAD_SYMBOL_SIDE/2+x,cy-CC_PAD_SYMBOL_SIDE/2+y,colors.legend,a);
+    }
+}
+/* Use the existing high-DPI font, reducing alpha with area coverage once.
+ * This retains the selected button labels and colors at the 22px logical
+ * UI size, without loading a platform logo/font or stretching a 5x7 bitmap. */
+static bool draw_pad_legend(int cx,int cy,int maxw,int maxh,uint32_t tone,const char *text)
+{
+    if(!clock_font||!*text||strlen(text)>3||maxw<=0||maxh<=0)return false;
+    typedef struct {TTF_Font *font;char text[4];unsigned mw,mh,w,h;uint8_t alpha[CC_PAD_TEXT_W*CC_PAD_TEXT_H];} Legend;
+    static Legend cache[32];static unsigned next;
+    if(maxw>CC_PAD_TEXT_W)maxw=CC_PAD_TEXT_W;if(maxh>CC_PAD_TEXT_H)maxh=CC_PAD_TEXT_H;
+    Legend *entry=NULL;
+    for(unsigned i=0;i<32;i++)if(cache[i].font==clock_font&&cache[i].mw==(unsigned)maxw&&cache[i].mh==(unsigned)maxh&&!strcmp(cache[i].text,text)){entry=&cache[i];break;}
+    if(!entry){
+        SDL_Surface *raw=TTF_RenderUTF8_Blended(clock_font,text,(SDL_Color){255,255,255,255});
+        if(!raw)return false;
+        SDL_Surface *surface=SDL_ConvertSurfaceFormat(raw,SDL_PIXELFORMAT_RGBA8888,0);SDL_FreeSurface(raw);
+        if(!surface)return false;
+        int x0=surface->w,y0=surface->h,x1=-1,y1=-1;
+        for(int y=0;y<surface->h;y++){
+            const uint32_t *row=(const uint32_t*)((const uint8_t*)surface->pixels+y*surface->pitch);
+            for(int x=0;x<surface->w;x++)if(row[x]&255u){if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;}
+        }
+        unsigned sw=x1>=x0?(unsigned)(x1-x0+1):0,sh=y1>=y0?(unsigned)(y1-y0+1):0;
+        uint8_t src[160*96];
+        if(!sw||!sh||sw>160||sh>96){SDL_FreeSurface(surface);return false;}
+        for(unsigned y=0;y<sh;y++){
+            const uint32_t *row=(const uint32_t*)((const uint8_t*)surface->pixels+(y+y0)*surface->pitch);
+            for(unsigned x=0;x<sw;x++)src[y*sw+x]=(uint8_t)(row[x+x0]&255u);
+        }
+        SDL_FreeSurface(surface);
+        unsigned dw=sw,dh=sh;
+        if(dh>(unsigned)maxh){dw=(dw*(unsigned)maxh+dh/2)/dh;dh=(unsigned)maxh;}
+        if(dw>(unsigned)maxw){dh=(dh*(unsigned)maxw+dw/2)/dw;dw=(unsigned)maxw;}
+        if(!dw)dw=1;if(!dh)dh=1;
+        entry=&cache[next++%32];entry->font=clock_font;entry->mw=maxw;entry->mh=maxh;entry->w=dw;entry->h=dh;
+        snprintf(entry->text,sizeof(entry->text),"%s",text);
+        for(unsigned y=0;y<dh;y++)for(unsigned x=0;x<dw;x++)
+            entry->alpha[y*dw+x]=cc_pad_alpha_area(src,sw,sh,sw,dw,dh,x,y);
+    }
+    const int x0=cx-(int)entry->w/2,y0=cy-(int)entry->h/2;
+    for(unsigned y=0;y<entry->h;y++)for(unsigned x=0;x<entry->w;x++)
+        hud_pixel(x0+(int)x,y0+(int)y,tone,entry->alpha[y*entry->w+x]);
+    return true;
 }
 
 /* Direction keys share this renderer regardless of the page that asks for
@@ -4686,9 +4699,11 @@ static void draw_pad_button_as(int x,int y,PadButton button,PadColors colors,Con
             for (int row=y+6;row<y+16;++row) horizontal(x+10,row,2,colors.legend);
     } else {
         const char *legend=input_legend(style,button);
-        int width=(int)strlen(legend)*12-2;
-        if (body_font) TTF_SizeUTF8(body_font,legend,&width,NULL);
-        label(x+(w-width)/2,y+4,width+1,2,colors.legend,legend);
+        if(!draw_pad_legend(x+w/2,y+h/2,w-6,h-9,colors.legend,legend)){
+            int width=(int)strlen(legend)*12-2;
+            if (body_font) TTF_SizeUTF8(body_font,legend,&width,NULL);
+            label(x+(w-width)/2,y+4,width+1,2,colors.legend,legend);
+        }
     }
 }
 
@@ -4721,9 +4736,11 @@ static void draw_pad_button(int x,int y,PadButton button,PadColors colors)
         const char *legend=button==PAD_X?"1":"2";
         pill((Rect){x,y,22,22},11,colors.outline);
         pill((Rect){x+1,y+1,20,20},10,colors.surface);
-        int w=9;
-        if(body_font)TTF_SizeUTF8(body_font,legend,&w,NULL);
-        label(x+(22-w)/2,y+4,w+2,2,colors.legend,legend);
+        if(!draw_pad_legend(x+11,y+11,14,13,colors.legend,legend)){
+            int w=9;
+            if(body_font)TTF_SizeUTF8(body_font,legend,&w,NULL);
+            label(x+(22-w)/2,y+4,w+2,2,colors.legend,legend);
+        }
     } else if(button>=PAD_LEFT && button<=PAD_DOWN)draw_wiimote_dpad(x,y,button,colors);
     else draw_pad_button_as(x,y,button,colors,CONTROL_WIIU);
 }
@@ -5661,6 +5678,12 @@ static void draw_input_hand_preview(int cx,int cy,unsigned size)
 }
 static void draw_input_sample(Rect tile,unsigned option,unsigned value)
 {
+    const Rect saved=sc_clip;
+    int x0=tile.x>saved.x?tile.x:saved.x,y0=tile.y>saved.y?tile.y:saved.y;
+    int x1=tile.x+tile.w<saved.x+saved.w?tile.x+tile.w:saved.x+saved.w;
+    int y1=tile.y+tile.h<saved.y+saved.h?tile.y+tile.h:saved.y+saved.h;
+    if(x1<=x0||y1<=y0)return;
+    sc_clip=(Rect){x0,y0,x1-x0,y1-y0};
     int x=tile.x+tile.w-16,y=tile.y+tile.h/2;
     uint32_t glow=icon_mix(cream,accent,168);
     if(option==CONTROL_POINTER_SIZE)draw_input_hand_preview(x-12,y,value);
@@ -5678,6 +5701,7 @@ static void draw_input_sample(Rect tile,unsigned option,unsigned value)
         for(unsigned i=0;i<3;++i)
             pill((Rect){x-24+(int)i*8,y+5-(int)i*5,5,7+(int)i*5},2,i<value?accent:border);
     }
+    sc_clip=saved;
 }
 #include "debug_ui.inc"
 /* Round portrait or neutral silhouette. Pixels are already a bounded 48x48
@@ -9671,7 +9695,7 @@ static void rest_cup_draw(SDL_Renderer *out,Rect r,unsigned progress,bool return
 /* One HUD serves the TV, GamePad and software renderer; no page paints a second cup. */
 static void hud_pixel(int x,int y,uint32_t color,unsigned alpha)
 {
-    if(x<0 || x>=WIDTH || y<0 || y>=HEIGHT)return;
+    if(x<0 || x>=WIDTH || y<0 || y>=HEIGHT||!sc_point(x,y)||!alpha)return;
     if(capture){if(alpha>=96)horizontal(x,y,1,color);}
     else canvas[y*WIDTH+x]=alpha>=255?color:over_text(canvas[y*WIDTH+x],color,alpha);
 }
@@ -15355,7 +15379,11 @@ bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
              for(unsigned i=0;i<5;++i)if(settings_document_fully_visible(cache_list_card(i),CACHE_DOC_TOP,CACHE_DOC_H,cache_doc_pos)){v->settings_selected=i;break;}
          cache_doc_last=v->settings_selected;break;
      }
-     case SC_DEBUG:cc_debug_manual_offset(&v->debug,(unsigned)(sc_pos()/z->pitch));cc_debug_view(&v->debug);break;
+     case SC_DEBUG:if(!v->debug.follow){
+        cc_debug_manual_offset(&v->debug,(unsigned)(sc_pos()/z->pitch));
+        if(sc_pos()!=(int)cc_debug_latest_offset(&v->debug)*z->pitch)v->debug.follow=false;
+        cc_debug_view(&v->debug);
+     }break;
     case SC_ALERTS:SC_SYNC(v->alerts_cursor);break;
     case SC_SETTINGS:settings_visible_focus(v,(unsigned)sc_pos());break;
     case SC_SAVES:SC_SYNC(v->game_selected);break;
@@ -15391,21 +15419,48 @@ bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
  const int stride=zone->pitch>0?zone->pitch:1,before=sc_pos();
  ks_tick(&sc_pan,ms);
  if(!sc_pan.down)sc_feedback(zone,before,sc_pos(),ms);
- if(sc_owner==SC_DEBUG){
-  unsigned offset=(unsigned)(sc_pos()/stride);
-  if(offset!=v->debug.offset){
-      unsigned old=v->debug.offset;bool follow=v->debug.follow;
-      cc_debug_manual_offset(&v->debug,offset);
-      if(cc_debug_view(&v->debug))return true;
-      v->debug.offset=old;v->debug.follow=follow;
-  }
- }
  if(sc_owner==SC_LAN_MAP){
   size_t row=sc_lan_target(v->connection_count+v->count,v->connection_selected,LAN_MAP_CARDS);
   sc_output_px=sc_pos(); /* static wiring; repaint only when crossing a page */
   if(row!=v->connection_selected){v->connection_selected=row;v->lan_action=0;return true;}
  }
  return false;
+}
+/* Debug has a bounded event window. Resolve it after BOTH touch/IR paths
+ * and after the recorder's newest snapshot, immediately before painting.
+ * A stationary grip follows a newly appended event; a physical departure
+ * from the latest edge holds history, even if only a few pixels moved. */
+void ui_debug_scroll_reset(void){if(sc_owner==SC_DEBUG)sc_reset();}
+bool ui_debug_scroll_sync(UiView *v){
+ if(sc_owner!=SC_DEBUG)return false;
+ if(sc_scope(v)!=SC_DEBUG||sc_context(v)!=sc_key){sc_reset();return true;}
+ CcDebugView *d=&v->debug;
+ const int stride=sc_z[SC_DEBUG].pitch;
+ const int limit=(int)cc_debug_max_offset(d->window.total)*stride;
+ if(stride<=0||limit<=0){sc_reset();return true;}
+ const int latest=(int)cc_debug_latest_offset(d)*stride;
+ const int before=sc_pos();
+ const bool moved=before!=sc_output_px;
+ sc_pan.limit=(float)limit;sc_pan.p=ks_clamp(sc_pan.p,sc_pan.limit);
+ int pos=sc_pos();
+ if(!moved){
+     /* Native latest/anchor can move when a record is appended or evicted.
+      * Preserve its fractional placement rather than reverting to stale
+      * indices left by the previous draw. */
+     int target=d->follow?latest:(int)d->offset*stride+pos%stride;
+     sc_pan.p=ks_clamp((float)target,sc_pan.limit);pos=sc_pos();
+     if(d->follow&&!sc_pan.down){sc_reset();return true;}
+     return pos!=before;
+ }
+ const unsigned offset=(unsigned)(pos/stride);
+ const bool follow=cc_debug_live(d)&&pos==latest;
+ if(offset==d->offset&&d->follow==follow)return false;
+ const unsigned old=d->offset;const bool was_follow=d->follow;
+ cc_debug_manual_offset(d,offset);
+ d->follow=follow; /* partial rows are not the exact latest boundary */
+ if(!cc_debug_view(d)){d->offset=old;d->follow=was_follow;sc_pan.p=ks_clamp((float)sc_output_px,sc_pan.limit);return false;}
+ if(d->follow&&!sc_pan.down)sc_reset();
+ return true;
 }
 /* Never consume a movement in a polling iteration that cannot present it.
  * Sample after both input paths, not before the latest touch/IR packet. */
