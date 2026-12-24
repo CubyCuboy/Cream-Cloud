@@ -1164,6 +1164,15 @@ static void transfer_feedback(SoundCue cue)
     if(bits)controller_rumble_pulse(pattern,bits,(unsigned)audio_level(2));
 }
 
+static bool account_scope_valid(const UiTransfer *t)
+{
+    if(!t->account || !t->account_scope_count || t->account_scope_count>12 ||
+       t->account_scope_selection!=view.account_selected)return false;
+    uint32_t ids[12];char names[12][64];
+    size_t count=saves_accounts(ids,names);
+    return count==t->account_scope_count&&
+        !memcmp(ids,t->account_scope_ids,count*sizeof(*ids));
+}
 static void enqueue_save(bool sd, bool local)
 {
     UiTransfer *t = &view.transfer;
@@ -1198,18 +1207,22 @@ static void enqueue_save(bool sd, bool local)
         size_t total = saves_accounts(ids, names);
         const char *nets[] = {"pretendo", "protarium", "both"};
         const char *net = nets[view.account_network % 3];
-        if (!total) {
+        if(!account_online_valid(t->account_online)){
+            queued=false;error=cc_text(CC_TX_ACCOUNT_ONLINE_REQUIRED);
+        } else if(!account_scope_valid(t)){
+            queued=false;error=cc_text(CC_TX_SCOPE_REQUIRED);
+        } else if (!total) {
             queued = false;
             error = cc_text(CC_TX_NO_ACCOUNTS_AVAILABLE_0631);
         } else if (view.account_selected >= total) {
             queued = send_queue_add_account(sd ? WHBGetSdCardMountPath() : NULL, "Cuentas Wii U",
-                                            ids, names, total, net,
+                                            ids, names, total, net,t->account_online,
                                             t->devices, t->count, t->checked, local, &error);
         } else {
             char title[96];
             snprintf(title, sizeof(title), "Cuenta %.48s (%08X)", names[view.account_selected], (unsigned)ids[view.account_selected]);
             queued = send_queue_add_account(sd ? WHBGetSdCardMountPath() : NULL, title,
-                                            &ids[view.account_selected], &names[view.account_selected], 1, net,
+                                            &ids[view.account_selected], &names[view.account_selected], 1, net,t->account_online,
                                             t->devices, t->count, t->checked, local, &error);
         }
     } else if (t->received) {
@@ -5223,7 +5236,9 @@ int main(int argc, char **argv)
                 } else if (!games) {
                     view.account_panel = false;
                     view.transfer = (UiTransfer){.page = TRANSFER_ACTIONS, .account = true, .profile_backup = true,
-                        .selection = selected == UI_ACCOUNT_MARKED, .all = selected != UI_ACCOUNT_ONLINE, .action = 2};
+                        .selection = selected == UI_ACCOUNT_MARKED, .all = selected != UI_ACCOUNT_ONLINE, .action = 2,
+                        .account_scope_count=count,.account_scope_selection=view.account_selected};
+                    memcpy(view.transfer.account_scope_ids,ids,count*sizeof(*ids));
                 }
             }
             if (buttons || hit != UI_NONE) dirty = true;
@@ -5500,7 +5515,7 @@ int main(int argc, char **argv)
                     dirty=true;
                 }
             } else if (t->page == TRANSFER_ACTIONS) {
-                if (t->account && (buttons & VPAD_BUTTON_X)) { t->all = !t->all; dirty = true; }
+                if (t->account && t->action==2 && (buttons & VPAD_BUTTON_X)) { t->all = !t->all; dirty = true; }
                 if (previous || next) {
                     t->action = (t->action + (previous ? 2 : 1)) % 3;
                     audio_play(SOUND_MOVE);
@@ -5513,32 +5528,62 @@ int main(int argc, char **argv)
                     t->page = t->selection || t->profile_backup ? TRANSFER_NONE : TRANSFER_SCOPE;
                     audio_play(SOUND_BACK);
                 } else if (choose) {
-                    if (t->action == 0) {
-                        if(t->account)enqueue_save(sd,true);else t->page=TRANSFER_CONFIRM;
-                    } else if (t->action == 1) {
+                    t->account_online=ACCOUNT_ONLINE_UNDECIDED;
+                    if (t->action == 1) {
                         t->page = TRANSFER_TARGETS;
                         collect_receivers(nearby, nearby_count);
                         audio_play(SOUND_OPEN);
-                    } else if (t->account) {
-                        static const char *const networks[] = {"pretendo", "protarium", "both"};
-                        if (!drive_view()->linked) {
-                            open_section(UI_CLOUD);
-                            t->page = TRANSFER_NONE;
-                            drive_link_for_upload();
-                        } else if (drive_upload_accounts(view.account_selected, t->all,
-                                                         networks[view.account_network % 3],
-                                                         t->selection ? view.marked_games : NULL)) {
-                            open_section(UI_CLOUD);
-                            t->page = TRANSFER_NONE;
-                            audio_play(SOUND_START);
-                        } else {
-                            snprintf(t->message, sizeof(t->message), cc_text(CC_TX_COULD_NOT_PREPARE_ACCOUNT_CHECK_SD_AND_0694));
-                            t->page = TRANSFER_RESULT;
-                            audio_play(SOUND_ERROR);
-                        }
+                    } else if(t->account){
+                        t->page=TRANSFER_ACCOUNT_ONLINE;
+                        audio_play(SOUND_OPEN);
                     } else t->page=TRANSFER_CONFIRM;
                 }
                 if (back || choose || previous || next) dirty = true;
+            } else if(t->page==TRANSFER_ACCOUNT_ONLINE){
+                if(back){
+                    t->account_online=ACCOUNT_ONLINE_UNDECIDED;
+                    t->page=t->action==1?TRANSFER_TARGETS:TRANSFER_ACTIONS;
+                    audio_play(SOUND_BACK);dirty=true;
+                }else{
+                    if(previous)t->account_online=ACCOUNT_ONLINE_EXCLUDE;
+                    if(next)t->account_online=ACCOUNT_ONLINE_INCLUDE;
+                    if(hit==UI_ACCOUNT_WITHOUT_ONLINE)t->account_online=ACCOUNT_ONLINE_EXCLUDE;
+                    if(hit==UI_ACCOUNT_WITH_ONLINE)t->account_online=ACCOUNT_ONLINE_INCLUDE;
+                    bool choose=accept||hit==UI_ACCOUNT_WITHOUT_ONLINE||hit==UI_ACCOUNT_WITH_ONLINE;
+                    if(choose&&t->account&&account_online_valid(t->account_online)){
+                        if(!account_scope_valid(t)){
+                            snprintf(t->message,sizeof(t->message),"%s",cc_text(CC_TX_SCOPE_REQUIRED));
+                            t->account_online=ACCOUNT_ONLINE_UNDECIDED;t->page=TRANSFER_RESULT;
+                            audio_play(SOUND_ERROR);
+                        }else if(t->action==0)enqueue_save(sd,true);
+                        else if(t->action==1){
+                            bool targets_ok=t->checked!=0;
+                            for(size_t i=0;i<t->count;++i)if((t->checked&(1u<<i))&&
+                               !includes_device(view.links,view.link_count,&t->devices[i]))targets_ok=false;
+                            if(targets_ok)enqueue_save(sd,false);
+                            else{
+                                collect_receivers(nearby,nearby_count);
+                                t->account_online=ACCOUNT_ONLINE_UNDECIDED;
+                                t->page=TRANSFER_TARGETS;audio_play(SOUND_ERROR);
+                            }
+                        }else{
+                            static const char *const networks[]={"pretendo","protarium","both"};
+                            if(!drive_view()->linked){
+                                open_section(UI_CLOUD);
+                                t->page=TRANSFER_NONE;
+                                drive_link_for_upload();
+                            }else if(drive_upload_accounts(view.account_selected,t->all,
+                                    networks[view.account_network%3],
+                                    t->selection?view.marked_games:NULL,t->account_online)){
+                                open_section(UI_CLOUD);t->page=TRANSFER_NONE;audio_play(SOUND_START);
+                            }else{
+                                snprintf(t->message,sizeof(t->message),"%s",cc_text(CC_TX_COULD_NOT_PREPARE_ACCOUNT_CHECK_SD_AND_0694));
+                                t->page=TRANSFER_RESULT;audio_play(SOUND_ERROR);
+                            }
+                        }
+                    }
+                    if(choose||previous||next||hit!=UI_NONE)dirty=true;
+                }
             } else if (t->page == TRANSFER_TARGETS) {
                 if (t->count && (previous || next)) {
                     t->selected = previous ? (t->selected + t->count - 1) % t->count :
@@ -5551,7 +5596,10 @@ int main(int argc, char **argv)
                     audio_play(SOUND_BACK);
                     dirty = true;
                 } else if (t->checked && (hit == UI_SEND || (buttons & VPAD_BUTTON_R))) {
-                    if(!t->account && !t->received && !t->multimedia){
+                    if(t->account){
+                        t->action=1;t->account_online=ACCOUNT_ONLINE_UNDECIDED;t->page=TRANSFER_ACCOUNT_ONLINE;
+                        audio_play(SOUND_OPEN);
+                    }else if(!t->received && !t->multimedia){
                         t->action=1;t->page=TRANSFER_CONFIRM;
                     }else enqueue_save(sd,false);
                     dirty = true;

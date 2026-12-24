@@ -112,6 +112,7 @@ typedef struct {
     SaveExport *games;
     size_t count, game_count;
     bool account, all_accounts;
+    AccountOnlineChoice account_online;
     const char *network;
 } ConsoleUpload;
 static ConsoleUpload console_upload;
@@ -1647,7 +1648,7 @@ static void upload_account(void)
     }
     FILE *file = fopen(online, "w+b");
     bool prepared = file && archive_account(file, mount_path, console_upload.profiles, console_upload.count,
-        console_upload.network, prepare_running, true, &error, detail, sizeof(detail));
+        console_upload.network,console_upload.account_online, prepare_running, true, &error, detail, sizeof(detail));
     if (file && fclose(file) != 0) prepared = false;
     bool saving_games = prepared && console_upload.game_count;
     if (saving_games) {
@@ -1669,7 +1670,7 @@ static void upload_account(void)
         snprintf(part_name, sizeof(part_name), ".Subiendo-%llx", stamp);
         atomic_store(&item_count, console_upload.game_count ? 2 : 1);
         if (folder_create(parent, part_name, "pending", NULL, pending)) {
-            upload_zip(online, "Online.zip", pending, NULL);
+            upload_zip(online, console_upload.account_online==ACCOUNT_ONLINE_INCLUDE?"Online.zip":"Profile.zip", pending, NULL);
             if (ok() && console_upload.game_count && drive_running())
                 upload_zip(upload_path, "Partidas.zip", pending, NULL);
             if (!ok() || !drive_running() || !set_folder_status(pending, label, NULL, false)) {
@@ -1901,9 +1902,10 @@ static void *run(void *unused)
         completed_receipt[0] = 0;
         if (remote_account_online) {
             char output[320], path[380], part[390];
-            snprintf(output,sizeof(output),"%s" CREAM_CONFIG_DIR "/Online",mount_path);
+            bool offline=!strcmp(filename,"Profile.zip");
+            snprintf(output,sizeof(output),"%s" CREAM_CONFIG_DIR "/%s",mount_path,offline?"Profiles":"Online");
             mkdir(output, 0777);
-            snprintf(path,sizeof(path),"%s/Online-%llx.zip",output,(unsigned long long)OSGetTime());
+            snprintf(path,sizeof(path),"%s/%s-%llx.zip",output,offline?"Profile":"Online",(unsigned long long)OSGetTime());
             snprintf(part,sizeof(part),"%s.part",path);
             if (fetch_blob(selected_id,part) && rename(part,path) != 0) result = CURLE_WRITE_ERROR;
             remove(part);
@@ -2638,7 +2640,7 @@ void drive_action(void)
             strcpy(remote_source, sources[view.selected]);
             remote_kind = view.kinds[view.selected];
             remote_account_online = remote_kind == DRIVE_ZIP && cloud_library == DRIVE_LIB_ACCOUNTS &&
-                                    !strcmp(filename, "Online.zip");
+                                    (!strcmp(filename, "Online.zip")||!strcmp(filename,"Profile.zip"));
             if (start(DOWNLOAD)) snprintf(view.status, sizeof(view.status), remote_kind == DRIVE_MEDIA ? "Descargando multimedia a la SD…" : "Descargando respaldo a Recibidos…");
         } else {
             snprintf(upload_path,sizeof(upload_path),"%s/%s",mount_path,filename);
@@ -2890,7 +2892,7 @@ bool drive_tick(void)
             ++view.downloaded;
             failed = -1;
             if (remote_account_online) {
-                snprintf(view.status,sizeof(view.status),"%s",cc_text(CC_TX_ONLINE_LOCAL_ONLY));
+                snprintf(view.status,sizeof(view.status),"%s",cc_text(!strcmp(filename,"Profile.zip")?CC_TX_PROFILE_LOCAL_ONLY:CC_TX_ONLINE_LOCAL_ONLY));
             } else if (remote_kind == DRIVE_MEDIA) {
                 snprintf(view.status,sizeof(view.status),"Archivo disponible en Galería · Recibidos.");
                 media_ready = true;
@@ -3420,8 +3422,9 @@ bool drive_upload_save(size_t game, size_t profile, bool all, const uint8_t *gam
     return true;
 }
 
-bool drive_upload_accounts(size_t selection, bool full, const char *network, const uint8_t *marked)
+bool drive_upload_accounts(size_t selection, bool full, const char *network, const uint8_t *marked,AccountOnlineChoice online)
 {
+    if(!account_online_valid(online))return false;
     if (active || view.pending || view.upload_prompt || !view.linked || !mount_path[0]) return false;
     uint32_t ids[12];
     char names[12][64];
@@ -3430,6 +3433,7 @@ bool drive_upload_accounts(size_t selection, bool full, const char *network, con
 
     clear_console_upload(&console_upload);
     console_upload.account = true;
+    console_upload.account_online = online;
     console_upload.all_accounts = selection >= count;
     console_upload.network = network;
     for (size_t i = 0; i < count; ++i) {

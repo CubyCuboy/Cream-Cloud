@@ -7,6 +7,7 @@ def cut(a,b):
  i=q.index(a);return q[i:q.index(b,i)]
 s=r"""
 #include <stdint.h>
+#include "account_export_choice.h"
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -87,7 +88,7 @@ static void dispatch(void){
  process(b);b->working=false;
 }
 int main(void){
- for(unsigned i=0;i<3;++i){Batch *b=&batches[i];b->id=i+1;b->count=1;b->account_backup=true;
+ for(unsigned i=0;i<3;++i){Batch *b=&batches[i];b->id=i+1;b->count=1;b->account_backup=true;b->account_online=ACCOUNT_ONLINE_EXCLUDE;
   strcpy(b->mount,".");strcpy(b->save.game,"test");}
  assert(send_queue_control(1,0,TRANSFER_PAUSE));dispatch();
  assert(batches[1].targets[0].state==QUEUED&&batches[1].targets[0].progress==50&&batches[1].stage_file);
@@ -103,6 +104,6 @@ int main(void){
 """
 with tempfile.TemporaryDirectory() as d:
  p=Path(d);(p/'stage.c').write_text(s,encoding='utf8');exe='stage.exe' if os.name=='nt' else 'stage'
- args=['cl','/nologo','/std:c11','/utf-8','stage.c'] if shutil.which('cl') else ['cc','-std=c11','stage.c','-o',exe]
+ args=['cl','/nologo','/std:c11','/utf-8','/I'+str(root),'stage.c'] if shutil.which('cl') else ['cc','-std=c11','-I'+str(root),'stage.c','-o',exe]
  subprocess.run(args,cwd=d,check=True);subprocess.run([str(p/exe)],cwd=d,check=True)
 print("Native staged sends: same FILE, confirmed offset and session; automatic order 2→3→2→1; temporary files cleaned.")

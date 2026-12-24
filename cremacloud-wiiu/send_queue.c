@@ -35,6 +35,7 @@ typedef struct {
 typedef struct {
     unsigned id;
     bool working, all, profile_backup, account_backup, local_copy, media;
+    AccountOnlineChoice account_online;
     char mount[128], source[600], account_network[16];
     BackupInfo selection;
     SaveExport save;
@@ -185,7 +186,7 @@ static void process(Batch *batch)
     } else {
         zip = fopen(path, "w+b");
         packed = zip && (batch->account_backup ?
-            archive_account(zip, batch->mount, batch->profiles, batch->profile_count, batch->account_network,
+            archive_account(zip, batch->mount, batch->profiles, batch->profile_count, batch->account_network,batch->account_online,
                             running, batch->local_copy, &error, archive_detail, sizeof(archive_detail)) :
             batch->game_count ?
             archive_save_many(zip, batch->games, batch->game_count, batch->profile_backup ? batch->profiles : NULL,
@@ -561,7 +562,7 @@ bool send_queue_add(const char *mount, size_t game, size_t profile, bool all,
 }
 
 bool send_queue_add_account(const char *mount, const char *title, const uint32_t *account_ids,
-                            const char (*account_names)[64], size_t account_count, const char *network_mode,
+                            const char (*account_names)[64], size_t account_count, const char *network_mode, AccountOnlineChoice online,
                             const LanServer *targets, size_t count, unsigned checked,
                             bool local_copy, const char **error)
 {
@@ -569,6 +570,7 @@ bool send_queue_add_account(const char *mount, const char *title, const uint32_t
         *error = "Inserta la tarjeta SD para respaldar cuentas.";
         return false;
     }
+    if(!account_online_valid(online)){*error="Elige si quieres incluir archivos online.";return false;}
     if (!account_count || !account_ids) {
         *error = "No hay cuentas disponibles.";
         return false;
@@ -584,12 +586,14 @@ bool send_queue_add_account(const char *mount, const char *title, const uint32_t
         return false;
     }
     slot->account_backup = true;
+    slot->account_online = online;
     slot->local_copy = local_copy;
     snprintf(slot->mount, sizeof(slot->mount), "%s", mount);
     snprintf(slot->account_network, sizeof(slot->account_network), "%s",
              (network_mode && *network_mode) ? network_mode : "both");
-    snprintf(slot->save.game, sizeof(slot->save.game), "%s",
-             (title && *title) ? title : "Cuenta Wii U");
+    snprintf(slot->save.game,sizeof(slot->save.game),"%.70s - %s",
+             (title&&*title)?title:"Cuenta Wii U",
+             online==ACCOUNT_ONLINE_INCLUDE?"con online":"sin online");
     for (size_t i = 0; i < account_count && slot->profile_count < ARCHIVE_PROFILES; ++i) {
         ArchiveProfile *entry = &slot->profiles[slot->profile_count++];
         entry->id = account_ids[i];

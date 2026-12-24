@@ -4,6 +4,7 @@
 #include "restore.h"
 #include "media.h"
 #include "lan.h"
+#include "account_export_choice.h"
 enum { DRIVE_LOCAL, DRIVE_CLOUD, DRIVE_RECEIVED, DRIVE_INCIDENTS, DRIVE_HISTORY };
 enum { DRIVE_ENTRIES = 256 };
 enum { DRIVE_FILE, DRIVE_FOLDER, DRIVE_ZIP, DRIVE_SAVE_FOLDER, DRIVE_MEDIA };
@@ -67,7 +68,7 @@ enum { DRIVE_LIB_SAVES, DRIVE_LIB_MEDIA, DRIVE_LIB_ACCOUNTS, DRIVE_LIB_DEBUG, DR
 void drive_library(unsigned library);
 unsigned drive_cloud_library(void);
 bool drive_cloud_loading(void);
-bool drive_upload_accounts(size_t selection, bool full, const char *network, const uint8_t *marked);
+bool drive_upload_accounts(size_t selection, bool full, const char *network, const uint8_t *marked,AccountOnlineChoice online);
 bool drive_cloud_media(void);
 /* Stable until next drive_tick publication. Optional real account thumbnail. */
 const uint8_t *drive_cloud_mii(size_t index,unsigned side);

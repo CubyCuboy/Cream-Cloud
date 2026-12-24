@@ -2324,6 +2324,7 @@ static const Rect previous_button = {36, 218, 48, 72};
 static const Rect next_button = {770, 218, 48, 72};
 static const Rect game_find_button = {543, 119, 275, 38};
 static const Rect choice_one = {36, 179, 374, 126}, choice_all = {433, 179, 385, 126};
+static const Rect account_offline_card={36,180,382,174},account_online_card={432,180,386,174};
 static const Rect scope_prev={56,319,52,39},scope_next={358,319,52,39};
 static const Rect scope_confirm={470,342,348,48};
 static const Rect cloud_progress_panel={168,144,672,284};
@@ -3691,6 +3692,9 @@ static int ui_touch_at(int x,int y,const UiView *view)
                     if (contains(choice_one, x, y)) return UI_ONE;
                     if (contains(choice_all, x, y)) return UI_ALL;
                 }
+            } else if(t->page==TRANSFER_ACCOUNT_ONLINE){
+                if(contains(account_offline_card,x,y))return UI_ACCOUNT_WITHOUT_ONLINE;
+                if(contains(account_online_card,x,y))return UI_ACCOUNT_WITH_ONLINE;
             } else if(t->page==TRANSFER_CONFIRM) {
                 if(contains(scope_confirm,x,y))return UI_SCOPE_CONFIRM;
             } else if (t->page == TRANSFER_ACTIONS) {
@@ -6950,7 +6954,8 @@ static void draw_transfer(const UiView *view)
           t->page == TRANSFER_SCOPE ? cc_text(CC_TX_CHOOSE_PROFILES_0397) : cc_text(CC_TX_SAVE_ACTIONS_0125));
     if (t->multimedia) label(36, 132, 782, 2, muted, t->media_many ? cc_text(CC_TX_MARKED_FILES_0188) : t->media_name);
     else if (t->received) label(36, 132, 782, 2, muted, drive_view()->backup.title);
-    else if (t->account) label(36, 132, 782, 2, muted, cc_text(CC_TX_WII_U_ACCOUNT_ONLINE_FILES_PRETENDO_PR_0333));
+    else if (t->account) label(36,132,782,2,muted,cc_text(t->page==TRANSFER_ACCOUNT_ONLINE?
+          CC_TX_ACCOUNT_ONLINE_QUESTION:CC_TX_ACCOUNT_CHOOSE_CONTENT));
     else if (t->profile_backup && profile) label(36, 132, 782, 2, muted, profile->name);
     else if (t->selection) {
         char text[96];
@@ -7000,9 +7005,36 @@ static void draw_transfer(const UiView *view)
             label(107,274,690,2,muted,summary);
         }else fit_label(107,274,690,1,muted,cc_text(t->action==0?CC_TX_SCOPE_LOCAL_ONLY:CC_TX_SCOPE_CLOUD_ONLY));
         shortcut_id(scope_confirm,CC_TX_SCOPE_CONFIRM_ACTION);
+    } else if(t->page==TRANSFER_ACCOUNT_ONLINE){
+        bool without=t->account_online==ACCOUNT_ONLINE_EXCLUDE,with=t->account_online==ACCOUNT_ONLINE_INCLUDE;
+        card(account_offline_card,without?accent:border,without?beige:cream);
+        card(account_online_card,with?accent:border,with?beige:cream);
+        if(without)focus_line(account_offline_card);
+        if(with)focus_line(account_online_card);
+        action_icon(54,199,3,ICON_MII,accent);
+        fit_label(94,200,304,3,ink,cc_text(CC_TX_ACCOUNT_WITHOUT_ONLINE));
+        fit_label(54,244,345,2,muted,cc_text(CC_TX_ACCOUNT_PUBLIC_FIELDS));
+        fit_label(54,269,345,2,muted,cc_text(CC_TX_ACCOUNT_NO_KEYS));
+        fit_label(54,304,345,1,muted,cc_text(CC_TX_ACCOUNT_OFFLINE_HINT));
+        action_icon(450,199,3,ICON_NETWORK,accent);
+        fit_label(490,200,308,3,ink,cc_text(CC_TX_ACCOUNT_WITH_ONLINE));
+        fit_label(450,244,345,2,muted,cc_text(CC_TX_ACCOUNT_ONLINE_FILES));
+        fit_label(450,269,345,2,muted,cc_text(CC_TX_ACCOUNT_ONLINE_PRIVATE));
+        fit_label(450,304,345,1,muted,cc_text(CC_TX_ACCOUNT_TRUSTED_DEST));
+        uint32_t ids[12];char names[12][64];char scope[160];
+        size_t total=saves_accounts(ids,names);
+        const char *destination=cc_text(t->action==0?CC_TX_COPY_TO_SD_0321:
+            t->action==1?CC_TX_SEND_VIA_LAN_0415:CC_TX_UPLOAD_TO_CLOUD_1004);
+        const char *who=view->account_selected<total?names[view->account_selected]:cc_text(CC_TX_ALL_ACCOUNTS_1029);
+        snprintf(scope,sizeof(scope),"%s  ·  %.64s",destination,who);
+        centered_notch_label(WIDTH/2,48,806,368,2,ink,scope);
+        centered_notch_label(WIDTH/2,48,806,397,1,muted,cc_text(CC_TX_ACCOUNT_EXPLICIT_HINT));
+        if(without||with)draw_pad_hint_id(241,420,210,CC_TX_A_CONTINUE_0066,false);
     } else if (t->page == TRANSFER_ACTIONS) {
         const char *labels[] = {cc_text(CC_TX_COPY_TO_SD_0321), cc_text(CC_TX_SEND_VIA_LAN_0415), cc_text(CC_TX_UPLOAD_TO_CLOUD_1004)};
-        const char *details[] = {cc_text(CC_TX_SAVE_A_ZIP_TO_THE_CARD_0489), cc_text(CC_TX_CHOOSE_ONE_OR_MORE_DEVICES_0395),
+        const char *details[] = {cc_text(t->account?CC_TX_ACCOUNT_PROFILE_ONLY_SD:CC_TX_SAVE_A_ZIP_TO_THE_CARD_0489),
+                                 cc_text(t->account?CC_TX_ACCOUNT_PROFILE_ONLY_LAN:CC_TX_CHOOSE_ONE_OR_MORE_DEVICES_0395),
+                                 t->account?cc_text(t->all?CC_TX_ACCOUNT_CLOUD_WITH_SAVES:CC_TX_ACCOUNT_CLOUD_WITHOUT_SAVES):
                                  drive_view()->linked ? cc_text(CC_TX_CREATE_A_SLOT_OR_UPLOAD_BACKUP_0327) : cc_text(CC_TX_LINK_GOOGLE_DRIVE_1078)};
         for (size_t i = 0; i < sizeof(labels) / sizeof(labels[0]); ++i) {
             Rect rect = action_card(i);
@@ -7015,7 +7047,7 @@ static void draw_transfer(const UiView *view)
             label(94, rect.y + 30, 700, 2, muted, details[i]);
         }
         draw_pad_hint(241,420,550,t->account && t->action == 2 ?
-                      (t->all ? cc_text(CC_TX_X_ONLINE_ONLY_A_ONLINE_AND_SAVES_1116) : cc_text(CC_TX_X_ADD_SAVES_A_ONLINE_ONLY_1100)) :
+                      (t->all ? cc_text(CC_TX_ACCOUNT_X_WITHOUT_SAVES) : cc_text(CC_TX_ACCOUNT_X_WITH_SAVES)) :
                       cc_text(CC_TX_A_CHOOSE_DESTINATION_0072),false);
     } else if (t->page == TRANSFER_TARGETS) {
         label(36, 160, 782, 2, ink, t->multimedia ? cc_text(CC_TX_MARK_DEVICES_TO_RECEIVE_THE_FILE_0592) : cc_text(CC_TX_VERIFY_AND_MARK_DEVICES_TO_RECEIVE_THE_1055));

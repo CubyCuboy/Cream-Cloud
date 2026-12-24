@@ -1,6 +1,7 @@
 #pragma once
 
 #include "lan.h"
+#include "account_export_choice.h"
 #include "peer_drop.h"
 #include "backup.h"
 #include "media.h"
@@ -39,7 +40,7 @@ bool send_queue_add_file(const char *path, const char *title, const BackupInfo *
 bool send_queue_add_media(const char *path, const char *name, const LanServer *targets,
                           size_t count, unsigned checked, const char **error);
 bool send_queue_add_account(const char *mount, const char *title, const uint32_t *account_ids,
-                            const char (*account_names)[64], size_t account_count, const char *network_mode,
+                            const char (*account_names)[64], size_t account_count, const char *network_mode, AccountOnlineChoice online,
                             const LanServer *targets, size_t count, unsigned checked,
                             bool local_copy, const char **error);
 bool send_queue_uses_file(const char *path);
