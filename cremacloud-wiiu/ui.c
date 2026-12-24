@@ -12952,7 +12952,7 @@ static void draw_screen(const UiView *view)
     }
     if(drawer){
 #ifndef CREAM_PERF_BASELINE
-        cloud_skeleton_count=0;
+        if(!capture)cloud_skeleton_count=0;
 #endif
         alerts_blur();draw_workspace_rail(view,(unsigned)ui_workspace_section(view));
         if(!capture)lan_motion.kind=LAN_MOTION_NONE;
@@ -12963,7 +12963,7 @@ static void draw_screen(const UiView *view)
     }
     if(modal){
 #ifndef CREAM_PERF_BASELINE
-        cloud_skeleton_count=0;
+        if(!capture)cloud_skeleton_count=0;
 #endif
         /* Erase motions from the blurred scene BEFORE composing the modal.
            Only the popup's single cheap signal primitive survives. */
@@ -14723,9 +14723,10 @@ static void gpu_frame(const UiView *view, bool redraw)
     const OSTime notch_present=OSGetSystemTime();
     if(notch_restart && gpu_notch_started)gpu_notch_started=notch_present;
     const OSTime scene_now=cloud_entry_started?transition_start:start;
+    const bool cloud_dissolving=transition_start&&transition_local==CLOUD_ENTRANCE_TRANSITION;
     unsigned draws = gpu_notch_started ? composite_notch(renderer,texture,previous_texture,notch_present) :
                     gpu_dock_tab_started ? composite_dock_tab(renderer,texture,previous_texture,start):
-                                  copy_scene(renderer,texture,previous_texture,scene_now) + draw_motions(renderer,start);
+                                  copy_scene(renderer,texture,previous_texture,scene_now) + (cloud_dissolving?0:draw_motions(renderer,start));
     if(!gpu_notch_started&&!gpu_dock_tab_started)draws+=draw_cloud_skeletons(renderer,view,scene_now);
     draws += dock_exit_layer(renderer,texture,previous_texture,gpu_notch_started?notch_present:start);
     if(!view->alerts_modal && !(compact_drawer&&view->workspace_nav)){
@@ -14750,7 +14751,7 @@ static void gpu_frame(const UiView *view, bool redraw)
         if (reset_output) clear_output(pad_renderer);
         draws += gpu_notch_started ? composite_notch(pad_renderer,pad_texture,pad_previous,notch_present) :
             gpu_dock_tab_started ? composite_dock_tab(pad_renderer,pad_texture,pad_previous,start):
-                              copy_scene(pad_renderer,pad_texture,pad_previous,scene_now) + draw_motions(pad_renderer,start);
+                              copy_scene(pad_renderer,pad_texture,pad_previous,scene_now) + (cloud_dissolving?0:draw_motions(pad_renderer,start));
         if(!gpu_notch_started&&!gpu_dock_tab_started)draws+=draw_cloud_skeletons(pad_renderer,view,scene_now);
         draws += dock_exit_layer(pad_renderer,pad_texture,pad_previous,gpu_notch_started?notch_present:start);
         if(!view->alerts_modal && !(compact_drawer&&view->workspace_nav)){

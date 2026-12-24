@@ -63,7 +63,7 @@ static int dispatch(int hit,unsigned buttons){
 }
 static struct {int px;} rail_motion;
 static bool compact_drawer,alerts_backdrop_ready,alerts_composing,notch_backdrop_ready;static bool capture;
-enum {LAN_MOTION_NONE};static struct {int kind;} lan_motion;static int motion_count;
+enum {LAN_MOTION_NONE};static struct {int kind;} lan_motion;static int motion_count;static unsigned cloud_skeleton_count;
 static char passes[32];static unsigned pass_count;
 static void record(char c){assert(pass_count+1<sizeof(passes));passes[pass_count++]=c;passes[pass_count]=0;}
 static unsigned appearance_rev, test_section, media_rev;
@@ -108,7 +108,7 @@ int main(void){
  test_section=6;expect_frame("SRBW");activity_count=4;expect_frame("SRBW");
  test_drive.busy=true;expect_frame("SRBW");test_drive.busy=false;expect_frame("SRBW");
  appearance_rev++;expect_frame("SRBW");expect_frame("BW");
- view.alerts_modal=true;expect_frame("SCRBN");expect_frame("BN");
+ cloud_skeleton_count=16;view.alerts_modal=true;expect_frame("SCRBN");assert(!cloud_skeleton_count);expect_frame("BN");
  view.alerts_modal=false;expect_frame("SRBW");view.workspace_nav=false;expect_frame("S");
  view.drop_plan=(void *)&view;expect_frame("SCRBD");view.drop_plan=NULL;expect_frame("S");compact_drawer=false;
  view.update_notes_full=true;expect_frame("SCRKT");expect_frame("KT");
