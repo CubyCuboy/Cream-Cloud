@@ -75,6 +75,22 @@ static void shared_palette_tile(Rect r,const Palette *p,bool selected,bool focus
     else pill((Rect){radio.x+2,radio.y+2,16,16},8,p->surface);
     setup_copy((Rect){r.x+13,r.y+37,r.w-26,r.h-40},2,p->text,cc_text_in(p->name,locale),false);
 }
+static const CcTextId wallpaper_names[WALLPAPER_COUNT]={
+    CC_TX_BANK_ORIGINAL,CC_TX_WALLPAPER_BEANS,CC_TX_GRID_0330,CC_TX_WALLPAPER_PAPER,
+    CC_TX_WALLPAPER_STARS,CC_TX_WALLPAPER_DECO,CC_TX_WALLPAPER_MOUNTAINS,
+    CC_TX_WALLPAPER_BUBBLES,CC_TX_WALLPAPER_CONTOURS,CC_TX_WALLPAPER_CUPS,CC_TX_WALLPAPER_LEAVES
+};
+static void shared_wallpaper_tile(Rect r,const Palette *p,unsigned material,unsigned id,bool selected,bool focus,CcLanguageMode locale){
+    settings_panel_choice(r,p,focus,selected,true);
+    Rect sample={r.x+(r.w-WALL_THUMB_W)/2,r.y+6,WALL_THUMB_W,WALL_THUMB_H};
+    pill((Rect){sample.x-1,sample.y-1,sample.w+2,sample.h+2},4,p->outline);
+    draw_wallpaper_sample(sample,p,material,id);
+    if(selected){
+        Rect badge={sample.x+sample.w-23,sample.y+4,19,19};
+        pill(badge,9,p->primary);action_icon(badge.x+2,badge.y+2,2,ICON_CHECK,p->surface);
+    }
+    setup_copy((Rect){r.x+5,r.y+86,r.w-10,r.h-90},1,p->text,cc_text_in(wallpaper_names[id],locale),true);
+}
 static void shared_language_tile(Rect r,const Palette *p,bool focus,bool selected,unsigned row,
                                  CcLanguageMode locale,const char *system,unsigned material,bool flat){
     const CcLanguageMode choice=row==1?CC_LANG_SPANISH:row==2?CC_LANG_ENGLISH:locale;
@@ -242,7 +258,7 @@ static void setup_footer(const SetupWizard *w,const Palette *p){
 }
 static void draw_setup(const UiView *v){
     const SetupWizard *w=&v->setup;const SetupOptions *o=&w->prefs;const Palette *p=appearance_material_palette(o->theme,o->dark!=0,o->solid);
-    for(int y=0;y<HEIGHT;++y)horizontal(0,y,WIDTH,p->base);
+    draw_app_wallpaper(p,o->solid,o->wallpaper,true);
     if(w->step==SETUP_WELCOME){
         unsigned t=w->welcome_frame>17?17:w->welcome_frame;int lift=(int)((17-t)*(17-t)/17);
         if(rest_art)rest_sprite(t,(WIDTH-REST_ART_SIDE)/2,92+lift);
@@ -277,7 +293,8 @@ static void draw_setup(const UiView *v){
             shared_palette_tile(r,appearance_material_palette(i,o->dark!=0,o->solid),o->theme==i,focus,(CcLanguageMode)o->lang);
         }else if(page==SETUP_APPEARANCE){
             if(i<10)shared_appearance_choice(r,p,focus,i-7,o,(CcLanguageMode)o->lang);
-            else shared_appearance_display(r,p,focus,i-10,o,(CcLanguageMode)o->lang);
+            else if(i<SETUP_WALLPAPER_FIRST)shared_appearance_display(r,p,focus,i-10,o,(CcLanguageMode)o->lang);
+            else shared_wallpaper_tile(r,p,o->solid,i-SETUP_WALLPAPER_FIRST,o->wallpaper==i-SETUP_WALLPAPER_FIRST,focus,(CcLanguageMode)o->lang);
         }else if(page==SETUP_PRIVACY){
             static const unsigned title[]={2025,2026,CC_TX_HIGHLIGHT_ALERTS_0891};
             static const unsigned help[]={CC_TX_SETUP_IP_HINT,CC_TX_SETUP_LINK_HINT,CC_TX_SETUP_ALERT_HINT};
@@ -302,8 +319,8 @@ static void draw_setup(const UiView *v){
         }
     }
     if(page==SETUP_APPEARANCE){
-        const CcTextId sections[]={CC_TX_STYLE_COLORS,CC_TX_STYLE_MATERIAL,CC_TX_STYLE_DISPLAY};
-        for(unsigned i=0;i<3;++i){int y=111+setup_appearance_headings[i]-w->appearance_scroll;
+        const CcTextId sections[]={CC_TX_STYLE_COLORS,CC_TX_STYLE_MATERIAL,CC_TX_STYLE_DISPLAY,CC_TX_WALLPAPER_SECTION};
+        for(unsigned i=0;i<4;++i){int y=111+setup_appearance_headings[i]-w->appearance_scroll;
             if(y>=111&&y+SETTINGS_SECTION_H<=391)settings_panel_heading(27+CONTROL_DOC_INSET,y,780-2*CONTROL_DOC_INSET,p,setup_text(w,sections[i]));}
         const int thumb=278*SETUP_APPEARANCE_H/SETUP_APPEARANCE_END;
         pill((Rect){813,112,13,278},6,p->outline);
@@ -334,7 +351,7 @@ static void draw_setup(const UiView *v){
         char captions[5][192];
         snprintf(captions[0],sizeof captions[0],"%s",setup_text(w,lang));
         const unsigned heights[]={480,720,1080};
-        snprintf(captions[1],sizeof captions[1],"%s / %s / %up / %s",setup_text(w,themes[o->theme].name),setup_text(w,setup_value_id(o,1,SETUP_APPEARANCE)),heights[o->tv],setup_text(w,o->grid?CC_TX_GRID_0330:CC_TX_CAROUSEL_0276));
+        snprintf(captions[1],sizeof captions[1],"%s / %s / %s / %up / %s",setup_text(w,themes[o->theme].name),setup_text(w,setup_value_id(o,1,SETUP_APPEARANCE)),setup_text(w,wallpaper_names[o->wallpaper]),heights[o->tv],setup_text(w,o->grid?CC_TX_GRID_0330:CC_TX_CAROUSEL_0276));
         snprintf(captions[2],sizeof captions[2],"IP: %s / %s: %s",setup_text(w,setup_value_id(o,0,SETUP_PRIVACY)),setup_text(w,2026),setup_text(w,setup_value_id(o,1,SETUP_PRIVACY)));
         snprintf(captions[3],sizeof captions[3],"%s / %s: %s",setup_text(w,setup_value_id(o,0,SETUP_CONTROLS)),setup_text(w,CC_TX_REDUCE_MOTION_0866),setup_text(w,o->reduce?138:348));
         snprintf(captions[4],sizeof captions[4],"%s",setup_text(w,drive_setup_ready()?2030:2036));

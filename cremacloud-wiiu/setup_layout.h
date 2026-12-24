@@ -31,7 +31,7 @@ static inline Rect setup_box(const SetupWizard *w,unsigned i){
             if(i<7)return (Rect){x+(int)(i%3)*(col+8),top,col,h};
             if(i<9)return (Rect){x+(int)(i-7)*(half+8),top,half,h};
             if(i==9)return (Rect){x,top,wid,h};
-            return (Rect){x+(int)(i-10)*(col+8),top,col,h};
+            return (Rect){x+(int)(i<SETUP_WALLPAPER_FIRST?i-10:(i-SETUP_WALLPAPER_FIRST)%3)*(col+8),top,col,h};
         }
         if(w->step==SETUP_PRIVACY)return (Rect){27,114+(int)i*85,800,78};
         if(w->step==SETUP_CONTROLS)return control_document_box(control_document_order[i],27,111-w->control_scroll,780);

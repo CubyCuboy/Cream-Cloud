@@ -17,7 +17,7 @@ typedef struct {int x,y,w,h;}Rect;
 #include "appearance_document.h"
 #include "workspace_width.h"
 #include "drawer_motion.h"
-enum {THEME_COUNT=7,APPEARANCE_SOLID=8,APPEARANCE_AERO,APPEARANCE_LIGHT,APPEARANCE_DARK,APPEARANCE_SAVE_GRID,APPEARANCE_CLOCK,APPEARANCE_ENAMEL,APPEARANCE_DRAWER};
+enum {THEME_COUNT=7,APPEARANCE_SOLID=8,APPEARANCE_AERO,APPEARANCE_LIGHT,APPEARANCE_DARK,APPEARANCE_SAVE_GRID,APPEARANCE_CLOCK,APPEARANCE_ENAMEL,APPEARANCE_DRAWER,APPEARANCE_WALLPAPER_FIRST,APPEARANCE_END=APPEARANCE_WALLPAPER_FIRST+WALLPAPER_COUNT};
 enum {WIDTH=854,HEIGHT=480,UI_NONE=-4,UI_DOCK_DETAILS=-22,UI_NOTCH_PREVIEW_PAGE=20,DOCK_ALERTS=4};
 typedef struct {bool alerts_modal,offer_open,dock_close_confirm,issue_actions,queue_open,queue_detail,dock_details,settings_open;unsigned dock_tab,settings_page,notch_preview_level;}UiView;
 static void audio_scroll_step(bool horizontal,int direction){(void)horizontal;(void)direction;}
@@ -43,8 +43,8 @@ static int app_hit(int x,int y){
 }
 int main(void){
  UiView v={0}; int px=0;
- for(int wide=0;wide<2;wide++)for(int axis=0;axis<2;axis++)for(int z=0;z<=APPEARANCE_DRAWER;z++){
-   int id=axis?APPEARANCE_DRAWER-z:z;
+ for(int wide=0;wide<2;wide++)for(int axis=0;axis<2;axis++)for(int z=0;z<APPEARANCE_END;z++){
+   int id=axis?APPEARANCE_END-1-z:z;
    Rect real=app_choice(id);px=app_reveal(px,real);assert(px>=0&&px<=APP_DOC_RANGE);
    Rect vis=app_display(real,px);assert(vis.y>=APP_DOC_TOP&&vis.y+vis.h<=APP_DOC_TOP+APP_DOC_HEIGHT);
    Rect disp=pane_rect(wide,vis);

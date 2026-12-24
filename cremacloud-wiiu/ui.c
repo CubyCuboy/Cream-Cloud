@@ -2,6 +2,7 @@
 #include "cream_paths.h"
 #include "cloud_entrance.h"
 #include "appearance_theme.h"
+#include "wallpaper_render.h"
 #include "status_hud.h"
 #include "input_preferences.h"
 #include "control_dpad.h"
@@ -320,7 +321,7 @@ static const Rect drive_remove = { 645, 133, 159, 38 };
 static const Rect drive_storage_button = { 470, 133, 166, 38 };
 enum { NOTCH_HIDE=1u, NOTCH_COLLAPSED=2u, NOTCH_QUIET_BELL=4u, NOTCH_NO_DEVICES=8u,
     NOTCH_NO_COUNTS=16u, NOTCH_NO_PIN=32u, NOTCH_REDUCE_MOTION=64u };
-static unsigned current_theme,notch_options,appearance_rev,clock_mode=CLOCK_24H;
+static unsigned current_theme,notch_options,appearance_rev,clock_mode=CLOCK_24H,current_wallpaper=WALLPAPER_ORIGINAL;
 static unsigned solid_style;
 static bool dark_mode,save_grid_mode,material_shadow_skip;
 static InputPrefs control_prefs=INPUT_PREFS_DEFAULT;
@@ -416,7 +417,7 @@ static bool write_appearance(const char *mount)
     FILE *file=fopen(part,"w");
     if(!file)return false;
     const bool ok=appearance_write(file,(AppearancePrefs){.theme=current_theme,.notch=notch_options,
-        .solid=solid_style,.dark=dark_mode,.save_grid=save_grid_mode,.clock=clock_mode,.drawer=compact_drawer});
+        .solid=solid_style,.dark=dark_mode,.save_grid=save_grid_mode,.clock=clock_mode,.drawer=compact_drawer,.wallpaper=current_wallpaper});
     return commit_preferences(file,path,part,previous,ok);
 }
 
@@ -468,6 +469,10 @@ bool ui_select_style(const char *mount,unsigned material)
 
 bool ui_select_appearance_choice(const char *mount,size_t choice)
 {
+    if(choice>=APPEARANCE_WALLPAPER_FIRST && choice<APPEARANCE_END){
+        current_wallpaper=(unsigned)(choice-APPEARANCE_WALLPAPER_FIRST);++appearance_rev;
+        return write_appearance(mount);
+    }
     if(choice==APPEARANCE_DRAWER){compact_drawer=!compact_drawer;++appearance_rev;return write_appearance(mount);}
     if(choice==APPEARANCE_CLOCK) {
         clock_mode=(clock_mode+1)%CLOCK_MODE_COUNT;
@@ -487,11 +492,11 @@ bool ui_select_appearance_choice(const char *mount,size_t choice)
 
 static bool ui_set_tv_resolution(const char *mount,unsigned next);
 SetupOptions ui_setup_current(bool privacy,bool live){
-    return (SetupOptions){(unsigned)cc_language_mode(),current_theme,dark_mode,compact_drawer,solid_style,privacy,live,control_prefs.hover,(notch_options&NOTCH_REDUCE_MOTION)!=0,(unsigned)control_prefs.style,(notch_options&NOTCH_QUIET_BELL)!=0,control_prefs,true,save_grid_mode,clock_mode,ui_tv_height()<=480?0:ui_tv_height()<=720?1:2,true};
+    return (SetupOptions){(unsigned)cc_language_mode(),current_theme,dark_mode,compact_drawer,solid_style,privacy,live,control_prefs.hover,(notch_options&NOTCH_REDUCE_MOTION)!=0,(unsigned)control_prefs.style,(notch_options&NOTCH_QUIET_BELL)!=0,control_prefs,true,save_grid_mode,clock_mode,ui_tv_height()<=480?0:ui_tv_height()<=720?1:2,true,current_wallpaper};
 }
 bool ui_setup_apply(const char *mount,SetupOptions o){
     if(!setup_valid(o))return false;
-    dark_mode=o.dark!=0;compact_drawer=o.drawer!=0;solid_style=o.solid;
+    dark_mode=o.dark!=0;compact_drawer=o.drawer!=0;solid_style=o.solid;current_wallpaper=o.wallpaper;
     if(o.reduce)notch_options|=NOTCH_REDUCE_MOTION;else notch_options&=~NOTCH_REDUCE_MOTION;
     if(o.quiet_notifications)notch_options|=NOTCH_QUIET_BELL;else notch_options&=~NOTCH_QUIET_BELL;
     if(o.display_staged){
@@ -1451,7 +1456,7 @@ bool ui_init(const char *sd_mount)
     dark_mode=appearance.dark;
     save_grid_mode=appearance.save_grid;
     clock_mode=appearance.clock;compact_drawer=appearance.drawer;
-    notch_options=appearance.notch;
+    notch_options=appearance.notch;current_wallpaper=appearance.wallpaper;
     apply_theme(appearance.theme);
     char path[256], choice[8];
     FILE *prefs = video_path(path, sd_mount) ? fopen(path, "r") : NULL;
@@ -1961,6 +1966,7 @@ static const Rect saved_layout_apply={613,440,226,34};
 static const Rect appearance_light={180,578,317,61},appearance_dark={505,578,317,61};
 static Rect app_choice(size_t id){
     if(id>=1&&id<=THEME_COUNT)return theme_card((unsigned)id-1);
+    if(id>=APPEARANCE_WALLPAPER_FIRST&&id<APPEARANCE_END)return app_wallpaper_card((unsigned)(id-APPEARANCE_WALLPAPER_FIRST));
     switch(id){case APPEARANCE_AERO:return appearance_aero;case APPEARANCE_SOLID:return appearance_style;case APPEARANCE_ENAMEL:return appearance_enamel;
     case APPEARANCE_LIGHT:return appearance_light;case APPEARANCE_DARK:return appearance_dark;
     case APPEARANCE_SAVE_GRID:return appearance_save_grid;case APPEARANCE_CLOCK:return appearance_clock;
@@ -2246,7 +2252,17 @@ size_t ui_settings_move(unsigned page,size_t current,int dx,int dy)
         if(dy<0)return current==0?APPEARANCE_LIGHT:APPEARANCE_DARK;
         if(dx<0)return current==APPEARANCE_CLOCK?APPEARANCE_SAVE_GRID:0;
         if(dx>0)return current==0?APPEARANCE_SAVE_GRID:APPEARANCE_CLOCK;
-    }else if(current==APPEARANCE_DRAWER && dy<0)return APPEARANCE_CLOCK;
+    }else if(current==APPEARANCE_DRAWER){
+        if(dy<0)return APPEARANCE_CLOCK;
+        if(dy>0)return APPEARANCE_WALLPAPER_FIRST;
+    }else if(current>=APPEARANCE_WALLPAPER_FIRST && current<APPEARANCE_END){
+        unsigned i=(unsigned)(current-APPEARANCE_WALLPAPER_FIRST);
+        if(dy<0)return i<3?APPEARANCE_DRAWER:current-3;
+        if(dy>0){unsigned target=i+3;if(target<WALLPAPER_COUNT)return APPEARANCE_WALLPAPER_FIRST+target;
+            if(i/3<(WALLPAPER_COUNT-1)/3)return APPEARANCE_END-1;}
+        if(dx<0 && i%3)return current-1;
+        if(dx>0 && i%3!=2 && i+1<WALLPAPER_COUNT)return current+1;
+    }
     return current;
 }
 
@@ -3602,6 +3618,8 @@ static int ui_touch_at(int x,int y,const UiView *view)
             if(contains(appearance_save_grid,x,y))return APPEARANCE_SAVE_GRID;
             if(contains(appearance_clock,x,y))return APPEARANCE_CLOCK;
             if(contains(appearance_menu,x,y))return APPEARANCE_DRAWER;
+            for(unsigned i=0;i<WALLPAPER_COUNT;++i)
+                if(contains(app_wallpaper_card(i),x,y))return APPEARANCE_WALLPAPER_FIRST+(int)i;
             return contains(appearance_resolution,x,y) ? 0 : UI_NONE;
         }
         size_t first = sc_index(visible_start(view->settings_selected));
@@ -4414,6 +4432,79 @@ static void paint_theme_mask(ThemeMask mask,int x,int y,uint32_t fill,uint32_t t
         const VisualRun *run=&mask.runs[i];
         horizontal(x+run->x,y+run->y,run->width,colors[run->shade]);
     }
+}
+
+/* Built-in wallpapers are opaque, static, and independent from palette/material.
+   Original retains the exact historic gradient and ornament for existing users.
+   Context-keyed caching keeps normal screen/scroll/video draws unchanged. */
+static void build_wallpaper(uint32_t *dst,int w,int h,const Palette *p,unsigned material,unsigned id,bool wizard)
+{
+    if(id!=WALLPAPER_ORIGINAL){wallpaper_raster(dst,w,h,id,p,(p->base>>24)<128);return;}
+    if(material!=MATERIAL_AERO||wizard){
+        for(int i=0;i<w*h;i++)dst[i]=p->base;
+        return;
+    }
+    bool dark=(p->base>>24)<128;
+    const uint32_t sky=icon_mix(p->base,0xFFFFFFFF,dark?10:112);
+    const uint32_t ground=icon_mix(p->base,p->primary,dark?9:12);
+    for(int y=0;y<h;y++){
+        uint32_t color=icon_mix(sky,ground,(unsigned)y*255/(h-1));
+        for(int x=0;x<w;x++)dst[y*w+x]=color;
+    }
+    static const unsigned shades[]={0,10,18,26,34,44,56,68};
+    uint32_t colors[8];
+    for(unsigned i=0;i<8;i++)colors[i]=icon_mix(p->base,p->primary,shades[i]);
+    for(size_t i=0;i<sizeof(pattern_app)/sizeof(pattern_app[0]);++i){
+        const VisualRun *run=&pattern_app[i];
+        int y=run->y*h/HEIGHT,x=run->x*w/WIDTH,right=(run->x+run->width)*w/WIDTH;
+        if(y<0||y>=h)continue;if(right>w)right=w;
+        for(;x<right;x++)dst[y*w+x]=colors[run->shade];
+    }
+}
+static void wallpaper_blit(Rect r,const uint32_t *src){
+    int left=r.x>sc_clip.x?r.x:sc_clip.x,top=r.y>sc_clip.y?r.y:sc_clip.y;
+    int right=r.x+r.w<sc_clip.x+sc_clip.w?r.x+r.w:sc_clip.x+sc_clip.w;
+    int bottom=r.y+r.h<sc_clip.y+sc_clip.h?r.y+r.h:sc_clip.y+sc_clip.h;
+    if(left<0)left=0;if(top<0)top=0;if(right>WIDTH)right=WIDTH;if(bottom>HEIGHT)bottom=HEIGHT;
+    if(left>=right||top>=bottom)return;
+    for(int y=top;y<bottom;y++){
+        const uint32_t *row=src+(y-r.y)*r.w+left-r.x;
+        if(!capture)memcpy(canvas+y*WIDTH+left,row,(right-left)*sizeof(*row));
+        else {
+            uint8_t *pixel=capture+(HEIGHT-1-y)*CAPTURE_STRIDE+left*3;
+            for(int x=left;x<right;x++){uint32_t c=*row++;*pixel++=c>>8;*pixel++=c>>16;*pixel++=c>>24;}
+        }
+    }
+}
+static void draw_app_wallpaper(const Palette *p,unsigned material,unsigned id,bool wizard)
+{
+    static uint32_t *wall;
+    static const Palette *last;
+    static unsigned last_style,last_id;
+    static bool last_wizard,attempted;
+    if(!attempted){wall=malloc(sizeof(canvas));attempted=true;}
+    if(!wall){
+        /* Keep a legible fallback if memory is scarce, avoid frame-by-frame allocation. */
+        for(int y=0;y<HEIGHT;y++)horizontal(0,y,WIDTH,p->base);
+        return;
+    }
+    if(last!=p||last_style!=material||last_id!=id||last_wizard!=wizard){
+        build_wallpaper(wall,WIDTH,HEIGHT,p,material,id,wizard);
+        last=p;last_style=material;last_id=id;last_wizard=wizard;
+    }
+    wallpaper_blit((Rect){0,0,WIDTH,HEIGHT},wall);
+}
+enum { WALL_THUMB_W=152,WALL_THUMB_H=80 };
+static void draw_wallpaper_sample(Rect r,const Palette *p,unsigned material,unsigned id)
+{
+    static uint32_t *preview[WALLPAPER_COUNT];static const Palette *last;
+    static unsigned last_style;static bool valid[WALLPAPER_COUNT],attempted[WALLPAPER_COUNT];
+    if(id>=WALLPAPER_COUNT)return;
+    if(last!=p||last_style!=material){last=p;last_style=material;memset(valid,0,sizeof valid);}
+    if(!attempted[id]){preview[id]=malloc(WALL_THUMB_W*WALL_THUMB_H*sizeof(uint32_t));attempted[id]=true;}
+    if(!preview[id]){pill(r,4,p->base);return;}
+    if(!valid[id]){build_wallpaper(preview[id],WALL_THUMB_W,WALL_THUMB_H,p,material,id,false);valid[id]=true;}
+    wallpaper_blit((Rect){r.x,r.y,WALL_THUMB_W,WALL_THUMB_H},preview[id]);
 }
 
 static void container_pattern(ThemeMask mask,Rect rect,uint32_t fill)
@@ -5247,7 +5338,7 @@ static void draw_cache_settings(const UiView *v)
 
 size_t ui_settings_count(const UiView *v)
 {
-    if (v->settings_page==1) return APPEARANCE_DRAWER+1;
+    if (v->settings_page==1) return APPEARANCE_END;
     if (v->settings_page==UI_LANGUAGE_PAGE || v->settings_page==UI_MOVEMENT_PAGE) return 3;
     if (v->settings_page==UI_UPDATE_PAGE) return 1;
     if (v->settings_page==11) return 9;
@@ -6471,6 +6562,14 @@ static void draw_settings(const UiView *view)
             SetupOptions staged=ui_setup_current(false,false);
             if(settings_document_visible(r,APP_DOC_TOP,APP_DOC_HEIGHT))
                 shared_appearance_choice(pane_rect(pane_wide,r),appearance_material_palette(current_theme,dark_mode,solid_style),view->settings_selected==APPEARANCE_DRAWER,2,&staged,cc_language_mode());
+            appearance_heading(APP_WALLPAPER_HEADING-appearance_pos,CC_TX_WALLPAPER_SECTION);
+            const Palette *wall_palette=appearance_material_palette(current_theme,dark_mode,solid_style);
+            for(unsigned i=0;i<WALLPAPER_COUNT;i++){
+                Rect tile=app_display(app_wallpaper_card(i),appearance_pos);
+                if(!settings_document_visible(tile,APP_DOC_TOP,APP_DOC_HEIGHT))continue;
+                shared_wallpaper_tile(pane_rect(pane_wide,tile),wall_palette,solid_style,i,i==current_wallpaper,
+                    view->settings_selected==APPEARANCE_WALLPAPER_FIRST+i,cc_language_mode());
+            }
             sc_close();
             if(sc_partial_rows)return;
         } else {
@@ -11359,19 +11458,7 @@ static void draw_page(const UiView *view)
     }
     const DriveView *drive=drive_view();
     char text[144];
-    static uint32_t *wallpaper;
-    static uint32_t last_base,last_accent;
-    static unsigned last_material;
-    if(!wallpaper)wallpaper=malloc(sizeof(canvas));
-    if(!wallpaper || last_base!=background || last_accent!=accent || last_material!=solid_style) {
-        if(solid_style==MATERIAL_AERO){
-            const uint32_t sky=icon_mix(background,0xFFFFFFFF,dark_mode?10:112);
-            const uint32_t ground=icon_mix(background,accent,dark_mode?9:12);
-            for(int y=0;y<HEIGHT;++y)horizontal(0,y,WIDTH,icon_mix(sky,ground,(unsigned)y*255/(HEIGHT-1)));
-            paint_theme_mask(MASK(pattern_app),0,0,background,accent,true);
-        }else for(int y=0;y<HEIGHT;++y)horizontal(0,y,WIDTH,background);
-        if(wallpaper){memcpy(wallpaper,canvas,sizeof(canvas));last_base=background;last_accent=accent;last_material=solid_style;}
-    } else memcpy(canvas,wallpaper,sizeof(canvas));
+    draw_app_wallpaper(appearance_material_palette(current_theme,dark_mode,solid_style),solid_style,current_wallpaper,false);
     /* Direct route: the updater owns its header/notch. Avoid painting the
        notch twice and going through the generic settings frame on entry. */
     if(view->settings_open && !view->cache_page && !view->queue_open && !view->offer_open &&
@@ -15473,7 +15560,12 @@ bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
     case SC_DOCK_SUM:case SC_DOCK_PEER:case SC_DOCK_TX:
      if(v->queue_open){if(v->dock_tab==DOCK_LINKS){SC_SYNC(v->dock_peer);v->dock_link_focus=-1;}else{SC_SYNC(v->dock_transfer);}}
      else if(v->notch_preview_tab==DOCK_LINKS){SC_SYNC(v->notch_preview_peer);v->notch_preview_focus=-1;}else{SC_SYNC(v->notch_preview_transfer);}break;
-    case SC_APPEARANCE:appearance_pos=sc_pos();appearance_last=(size_t)-1;break;
+    case SC_APPEARANCE:{
+         appearance_pos=sc_pos();
+         if(v->settings_selected>=APPEARANCE_END || !settings_document_fully_visible(app_choice(v->settings_selected),APP_DOC_TOP,APP_DOC_HEIGHT,appearance_pos))
+             for(unsigned i=0;i<APPEARANCE_END;i++)if(settings_document_fully_visible(app_choice(i),APP_DOC_TOP,APP_DOC_HEIGHT,appearance_pos)){v->settings_selected=i;break;}
+         appearance_last=v->settings_selected;break;
+     }
      case SC_INPUT_SETTINGS:{
          input_doc_pos=sc_pos();
          if(v->settings_selected>=CONTROL_OPTION_COUNT || !settings_document_fully_visible(controller_option_rect(v->settings_selected),145,CONTROL_DOC_H,input_doc_pos))
