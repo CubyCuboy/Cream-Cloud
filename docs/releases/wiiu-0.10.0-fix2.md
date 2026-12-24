@@ -1,4 +1,4 @@
-# CreamCloud Wii U 0.10.0 Fix 1
+# CreamCloud Wii U 0.10.0 Fix 2
 
 ## Contenido nuevo
 
@@ -8,6 +8,8 @@
 - Archivos online: selección explícita de alcance y confirmación antes de exportar a SD. La preparación para compartir es opcional y manual; no envía credenciales automáticamente por LAN ni Nube.
 
 ## Correcciones
+
+- Actualizador: acepta revisiones positivas; se usa Fix 2 por compatibilidad con el lector ya instalado de 0.10.0 (Fix 1 fue una compilación interna no publicada).
 
 - Scroll vertical y horizontal: navegación continua con cruceta, agarre táctil y Wiimote, límites de recorte, vistas previas de Guardados y Asistente. La combinación A + B no debe activar retroceso durante el arrastre.
 - Transiciones entre pantallas y juegos: composición de fotogramas coherente y protección de contenido durante cambios rápidos de dirección y carga de imágenes.
