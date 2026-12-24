@@ -4060,6 +4060,48 @@ static void shadow_blend_span(int lo,int hi,int y,uint32_t cast,unsigned alpha)
         for(int x=lo;x<hi;++x,++q)*q=shadow_over(*q,cast,alpha);
     }
 }
+/* Rounded silhouette distance bands for the soft materials. A single
+ * translated caster is used for both the side and bottom; its feather rings
+ * wrap around the corner continuously rather than meeting at a rectangular
+ * strip boundary. Integer row bounds keep the raster allocation-free. */
+static bool shadow_round_bounds(Rect box,int radius,int y,int *lo,int *hi)
+{
+    if(y<box.y||y>=box.y+box.h||box.w<=0||box.h<=0)return false;
+    if(radius>box.w/2)radius=box.w/2;if(radius>box.h/2)radius=box.h/2;
+    const int row=y-box.y,edge=row<box.h-1-row?row:box.h-1-row;
+    int inset=0;
+    if(edge<radius){
+        const int rr=radius*2,cy=rr-2*edge-1,limit=rr*rr-cy*cy;
+        while(inset<radius&&(rr-2*inset-1)*(rr-2*inset-1)>limit)++inset;
+    }
+    *lo=box.x+inset;*hi=box.x+box.w-inset;
+    return *hi>*lo;
+}
+static void shadow_directional_span(int lo,int hi,int y,uint32_t cast,unsigned alpha,int right,int fade)
+{
+    if(hi>right)hi=right;
+    if(lo>=hi||!alpha)return;
+    const int edge=right-fade;
+    if(lo<edge){
+        int end=hi<edge?hi:edge;
+        shadow_blend_span(lo,end,y,cast,alpha);
+        lo=end;
+    }
+    /* The bottom silhouette dissolves before its right endpoint, never
+       stamps a straight right-side bar against the card beside it. */
+    for(int x=lo;x<hi;++x){
+        const unsigned t=(unsigned)(right-1-x)*256u/(unsigned)fade;
+        const unsigned gain=t*t*(768u-2u*t)/65536u;
+        const unsigned a=alpha*gain/256u;
+        if(a)shadow_blend_span(x,x+1,y,cast,a);
+    }
+}
+static void shadow_directional_outside(int lo,int hi,int y,int opaque_lo,int opaque_hi,uint32_t cast,unsigned alpha,int right,int fade)
+{
+    if(opaque_lo>=opaque_hi){shadow_directional_span(lo,hi,y,cast,alpha,right,fade);return;}
+    if(lo<opaque_lo)shadow_directional_span(lo,hi<opaque_lo?hi:opaque_lo,y,cast,alpha,right,fade);
+    if(hi>opaque_hi)shadow_directional_span(lo>opaque_hi?lo:opaque_hi,hi,y,cast,alpha,right,fade);
+}
 /* Cast is directional, not a halo. The side shadow climbs only the
  * left edge, growing denser lower down; the bottom is smoothly feathered
  * in Aero/Solid. Each destination sample is blended once over its underlay. */
@@ -4091,37 +4133,42 @@ static void surface_shadow_profile(Rect rect,int radius,bool firm,bool dark,unsi
     static const unsigned strong_day[]={188,151,118,88,63,42,26,15,8,3};
     static const unsigned strong_night[]={220,178,139,105,78,55,36,23,13,7};
     const unsigned *alpha=firm?(dark?strong_night:strong_day):(dark?soft_night:soft_day);
-    const int depth=firm?10:7;
-    int first=rect.y>sc_clip.y?rect.y:sc_clip.y,last=bottom+depth<sc_clip.y+sc_clip.h?bottom+depth:sc_clip.y+sc_clip.h;
+    const int feather=firm?9:6,shift=firm?2:1;
+    const int right_fade=feather+3;
+    const Rect moved={rect.x-shift,rect.y+1,rect.w,rect.h};
+    int first=rect.y>sc_clip.y?rect.y:sc_clip.y,
+        last=bottom+feather+1<sc_clip.y+sc_clip.h?bottom+feather+1:sc_clip.y+sc_clip.h;
     for(int y=first;y<last;++y){
+        /* Smooth cubic rise: the upper-left disappears completely; the
+           side is much weaker at mid-height, and approaches the bottom
+           density with zero slope. Both sides of the corner therefore
+           use one continuous opacity field. */
+        const unsigned t=y>=bottom?256u:(unsigned)(y-rect.y)*256u/(unsigned)rect.h;
+        const unsigned gain=(t*t/256u)*t*(1024u-3u*t)/65536u;
+        if(!gain)continue;
+        int opaque_lo=0,opaque_hi=0;
         if(y<bottom){
-            /* Fade the left side toward the top, also for low-elevation
-             * controls. No shadow is allowed above the card. */
-            const unsigned rise=(unsigned)(y-rect.y)*256u/(unsigned)rect.h;
-            const unsigned gain=rise*rise/256u;
-            const int dy=y-rect.y,edge=dy<rect.h-1-dy?dy:rect.h-1-dy;
-            const int left=rect.x+rounded_opaque_inset(radius,edge);
-            for(int d=0;d<depth-1;++d){
-                const unsigned a=alpha[d+1]*gain/256u;
-                if(a)shadow_blend_span(left-1-d,left-d,y,cast,a);
+            const int row=y-rect.y,edge=row<rect.h-1-row?row:rect.h-1-row;
+            const int inset=rounded_opaque_inset(radius,edge);
+            opaque_lo=rect.x+inset;opaque_hi=right-inset;
+        }
+        int lo,hi;
+        Rect outer={moved.x-feather,moved.y-feather,moved.w+2*feather,moved.h+2*feather};
+        if(!shadow_round_bounds(outer,radius+feather,y,&lo,&hi))continue;
+        for(int spread=feather;spread>=0;--spread){
+            const unsigned a=alpha[spread]*gain/256u;
+            int next_lo,next_hi;
+            if(spread>0){
+                const int next=spread-1;
+                Rect inner={moved.x-next,moved.y-next,moved.w+2*next,moved.h+2*next};
+                if(shadow_round_bounds(inner,radius+next,y,&next_lo,&next_hi)){
+                    shadow_directional_outside(lo,next_lo,y,opaque_lo,opaque_hi,cast,a,right,right_fade);
+                    shadow_directional_outside(next_hi,hi,y,opaque_lo,opaque_hi,cast,a,right,right_fade);
+                    lo=next_lo;hi=next_hi;continue;
+                }
             }
-        }else{
-            int d=y-bottom;
-            /* Chamfer the bottom cast horizontally by distance from the
-             * corners. The right edge cannot project beyond the face. */
-            const unsigned a=alpha[d];
-            const int taper=radius/2+d/2;
-            const int x0=rect.x+taper,x1=right-taper;
-            if(x1>x0)shadow_blend_span(x0,x1,y,cast,a);
-            for(int x=0;x<taper;++x){
-                const unsigned fall=a*(unsigned)(x+1)/(unsigned)(taper+1);
-                shadow_blend_span(rect.x+x,rect.x+x+1,y,cast,fall);
-                shadow_blend_span(right-x-1,right-x,y,cast,fall);
-            }
-            for(int x=1;x<depth-d;++x){
-                unsigned side=alpha[x+d]*3u/4u;
-                shadow_blend_span(rect.x-x,rect.x-x+1,y,cast,side);
-            }
+            shadow_directional_outside(lo,hi,y,opaque_lo,opaque_hi,cast,a,right,right_fade);
+            break;
         }
     }
 }

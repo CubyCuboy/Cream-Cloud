@@ -4,8 +4,9 @@ import os,shutil,subprocess,tempfile
 root=Path(__file__).resolve().parents[1]
 ui=(root/"ui.c").read_text(encoding="utf8")
 def fn(a,b):return ui[ui.index(a):ui.index(b,ui.index(a))]
-assert 'if(contains((Rect){168,145,654,CONTROL_DOC_H},x,y))' in ui
+assert 'if(contains((Rect){173,150,644,CONTROL_DOC_H-10},x,y))' in ui
 assert 'const int hover_scope=sc_scope(view)' in ui
+assert 'const Rect viewport={173,150,644,CONTROL_DOC_H-10};' in ui
 assert 'draw_pad_legend(x+w/2,y+h/2,w-6,h-9,colors.legend,legend)' in ui
 assert 'draw_pad_legend(x+11,y+11,14,13,colors.legend,legend)' in ui
 assert 'TTF_RenderUTF8_Blended(clock_font,text' in ui

@@ -96,6 +96,27 @@ static void material_tests(void){
         assert(rgb_sum(canvas[(large.y+large.h)*WIDTH+large.x+large.w/2])<rgb_sum(contact));
         assert(canvas[large.y*WIDTH+large.x-1]==background);
         assert(rgb_sum(canvas[(large.y+large.h*3/4)*WIDTH+large.x-1])<rgb_sum(canvas[(large.y+large.h/2)*WIDTH+large.x-1]));
+        /* The soft corner is one continuous caster, not a lower strip
+         * stapled onto a left column. No interior gap on the bottom row;
+         * opacity cannot jump across the former y==bottom seam. */
+        const int floor=large.y+large.h,right=large.x+large.w;
+        bool seen=false,ended=false;
+        for(int x=large.x-13;x<right+1;++x){
+            bool shadow=canvas[floor*WIDTH+x]!=background;
+            if(shadow){assert(!ended);seen=true;}else if(seen)ended=true;
+        }
+        assert(seen&&ended&&canvas[floor*WIDTH+right-1]==background);
+        for(int x=large.x-12;x<large.x;++x)
+            for(int y=floor-2;y<=floor;++y){
+                uint32_t a=canvas[y*WIDTH+x],b=canvas[(y+1)*WIDTH+x];
+                for(unsigned shift=8;shift<=24;shift+=8){
+                    int d=(int)((a>>shift)&255u)-(int)((b>>shift)&255u);
+                    assert(abs(d)<=45);
+                }
+            }
+        for(int i=0;i<9;++i)
+            assert(canvas[(floor+i)*WIDTH+right]==background);
+
     }
     /* Every named footer mode is anchored to the panel and at most 16% high;
      * full opacity of text/icons elsewhere is untouched. */
@@ -238,4 +259,4 @@ with tempfile.TemporaryDirectory() as d:
                 draw.text((x,y),themes[th]+' / '+names[j%3]+(' · oscuro' if j>=3 else ' · claro'),font=small,fill='#e0e9de')
                 all_page.paste(frame,(x,y+label))
         all_page.save(proof.with_name(proof.stem+'-42-palettes.png'))
-print('180 normal/scroll raster pairs identical; 42 material/palette/mode pairs with directional complementary soft casts, hard stepped Retro, all footer patterns confined to 16%, tinted headings/Inicio and exact patterned cache; Aero/Solid large-card writes reduced by at least 30%.')
+print('180 normal/scroll raster pairs identical; 42 material/palette/mode pairs with seamless rounded directional complementary soft casts, hard stepped Retro, all footer patterns confined to 16%, tinted headings/Inicio and exact patterned cache; Aero/Solid large-card writes reduced by at least 30%.')
