@@ -39,10 +39,16 @@ enum { DOCK_PEER_TEST, DOCK_PEER_IP, DOCK_PEER_DROP, DOCK_SESSION_IP,
 enum { CLOUD_FOCUS_LOCATIONS, CLOUD_FOCUS_FILES, CLOUD_FOCUS_DETAILS, CLOUD_FOCUS_PROFILE };
 enum { SAVE_CONTEXT_LAYERS=3 };
 unsigned ui_save_actions(unsigned layer,const int **actions);
-typedef enum { TRANSFER_NONE, TRANSFER_SCOPE, TRANSFER_ACTIONS, TRANSFER_TARGETS, TRANSFER_RESULT } TransferPage;
+typedef enum { TRANSFER_NONE, TRANSFER_SCOPE, TRANSFER_ACTIONS, TRANSFER_TARGETS, TRANSFER_RESULT, TRANSFER_CONFIRM } TransferPage;
 typedef struct {
     TransferPage page;
     bool all, profile_backup, account, selection, received, multimedia, media_many;
+    bool fixed_action, scope_required, scope_confirmed;
+    unsigned scope_choice; /* 0: no explicit choice, 1: profile, 2: all */
+    uint32_t scope_profile_id;
+    size_t scope_profile_count;
+    uint64_t scope_title;
+    bool scope_usb;
     size_t selected, count;
     unsigned checked, action;
     LanServer devices[QUEUE_MAX_TARGETS];
@@ -58,6 +64,7 @@ typedef struct {
     bool issue_actions;
     TransferIssue issue_action;
     char file_notice[110];
+    unsigned cloud_progress; /* 1: upload/download; 2: cloud trash */
     bool cloud, cloud_workspace, cloud_inspect, drive_rename_open, saved, save_detail, save_accounts, save_search, hosting, queue_open, queue_detail, settings_open, multi;
     UiActivity activity;
     const char *notice, *own_ip;
@@ -242,7 +249,7 @@ enum { HISTORY_RECEIVED,HISTORY_SENT,HISTORY_PENDING,HISTORY_TAB_COUNT };
 enum { HISTORY_NONE,HISTORY_OFFER,HISTORY_INCOMING,HISTORY_CLOUD,HISTORY_SEND };
 enum { UI_HISTORY_PREV=-350,UI_HISTORY_NEXT=-351,UI_HISTORY_PAUSE=-352,
        UI_HISTORY_PRIORITY=-353,UI_HISTORY_CANCEL=-354,UI_HISTORY_ARCHIVE=-355,UI_HISTORY_FILTER_DEVICE=-356,UI_HISTORY_FILTER_STATE=-357,UI_HISTORY_CONTINUE=-358,UI_LAN_DETAIL_TEST=-359 };
-enum { UI_CLOUD_ACCOUNT=-2370, UI_CLOUD_ACCOUNT_CHANGE=-2371 };
+enum { UI_CLOUD_ACCOUNT=-2370, UI_CLOUD_ACCOUNT_CHANGE=-2371, UI_SCOPE_PREV=-3200, UI_SCOPE_NEXT=-3201, UI_SCOPE_CONFIRM=-3202, UI_CLOUD_CANCEL_PROGRESS=-3203 };
 int ui_history_pending_kind(const UiView *view,size_t ordinal);
 bool ui_history_control_available(const UiView *view,size_t ordinal,TransferControl action);
 bool ui_history_paused(const UiView *view,size_t ordinal);

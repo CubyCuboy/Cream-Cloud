@@ -55,7 +55,7 @@ typedef struct { int x,y,w,h; } Rect;
 typedef struct {
     bool cloud,cloud_workspace,workspace_nav,queue_open,offer_open,settings_open,delete_dialog,target,
       drive_rename_open,upload_prompt_step,cloud_inspect,numeric_keys,cloud_account_open,cloud_account_confirm;
-    unsigned cloud_column,cloud_location,shift_mode,last_shift,key_selected;
+    unsigned cloud_progress,cloud_column,cloud_location,shift_mode,last_shift,key_selected;
     char rename[241];
     struct { unsigned page; } transfer;
 } UiView;

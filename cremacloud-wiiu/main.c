@@ -1060,6 +1060,11 @@ static void enqueue_save(bool sd, bool local)
     UiTransfer *t = &view.transfer;
     const char *error = NULL;
     bool queued;
+    if(t->scope_required && !t->scope_confirmed) {
+        snprintf(t->message,sizeof(t->message),"%s",cc_text(CC_TX_SCOPE_REQUIRED));
+        t->page=TRANSFER_RESULT;
+        return;
+    }
     if (t->multimedia) {
         if (t->media_many) {
             size_t enqueued = 0, total = media_mark_count();
@@ -1187,6 +1192,7 @@ static void open_section(int section)
     view.save_control = 0;
     view.gallery = section == UI_GALLERY || section == UI_RECEIVED_MEDIA;
     view.gallery_filter_nav=false;
+    view.cloud_progress=0;
     view.cloud_inspect=false;
     view.cloud_account_open=view.cloud_account_confirm=false;
     view.cloud_workspace=section==UI_CLOUD;
@@ -1205,6 +1211,75 @@ static void open_section(int section)
     if (section == UI_RECEIVED) drive_show_page(DRIVE_RECEIVED);
     if (section == UI_ISSUES_DRIVE) drive_show_page(DRIVE_INCIDENTS);
     if (section == UI_LOCAL || section == UI_HOME) view.cloud_source = false;
+}
+
+/* Contextual actions select the actual game's profiles asynchronously before
+ * showing the scope picker. No account can be implicitly selected as "all". */
+static bool begin_save_scope(unsigned action,bool fixed)
+{
+    SaveExport game;
+    if(!saves_export_info(view.game_selected,&game) || !saves_select_game(view.game_selected))return false;
+    view.profile_selected=0;
+    view.transfer=(UiTransfer){.page=TRANSFER_SCOPE,.fixed_action=fixed,.action=action,
+       .scope_required=true,.scope_title=game.title_id,.scope_usb=game.usb};
+    return true;
+}
+
+static bool choose_save_scope(UiTransfer *t)
+{
+    uint32_t id;const char *name;SaveExport game;
+    if(!t->scope_choice || saves_loading() || !saves_profile_count() ||
+       !saves_export_info(view.game_selected,&game) ||
+       (t->scope_required && (t->scope_title!=game.title_id || t->scope_usb!=game.usb)))return false;
+    t->scope_title=game.title_id;t->scope_usb=game.usb;t->scope_required=true;
+    t->scope_profile_count=saves_profile_count();
+    t->all=t->scope_choice==2;
+    if(!t->all){
+        if(!saves_export_profile(view.profile_selected,&id,&name))return false;
+        t->scope_profile_id=id;
+    }
+    return true;
+}
+
+static bool save_scope_valid(const UiTransfer *t)
+{
+    if(!t->scope_required)return true;
+    SaveExport game;uint32_t id;const char *name;
+    return t->scope_choice && !saves_loading() && t->scope_profile_count &&
+        saves_profile_count()==t->scope_profile_count &&
+        saves_export_info(view.game_selected,&game) && game.title_id==t->scope_title &&
+        game.usb==t->scope_usb &&
+        (t->all || (saves_export_profile(view.profile_selected,&id,&name) && id==t->scope_profile_id));
+}
+
+/* Use the existing slot creation/verified upload path, with its automatically
+ * unique default name, rather than displaying an empty local Drive browser.
+ * All running work remains in Drive when the progress view is dismissed. */
+static void start_scoped_cloud_upload(UiTransfer *t)
+{
+    const DriveView *drive=drive_view();
+    if(!t->scope_confirmed || !save_scope_valid(t)){
+        snprintf(t->message,sizeof(t->message),"%s",cc_text(CC_TX_SCOPE_REQUIRED));
+        t->page=TRANSFER_RESULT;return;
+    }
+    if(!drive->linked) {
+        /* Linking is a distinct action. Never imply a transfer started. */
+        snprintf(t->message,sizeof(t->message),"%s",cc_text(CC_TX_SCOPE_LINK_FIRST));
+        t->page=TRANSFER_RESULT;return;
+    }
+    if(drive_upload_save(view.game_selected,view.profile_selected,t->all,
+           t->selection&&!view.save_detail?view.marked_games:NULL,
+           t->selection&&view.save_detail?view.marked_profiles:NULL,t->profile_backup)){
+        drive_confirm_upload("","");
+        open_section(UI_CLOUD);
+        t->page=TRANSFER_NONE;
+        view.cloud_progress=1;
+        audio_play(SOUND_START);
+    }else{
+        snprintf(t->message,sizeof(t->message),"%s",drive->busy?cc_text(CC_TX_WAIT_FOR_DRIVE_OPERATION_TO_FINISH_0436):
+           cc_text(CC_TX_COULD_NOT_PREPARE_UPLOAD_CHECK_SD_AND_0697));
+        t->page=TRANSFER_RESULT;audio_play(SOUND_ERROR);
+    }
 }
 
 static const TransferIssue *issue_at(size_t row)
@@ -1305,7 +1380,7 @@ static void cloud_row_move(const DriveView *d,int step)
  * shortcuts. The D-pad only moves focus; a location loads on A or a tap. */
 static bool cloud_browser_input(int *input,uint32_t *keys,bool *network,bool *ac)
 {
-    if(!view.cloud || !view.cloud_workspace || view.workspace_nav || view.queue_open || view.offer_open ||
+    if(!view.cloud || !view.cloud_workspace || view.cloud_progress || view.workspace_nav || view.queue_open || view.offer_open ||
        view.settings_open || view.delete_dialog || view.target || view.transfer.page!=TRANSFER_NONE ||
        view.drive_rename_open || view.upload_prompt_step)return false;
     const DriveView *d=drive_view();
@@ -3645,7 +3720,7 @@ int main(int argc, char **argv)
                         view.media_multi = view.media_detail = view.media_info = false;
                         break;
                     }
-                    case 2: drive_trash(); break;
+                    case 2: if(drive_trash())view.cloud_progress=2; break;
                     case 3: drive_confirm_delete(); break;
 
                 }
@@ -4990,9 +5065,11 @@ int main(int argc, char **argv)
                         view.game_selected = 0;
                         view.save_panel = false;
                     } else if (favorite) view.save_panel_start = OSGetSystemTime();
-                } else if(action==UI_SAVE_MANAGE || action==UI_COPY) {
-                    view.transfer=(UiTransfer){.page=action==UI_COPY?TRANSFER_ACTIONS:TRANSFER_SCOPE,.all=true};
-                    view.save_panel=false;audio_play(SOUND_OPEN);
+                } else if(action==UI_SAVE_MANAGE || action==UI_COPY || action==UI_SEND_LAN || action==UI_DRIVE_UPLOAD) {
+                    const unsigned destination=action==UI_SEND_LAN?1:action==UI_DRIVE_UPLOAD?2:0;
+                    if(begin_save_scope(destination,action!=UI_SAVE_MANAGE)){
+                        view.save_panel=false;audio_play(SOUND_OPEN);
+                    }else transfer_feedback(SOUND_ERROR);
                 } else if(action==UI_SAVE_VERSION_HISTORY) {
                     SaveExport game;
                     if(!drive_view()->busy && saves_export_info(view.game_selected,&game)) {
@@ -5009,22 +5086,6 @@ int main(int argc, char **argv)
                         view.profile_selected = 0;
                         view.save_panel = false;
                         audio_play(SOUND_PROFILE);
-                    }
-                } else if (action == UI_SEND_LAN) {
-                    view.transfer = (UiTransfer){.page=TRANSFER_TARGETS,.all=true};
-                    collect_receivers(nearby,nearby_count);
-                    view.save_panel = false;
-                } else if (action == UI_DRIVE_UPLOAD) {
-                    view.save_panel = false;
-                    if (!drive_view()->linked) {
-                        open_section(UI_CLOUD);
-                        drive_link_for_upload();
-                    } else if (drive_upload_save(view.game_selected,0,true,NULL,NULL,false)) {
-                        open_section(UI_CLOUD);
-                        audio_play(SOUND_START);
-                    } else {
-                        notify_dock(cc_source(CC_TX_DRIVE_COULD_NOT_PREPARE_SAVE_0378));
-                        transfer_feedback(SOUND_ERROR);
                     }
                 }
             }
@@ -5132,7 +5193,7 @@ int main(int argc, char **argv)
                 if (buttons & VPAD_BUTTON_UP) { view.save_control = 0; buttons = 0; dirty = true; }
             }
             if (view.save_control) {
-                const unsigned last=view.save_detail?1:5;
+                const unsigned last=view.save_detail?1:4;
                 if(view.save_control>last)view.save_control=last;
                 if(buttons&VPAD_BUTTON_LEFT){view.save_control=view.save_control>1?view.save_control-1:last;dirty=true;}
                 if(buttons&VPAD_BUTTON_RIGHT){view.save_control=view.save_control<last?view.save_control+1:1;dirty=true;}
@@ -5145,7 +5206,7 @@ int main(int argc, char **argv)
                     } else if(view.save_control==3) {
                         view.save_accounts=true;view.account_selected=0;view.save_control=0;
                         saves_prefetch_accounts();audio_play(SOUND_TAB);dirty=true;
-                    } else {hit=view.save_control==4?UI_SAVE_LOCATION_FILTER:UI_SAVE_DATE_FILTER;}
+                    } else {hit=UI_SAVE_LOCATION_FILTER;}
                 }
                 buttons &= ~(VPAD_BUTTON_A | VPAD_BUTTON_LEFT | VPAD_BUTTON_RIGHT);
             }
@@ -5173,7 +5234,7 @@ int main(int argc, char **argv)
                 if (hit == UI_TRANSFER || (buttons & VPAD_BUTTON_X) ||
                     (view.multi && (hit == UI_COPY || (buttons & VPAD_BUTTON_PLUS)))) {
                     view.transfer = (UiTransfer){.page = view.multi ? TRANSFER_ACTIONS : TRANSFER_SCOPE,
-                        .selection = view.multi};
+                        .selection = view.multi,.scope_choice=view.multi?0:1};
                     buttons = 0;
                     hit = UI_NONE;
                     audio_play(SOUND_OPEN);
@@ -5191,15 +5252,53 @@ int main(int argc, char **argv)
                 if (back) {
                     t->page = TRANSFER_NONE;
                     audio_play(SOUND_BACK);
-                } else if (accept || hit == UI_ONE || hit == UI_ALL) {
-                    if (hit == UI_ONE || hit == UI_ALL) t->all = hit == UI_ALL;
-                    t->page = TRANSFER_ACTIONS;
-                    audio_play(SOUND_OPEN);
-                } else if (previous || next) {
-                    t->all = next;
-                    audio_play(SOUND_MOVE);
+                } else if(!saves_loading() && saves_profile_count()) {
+                    size_t n=saves_profile_count();
+                    bool step_prev=hit==UI_SCOPE_PREV || (buttons&VPAD_BUTTON_UP);
+                    bool step_next=hit==UI_SCOPE_NEXT || (buttons&VPAD_BUTTON_DOWN);
+                    if(step_prev||step_next){
+                        view.profile_selected=(view.profile_selected+n+(step_prev?n-1:1))%n;
+                        t->scope_choice=1;dirty=true;audio_play(SOUND_MOVE);
+                    }
+                    if(buttons&VPAD_BUTTON_LEFT)t->scope_choice=1;
+                    if(buttons&VPAD_BUTTON_RIGHT)t->scope_choice=2;
+                    if(hit==UI_ONE||hit==UI_ALL)t->scope_choice=hit==UI_ALL?2:1;
+                    if((accept||hit==UI_ONE||hit==UI_ALL) && choose_save_scope(t)){
+                        t->scope_confirmed=false;
+                        if(t->fixed_action){
+                            t->page=t->action==1?TRANSFER_TARGETS:TRANSFER_CONFIRM;
+                            if(t->action==1)collect_receivers(nearby,nearby_count);
+                        }else t->page=TRANSFER_ACTIONS;
+                        audio_play(SOUND_OPEN);
+                    }
                 }
-                if (back || accept || hit == UI_ONE || hit == UI_ALL || previous || next) dirty = true;
+                if (back || accept || hit != UI_NONE || previous || next) dirty = true;
+            } else if(t->page==TRANSFER_CONFIRM) {
+                if(back){
+                    t->page=t->action==1?TRANSFER_TARGETS:t->fixed_action?TRANSFER_SCOPE:TRANSFER_ACTIONS;
+                    audio_play(SOUND_BACK);dirty=true;
+                }else if(accept||hit==UI_SCOPE_CONFIRM){
+                    if(!save_scope_valid(t)){
+                        snprintf(t->message,sizeof(t->message),"%s",cc_text(CC_TX_SCOPE_REQUIRED));
+                        t->page=TRANSFER_RESULT;audio_play(SOUND_ERROR);
+                    }else{
+                        bool targets_ok=true;
+                        if(t->action==1){
+                            targets_ok=t->checked!=0;
+                            for(size_t i=0;i<t->count;++i)if((t->checked&(1u<<i)) &&
+                              !includes_device(view.links,view.link_count,&t->devices[i]))targets_ok=false;
+                        }
+                        if(!targets_ok){
+                            collect_receivers(nearby,nearby_count);
+                            t->page=TRANSFER_TARGETS;
+                            audio_play(SOUND_ERROR);
+                        }else{
+                            t->scope_confirmed=true;
+                            if(t->action==2)start_scoped_cloud_upload(t);else enqueue_save(sd,t->action==0);
+                        }
+                    }
+                    dirty=true;
+                }
             } else if (t->page == TRANSFER_ACTIONS) {
                 if (t->account && (buttons & VPAD_BUTTON_X)) { t->all = !t->all; dirty = true; }
                 if (previous || next) {
@@ -5214,8 +5313,9 @@ int main(int argc, char **argv)
                     t->page = t->selection || t->profile_backup ? TRANSFER_NONE : TRANSFER_SCOPE;
                     audio_play(SOUND_BACK);
                 } else if (choose) {
-                    if (t->action == 0) enqueue_save(sd, true);
-                    else if (t->action == 1) {
+                    if (t->action == 0) {
+                        if(t->account)enqueue_save(sd,true);else t->page=TRANSFER_CONFIRM;
+                    } else if (t->action == 1) {
                         t->page = TRANSFER_TARGETS;
                         collect_receivers(nearby, nearby_count);
                         audio_play(SOUND_OPEN);
@@ -5236,25 +5336,7 @@ int main(int argc, char **argv)
                             t->page = TRANSFER_RESULT;
                             audio_play(SOUND_ERROR);
                         }
-                    } else {
-                        const DriveView *drive = drive_view();
-                        if (!drive->linked) {
-                            open_section(UI_CLOUD);
-                            t->page = TRANSFER_NONE;
-                            drive_link_for_upload();
-                        } else if (drive_upload_save(view.game_selected, view.profile_selected, t->all,
-                            t->selection && !view.save_detail ? view.marked_games : NULL,
-                            t->selection && view.save_detail ? view.marked_profiles : NULL, t->profile_backup)) {
-                            open_section(UI_CLOUD);
-                            t->page = TRANSFER_NONE;
-                            audio_play(SOUND_START);
-                        } else {
-                            snprintf(t->message, sizeof(t->message), "%s", drive->busy ?
-                                cc_text(CC_TX_WAIT_FOR_DRIVE_OPERATION_TO_FINISH_0436) : cc_text(CC_TX_COULD_NOT_PREPARE_UPLOAD_CHECK_SD_AND_0697));
-                            t->page = TRANSFER_RESULT;
-                            audio_play(SOUND_ERROR);
-                        }
-                    }
+                    } else t->page=TRANSFER_CONFIRM;
                 }
                 if (back || choose || previous || next) dirty = true;
             } else if (t->page == TRANSFER_TARGETS) {
@@ -5265,11 +5347,13 @@ int main(int argc, char **argv)
                     dirty = true;
                 }
                 if (back) {
-                    t->page = t->received || t->multimedia ? TRANSFER_NONE : TRANSFER_ACTIONS;
+                    t->page = t->received || t->multimedia ? TRANSFER_NONE : t->fixed_action?TRANSFER_SCOPE:TRANSFER_ACTIONS;
                     audio_play(SOUND_BACK);
                     dirty = true;
                 } else if (t->checked && (hit == UI_SEND || (buttons & VPAD_BUTTON_R))) {
-                    enqueue_save(sd, false);
+                    if(!t->account && !t->received && !t->multimedia){
+                        t->action=1;t->page=TRANSFER_CONFIRM;
+                    }else enqueue_save(sd,false);
                     dirty = true;
                 } else if (t->count && (accept || (hit >= 0 && (size_t)hit < t->count))) {
                     if (hit >= 0) t->selected = (size_t)hit;
@@ -5294,7 +5378,8 @@ int main(int argc, char **argv)
                     }
                 }
             } else if (t->page == TRANSFER_RESULT && (back || accept)) {
-                t->page = t->received || t->multimedia ? TRANSFER_TARGETS : TRANSFER_ACTIONS;
+                t->page = t->received || t->multimedia ? TRANSFER_TARGETS :
+                   t->fixed_action?TRANSFER_SCOPE:TRANSFER_ACTIONS;
                 audio_play(SOUND_BACK);
                 dirty = true;
             }
@@ -5319,8 +5404,8 @@ int main(int argc, char **argv)
         }
         if (view.saved && !view.account_games && !view.save_search && !view.save_detail && !view.multi &&
             !view.queue_open && view.transfer.page == TRANSFER_NONE) {
-            if(hit==UI_SAVE_LOCATION_FILTER||hit==UI_SAVE_DATE_FILTER){
-                if(hit==UI_SAVE_LOCATION_FILTER)saves_cycle_location(view.query);else saves_cycle_date(view.query);
+            if(hit==UI_SAVE_LOCATION_FILTER){
+                saves_cycle_location(view.query);
                 view.game_selected=0;view.marked=0;audio_play(SOUND_TAB);dirty=true;hit=UI_NONE;
             } else if (hit == UI_SAVE_ORDER) {
                 saves_cycle_order(view.query);
@@ -5569,7 +5654,20 @@ int main(int argc, char **argv)
             if (view.activity != state) dirty = true;
             view.activity = state;
         }
-        if (!view.queue_open && !view.settings_open && view.cloud && view.transfer.page == TRANSFER_NONE) {
+        if(!view.queue_open && !view.settings_open && view.cloud && view.cloud_progress && !view.alerts_modal && !view.workspace_nav){
+            const DriveView *drive=drive_view();
+            if(view.cloud_progress==1 && drive->transfer && !drive->transfer_cancelling &&
+               (hit==UI_CLOUD_CANCEL_PROGRESS || (buttons&VPAD_BUTTON_X))){
+                if(drive_transfer_control(TRANSFER_CANCEL))audio_play(SOUND_BACK);
+            }else if(hit==UI_BACK || (buttons&VPAD_BUTTON_B)){
+                if(view.cloud_progress==1)open_section(UI_SAVED);
+                else view.cloud_progress=0;
+                audio_play(SOUND_BACK);
+            }
+            if(buttons||hit!=UI_NONE)dirty=true;
+            buttons=0;hit=UI_NONE;
+        }
+        if (!view.queue_open && !view.settings_open && view.cloud && !view.cloud_progress && view.transfer.page == TRANSFER_NONE) {
             const DriveView *drive = drive_view();
             const bool detail = drive->detail;
             const bool incidents = drive->page == DRIVE_INCIDENTS;

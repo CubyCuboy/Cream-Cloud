@@ -47,6 +47,10 @@ typedef struct {
     unsigned item_percent, item_index, item_count;
     char item_name[104];
     bool auth_error, list_error;
+    unsigned trash_state; /* 1 running, 2 success, 3 error */
+    char trash_name[160];
+    bool transfer_cancelling;
+    unsigned transfer_outcome; /* 1 active, 2 success, 3 error, 4 cancelled */
     bool create_profile, downloading;
     unsigned downloaded;
 } DriveView;
@@ -107,7 +111,7 @@ const char *drive_opened_path(void);
 bool drive_get_selection(BackupInfo *selection);
 bool drive_name_available(void);
 void drive_rename(const char *name);
-void drive_trash(void);
+bool drive_trash(void);
 void drive_back(void);
 void drive_target(int direction);
 bool drive_set_target(uint32_t id, const char *name);

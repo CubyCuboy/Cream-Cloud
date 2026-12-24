@@ -516,6 +516,15 @@ bool send_queue_add(const char *mount, size_t game, size_t profile, bool all,
             snprintf(save.game, sizeof(save.game), "%s", name);
         }
     }
+    if(!games) {
+        size_t chosen=0;
+        for(size_t i=0;i<saves_profile_count() && chosen<ARCHIVE_PROFILES;++i){
+            uint32_t id;const char *name;
+            if(profile_backup?i!=profile:profiles?!profiles[i]:!all&&i!=profile)continue;
+            if(saves_export_profile(i,&id,&name)&&(!profile_backup||id))++chosen;
+        }
+        if(!chosen){free(catalog);*error="Elige al menos un perfil válido.";return false;}
+    }
     pthread_mutex_lock(&lock);
     Batch *slot = claim_slot(error);
     if (!slot) {

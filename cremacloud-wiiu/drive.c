@@ -1817,6 +1817,7 @@ static bool start(int job)
     atomic_store(&done,false);atomic_store(&cancel,false);
     atomic_store(&transfer_pause_requested,false);atomic_store(&transfer_paused,false);atomic_store(&transfer_can_pause,false);
     view.transfer_paused=view.transfer_pause_requested=view.transfer_can_pause=false;
+    if(job==UPLOAD||job==REPLACE_SLOT||job==DOWNLOAD)view.transfer_cancelling=false;
     view.transfer_elapsed_ms=0;transfer_started=OSGetSystemTime();
     atomic_store(&job_percent,0);
     atomic_store(&job_bytes,0);
@@ -1836,10 +1837,12 @@ static bool start(int job)
     if (job == UPLOAD || job == REPLACE_SLOT || job == DOWNLOAD) view.downloading = job == DOWNLOAD;
     view.transfer=active && (job == UPLOAD || job == REPLACE_SLOT || job == DOWNLOAD);
     if (job == DOWNLOAD || job == UPLOAD || job == REPLACE_SLOT) {
+        view.transfer_outcome=active?1:3;
         snprintf(view.transfer_result,sizeof(view.transfer_result),"%s",active ? "" : "Error al iniciar la transferencia.");
         snprintf(view.transfer_label,sizeof(view.transfer_label),"%s · %.100s",
         job == DOWNLOAD ? "Descargando" : job == UPLOAD ? "Subiendo" : "Actualizando slot", filename);
     }
+    if(job==TRASH)view.trash_state=active?1:3;
     if(!active) snprintf(view.status,sizeof(view.status),"No se pudo iniciar el trabajo de Drive.");
     return active;
 }
@@ -2541,6 +2544,7 @@ bool drive_tick(void)
         }
         /* Only a retry of this exact failed snapshot can retire its error.
            On a repeated failure a fresh ticket below replaces the old attempt. */
+        const bool was_retry=retrying_ticket!=0;
         if(retrying_ticket){
             if((action==DOWNLOAD || action==UPLOAD) && !atomic_load(&cancel) &&
                result!=CURLE_ABORTED_BY_CALLBACK)resolved_ticket=retrying_ticket;
@@ -2566,15 +2570,18 @@ bool drive_tick(void)
         if (view.transfer) {
             if (ok()) view.percent = 100;
             const bool cancelled = atomic_load(&cancel) || result == CURLE_ABORTED_BY_CALLBACK;
+            view.transfer_outcome=ok()?2:cancelled?4:3;
             if (action == UPLOAD && media_upload && media_total) {
                 unsigned i = atomic_load(&media_display_index);
                 if (i < media_total) snprintf(view.transfer_label,sizeof(view.transfer_label),"Subiendo · %.100s",media_batch[i].name);
             }
-            snprintf(view.transfer_result,sizeof(view.transfer_result),"%s",cancelled ? "Cancelada" :
-                     ok() ? (action == DOWNLOAD ? "Descarga completada · 100%" : "Subida completada · 100%") :
+            snprintf(view.transfer_result,sizeof(view.transfer_result),"%s",ok() ? (action == DOWNLOAD ? "Descarga completada · 100%" : "Subida completada · 100%") :
+                     cancelled ? "Cancelada" :
                      (result == CURLE_COULDNT_CONNECT || result == CURLE_RECV_ERROR || result == CURLE_SEND_ERROR ||
                       result == CURLE_OPERATION_TIMEDOUT) ? "Se perdió la conexión con Drive" : "Error de transferencia");
         }
+        if(action==TRASH)view.trash_state=ok()&&!atomic_load(&cancel)?2:3;
+        view.transfer_cancelling=false;
         active=view.busy=view.transfer=view.restoring=false;
         view.transfer_paused=view.transfer_pause_requested=view.transfer_can_pause=false;
         if(action==MII_LOOKUP) { /* Metadata lookup does not change the listing or transfer result. */
@@ -2743,6 +2750,14 @@ bool drive_tick(void)
                  * selected Cloud folder; viewing the received backup is a separate action. */
                 completed_receipt[0]=0;
             }
+        } else if((action==UPLOAD||action==DOWNLOAD||action==REPLACE_SLOT) &&
+                     (atomic_load(&cancel)||result==CURLE_ABORTED_BY_CALLBACK)) {
+            /* A voluntary stop is not a failed operation to retry later.
+             * The joined worker owns removal of its staging file. */
+            if(action==UPLOAD)clear_console_upload(&console_upload);
+            media_upload=false;
+            if(was_retry){failed=-1;failure_ticket=0;}
+            snprintf(view.status,sizeof(view.status),"%s",cc_text(CC_TX_CLOUD_CANCELLED));
         } else {
             view.pending=false;
             if (action == LIST) view.list_error = true;
@@ -3130,12 +3145,14 @@ bool drive_trash_available(void)
          view.selected < view.count && (view.kinds[view.selected] == DRIVE_FOLDER || view.kinds[view.selected] == DRIVE_FILE));
 }
 
-void drive_trash(void)
+bool drive_trash(void)
 {
-    if (!drive_trash_available()) return;
+    if (!drive_trash_available()) return false;
     const char *id = file_ids[view.selected];
     strcpy(selected_id,id);
+    snprintf(view.trash_name,sizeof(view.trash_name),"%s",view.files[view.selected]);
     start(TRASH);
+    return true;
 }
 
 void drive_pick_slot_source(void)
@@ -3199,7 +3216,7 @@ void drive_link_for_upload(void)
 bool drive_upload_save(size_t game, size_t profile, bool all, const uint8_t *games,
                        const uint8_t *profiles, bool profile_backup)
 {
-    if (active || view.pending || !view.linked || !mount_path[0]) return false;
+    if (active || view.pending || view.upload_prompt || !view.linked || !mount_path[0]) return false;
     clear_console_upload(&console_upload);
     media_upload = false;
     if (games || profile_backup) {
@@ -3711,7 +3728,7 @@ bool drive_transfer_control(TransferControl requested)
             if(!atomic_load(&transfer_pause_requested)&&!atomic_load(&transfer_paused))return false;
             atomic_store(&transfer_pause_requested,false);view.transfer_pause_requested=false;return true;
         case TRANSFER_CANCEL:
-            atomic_store(&cancel,true);atomic_store(&transfer_pause_requested,false);return true;
+            atomic_store(&cancel,true);atomic_store(&transfer_pause_requested,false);view.transfer_cancelling=true;return true;
         default:return false; /* Drive has one active operation, no queue to reorder. */
     }
 }
