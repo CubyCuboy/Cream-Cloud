@@ -26,6 +26,8 @@ decl=r"""
 #include <stdio.h>
 #include <string.h>
 #include "update.h"
+#include "update_motion.h"
+static UpdateNotesMotion up_notes_motion;
 typedef struct { int x,y,w,h; } Rect;
 #include "workspace_width.h"
 static bool compact_drawer;
@@ -142,6 +144,10 @@ int main(void){
     view.settings_page=UI_UPDATE_PAGE;
     doc.phase=UPDATE_IDLE;
     assert(tap(update_primary_button)==UI_UPDATE_CHECK && tap(update_back)==UI_BACK);
+    assert(tap(update_notes_open)==UI_UPDATE_NOTES_INSTALLED);
+    assert(update_input(UI_NONE,VPAD_BUTTON_L,&network,&ac,false)&&view.update_notes_full&&view.update_notes_current);
+    assert(update_input(UI_BACK,0,&network,&ac,false)&&!view.update_notes_full);
+    assert(update_input(UI_NONE,VPAD_BUTTON_R,&network,&ac,false)&&!view.update_notes_full);
     assert(update_input(UI_NONE,VPAD_BUTTON_A,&network,&ac,false));
     assert(!checks && strstr(view.settings_notice,"Sin red"));
     network_expected=true;
@@ -149,10 +155,22 @@ int main(void){
     assert(checks==1 && installs==0 && doc.phase==UPDATE_CHECKING && network);
     assert(tap(update_primary_button)==UI_UPDATE_CANCEL);
     assert(update_input(UI_NONE,VPAD_BUTTON_B,&network,&ac,false) && cancels==1);
-    doc.phase=UPDATE_AVAILABLE;
+    doc.phase=UPDATE_AVAILABLE;snprintf(doc.version,sizeof(doc.version),"0.9.10");
     snprintf(doc.notes,sizeof(doc.notes),"%s","Cambios\r\nPrimera línea\nÑandú\nRetoques\nNube\nGalería\nLAN");
-    assert(tap(update_notes_open)==UI_UPDATE_NOTES_FULL);
-    assert(update_input(tap(update_notes_open),0,&network,&ac,false)&&view.update_notes_full&&!view.update_notes_current);
+    assert(update_page_touch(&view,200,360)==UI_UPDATE_NOTES_INSTALLED);
+    assert(update_page_touch(&view,650,360)==UI_UPDATE_NOTES_FULL);
+    assert(update_page_touch(&view,427,360)==UI_NONE);
+    /* Actual painted widths drive pointer hit testing throughout the morph. */
+    for(unsigned q=0;q<=1000;q+=25){
+      up_notes_motion.initialized=true;up_notes_motion.painted=q;
+      UpdateNotesWidths w=update_notes_widths(q);
+      assert(update_page_touch(&view,24+(int)w.left-1,360)==UI_UPDATE_NOTES_INSTALLED);
+      if(w.gap)assert(update_page_touch(&view,24+(int)w.left,360)==UI_NONE);
+      if(w.right>=44)assert(update_page_touch(&view,829,360)==UI_UPDATE_NOTES_FULL);
+      else if(w.right)assert(update_page_touch(&view,829,360)==UI_NONE);
+    }
+    up_notes_motion=(UpdateNotesMotion){0};
+    assert(update_input(update_page_touch(&view,650,360),0,&network,&ac,false)&&view.update_notes_full&&!view.update_notes_current);
     assert(update_input(tap(update_reader_installed),0,&network,&ac,false)&&view.update_notes_current);
     ui_update_full_limit(&view);
     assert(!strcmp(update_notes_cache.raw,update_installed_notes()));
@@ -160,11 +178,13 @@ int main(void){
     assert(update_input(UI_NONE,VPAD_BUTTON_RIGHT,&network,&ac,false)&&!view.update_notes_current);
     assert(update_input(UI_NONE,VPAD_BUTTON_LEFT,&network,&ac,false)&&view.update_notes_current);
     assert(update_input(UI_BACK,0,&network,&ac,false)&&!view.update_notes_full);
-    assert(tap(update_notes_open)==UI_UPDATE_NOTES_FULL && update_input(tap(update_notes_open),0,&network,&ac,false));
-    assert(view.update_notes_full && update_input(UI_NONE,VPAD_BUTTON_X,&network,&ac,false) && !view.update_notes_full);
+    assert(update_input(update_page_touch(&view,650,360),0,&network,&ac,false));
+    assert(view.update_notes_full && update_input(UI_NONE,VPAD_BUTTON_X,&network,&ac,false) && view.update_notes_full);
+    assert(update_input(UI_NONE,VPAD_BUTTON_B,&network,&ac,false)&&!view.update_notes_full);
     char orig[120];snprintf(orig,sizeof(orig),"%s",doc.notes);doc.notes[0]=0;
     for(unsigned row=0;row<80;++row)strcat(doc.notes,"SD / LAN\n");
-    assert(update_input(UI_NONE,VPAD_BUTTON_X,&network,&ac,false) && view.update_notes_full);
+    assert(update_input(UI_NONE,VPAD_BUTTON_X,&network,&ac,false)&&!view.update_notes_full);
+    assert(update_input(UI_NONE,VPAD_BUTTON_R,&network,&ac,false) && view.update_notes_full);
     assert(tap(update_primary_button)==UI_NONE && ui_update_full_limit(&view)>50);
     for(unsigned i=0;i<100;++i)assert(update_input(tap(update_reader_down),0,&network,&ac,false));
     assert(view.update_scroll==ui_update_full_limit(&view));
@@ -189,7 +209,9 @@ int main(void){
     assert(installs==0 && cancels==1);
     snprintf(doc.notes,sizeof(doc.notes),"%s",orig);
     assert(ui_update_sheet(&view)==3); /* base wizard fenced too */
-    assert(tap(update_notes_open)==UI_UPDATE_NOTES_FULL);
+    assert(update_page_touch(&view,200,360)==UI_UPDATE_NOTES_INSTALLED);
+    assert(update_page_touch(&view,650,360)==UI_UPDATE_NOTES_FULL);
+    assert(update_page_touch(&view,427,360)==UI_NONE);
     for(int x=0;x<854;x+=11)assert(update_page_touch(&view,x,224)==UI_NONE); /* status rail inert */
     assert(update_input(tap(update_primary_button),0,&network,&ac,false));
     assert(view.update_confirm && !installs && view.settings_selected==0);
@@ -218,11 +240,11 @@ int main(void){
     assert(update_input(UI_NONE,VPAD_BUTTON_RIGHT,&network,&ac,false)&&doc.release_index==0&&!doc.downgrade&&steps==4);
     assert(update_input(UI_NONE,VPAD_BUTTON_LEFT,&network,&ac,false)&&doc.release_index==1&&steps==5);
     assert(update_input(tap(update_version_prev),0,&network,&ac,false)&&doc.release_index==2&&doc.downgrade&&steps==6);
-    assert(update_input(tap(update_notes_open),0,&network,&ac,false)&&view.update_notes_full&&!view.update_notes_current);
+    assert(update_input(update_page_touch(&view,650,360),0,&network,&ac,false)&&view.update_notes_full&&!view.update_notes_current);
     ui_update_full_limit(&view);assert(!strcmp(update_notes_cache.raw,"Exact tagged notes 2"));
     assert(update_input(UI_BACK,0,&network,&ac,false)&&!view.update_notes_full);
     doc.notes[0]=0; /* Absence is a selected release's own empty-notes state. */
-    assert(update_input(tap(update_notes_open),0,&network,&ac,false)&&view.update_notes_full&&!view.update_notes_current);
+    assert(update_input(update_page_touch(&view,650,360),0,&network,&ac,false)&&view.update_notes_full&&!view.update_notes_current);
     assert(update_input(UI_BACK,0,&network,&ac,false)&&!view.update_notes_full);
     assert(update_input(tap(update_primary_button),0,&network,&ac,false)&&view.update_confirm&&view.settings_selected==0);
     assert(tap(update_version_prev)==UI_NONE&&tap(update_version_next)==UI_NONE);

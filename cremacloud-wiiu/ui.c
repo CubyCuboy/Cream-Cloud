@@ -2011,11 +2011,12 @@ static bool settings_document_fully_visible(Rect r,int top,int height,int pos){r
 static const Rect cache_detail_action={182,357,640,46};
 static const Rect cache_cancel={182,357,302,46},cache_confirm={497,357,325,46};
 /* Full-screen update wizard; physical coordinates, independent of menu width. */
-static const Rect update_back={24,420,150,44},update_primary_button={440,420,390,44};
-static const Rect update_version_prev={185,420,44,44},update_version_next={385,420,44,44};
+static const Rect update_back={24,420,70,44},update_primary_button={428,420,402,44};
+static const Rect update_version_prev={111,420,44,44},update_version_next={369,420,44,44};
 static const Rect update_ready_return={174,290,506,46},update_ready_restart={440,290,240,46};
 static const Rect update_ready_menu_choice={174,290,250,46};
-static const Rect update_notes_open={24,326,806,74};
+static const Rect update_notes_open={24,326,UPDATE_NOTES_W,UPDATE_NOTES_H};
+static UpdateNotesMotion up_notes_motion; /* painted geometry also owns touch */
 static const Rect update_reader_installed={290,393,191,41},update_reader_new={491,393,230,41};
 static const Rect update_reader={63,32,728,416},update_reader_up={721,111,43,41},update_reader_down={721,305,43,41};
 static const Rect update_reader_body={92,116,597,230};
@@ -2091,7 +2092,7 @@ static int update_page_touch(const UiView *view,int x,int y)
     if(view->update_notes_full){
         if(contains(update_reader_back,x,y))return UI_BACK;
         if(contains(update_reader_installed,x,y))return UI_UPDATE_NOTES_INSTALLED;
-        if((update_view()->version[0]||update_view()->notes[0])&&update_view()->phase!=UPDATE_CURRENT&&contains(update_reader_new,x,y))return UI_UPDATE_NOTES_FULL;
+        if(update_has_selected_notes(update_view())&&contains(update_reader_new,x,y))return UI_UPDATE_NOTES_FULL;
         if(ui_update_full_limit(view)){
             if(contains(update_reader_up,x,y))return UI_UPDATE_NOTES_UP;
             if(contains(update_reader_down,x,y))return UI_UPDATE_NOTES_DOWN;
@@ -2105,7 +2106,13 @@ static int update_page_touch(const UiView *view,int x,int y)
     }
     const UpdatePhase phase=update_view()->phase;
     if(phase!=UPDATE_VERIFYING && phase!=UPDATE_INSTALLING && contains(update_back,x,y))return UI_BACK;
-    if(contains(update_notes_open,x,y))return UI_UPDATE_NOTES_FULL;
+    const bool selected=update_has_selected_notes(update_view());
+    const unsigned split=up_notes_motion.initialized?up_notes_motion.painted:selected?1000u:0u;
+    const UpdateNotesWidths widths=update_notes_widths(split);
+    const Rect installed={update_notes_open.x,update_notes_open.y,(int)widths.left,update_notes_open.h};
+    const Rect newer={update_notes_open.x+update_notes_open.w-(int)widths.right,update_notes_open.y,(int)widths.right,update_notes_open.h};
+    if(contains(installed,x,y))return UI_UPDATE_NOTES_INSTALLED;
+    if(selected&&newer.w>=44&&contains(newer,x,y))return UI_UPDATE_NOTES_FULL;
     if(!update_ui_busy(phase)&&contains(update_diag_entry,x,y))return UI_UP_DIAG;
     if(!update_ui_busy(phase)&&update_view()->release_count>1){
         if(update_view()->release_index+1<update_view()->release_count&&contains(update_version_prev,x,y))return UI_UPDATE_VERSION_PREV;
@@ -6189,6 +6196,16 @@ static UpdateStageMotion up_stage_motion;
 static UpdateDiscoveryMotion up_discovery_motion;
 static uint64_t up_motion_sample_ms;
 static struct {Rect area;unsigned mode;bool valid;uint32_t pixels[794*76];} up_motion_cache;
+/* Independent note-card layer: preserve the status card's existing shadow
+ * underneath, and never repaint the complete scene on a choreography tick. */
+static const Rect up_notes_band={0,318,854,102};
+static struct {bool valid;uint32_t pixels[854*102];} up_notes_cache;
+static uint64_t up_notes_sample_ms;
+static char up_notes_version[sizeof(((UpdateView*)0)->version)];
+static bool up_notes_older;
+static bool update_notes_visible(const UiView *v){
+    return !v->update_layer&&ui_update_sheet(v)==3&&update_view()->phase!=UPDATE_READY;
+}
 /* Network setup or a rejected local preparation can fail before a worker
  * exists. These are the explicit localized failures set by update_input,
  * not an inferred network outcome. Preserve the real backend phase so its
@@ -6219,7 +6236,10 @@ static bool update_motion_due(const UiView *v){
     if(mode==UP_MOTION_RAIL){
         UpdatePhase failed;const UpdatePhase phase=update_display_phase(v,&failed);
         return !up_stage_motion.initialized||up_stage_motion.phase!=phase||
-            up_stage_motion.failed_phase!=failed||update_stage_due(&up_stage_motion,false);
+            up_stage_motion.failed_phase!=failed||update_stage_due(&up_stage_motion,false)||
+            (update_notes_visible(v)&&(!up_notes_motion.initialized||
+                up_notes_motion.to!=(update_has_selected_notes(update_view())?1000u:0u)||
+                update_notes_due(&up_notes_motion,false)));
     }
     return false;
 }
@@ -6263,6 +6283,15 @@ static void draw_update_stage_nodes(const UpdateStageMotion *motion,uint64_t now
                 horizontal(cx-k-1,225+k,3,problem);
             }
         }else action_icon(cx-8,217,2,done?ICON_CHECK:marks[i],tint);
+        if(active&&motion->phase==UPDATE_CHECKING&&!reduced){
+            const uint64_t elapsed=now>=motion->started?now-motion->started:0;
+            for(int trail=5;trail>=0;--trail){
+                const UpdateCheckDot dot=update_check_dot(elapsed,(unsigned)trail);
+                const int d=(int)dot.diameter;
+                pill((Rect){cx+dot.x-d/2,225+dot.y-d/2,d,d},d/2,
+                    icon_mix(cream,accent,dot.intensity));
+            }
+        }
         if(node[i].label){
             const uint32_t label_tone=icon_mix(cream,active?ink:tint,node[i].label*255/1000);
             const int l=cx-94<34?34:cx-94,r=cx+94>820?820:cx+94;
@@ -6297,6 +6326,88 @@ static void draw_update_offer_animated_icon(void){
     if(!capture)up_motion_sample_ms=now;
     draw_update_discovery_badge(now,reduced);
 }
+/* Paint a note action as a full-width tile or a half tile. Keep title
+ * and version on one visual axis, but allocate each its own text extent. */
+static void draw_update_note_content(Rect r,const char *title,const char *version,PadButton key){
+    const int cy=r.y+r.h/2;
+    action_icon(r.x+16,cy-12,3,ICON_INFO,accent);
+    const int key_x=r.x+50;
+    draw_pad_button(key_x,cy-11,key,pad_colors(false));
+    const int text_x=key_x+pad_width(key)+9;
+    const int version_right=r.x+r.w-42;
+    const int available=version_right-text_x;
+    int vw=cloud_measure(version,1);
+    if(vw>available)vw=available;
+    const int version_x=version_right-vw;
+    const int title_w=version_x-text_x-12;
+    /* Ordinary version tags fit the same horizontal axis. For unusually
+     * long tags use two separated rows instead of truncating the action. */
+    if(title_w>=cloud_measure(title,2)){
+        fit_label(text_x,cy-7,title_w,2,ink,title);
+        if(vw>0)fit_label(version_x,cy-3,vw,1,muted,version);
+    }else if(available>0){
+        fit_label(text_x,cy-20,available,2,ink,title);
+        if(vw>0)fit_label(version_x,cy+10,vw,1,muted,version);
+    }
+    draw_touch_chevron(r.x+r.w-20,cy,true,accent);
+}
+static void draw_update_note_cards(const UiView *v,uint64_t now,bool reduced){
+    const UpdateView *u=update_view();
+    const bool selected=update_has_selected_notes(u);
+    const unsigned split=update_notes_split(&up_notes_motion,now,reduced);
+    const UpdateNotesWidths widths=update_notes_widths(split);
+    const Rect a={update_notes_open.x,update_notes_open.y,(int)widths.left,update_notes_open.h};
+    const Rect b={update_notes_open.x+update_notes_open.w-(int)widths.right,update_notes_open.y,(int)widths.right,update_notes_open.h};
+    const bool divided=selected||split!=0;
+    /* Bound both the full draw and partial repaint to the same layer. A
+     * directional left shadow from the growing card cannot stain its sibling. */
+    const Rect layer_clip=sc_clip;
+    sc_clip=up_notes_band;
+    if(b.w>=12){
+        card(b,accent,icon_mix(cream,accent,20));
+        /* Retain the selected tile's right-aligned content as it slides
+         * under the actual growing clip. No drawing into its neighbour. */
+        const Rect old=sc_clip;
+        const Rect final={update_notes_open.x+update_notes_open.w-(UPDATE_NOTES_W-UPDATE_NOTES_GAP)/2,
+            b.y,(UPDATE_NOTES_W-UPDATE_NOTES_GAP)/2,b.h};
+        sc_clip=b;
+        draw_update_note_content(final,cc_text(up_notes_older?CC_TX_UP_NOTES_SELECTED_CARD:CC_TX_UP_NOTES_NEW_CARD),
+            up_notes_version,v->wiimote_control?PAD_Y:PAD_R);
+        sc_clip=old;
+    }
+    card(a,accent,icon_mix(cream,accent,20));
+    draw_update_note_content(a,cc_text(divided?CC_TX_UP_NOTES_INSTALLED_CARD:CC_TX_UP_VIEW_NOTES_ACTION),CREAM_UPDATE_VERSION,
+        v->wiimote_control?PAD_X:PAD_L);
+    sc_clip=layer_clip;
+    if(!capture){up_notes_motion.painted=split;up_notes_sample_ms=now;}
+}
+static void draw_update_notes_actions(const UiView *v){
+    const uint64_t now=OSTicksToMilliseconds(OSGetSystemTime());
+    const bool visible=update_notes_visible(v);
+    const bool reduce=(notch_options&NOTCH_REDUCE_MOTION)||!visible||capture;
+    const UpdateView *u=update_view();
+    const bool selected=update_has_selected_notes(u);
+    if(capture){
+        /* Capture must not advance an in-flight geometry or overwrite the
+         * pointer's last-presented hit rect. */
+        UpdateNotesMotion saved=up_notes_motion;
+        char version[sizeof(up_notes_version)];memcpy(version,up_notes_version,sizeof(version));
+        const bool older=up_notes_older;
+        update_notes_sync(&up_notes_motion,selected,now,true);
+        if(selected){snprintf(up_notes_version,sizeof(up_notes_version),"%s",u->version);up_notes_older=u->downgrade;}
+        draw_update_note_cards(v,now,true);
+        up_notes_motion=saved;memcpy(up_notes_version,version,sizeof(version));up_notes_older=older;
+        return;
+    }
+    if(selected){snprintf(up_notes_version,sizeof(up_notes_version),"%s",u->version);up_notes_older=u->downgrade;}
+    update_notes_sync(&up_notes_motion,selected,now,reduce);
+    if(visible){
+        for(int y=0;y<up_notes_band.h;++y)memcpy(up_notes_cache.pixels+(size_t)y*up_notes_band.w,
+            canvas+(up_notes_band.y+y)*WIDTH+up_notes_band.x,(size_t)up_notes_band.w*4);
+        up_notes_cache.valid=true;
+    }
+    draw_update_note_cards(v,now,reduce);
+}
 /* Called only on lightweight animation ticks in the modal, after its static
  * content has been uploaded. No worker data, selection, or full-screen
  * blur/snapshot is modified. */
@@ -6308,12 +6419,28 @@ static bool update_motion_partial(const UiView *v){
         UpdatePhase failed;const UpdatePhase phase=update_display_phase(v,&failed);
         if(up_stage_motion.phase!=phase||up_stage_motion.failed_phase!=failed)return false;
     }
-    update_motion_restore();up_motion_sample_ms=now;
-    if(mode==UP_MOTION_RAIL)draw_update_stage_nodes(&up_stage_motion,now,false);
-    else draw_update_discovery_badge(now,false);
+    bool full_upload=false;
+    const bool notes=update_notes_visible(v)&&up_notes_cache.valid&&update_notes_due(&up_notes_motion,false);
+    if(mode!=UP_MOTION_RAIL||update_stage_due(&up_stage_motion,false)){
+        update_motion_restore();up_motion_sample_ms=now;
+        if(mode==UP_MOTION_RAIL)draw_update_stage_nodes(&up_stage_motion,now,false);
+        else draw_update_discovery_badge(now,false);
+        if(renderer){
+            Rect r=up_motion_cache.area;SDL_Rect band={r.x,r.y,r.w,r.h};
+            full_upload=!upload_scene_part(&band,canvas+(size_t)r.y*WIDTH+r.x);
+        }
+    }
+    if(notes){
+        for(int y=0;y<up_notes_band.h;++y)memcpy(canvas+(up_notes_band.y+y)*WIDTH+up_notes_band.x,
+            up_notes_cache.pixels+(size_t)y*up_notes_band.w,(size_t)up_notes_band.w*4);
+        draw_update_note_cards(v,now,false);
+        if(renderer){
+            const Rect r=up_notes_band;SDL_Rect band={r.x,r.y,r.w,r.h};
+            if(!upload_scene_part(&band,canvas+(size_t)r.y*WIDTH+r.x))full_upload=true;
+        }
+    }
     if(renderer){
-        Rect r=up_motion_cache.area;SDL_Rect band={r.x,r.y,r.w,r.h};
-        if(!upload_scene_part(&band,canvas+(size_t)r.y*WIDTH+r.x))update_scene();
+        if(full_upload)update_scene();
         for(unsigned i=0;i<2;++i)if(shelf_scene[i].tv==texture)shelf_scene[i].valid=false;
     }
     return true;
@@ -6328,6 +6455,11 @@ static void update_motion_presented(const UiView *v){
         up_discovery_motion.fresh?now:up_motion_sample_ms,reduce);
     if(mode!=UP_MOTION_DISCOVERY && !v->update_notes_from_offer)
         update_discovery_sync(&up_discovery_motion,false,now,reduce);
+    if(update_notes_visible(v))update_notes_presented(&up_notes_motion,now,up_notes_sample_ms,reduce);
+    else {
+        up_notes_cache.valid=false;
+        if(!ui_update_sheet(v))up_notes_motion=(UpdateNotesMotion){0};
+    }
     if(!mode)up_motion_cache.valid=false;
 }
 
@@ -6369,7 +6501,13 @@ static void draw_update_settings(const UiView *view)
     action_icon(34,30,4,ICON_TRAY,accent);
     fit_label(87,19,484,1,muted,cc_text(CC_TX_CREAMCLOUD_WII_U_1238));
     fit_label(87,42,484,3,ink,cc_text(CC_TX_UPDATES_0142));
-    if(!waiting)shortcut_id(update_diag_entry,CC_TX_UP_DIAG_ENTRY);
+    if(!waiting){
+        /* Remote 2 belongs to selected-release notes when both tiles are
+         * present. The diagnostics touch target remains available. */
+        if(view->wiimote_control&&update_has_selected_notes(update))
+            shortcut_id(update_diag_entry,CC_TX_UP_DIAG_PLAIN);
+        else shortcut_id(update_diag_entry,CC_TX_UP_DIAG_ENTRY);
+    }
 
     const bool has_new=phase!=UPDATE_CURRENT && update->version[0];
     const char *new_version=has_new?update->version:phase==UPDATE_CURRENT?cc_text(CC_TX_NO_NEW_VERSION_0979):
@@ -6410,14 +6548,9 @@ static void draw_update_settings(const UiView *view)
     if(phase==UPDATE_ERROR)cloud_wrap(42,278,770,1,problem,status,2);
     else fit_label(42,294,770,1,muted,status);
 
-    /* A single viewer owns both release notes, including when no update exists. */
-    const bool new_notes=has_new;
-    card(update_notes_open,accent,icon_mix(cream,accent,20));
-    action_icon(update_notes_open.x+16,update_notes_open.y+25,3,ICON_INFO,accent);
-    draw_pad_button(update_notes_open.x+53,update_notes_open.y+10,PAD_X,pad_colors(false));
-    fit_label(update_notes_open.x+84,update_notes_open.y+13,665,2,ink,cc_text(CC_TX_UP_VIEW_NOTES_ACTION));
-    fit_label(update_notes_open.x+84,update_notes_open.y+43,665,1,muted,new_notes?update->version:CREAM_UPDATE_VERSION);
-    draw_touch_chevron(update_notes_open.x+778,update_notes_open.y+35,true,accent);
+    /* One notes viewer; the card morphs into two independently addressed
+     * installed/selected actions only when a real alternate release exists. */
+    draw_update_notes_actions(view);
     if(phase!=UPDATE_VERIFYING && phase!=UPDATE_INSTALLING)shortcut_id(update_back,CC_TX_B_BACK_0208);
     if(browsing){
         const bool newer=update->release_index>0,older=update->release_index+1<update->release_count;
@@ -6428,8 +6561,8 @@ static void draw_update_settings(const UiView *view)
         draw_touch_chevron(update_version_next.x+22,update_version_next.y+22,true,newer?accent:muted);
         /* The oldest verifiable entry is 1, the newest is N at the right. */
         char count[64];snprintf(count,sizeof(count),cc_text(CC_TX_U_OF_U_0024),update->release_count-update->release_index,update->release_count);
-        centered_notch_label(307,235,379,426,1,muted,cc_text(CC_TX_UP_CATALOG_VERSIONS));
-        centered_notch_label(307,235,379,446,1,ink,count);
+        centered_notch_label(262,161,363,426,1,muted,cc_text(CC_TX_UP_CATALOG_VERSIONS));
+        centered_notch_label(262,161,363,446,1,ink,count);
     }
     const char *action=update_action_title(view);
     if(action)shortcut_state(update_primary_button,action,true);
@@ -6441,9 +6574,9 @@ static void draw_update_settings(const UiView *view)
 static void update_reader_tab(Rect r,CcTextId id,bool chosen,bool selected_release)
 {
     if(!render_wiimote){shortcut_state_id(r,id,chosen);return;}
-    /* Wii Remote really does have left/right navigation in this reader. Its
-     * hint must match that physical mapping, rather than an unavailable L/R. */
-    const PadButton key=selected_release?PAD_RIGHT:PAD_LEFT;
+    /* Keep the same physical Remote 1/2 notes shortcuts as the overview.
+     * Left/right navigation still works as an additional reader shortcut. */
+    const PadButton key=selected_release?PAD_Y:PAD_X;
     const int key_w=pad_width(key),text_x=r.x+key_w+21;
     const char *description=cc_text(id);
     if(description[0]&&description[1]==' '&&description[2]==' ')description+=3;
@@ -6480,7 +6613,7 @@ static void draw_update_sheet(const UiView *view)
         pill((Rect){89,358,671,2},1,border);
         shortcut_id(update_reader_back,CC_TX_B_BACK_0206);
         update_reader_tab(update_reader_installed,CC_TX_UP_NOTE_CURRENT,view->update_notes_current,false);
-        if((update->version[0]||update->notes[0])&&update->phase!=UPDATE_CURRENT)
+        if(update_has_selected_notes(update))
             update_reader_tab(update_reader_new,CC_TX_UP_NOTE_SELECTED,!view->update_notes_current,true);
         char range[80];const size_t shown=first+rows+partial;
         const size_t last=shown<update_notes_cache.count?shown:update_notes_cache.count;
@@ -13584,8 +13717,9 @@ static void draw_detected_update(const UiView *v){
     action_icon(94,249,3,ICON_INFO,have_notes?accent:muted);
     fit_label(135,239,602,2,have_notes?ink:muted,cc_text(CC_TX_UP_NEW_NOTES));
     if(have_notes){
-        draw_pad_button(135,264,PAD_X,pad_colors(false));
-        fit_label(165,269,572,1,muted,cc_text(CC_TX_UP_OPEN_NOTES));
+        const PadButton key=v->wiimote_control?PAD_Y:PAD_R;
+        draw_pad_button(135,264,key,pad_colors(false));
+        fit_label(135+pad_width(key)+8,269,560,1,muted,cc_text(CC_TX_UP_OPEN_NOTES));
     }else fit_label(135,269,602,1,muted,cc_text(CC_TX_UP_NO_NOTES));
     if(have_notes)draw_touch_chevron(750,262,true,accent);
     if(v->update_save_error)fit_label(90,320,674,1,ink,cc_text(CC_TX_UP_SAVE_ERROR));

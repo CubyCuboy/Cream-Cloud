@@ -854,8 +854,14 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
             if (in & WPAD_BUTTON_DOWN) buttons |= VPAD_BUTTON_DOWN;
             if ((in & WPAD_BUTTON_A) && !pointer_a) buttons |= VPAD_BUTTON_A;
             if (back) buttons |= VPAD_BUTTON_B;
-            if (in & WPAD_BUTTON_1) buttons |= VPAD_BUTTON_X;
-            if (in & WPAD_BUTTON_2) buttons |= VPAD_BUTTON_Y;
+            /* During the updater, physical Remote 1/2 are the installed/
+             * selected notes equivalents of L/R. Keep 2 for diagnostics
+             * when there is only the installed note card; preserve READY's
+             * restart and every other screen's normal X/Y mappings. */
+            const bool update_keys=ui_update_sheet(layout)&&!layout->update_layer&&update_view()->phase!=UPDATE_READY;
+            if (in & WPAD_BUTTON_1) buttons |= update_keys?VPAD_BUTTON_L:VPAD_BUTTON_X;
+            if (in & WPAD_BUTTON_2) buttons |= ((update_keys&&(layout->update_notes_full||update_has_selected_notes(update_view())))||
+                layout->update_layer==UPDATE_LAYER_OFFER)?VPAD_BUTTON_R:VPAD_BUTTON_Y;
             /* Plus and minus were resolved together before pointer dispatch. */
         }
     }
@@ -2196,10 +2202,10 @@ static bool update_input(int hit,uint32_t buttons,bool *network,bool *ac,bool ot
         if(hit==UI_UPDATE_NOTES_INSTALLED || (hit==UI_NONE&&(buttons&(VPAD_BUTTON_L|VPAD_BUTTON_LEFT)))){
             if(!view.update_notes_current){ui_update_notes_reset();view.update_notes_current=true;view.update_scroll=0;audio_play(SOUND_TAB);}return true;
         }
-        if((hit==UI_UPDATE_NOTES_FULL || (hit==UI_NONE&&(buttons&(VPAD_BUTTON_R|VPAD_BUTTON_RIGHT)))) && (update_view()->version[0]||update_view()->notes[0])&&phase!=UPDATE_CURRENT){
+        if((hit==UI_UPDATE_NOTES_FULL || (hit==UI_NONE&&(buttons&(VPAD_BUTTON_R|VPAD_BUTTON_RIGHT)))) && update_has_selected_notes(update_view())){
             if(view.update_notes_current){ui_update_notes_reset();view.update_notes_current=false;view.update_scroll=0;audio_play(SOUND_TAB);}return true;
         }
-        if(hit==UI_BACK || (buttons&(VPAD_BUTTON_B|VPAD_BUTTON_X))){
+        if(hit==UI_BACK || (buttons&VPAD_BUTTON_B)){
             ui_update_notes_reset();view.update_notes_full=false;view.update_scroll=0;
             if(view.update_notes_from_offer){
                 view.update_notes_from_offer=false;view.home=true;view.settings_open=false;
@@ -2224,11 +2230,10 @@ static bool update_input(int hit,uint32_t buttons,bool *network,bool *ac,bool ot
         }
     }
     if(!view.update_confirm){
-        const bool have_new=(update_view()->version[0]||update_view()->notes[0]) && phase!=UPDATE_CURRENT;
-        if(hit==UI_UPDATE_NOTES_INSTALLED || (buttons&VPAD_BUTTON_L) ||
-           (!have_new && (hit==UI_UPDATE_NOTES_FULL || (buttons&VPAD_BUTTON_X))) ||
-           (have_new && (hit==UI_UPDATE_NOTES_FULL || (buttons&(VPAD_BUTTON_X|VPAD_BUTTON_R))))){
-            view.update_notes_current=hit==UI_UPDATE_NOTES_INSTALLED||(buttons&VPAD_BUTTON_L)||!have_new;
+        const bool have_new=update_has_selected_notes(update_view());
+        if(hit==UI_UPDATE_NOTES_INSTALLED || (hit==UI_NONE&&(buttons&VPAD_BUTTON_L)) ||
+           (have_new&&(hit==UI_UPDATE_NOTES_FULL || (hit==UI_NONE&&(buttons&VPAD_BUTTON_R))))){
+            view.update_notes_current=hit==UI_UPDATE_NOTES_INSTALLED||(hit==UI_NONE&&(buttons&VPAD_BUTTON_L));
             view.update_notes_from_offer=false;view.update_notes_full=true;view.update_scroll=0;
             audio_play(SOUND_OPEN);return true;
         }

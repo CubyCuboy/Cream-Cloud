@@ -90,12 +90,67 @@ static inline bool update_stage_sync(UpdateStageMotion *m,UpdatePhase phase,Upda
     return true;
 }
 static inline bool update_stage_due(const UpdateStageMotion *m,bool reduced){
-    return m->initialized&&!reduced&&!m->settled;
+    return m->initialized&&!reduced&&(!m->settled||m->phase==UPDATE_CHECKING);
 }
 static inline void update_stage_presented(UpdateStageMotion *m,uint64_t now,bool reduced){
     if(reduced){m->settled=true;m->changed=false;return;}
     if(m->changed){m->started=now;m->changed=false;}
     else if(update_stage_age(m,now)>=UPDATE_STAGE_MS)m->settled=true;
+}
+/* Activity, not a progress indicator: a small orbit continues for as long
+ * as CHECKING is real, then leaves the terminal stage pulse to the result.
+ * Interpolate 24 fixed samples to avoid trig or allocation on every frame. */
+typedef struct {int x,y;unsigned diameter,intensity;} UpdateCheckDot;
+static inline UpdateCheckDot update_check_dot(uint64_t elapsed,unsigned i){
+    static const int8_t xs[24]={23,22,20,16,11,6,0,-6,-11,-16,-20,-22,-23,-22,-20,-16,-11,-6,0,6,11,16,20,22};
+    static const int8_t ys[24]={0,6,11,16,20,22,23,22,20,16,11,6,0,-6,-11,-16,-20,-22,-23,-22,-20,-16,-11,-6};
+    const unsigned phase=((unsigned)(elapsed%1200u)+1200u-(i%6)*50u)%1200u;
+    const unsigned a=phase/50u,b=(a+1u)%24u,t=phase%50u;
+    return (UpdateCheckDot){xs[a]+(xs[b]-xs[a])*(int)t/50,
+        ys[a]+(ys[b]-ys[a])*(int)t/50,i<2?6u:4u,240u-(i%6)*33u};
+}
+/* Shared geometry for paint and pointer: single card width 806, split
+ * endpoints exactly 397/397 separated by 12. The right card grows in from
+ * the outside edge; reversing mid-flight starts from the displayed width. */
+enum { UPDATE_NOTES_MS=240, UPDATE_NOTES_GAP=12, UPDATE_NOTES_H=74, UPDATE_NOTES_W=806 };
+typedef struct {unsigned left,right,gap;} UpdateNotesWidths;
+static inline UpdateNotesWidths update_notes_widths(unsigned split){
+    if(split>1000u)split=1000u;
+    const unsigned right=(UPDATE_NOTES_W-UPDATE_NOTES_GAP)/2u*split/1000u;
+    const unsigned gap=UPDATE_NOTES_GAP*split/1000u;
+    return (UpdateNotesWidths){UPDATE_NOTES_W-right-gap,right,gap};
+}
+typedef struct {
+    uint64_t started;unsigned from,to,painted;
+    bool initialized,changed,settled;
+} UpdateNotesMotion;
+static inline unsigned update_notes_age(const UpdateNotesMotion *m,uint64_t now){
+    const uint64_t dt=now>=m->started?now-m->started:0;
+    return dt>=UPDATE_NOTES_MS?UPDATE_NOTES_MS:(unsigned)dt;
+}
+static inline unsigned update_notes_split(const UpdateNotesMotion *m,uint64_t now,bool reduce){
+    if(reduce||m->settled)return m->to;
+    return (unsigned)((int)m->from+((int)m->to-(int)m->from)*(int)update_ease(update_notes_age(m,now),UPDATE_NOTES_MS)/1000);
+}
+static inline bool update_notes_sync(UpdateNotesMotion *m,bool selected,uint64_t now,bool reduce){
+    const unsigned goal=selected?1000u:0u;
+    if(m->initialized&&m->to==goal){
+        if(reduce){m->settled=true;m->from=m->painted=goal;}
+        return false;
+    }
+    const unsigned from=m->initialized?m->painted:0u;
+    *m=(UpdateNotesMotion){.started=now,.from=from,.to=goal,.painted=reduce?goal:from,
+        .initialized=true,.changed=!reduce&&from!=goal,.settled=reduce||from==goal};
+    return true;
+}
+static inline bool update_notes_due(const UpdateNotesMotion *m,bool reduce){
+    return m->initialized&&!reduce&&!m->settled;
+}
+static inline void update_notes_presented(UpdateNotesMotion *m,uint64_t now,uint64_t sample,bool reduce){
+    if(!m->initialized)return;
+    if(reduce){m->settled=true;m->changed=false;m->painted=m->to;return;}
+    if(m->changed){m->started=now;m->changed=false;}
+    else if(update_notes_age(m,sample)>=UPDATE_NOTES_MS){m->settled=true;m->painted=m->to;}
 }
 typedef struct {uint64_t started;bool active,settled,fresh;} UpdateDiscoveryMotion;
 static inline void update_discovery_sync(UpdateDiscoveryMotion *m,bool visible,uint64_t now,bool reduced){

@@ -71,7 +71,7 @@ int main(void) {
     assert(update_input(UI_UPDATE_CHECK,0,&net,&ac,false));
     assert(net && checks==1 && fake.phase==UPDATE_CHECKING);
     assert(update_input(UI_BACK,0,&net,&ac,false) && cancels==1 && fake.phase==UPDATE_IDLE);
-    fake.phase=UPDATE_AVAILABLE;strcpy(fake.notes,"new");
+    fake.phase=UPDATE_AVAILABLE;strcpy(fake.version,"0.9.10");strcpy(fake.notes,"new");
     assert(update_input(UI_UPDATE_NOTES_INSTALLED,0,&net,&ac,false)&&view.update_notes_full&&view.update_notes_current);
     for(unsigned i=0;i<30;++i)update_input(UI_UPDATE_NOTES_DOWN,0,&net,&ac,false);
     assert(view.update_scroll==12);

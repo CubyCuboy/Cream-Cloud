@@ -15,8 +15,8 @@ assert 'draw_update_stage_rail(view);' in draw
 assert 'progress_bar((Rect){42,278,770,4},(int)percent,tone);' in draw
 assert 'phase==UPDATE_ERROR&&*error_status?error_status' in draw
 assert 'update_version_failure(' in draw and 'if(phase==UPDATE_ERROR)cloud_wrap(42,278,770,1,problem,status,2);' in draw
-assert 'draw_pad_button(update_notes_open.x+53,update_notes_open.y+10,PAD_X,pad_colors(false));' in draw
-assert 'if (in & WPAD_BUTTON_1) buttons |= VPAD_BUTTON_X;' in main
+assert 'draw_update_notes_actions(view);' in draw and 'v->wiimote_control?PAD_X:PAD_L' in ui and 'v->wiimote_control?PAD_Y:PAD_R' in ui
+assert 'if (in & WPAD_BUTTON_1) buttons |= update_keys?VPAD_BUTTON_L:VPAD_BUTTON_X;' in main
 assert 'draw_update_discovery_badge(now,false);' in ui and 'else update_motion_partial(view);' in ui
 assert 'worker_view.failed_phase=(UpdatePhase)atomic_load(&worker_phase);' in worker
 assert 'view.failed_phase=UPDATE_DOWNLOADING;view.phase=UPDATE_ERROR;' in worker
@@ -64,7 +64,7 @@ static void centered_notch_label(int c,int l,int r,int y,int z,uint32_t color,co
 static void reset(void){pills=lines=labels=icons=checks=red_pixels=0;}
 static void settled(UpdateStageMotion *m,uint64_t now){
  // Start only after presenting the initial frame, then reach exact endpoint.
- update_stage_presented(m,now,false);update_stage_presented(m,now+UPDATE_STAGE_MS,false);assert(!update_stage_due(m,false));
+ update_stage_presented(m,now,false);update_stage_presented(m,now+UPDATE_STAGE_MS,false);assert(update_stage_due(m,false)==(m->phase==UPDATE_CHECKING));
 }
 int main(void){
  UpdateStageMotion m={0};
@@ -78,9 +78,13 @@ int main(void){
  assert(update_stage_state(UPDATE_IDLE,UPDATE_IDLE).visible==1);
  assert(update_stage_sync(&m,UPDATE_CHECKING,UPDATE_IDLE,100,false));
  assert(m.stage.visible==1&&m.stage.active==0&&update_stage_node(&m,0,100,false).x==427);
- reset();draw_update_stage_nodes(&m,100,false);assert(icons==1&&labels==1&&lines==0);
+ reset();draw_update_stage_nodes(&m,100,false);assert(icons==1&&labels==1&&lines==0&&pills>=7);
+ Rect first_orbit=dots[pills-1];
+ reset();draw_update_stage_nodes(&m,520,false);assert(icons==1&&labels==1&&lines==0);
+ assert(dots[pills-1].x!=first_orbit.x||dots[pills-1].y!=first_orbit.y);
+ reset();draw_update_stage_nodes(&m,520,true);assert(pills==2);
  settled(&m,130);
- assert(!update_stage_sync(&m,UPDATE_CHECKING,UPDATE_IDLE,1000,false)&&!update_stage_due(&m,false));
+ assert(!update_stage_sync(&m,UPDATE_CHECKING,UPDATE_IDLE,1000,false)&&update_stage_due(&m,false));
  // No update remains a single checked stage, not a pretend complete install.
  update_stage_sync(&m,UPDATE_CURRENT,UPDATE_IDLE,1100,false);settled(&m,1130);
  reset();draw_update_stage_nodes(&m,1450,false);assert(icons==1&&checks==1&&lines==0);

@@ -65,9 +65,9 @@
             if(old!=view.update_choice){audio_play(SOUND_MOVE);dirty=true;}
             int act=tap<=UI_UP_ACTION0&&tap>UI_UP_ACTION0-(int)count?UI_UP_ACTION0-tap:-1;
             if((keys&VPAD_BUTTON_A)&&act<0)act=(int)view.update_choice;
-            /* Native routing maps Wii Remote 1 to VPAD_BUTTON_X. Both
-               the styled key and tapping the notes tile use this same action. */
-            if(view.update_layer==UPDATE_LAYER_OFFER && count==5 && (keys&VPAD_BUTTON_X))act=4;
+            /* The detected offer addresses the same selected notes with R
+               (physical Remote 2) or an explicit pointer/touch tile. */
+            if(view.update_layer==UPDATE_LAYER_OFFER && count==5 && (keys&VPAD_BUTTON_R))act=4;
             if(keys&VPAD_BUTTON_B)act=view.update_layer==UPDATE_LAYER_OFFER?1:2;
             if(act>=0){
                 bool ok=true;

@@ -14,6 +14,12 @@ typedef struct {
     bool downgrade;
     char version[32],notes[16384],status[192],filename[96];
 } UpdateView;
+/* A selected alternate verified release owns its own notes; checking must
+ * not expose stale release metadata and the installed version stays one card. */
+static inline bool update_has_selected_notes(const UpdateView *v){
+    return v->version[0] && v->phase!=UPDATE_IDLE &&
+        v->phase!=UPDATE_CHECKING && v->phase!=UPDATE_CURRENT && v->phase!=UPDATE_READY;
+}
 /* Calls are made by the UI thread, after curl_global_init for check/install. */
 const UpdateView *update_view(void);
 const char *update_installed_notes(void);
