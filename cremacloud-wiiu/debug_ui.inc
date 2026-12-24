@@ -1,26 +1,60 @@
-/* Focus moves independently from records: same controls on GamePad and TV. */
+/* One full-size console document with a fixed toolbar and shared scroll rail.
+   Logical rectangles are transformed once by the workspace for both displays. */
+static void setting_switch(Rect,const Palette*,bool,bool);
 static Rect debug_control(const CcDebugView *d,unsigned i){
-    static const Rect plain[]={{168,121,160,38},{334,121,160,38},{500,121,162,38},{668,121,171,38},{168,395,114,38},{288,395,114,38},{408,395,430,38}};
-    static const Rect review[]={{168,395,112,38},{286,395,112,38},{404,395,138,38},{548,395,139,38},{693,395,145,38}};
-    return d->preview?review[i]:plain[i];
+    static const Rect controls[]={
+        {168,111,105,33},{279,111,105,33},{390,111,145,33},{541,111,142,33},{689,111,149,33},
+        {168,150,163,29},{337,150,163,29},{506,150,163,29},{675,150,163,29},
+        {589,439,249,35},{279,439,178,35},{463,439,178,35},{647,439,191,35}
+    };
+    (void)d;
+    return i<sizeof(controls)/sizeof(controls[0])?controls[i]:(Rect){0,0,0,0};
 }
-static unsigned dbg_controls(const CcDebugView *d){return d->preview?5:7;}
-static const Rect debug_console={168,164,671,224};
-static Rect debug_event_row(unsigned i){return (Rect){176,189+(int)i*32,630,31};}
+static const Rect debug_console={168,184,670,248};
+static const Rect debug_viewport={180,209,633,216};
+enum { DEBUG_ROW_PITCH=54 };
+static Rect debug_event_row(unsigned i){return (Rect){debug_viewport.x,debug_viewport.y+(int)i*DEBUG_ROW_PITCH,debug_viewport.w,DEBUG_ROW_PITCH-1};}
 static int debug_hit(const UiView *v,int x,int y){
-    if(contains(proto_settings_back,x,y))return UI_BACK;
+    if(!v->debug.state&&contains(proto_settings_back,x,y))return UI_BACK;
     if(v->debug.detail||v->debug.state)return UI_NONE;
-    for(unsigned i=0;i<dbg_controls(&v->debug);i++)if(contains(debug_control(&v->debug,i),x,y))return (int)i;
-    for(unsigned i=0;i<v->debug.window.count;i++)if(contains(debug_event_row(i),x,y))return 20+(int)i;
+    for(unsigned i=DBG_UI_CURRENT;i<=DBG_UI_DRIVE;++i)
+        if(cc_debug_control_enabled(&v->debug,i)&&contains(debug_control(&v->debug,i),x,y))return (int)i;
+    if(contains(debug_viewport,x,y)){
+        const int shift=sc_owner==SC_DEBUG?sc_pos()%DEBUG_ROW_PITCH:0;
+        unsigned row=(unsigned)(y-debug_viewport.y+shift)/DEBUG_ROW_PITCH;
+        if(row<v->debug.window.count || (row==CC_DBG_ROWS&&shift&&v->debug.window.has_next))
+            return DBG_UI_ROW+(int)row;
+    }
     return UI_NONE;
 }
 static unsigned debug_label(const CcDebugView *d,unsigned i){
-    if(d->preview){static const unsigned p[]={CC_TX_PREVIOUS_0165,CC_TX_NEXT_0932,CC_TX_SAVE_TO_SD_0488,1812,1815};return p[i];}
-    if(!i)return d->previous?1803:1802;
-    if(i==1){static const unsigned fs[]={1804,1805,1806,1807};return fs[d->filter%4];}
-    if(i==2)return d->oldest?CC_TX_ACT_OLDEST:CC_TX_ACT_NEWEST;
-    if(i==3)return cc_debug_verbose()?1816:1817;
-    return i==4?(d->oldest?1814:1813):i==5?(d->oldest?1813:1814):1818;
+    switch(i){
+    case DBG_UI_CURRENT:return CC_TX_DEBUG_CURRENT;
+    case DBG_UI_PREVIOUS:return CC_TX_DEBUG_PREVIOUS;
+    case DBG_UI_ORDER:return d->oldest?CC_TX_DBG_1814:CC_TX_DBG_1813;
+    case DBG_UI_FOLLOW:return d->follow?CC_TX_DEBUG_LIVE:CC_TX_DEBUG_PAUSED;
+    case DBG_UI_VERBOSE:return CC_TX_DEBUG_VERBOSE;
+    case DBG_UI_ALL:return CC_TX_ALL_1031;
+    case DBG_UI_ERRORS:return CC_TX_DEBUG_ERRORS;
+    case DBG_UI_VIDEO:return CC_TX_DEBUG_VIDEO;
+    case DBG_UI_ACTIVITY:return CC_TX_ACTIVITY_0139;
+    case DBG_UI_REVIEW:return CC_TX_DBG_1818;
+    case DBG_UI_SD:return CC_TX_SAVE_TO_SD_0488;
+    case DBG_UI_LAN:return CC_TX_DBG_1812;
+    case DBG_UI_DRIVE:return CC_TX_DBG_1815;
+    default:return CC_TX_EMPTY;
+    }
+}
+static CcTextId debug_severity(const CcDbgEvent *e){
+    return e->kind==DBG_ERROR?CC_TX_ERROR_1216:e->kind==DBG_SESSION?CC_TX_DEBUG_SESSION:
+           e->kind==DBG_VIDEO?CC_TX_DEBUG_VIDEO:CC_TX_DEBUG_EVENT;
+}
+static uint32_t debug_severity_tone(const CcDbgEvent *e){
+    return e->kind==DBG_ERROR?theme_error():e->kind==DBG_SESSION?green:e->kind==DBG_VIDEO?accent:muted;
+}
+static void debug_stamp(const CcDbgEvent *e,char *stamp,size_t n,bool full){
+    snprintf(stamp,n,"--");time_t t=(time_t)e->epoch;struct tm ts;struct tm *dt=cc_dbg_time(t,&ts)?&ts:NULL;
+    if(dt)strftime(stamp,n,full?"%Y-%m-%d %H:%M:%S UTC":"%H:%M:%S",dt);
 }
 static const char *debug_event_title(const CcDbgEvent *e){
     if(!strncmp(e->detail,"session-start",13))return cc_text(1830);
@@ -34,52 +68,106 @@ static const char *debug_event_title(const CcDbgEvent *e){
 static void draw_debug(const UiView *v){
 #include "workspace_begin.inc"
     const CcDebugView *d=&v->debug;
+    const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
     draw_proto_shell(v,7);draw_notch(v);
-    label(168,86,667,3,ink,cc_text(d->preview?1819:1800));
+    label(168,80,475,3,ink,cc_text(d->preview?CC_TX_DBG_1819:CC_TX_DBG_1800));
+
     if(d->detail){
-        const CcDbgEvent *e=&d->selected_event;char stamp[56]="--";time_t t=(time_t)e->epoch;struct tm ts;struct tm *dt=cc_dbg_time(t,&ts)?&ts:NULL;
-        if(dt)strftime(stamp,sizeof(stamp),"%Y-%m-%d %H:%M:%S UTC",dt);
-        card((Rect){168,138,669,265},border,cream);label(184,158,629,2,ink,debug_event_title(e));
-        fit_label(184,191,624,1,muted,stamp);
-        cloud_wrap(184,220,619,2,e->kind==DBG_ERROR?accent:ink,e->detail,7);
+        const CcDbgEvent *e=&d->selected_event;char stamp[48];
+        debug_stamp(e,stamp,sizeof(stamp),true);
+        card((Rect){168,115,670,310},border,cream);
+        settings_panel_heading(pane_x(pane_wide,182),125,pane_x(pane_wide,824)-pane_x(pane_wide,182),p,cc_text(CC_TX_DEBUG_RECORD_DETAIL));
+        fit_label(182,171,615,2,ink,debug_event_title(e));
+        uint32_t tone=debug_severity_tone(e);
+        pill((Rect){182,199,136,29},7,icon_mix(cream,tone,100));
+        fit_label(194,206,111,1,ink,cc_text(debug_severity(e)));
+        fit_label(340,206,467,1,muted,stamp);
+        horizontal(pane_x(pane_wide,184),237,pane_x(pane_wide,822)-pane_x(pane_wide,184),border);
+        cloud_wrap(184,247,634,2,ink,e->detail,9);
         shortcut_id(proto_settings_back,CC_TX_B_BACK_0208);return;
     }
-    if(d->preview)fit_label(169,137,665,1,muted,cc_text(CC_TX_DEBUG_CONSOLE_PREVIEW));
-    for(unsigned i=0;i<dbg_controls(d);i++){Rect r=debug_control(d,i);bool focus=d->focus==i;
-        card(r,focus?accent:border,focus?beige:cream);if(focus)focus_line(r);
-        Icon mark=d->preview?(i<2?ICON_MOTION:i==2?ICON_SAVE:i==3?ICON_LAN:ICON_CLOUD):
-            (i==0?ICON_SAVE:i==1?ICON_SEARCH:i==2?ICON_MOTION:i==3?ICON_INFO:i==6?ICON_SEND:ICON_MOTION);
-        if(r.w>=145){
-            action_icon(r.x+9,r.y+11,2,mark,accent);
-            fit_label(r.x+33,r.y+13,r.w-41,1,ink,cc_text((CcTextId)debug_label(d,i)));
-        }else fit_label(r.x+9,r.y+13,r.w-18,1,ink,cc_text((CcTextId)debug_label(d,i)));}
-    /* One console, stable rows and a scroll rail; only event details open
-       their own page. The bounded runtime window is never an SD file read. */
-    card(debug_console,border,icon_mix(cream,beige,42));
-    fit_label(180,169,360,1,accent,cc_text(CC_TX_DEBUG_EVENT_COL));
-    fit_label(650,169,138,1,accent,cc_text(CC_TX_DEBUG_TIME_COL));
-    horizontal(pane_x(pane_wide,177),185,pane_x(pane_wide,833)-pane_x(pane_wide,177),border);
-    sc_open(SC_DEBUG,(Rect){176,189,630,195},32,1,CC_DBG_ROWS,0,d->window.total,d->offset);
-    if(!d->window.count)fit_label(183,248,638,2,muted,cc_text(1821));
-    for(unsigned i=0;i<d->window.count;i++){
-        const CcDbgEvent *e=&d->window.rows[i];Rect r=debug_event_row(i);
-        if(i%2==0)pill(r,5,cream);
-        char stamp[84]="--";time_t t=(time_t)e->epoch;struct tm ts;struct tm *tm=cc_dbg_time(t,&ts)?&ts:NULL;
-        if(tm)strftime(stamp,sizeof(stamp),"%H:%M:%S",tm);
-        pill((Rect){r.x+3,r.y+7,4,19},2,e->kind==DBG_ERROR?theme_error():e->kind==DBG_VIDEO?accent:muted);
-        fit_label(r.x+14,r.y+2,470,1,e->kind==DBG_ERROR?theme_error():ink,debug_event_title(e));
-        fit_label(r.x+r.w-114,r.y+2,107,1,ink,stamp);
-        fit_label(r.x+14,r.y+16,r.w-24,1,muted,e->detail);
+
+    char started[48]="--";CcDbgEvent t={.epoch=d->window.started};
+    debug_stamp(&t,started,sizeof(started),true);
+    fit_label(625,86,213,1,muted,d->previous&&d->window.unclean?cc_text(CC_TX_DEBUG_INTERRUPTED):started);
+
+    if(d->preview){
+        card((Rect){168,111,670,68},border,cream);
+        action_icon(182,127,3,ICON_INFO,accent);
+        fit_label(211,119,609,2,ink,cc_text(CC_TX_DEBUG_REVIEWED));
+        cloud_wrap(211,138,605,1,v->settings_notice[0]?ink:muted,
+            v->settings_notice[0]?v->settings_notice:cc_text(CC_TX_DEBUG_CONSOLE_PREVIEW),2);
+    }else{
+        for(unsigned i=DBG_UI_CURRENT;i<=DBG_UI_ACTIVITY;++i){
+            Rect r=debug_control(d,i);
+            bool enabled=cc_debug_control_enabled(d,i);
+            bool marked=i==DBG_UI_CURRENT?!d->previous:i==DBG_UI_PREVIOUS?d->previous:i>=DBG_UI_ALL?d->filter==i-DBG_UI_ALL:i==DBG_UI_FOLLOW?d->follow:false;
+            if(i==DBG_UI_VERBOSE){
+                settings_panel_row(pane_rect(pane_wide,r),p,d->focus==i,false);
+                fit_label(r.x+5,r.y+8,r.w-60,1,ink,cc_text(CC_TX_DEBUG_VERBOSE));
+                setting_switch(pane_rect(pane_wide,(Rect){r.x+r.w-53,r.y+5,47,23}),p,cc_debug_verbose(),enabled);
+                continue;
+            }
+            settings_panel_choice(pane_rect(pane_wide,r),p,d->focus==i,marked,enabled);
+            if(marked&&enabled)pill((Rect){r.x+4,r.y+5,3,r.h-10},1,accent);
+            int left=r.x+10,w=r.w-20;
+            if(i==DBG_UI_FOLLOW){pill((Rect){r.x+13,r.y+11,9,9},4,d->follow?green:muted);left+=20;w-=20;}
+            if(i==DBG_UI_ORDER){action_icon(r.x+11,r.y+8,2,ICON_MOTION,accent);left+=22;w-=22;}
+            fit_label(left,r.y+(r.h-15)/2,w,1,enabled?ink:muted,cc_text((CcTextId)debug_label(d,i)));
+        }
+    }
+
+    /* One parent surface and quiet dividers. Header and toolbar remain fixed. */
+    card(debug_console,border,cream);
+    fit_label(182,189,289,2,ink,cc_text(CC_TX_DEBUG_CONSOLE));
+    char range[72];unsigned first=d->window.count?d->offset+1:0;
+    snprintf(range,sizeof range,cc_text(CC_TX_DEBUG_RECORDS_COUNT),first,d->offset+d->window.count,d->window.total);
+    fit_label(505,190,203,1,muted,range);
+    fit_label(730,190,82,1,muted,cc_text(CC_TX_DEBUG_TIME_COL));
+    horizontal(pane_x(pane_wide,180),207,pane_x(pane_wide,812)-pane_x(pane_wide,180),border);
+    sc_open(SC_DEBUG,debug_viewport,DEBUG_ROW_PITCH,1,CC_DBG_ROWS,0,d->window.total,d->offset);
+    if(!d->window.count){
+        action_icon(491,276,4,ICON_INFO,muted);
+        cloud_wrap(215,317,550,2,muted,cc_text(CC_TX_DBG_1821),2);
+    }
+    const unsigned visible=d->window.count+(sc_extra&&d->window.has_next?1u:0u);
+    for(unsigned i=0;i<visible;++i){
+        const CcDbgEvent *e=i<d->window.count?&d->window.rows[i]:&d->window.next;
+        Rect r=sc_box(debug_event_row(i));
+        settings_panel_row(pane_rect(pane_wide,r),p,d->focus==DBG_UI_ROW+i,i+1<visible);
+        const uint32_t tone=debug_severity_tone(e);
+        pill((Rect){r.x+9,r.y+7,81,24},6,icon_mix(cream,tone,e->kind==DBG_ERROR?116:64));
+        pill((Rect){r.x+12,r.y+12,4,14},2,tone);
+        fit_label(r.x+21,r.y+11,67,1,ink,cc_text(debug_severity(e)));
+        fit_label(r.x+99,r.y+1,r.w-209,2,e->kind==DBG_ERROR?theme_error():ink,debug_event_title(e));
+        char stamp[48];debug_stamp(e,stamp,sizeof(stamp),false);
+        fit_label(r.x+r.w-83,r.y+2,79,1,muted,stamp);
+        cloud_wrap(r.x+99,r.y+17,r.w-112,1,muted,e->detail,2);
     }
     sc_close();
-    if(v->settings_notice[0])fit_label(289,448,549,1,ink,v->settings_notice);
-    else{
-        char range[120];unsigned first=d->window.count?d->offset+1:0;
-        snprintf(range,sizeof range,cc_text(CC_TX_DEBUG_RECORDS_COUNT),first,d->offset+d->window.count,d->window.total);
-        fit_label(289,448,301,1,ink,range);
-        fit_label(601,448,232,1,d->previous&&d->window.unclean?theme_error():muted,cc_text(d->previous&&d->window.unclean?1822:1823));
+
+    if(!d->state)shortcut_id(proto_settings_back,CC_TX_B_BACK_0208);
+    if(d->preview){
+        if(d->state){
+            pill((Rect){168,439,670,35},8,beige);
+            fit_label(183,449,641,1,ink,cc_text(CC_TX_DBG_1824));
+        }else for(unsigned i=DBG_UI_SD;i<=DBG_UI_DRIVE;++i){
+            Rect r=debug_control(d,i);bool enabled=cc_debug_control_enabled(d,i);
+            settings_panel_choice(pane_rect(pane_wide,r),p,d->focus==i,false,enabled);
+            Icon mark=i==DBG_UI_SD?ICON_SAVE:i==DBG_UI_LAN?ICON_LAN:ICON_CLOUD;
+            action_icon(r.x+9,r.y+9,2,mark,enabled?accent:muted);
+            fit_label(r.x+33,r.y+10,r.w-40,1,enabled?ink:muted,cc_text((CcTextId)debug_label(d,i)));
+        }
+    }else{
+        if(v->settings_notice[0])cloud_wrap(279,439,302,1,ink,v->settings_notice,2);
+        else if(d->previous&&d->window.unclean)cloud_wrap(279,439,301,1,theme_error(),cc_text(CC_TX_DBG_1822),2);
+        else if(visible_pad_button(PAD_L)&&visible_pad_button(PAD_R))fit_label(279,449,301,1,muted,cc_text(CC_TX_DEBUG_NAV_HINT));
+        else cloud_wrap(279,439,301,1,muted,cc_text(CC_TX_DEBUG_DETAIL_HINT),2);
+        Rect r=debug_control(d,DBG_UI_REVIEW);
+        bool enabled=cc_debug_control_enabled(d,DBG_UI_REVIEW);
+        settings_panel_choice(pane_rect(pane_wide,r),p,d->focus==DBG_UI_REVIEW,false,enabled);
+        action_icon(r.x+11,r.y+10,2,ICON_SEND,enabled?accent:muted);
+        fit_label(r.x+37,r.y+10,r.w-46,1,enabled?ink:muted,cc_text(CC_TX_DBG_1818));
     }
-    shortcut_id(proto_settings_back,CC_TX_B_BACK_0208);
 #include "workspace_end.inc"
 }
-

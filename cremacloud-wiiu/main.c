@@ -4736,7 +4736,7 @@ int main(int argc, char **argv)
                         .prefs=ui_setup_current(view.lan_private_ips,view.lan_live_status)};
                     view.settings_notice[0]=0;audio_play(SOUND_OPEN);
                 } else if(!view.settings_page && index==UI_DEBUG_SETTINGS_TILE) {
-                    view.settings_page=UI_DEBUG_PAGE;view.debug=(CcDebugView){0};cc_debug_view(&view.debug);
+                    view.settings_page=UI_DEBUG_PAGE;view.debug=(CcDebugView){.follow=true,.focus=DBG_UI_CURRENT};cc_debug_view(&view.debug);
                     view.settings_notice[0]=0;audio_play(SOUND_OPEN);
                 } else if (!view.settings_page && index==UI_LANGUAGE_SETTINGS_TILE) {
                     view.settings_page=UI_LANGUAGE_PAGE;

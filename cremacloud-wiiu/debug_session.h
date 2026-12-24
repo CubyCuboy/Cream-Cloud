@@ -8,11 +8,11 @@
 /* The public diagnostic format is intentionally not a copy of runtime.log.
    Only known numeric metrics survive; credentials, IPs, paths, arbitrary
    exception text and third-party messages have no representable field. */
-enum { CC_DBG_CAP=192, CC_DBG_LINE=264, CC_DBG_PAGE=5, CC_DBG_ROWS=6 };
+enum { CC_DBG_CAP=192, CC_DBG_LINE=264, CC_DBG_PAGE=4, CC_DBG_ROWS=4 };
 enum { DBG_SESSION=0, DBG_ACTIVITY, DBG_VIDEO, DBG_ERROR };
 typedef struct { long long epoch; unsigned kind; char detail[CC_DBG_LINE]; } CcDbgEvent;
 typedef struct { long long started; unsigned total; bool clean; CcDbgEvent events[CC_DBG_CAP]; } CcDbgSession;
-typedef struct { unsigned count,total; bool unclean; long long started; CcDbgEvent rows[CC_DBG_ROWS]; } CcDbgWindow;
+typedef struct { unsigned count,total; bool unclean,has_next; long long started; CcDbgEvent rows[CC_DBG_ROWS],next; } CcDbgWindow;
 static inline bool cc_dbg_time(time_t t,struct tm *out){
     if(t<=0)return false;
 #ifdef _WIN32
@@ -71,7 +71,10 @@ static inline void cc_dbg_window_order(const CcDbgSession *s,unsigned filter,lon
         const unsigned ordinal=oldest?s->total-n+i:s->total-1-i;
         const CcDbgEvent *e=&s->events[ordinal%CC_DBG_CAP];
         if(!cc_dbg_match(e,filter,day))continue;
-        if(w->total++>=skip&&w->count<CC_DBG_ROWS)w->rows[w->count++]=*e;
+        if(w->total++>=skip){
+            if(w->count<CC_DBG_ROWS)w->rows[w->count++]=*e;
+            else if(!w->has_next){w->next=*e;w->has_next=true;}
+        }
     }
 }
 /* Legacy inspection callers continue to see newest first. */

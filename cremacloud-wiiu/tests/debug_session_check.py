@@ -34,6 +34,26 @@ int main(int argc,char **argv){
  assert(strstr(report,"CreamCloud-Debug/1")&&strstr(report,"records=1")&&strstr(report,"[ERROR] event=1 result=-3"));
  assert(!strstr(report,"secret")&&!strstr(report,".0.0.")&&!strstr(report,"session-end"));
  assert(!cc_debug_export(9));assert(!cc_dbg_name("CCDebug-2024-01-01-010101-7/8.txt",date));
+ /* The new console's actual viewer follows live events in both orders,
+    anchors a manually scrolled page across new appends, and supplies a
+    prefetched fifth record to the shared pixel-scroll renderer. */
+ for(unsigned i=0;i<10;++i){char line[96];snprintf(line,sizeof(line),"time=%u event=14 result=1 tick=%u",1700000100+i,i);dbg_observe(0,line);}
+ CcDebugView live={.follow=true,.focus=DBG_UI_CURRENT};assert(cc_debug_view(&live));
+ assert(live.offset==0&&live.window.count==CC_DBG_ROWS&&live.window.has_next);
+ assert(live.window.rows[0].epoch==1700000109&&live.window.next.epoch==1700000105);
+ cc_debug_manual_offset(&live,2);assert(!live.follow&&cc_debug_view(&live));
+ CcDbgEvent anchor=live.window.rows[0];dbg_observe(0,"time=1700000110 event=14 result=1 tick=10");
+ assert(cc_debug_view(&live)&&live.offset==3&&live.window.rows[0].epoch==anchor.epoch);
+ live.follow=true;assert(cc_debug_view(&live)&&live.offset==0&&live.window.rows[0].epoch==1700000110);
+ live.oldest=true;assert(cc_debug_view(&live)&&live.offset==cc_debug_max_offset(live.window.total));
+ assert(live.window.rows[CC_DBG_ROWS-1].epoch==1700000110&&!live.window.has_next);
+ /* Controller navigation advances the selected event, then scrolls the
+    list rather than opening detail for always the first row. */
+ live.oldest=false;live.follow=false;live.offset=0;live.focus=DBG_UI_ROW;assert(cc_debug_view(&live));
+ cc_debug_nav(&live,0,1);assert(live.focus==DBG_UI_ROW+1&&live.offset==0);
+ cc_debug_nav(&live,0,1);cc_debug_nav(&live,0,1);cc_debug_nav(&live,0,1);
+ assert(live.focus==DBG_UI_ROW+CC_DBG_ROWS-1&&live.offset==1&&cc_debug_view(&live));
+ cc_debug_nav(&live,0,-1);assert(live.focus==DBG_UI_ROW+CC_DBG_ROWS-2);
  return 0;
 }
 """

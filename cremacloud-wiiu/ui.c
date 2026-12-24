@@ -15021,7 +15021,7 @@ bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
              for(unsigned i=0;i<5;++i)if(settings_document_fully_visible(cache_list_card(i),CACHE_DOC_TOP,CACHE_DOC_H,cache_doc_pos)){v->settings_selected=i;break;}
          cache_doc_last=v->settings_selected;break;
      }
-     case SC_DEBUG:v->debug.offset=(unsigned)(sc_pos()/z->pitch);cc_debug_view(&v->debug);break;
+     case SC_DEBUG:cc_debug_manual_offset(&v->debug,(unsigned)(sc_pos()/z->pitch));cc_debug_view(&v->debug);break;
     case SC_ALERTS:SC_SYNC(v->alerts_cursor);break;
     case SC_SETTINGS:settings_visible_focus(v,(unsigned)sc_pos());break;
     case SC_SAVES:SC_SYNC(v->game_selected);break;
@@ -15060,9 +15060,10 @@ bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
  if(sc_owner==SC_DEBUG){
   unsigned offset=(unsigned)(sc_pos()/stride);
   if(offset!=v->debug.offset){
-      unsigned old=v->debug.offset;v->debug.offset=offset;
+      unsigned old=v->debug.offset;bool follow=v->debug.follow;
+      cc_debug_manual_offset(&v->debug,offset);
       if(cc_debug_view(&v->debug))return true;
-      v->debug.offset=old;
+      v->debug.offset=old;v->debug.follow=follow;
   }
  }
  if(sc_owner==SC_LAN_MAP){

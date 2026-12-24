@@ -1,49 +1,52 @@
-if(view.settings_open && view.settings_page==UI_DEBUG_PAGE && !view.queue_open && !view.alerts_modal){
+        if(view.settings_open && view.settings_page==UI_DEBUG_PAGE && !view.queue_open && !view.alerts_modal){
             CcDebugView *d=&view.debug;
-            unsigned controls=d->preview?5:7;
             bool back=hit==UI_BACK || (buttons&VPAD_BUTTON_B);
-            bool next=(buttons&VPAD_BUTTON_DOWN)!=0,prev=(buttons&VPAD_BUTTON_UP)!=0;
             if(d->detail){
                 if(back || (buttons&VPAD_BUTTON_A)){d->detail=false;dirty=true;}
             }else if(!d->state && back){
-                if(d->preview){d->preview=false;d->focus=d->offset=0;cc_debug_view(d);}
-                else{view.settings_page=0;view.settings_selected=UI_DEBUG_SETTINGS_TILE;ui_settings_reveal(&view);}
+                if(d->preview){
+                    d->preview=false;d->follow=d->follow_before_preview&&!d->previous;
+                    d->focus=d->previous?DBG_UI_PREVIOUS:DBG_UI_CURRENT;d->offset=0;cc_debug_view(d);
+                }else{view.settings_page=0;view.settings_selected=UI_DEBUG_SETTINGS_TILE;ui_settings_reveal(&view);}
                 view.settings_notice[0]=0;audio_play(SOUND_BACK);dirty=true;
             }else if(!d->state){
-                if(buttons&VPAD_BUTTON_LEFT)d->focus=d->focus?(d->focus-1):controls-1;
-                if(buttons&VPAD_BUTTON_RIGHT)d->focus=(d->focus+1)%controls;
-                if(hit>=0 && (unsigned)hit<controls)d->focus=(unsigned)hit;
-                if((hit>=0 && (unsigned)hit<controls)||(buttons&VPAD_BUTTON_A)){
+                bool changed=false;
+                const int dx=(buttons&VPAD_BUTTON_LEFT)?-1:(buttons&VPAD_BUTTON_RIGHT)?1:0;
+                const int dy=(buttons&VPAD_BUTTON_UP)?-1:(buttons&VPAD_BUTTON_DOWN)?1:0;
+                if(dx||dy){cc_debug_nav(d,dx,dy);changed=true;}
+                if(buttons&VPAD_BUTTON_L){cc_debug_page(d,-1);changed=true;}
+                if(buttons&VPAD_BUTTON_R){cc_debug_page(d,1);changed=true;}
+                if(hit>=DBG_SCROLL_BASE){cc_debug_manual_offset(d,(unsigned)(hit-DBG_SCROLL_BASE));changed=true;}
+                const bool partial=hit==DBG_UI_ROW+CC_DBG_ROWS&&d->window.has_next;
+                const bool direct=hit>=0&&hit<DBG_SCROLL_BASE&&(cc_debug_control_enabled(d,(unsigned)hit)||partial);
+                if(direct)d->focus=(unsigned)hit;
+                if(direct || (buttons&VPAD_BUTTON_A) || ((buttons&VPAD_BUTTON_Y)&&d->window.count)){
                     unsigned i=d->focus;
-                    if(d->preview){
-                        if(i<2){
-                            const unsigned max=d->window.total>CC_DBG_ROWS?d->window.total-CC_DBG_ROWS:0;
-                            d->offset=!i?(d->offset>CC_DBG_ROWS?d->offset-CC_DBG_ROWS:0):(d->offset+CC_DBG_ROWS<max?d->offset+CC_DBG_ROWS:max);
-                            prev=next=false;
+                    if(buttons&VPAD_BUTTON_Y)i=i>=DBG_UI_ROW?i:DBG_UI_ROW;
+                    if(cc_debug_control_enabled(d,i)||(partial&&i==DBG_UI_ROW+CC_DBG_ROWS)){
+                        if(i>=DBG_UI_ROW){
+                            d->selected_event=i-DBG_UI_ROW<d->window.count?d->window.rows[i-DBG_UI_ROW]:d->window.next;
+                            d->detail=true;d->follow=false;
                         }
-                        else if(cc_debug_export(i==2?1:i==3?2:3)){d->state=1;snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(1824));}
-                    }else if(i<3){if(!i)d->previous=!d->previous;else if(i==1)d->filter=(d->filter+1)%4;else d->oldest=!d->oldest;
-                        d->offset=0;view.settings_notice[0]=0;
-                    }else if(i==3){cc_debug_set_verbose(!cc_debug_verbose());}
-                    else if(i<6){
-                        const unsigned max=d->window.total>CC_DBG_ROWS?d->window.total-CC_DBG_ROWS:0;
-                        d->offset=i==4?(d->offset>CC_DBG_ROWS?d->offset-CC_DBG_ROWS:0):(d->offset+CC_DBG_ROWS<max?d->offset+CC_DBG_ROWS:max);
-                        prev=next=false;
+                        else if(d->preview){
+                            if(cc_debug_export(i==DBG_UI_SD?1:i==DBG_UI_LAN?2:3)){d->state=1;snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(1824));}
+                        }else if(i==DBG_UI_CURRENT||i==DBG_UI_PREVIOUS){
+                            bool previous=i==DBG_UI_PREVIOUS;
+                            if(d->previous!=previous){d->previous=previous;d->follow=!previous;d->offset=0;view.settings_notice[0]=0;}
+                        }else if(i==DBG_UI_ORDER){d->oldest=!d->oldest;d->offset=0;}
+                        else if(i==DBG_UI_FOLLOW){d->follow=!d->follow;if(d->follow)d->offset=d->oldest?CC_DBG_CAP:0;}
+                        else if(i==DBG_UI_VERBOSE)cc_debug_set_verbose(!cc_debug_verbose());
+                        else if(i>=DBG_UI_ALL&&i<=DBG_UI_ACTIVITY){d->filter=i-DBG_UI_ALL;d->offset=0;view.settings_notice[0]=0;}
+                        else if(i==DBG_UI_REVIEW){
+                            if(cc_debug_freeze(d))view.settings_notice[0]=0;
+                            else snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(1821));
+                        }
+                        audio_play(SOUND_KEY);changed=true;
                     }
-                    else if(cc_debug_freeze(d)){d->focus=0;view.settings_notice[0]=0;}
-                    else snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(1821));
-                    audio_play(SOUND_KEY);
                 }
-                if((hit>=20 && (unsigned)(hit-20)<d->window.count)||((buttons&VPAD_BUTTON_Y)&&d->window.count)){
-                    d->selected_event=d->window.rows[hit>=20?(unsigned)(hit-20):0];d->detail=true;dirty=true;
+                if(changed||d->generation!=cc_debug_generation()){
+                    bool refreshed=cc_debug_view(d);dirty|=refreshed||changed;
                 }
-                if(hit>=DBG_SCROLL_BASE && d->window.total>CC_DBG_ROWS){
-                    unsigned max=d->window.total-CC_DBG_ROWS,z=(unsigned)(hit-DBG_SCROLL_BASE);
-                    d->offset=z>max?max:z;
-                }
-                if(next&&d->offset+CC_DBG_ROWS<d->window.total)d->offset++;
-                if(prev&&d->offset)d->offset--;
-                if(hit!=UI_NONE||buttons||d->generation!=cc_debug_generation())dirty=cc_debug_view(d)||dirty;
             }
             if(d->state){char path[600],name[100];int op=cc_debug_result(path,sizeof(path),name,sizeof(name));
                 if(op){d->state=0;int msg=op<0?1826:1825;

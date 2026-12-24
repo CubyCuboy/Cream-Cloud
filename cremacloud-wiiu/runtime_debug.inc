@@ -21,12 +21,33 @@ bool cc_debug_view(CcDebugView *v){
     const CcDbgSession *s=v->preview?&debug_frozen:&debug_sessions[v->previous?1:0];
     const unsigned rev=cc_debug_generation();
     const unsigned filter=v->preview?0:v->filter;
+    const bool live=!v->previous&&!v->preview;
+    /* Follow always points to the latest record, in either chosen ordering.
+       When the user reads older events, hold the first visible event across
+       a live append. No file reads or changes to the recorder are involved. */
+    if(live && v->follow)v->offset=v->oldest?CC_DBG_CAP:0;
+    else if(live && v->generation!=rev && v->window.count &&
+        v->rendered_offset==v->offset && v->rendered_filter==filter &&
+        !v->rendered_previous&&!v->rendered_preview&&v->rendered_oldest==v->oldest){
+        const CcDbgEvent *anchor=&v->window.rows[0];unsigned n=cc_dbg_n(s),matched=0;
+        for(unsigned i=0;i<n;++i){
+            unsigned ordinal=v->oldest?s->total-n+i:s->total-1-i;
+            const CcDbgEvent *e=&s->events[ordinal%CC_DBG_CAP];
+            if(!cc_dbg_match(e,filter,0))continue;
+            if(e->epoch==anchor->epoch&&e->kind==anchor->kind&&!strcmp(e->detail,anchor->detail)){
+                v->offset=matched;break;
+            }
+            ++matched;
+        }
+    }
     cc_dbg_window_order(s,filter,0,v->offset,v->oldest,&v->window);
-    const unsigned max=v->window.total>CC_DBG_ROWS?v->window.total-CC_DBG_ROWS:0;
+    const unsigned max=cc_debug_max_offset(v->window.total);
     if(v->offset>max){
         v->offset=max;cc_dbg_window_order(s,filter,0,v->offset,v->oldest,&v->window);
     }
-    v->generation=rev;dbg_leave();return true;
+    v->rendered_offset=v->offset;v->rendered_filter=filter;
+    v->rendered_previous=v->previous;v->rendered_oldest=v->oldest;v->rendered_preview=v->preview;
+    cc_debug_reveal_focus(v);v->generation=rev;dbg_leave();return true;
 }
 bool cc_debug_freeze(CcDebugView *v){
     if(!running||atomic_load(&dbg_request)||atomic_load(&dbg_done))return false;
@@ -37,7 +58,7 @@ bool cc_debug_freeze(CcDebugView *v){
         if(cc_dbg_match(e,v->filter,0))debug_frozen.events[debug_frozen.total++]=*e;}
     debug_frozen.clean=s->clean;
     bool ok=debug_frozen.total&&debug_frozen.started>0;
-    dbg_leave();if(ok){v->preview=true;v->offset=0;cc_debug_view(v);}return ok;
+    dbg_leave();if(ok){v->follow_before_preview=v->follow;v->preview=true;v->follow=false;v->focus=DBG_UI_ROW;v->offset=0;cc_debug_view(v);}return ok;
 }
 bool cc_debug_export(int type){
     if(!running||!debug_frozen.total||!dbg_root[0]||type<1||type>3||atomic_load(&dbg_done))return false;
