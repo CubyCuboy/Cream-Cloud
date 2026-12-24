@@ -26,6 +26,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,6 +52,8 @@ fun SettingsScreen(
     val currentTheme by viewModel.currentTheme.collectAsState()
     val currentButtonStyle by viewModel.buttonStyle.collectAsState()
     val appearanceMode by viewModel.appearanceMode.collectAsState()
+    val decoration by decorationPreferences.collectAsState(DecorationPrefs())
+    val scope=rememberCoroutineScope()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 840.dp
         Column(Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 6.dp),
@@ -59,6 +63,7 @@ fun SettingsScreen(
                 modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+            UnifiedSettingsPanel {
             Text(tr("appearance_live"),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             launcherIconSettings?.let { controls -> SettingsCard(tr("ui_icono_de_creamcloud_09833693")) { controls() } }
@@ -103,6 +108,8 @@ fun SettingsScreen(
                         )
                     }
                 }
+            }
+            DecorationPicker(decoration) { value -> scope.launch { persistDecoration(value) } }
             }
         }
     }
@@ -268,6 +275,7 @@ internal fun StyleOptionCard(
                         text = when (style) {
                             ButtonStyle.SOLIDO -> tr("ui_relleno_opaco_y_plano_6ea5e490")
                             ButtonStyle.FRUTIGER -> tr("ui_glass_transparencias_brillos_y_25c57d66")
+                            ButtonStyle.RETRO -> tr("decor_retro_detail")
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

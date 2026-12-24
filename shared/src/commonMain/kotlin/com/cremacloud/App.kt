@@ -495,10 +495,12 @@ private fun CreamCloudWorkspace(
     }
     WorkspaceSoundPlayer()
     val driveConnection = rememberDriveConnection()
+    val decoration by com.cremacloud.ui.decorationPreferences.collectAsState(com.cremacloud.ui.DecorationPrefs())
+    val reducedMotion by com.cremacloud.ui.reducedMotionPreference.collectAsState(false)
     CremaAppTheme(
         theme = theme,
         buttonStyle = style,
-        appearanceMode = appearanceMode
+        appearanceMode = appearanceMode, decoration=decoration, reducedMotion=reducedMotion
     ) {
         val serverState by vm.serverState.collectAsState()
         val receivedPackets by vm.receivedPackets.collectAsState()
@@ -987,7 +989,7 @@ private fun CreamCloudWorkspace(
             )
             val palette = MaterialTheme.colorScheme
             val wallpaper = Modifier.workspaceWallpaper(palette.background, palette.primary,
-                aero = LocalButtonStyle.current == ButtonStyle.FRUTIGER)
+                aero = LocalButtonStyle.current == ButtonStyle.FRUTIGER, artwork=com.cremacloud.ui.LocalDecoration.current.wallpaper)
             Surface(
                 modifier = Modifier.fillMaxSize(),
                 color = palette.background
@@ -1114,7 +1116,8 @@ private fun CreamCloudWorkspace(
                             val toSettings = targetState == Screen.CONFIG
                             val fromSettingsChild = initialState in setOf(Screen.SETTINGS, Screen.COVERS, Screen.EMULATOR)
                             val toSettingsChild = targetState in setOf(Screen.SETTINGS, Screen.COVERS, Screen.EMULATOR)
-                            if ((fromSettings && toSettingsChild) || (toSettings && fromSettingsChild)) {
+                            if (reducedMotion) fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                            else if ((fromSettings && toSettingsChild) || (toSettings && fromSettingsChild)) {
                                 val direction = if (fromSettings) 1 else -1
                                 com.cremacloud.ui.workspacePanelMotion(direction * settingsReadingDirection, settingsTravel, settings = true)
                             } else if (initialState == Screen.LOCAL_LAN || targetState == Screen.LOCAL_LAN) {
@@ -1146,7 +1149,8 @@ private fun CreamCloudWorkspace(
                                     onLocal = vm::selectLocal,
                                     onCloud = vm::selectGoogleDrive,
                                     onSaves = vm::openEmulator,
-                                    onTransfers = vm::openTransfer
+                                    onTransfers = vm::openTransfer,
+                                    onCovers = { vm.openCovers() }, onSettings = vm::openConfig
                                 )
 
                                 Screen.CONFIG -> ConfigScreen(

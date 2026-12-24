@@ -13,10 +13,13 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.unit.dp
+import com.cremacloud.ui.WorkspaceWallpaper
+import com.cremacloud.ui.decorationPath
 
 
 /** Theme-tinted illustration; no recurring layout or animation work. */
-internal fun Modifier.workspaceWallpaper(base: Color, accent: Color, aero: Boolean): Modifier = drawWithCache {
+internal fun Modifier.workspaceWallpaper(base: Color, accent: Color, aero: Boolean, artwork: WorkspaceWallpaper = WorkspaceWallpaper.ORIGINAL): Modifier = drawWithCache {
     val dark = base.luminance() < .35f
     val top = lerp(base, if (aero && !dark) Color.White else accent, if (aero) .25f else .045f)
     val bottom = lerp(base, accent, if (aero && !dark) .22f else if (dark) .08f else .09f)
@@ -27,9 +30,12 @@ internal fun Modifier.workspaceWallpaper(base: Color, accent: Color, aero: Boole
         radius = size.maxDimension.coerceAtLeast(1f) * .55f
     ) else null
 
+    val linework = decorationPath(artwork,size.width,size.height,64.dp.toPx())
+    val patternInk = accent.copy(alpha=if(dark) .14f else .11f)
     onDrawBehind {
         drawRect(wash)
         glow?.let { drawRect(it) }
+        if(artwork != WorkspaceWallpaper.ORIGINAL) drawPath(linework,patternInk,style=Stroke(1.dp.toPx(),cap=StrokeCap.Round))
     }
 }
 

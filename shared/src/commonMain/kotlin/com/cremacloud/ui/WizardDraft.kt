@@ -15,7 +15,7 @@ internal suspend fun loadWizardDraft(): Map<String,String> =
     }.toMap()
 internal suspend fun saveWizardDraft(values: Map<String,String>) {
     val safe = setOf("step","language","mode","theme","style","effects","effectVol","music","musicVol",
-        "notch","expand","individual","hidden","ip","auto")
+        "notch","expand","individual","hidden","ip","auto","wallpaper","panel")
     themeDataStore.edit { it[wizardDraftKey] = values.filterKeys { k -> k in safe }
         .map { (k,v) -> "$k=$v" }.toSet() }
 }

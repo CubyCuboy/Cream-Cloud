@@ -10,6 +10,12 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -123,11 +129,12 @@ internal fun ConfigScreen(
     val pages = rememberSaveableStateHolder()
     val maxTravel = with(LocalDensity.current) { 38.dp.roundToPx() }
     val readingDirection = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
+    val reduce by reducedMotionPreference.collectAsState(false)
     AnimatedContent(targetState = route, modifier = Modifier.fillMaxSize().clipToBounds(),
         transitionSpec = {
             val direction = if (targetState == PreferencePage.ROOT ||
                 (initialState == PreferencePage.MUSIC && targetState == PreferencePage.SOUND)) -1 else 1
-            workspacePanelMotion(direction * readingDirection, maxTravel, settings = true)
+            workspacePanelMotion(direction * readingDirection, maxTravel, settings = true,reduced=reduce)
         }, label = tr("ui_seccion_de_ajustes_c9d763a1")) { page ->
         // The updater owns its scroll viewport; don't nest it in the general Settings scroll.
         if (page == PreferencePage.UPDATES) {
@@ -144,7 +151,7 @@ internal fun ConfigScreen(
                 val wide = !mobile && maxWidth >= 720.dp
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    when (page) {
+                    UnifiedSettingsPanel { when (page) {
                         PreferencePage.ROOT -> {
                             val experience: @Composable () -> Unit = {
                                 PreferencePanel(tr("ui_experiencia_fbb04c1a"), InteriorIcon.AJUSTES) {
@@ -154,6 +161,7 @@ internal fun ConfigScreen(
                                         route = PreferencePage.LANGUAGE
                                     }
                                     PreferenceLink(tr("ui_sonidos_2d17a568"), tr("ui_volumen_general_efectos_y_0ff220ff"), InteriorIcon.REPRODUCIR) { route = PreferencePage.SOUND }
+                                    PreferenceSwitch(tr("decor_reduced_motion"),tr("decor_reduced_motion_detail"),reduce) { scope.launch{persistReducedMotion(it)} }
                                     PreferenceLink(tr("ui_barra_de_navegacion_ebf97f99"), tr("ui_elige_el_orden_y_0c5f6fd7"), InteriorIcon.INICIO) { route = PreferencePage.NAVIGATION }
                                     PreferenceLink(tr("ui_caratulas_b5f86887"), tr("ui_ve_busca_y_descarga_44d0d7c2"), InteriorIcon.BIBLIOTECA, onOpenCovers)
                                     PreferenceSwitch(tr("ui_caratulas_inteligentes_c6fe45b2"), tr("ui_descarga_automaticamente_si_reconoce_36b79db5"),
@@ -237,7 +245,7 @@ internal fun ConfigScreen(
                                 }
                             }
                         }
-                    }
+                    } }
                 }
             }
         }
@@ -431,19 +439,30 @@ private fun NavigationPreferences(mobile: Boolean) {
     OutlinedButton(onClick = { scope.launch { resetWorkspaceNav(mobile) } }) { Text(tr("ui_restablecer_barra_64942f73")) }
 }
 
+internal val LocalUnifiedSettings=staticCompositionLocalOf { false }
+@Composable internal fun UnifiedSettingsPanel(content: @Composable ColumnScope.()->Unit) {
+    val scheme=MaterialTheme.colorScheme
+    GlassSurface(Modifier.fillMaxWidth(),containerColor=scheme.surface) {
+        CompositionLocalProvider(LocalUnifiedSettings provides true) {
+            Column(Modifier.fillMaxWidth().padding(12.dp),verticalArrangement=Arrangement.spacedBy(16.dp),content=content)
+        }
+    }
+}
 @Composable
 internal fun PreferencePanel(title: String, icon: InteriorIcon, content: @Composable ColumnScope.() -> Unit) {
-    val scheme = MaterialTheme.colorScheme
-    GlassSurface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(17.dp), containerColor = scheme.surface) {
-        Column(Modifier.padding(if (title.length > 24) 12.dp else 13.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                InteriorGlyph(icon, Modifier.size(22.dp), workspaceReadableInk(scheme.onSurface, scheme.surface))
-                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+    val scheme=MaterialTheme.colorScheme
+    val section:@Composable ()->Unit={
+        Column(Modifier.fillMaxWidth().padding(horizontal=5.dp,vertical=7.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth().padding(bottom=2.dp),verticalAlignment=Alignment.CenterVertically,
+                horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                InteriorGlyph(icon,Modifier.size(24.dp),scheme.primary)
+                Text(title,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold,color=scheme.primary)
             }
-            HorizontalDivider(color = scheme.outlineVariant)
+            HorizontalDivider(color=scheme.outlineVariant)
             content()
         }
     }
+    if(LocalUnifiedSettings.current) section() else GlassSurface(Modifier.fillMaxWidth(),containerColor=scheme.surface){section()}
 }
 
 @Composable
@@ -462,11 +481,13 @@ internal fun PreferenceLink(title: String, detail: String, icon: InteriorIcon, o
     val scheme = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    val hovered by interaction.collectIsHoveredAsState()
     val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1f else -1f
     val travel by animateFloatAsState(if (pressed) 3f * direction else 0f, tween(115), label = tr("ui_pulsacion_de_ajuste_ac8724c8"))
-    Surface(onClick = workspaceSoundAction(WorkspaceCue.OPEN, onClick), color = scheme.surface, shape = RoundedCornerShape(9.dp),
-        interactionSource = interaction) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 5.dp, vertical = 6.dp),
+    Surface(onClick = workspaceSoundAction(WorkspaceCue.OPEN, onClick), color = if(hovered||focused) scheme.surfaceContainerHigh else scheme.surface, shape = materialShape(RoundedCornerShape(9.dp)),
+        border=if(focused) BorderStroke(2.dp,scheme.primary) else null, interactionSource = interaction) {
+        Row(Modifier.fillMaxWidth().heightIn(min=48.dp).padding(horizontal = 5.dp, vertical = 7.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             PreferenceGlyph(icon)
             Column(Modifier.weight(1f)) {
@@ -484,14 +505,16 @@ internal fun PreferenceLink(title: String, detail: String, icon: InteriorIcon, o
 @Composable
 internal fun PreferenceSwitch(title: String, detail: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 3.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    val play=LocalWorkspaceCue.current
+    Row(Modifier.fillMaxWidth().heightIn(min=48.dp).toggleable(value=checked,enabled=enabled,role=Role.Switch){
+            play(if(it) WorkspaceCue.MARK else WorkspaceCue.UNMARK);onChange(it)
+        }.padding(horizontal=5.dp,vertical=6.dp),
+        horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-            Text(detail, color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+            Text(title,style=MaterialTheme.typography.bodyMedium,fontWeight=FontWeight.SemiBold)
+            if(detail.isNotBlank()) Text(detail,color=scheme.onSurfaceVariant,style=MaterialTheme.typography.labelSmall)
         }
-        Switch(checked = checked, enabled = enabled, onCheckedChange = onChange,
-            modifier = Modifier.semantics { contentDescription = title })
+        Switch(checked=checked,enabled=enabled,onCheckedChange=null)
     }
 }
 
@@ -598,12 +621,14 @@ private fun StorageLine(label: String, value: String) {
 
 @Composable
 internal fun SettingsCard(title: String, content: @Composable ColumnScope.() -> Unit) {
-    GlassSurface(modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+    val section:@Composable ()->Unit={
+        Column(Modifier.fillMaxWidth().padding(horizontal=5.dp,vertical=7.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+            Text(title,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.primary)
+            HorizontalDivider(color=MaterialTheme.colorScheme.outlineVariant)
             content()
         }
     }
+    if(LocalUnifiedSettings.current) section() else GlassSurface(Modifier.fillMaxWidth()){section()}
 }
 
 @Composable

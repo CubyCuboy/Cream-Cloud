@@ -50,7 +50,8 @@ internal data class SetupChoices(
     val individualDevices: Boolean = false,
     val language: LanguagePreference = LanguagePreference.SYSTEM,
     val appearanceMode: AppearanceMode = AppearanceMode.SYSTEM,
-    val showLanAddresses: Boolean = false, val automaticUpdates: Boolean = true
+    val showLanAddresses: Boolean = false, val automaticUpdates: Boolean = true,
+    val decoration: DecorationPrefs = DecorationPrefs()
 )
 
 @Composable
@@ -64,8 +65,11 @@ internal fun FirstRunScreen(
     val editExisting = onExitPreview != null
     val updateSession = LocalUpdateSession.current
     val initial by produceState<Triple<Map<String,String>, Boolean, Boolean>?>(null, editExisting) {
-        value = Triple(if (editExisting) emptyMap() else loadWizardDraft(), showLanAddressesPreference.first(),
-            updateSession.settings.first().policy.automatic)
+        val decoration=decorationPreferences.first()
+        val values=(if(editExisting) emptyMap() else loadWizardDraft()).toMutableMap()
+        if("wallpaper" !in values) values["wallpaper"]=decoration.wallpaper.stored
+        if("panel" !in values) values["panel"]=decoration.panel.stored
+        value = Triple(values, showLanAddressesPreference.first(), updateSession.settings.first().policy.automatic)
     }
     val seed = initial ?: return
     val draft = seed.first
@@ -78,6 +82,9 @@ internal fun FirstRunScreen(
     var appearanceModeName by rememberSaveable { mutableStateOf(draft["mode"] ?: initialAppearanceMode.storageValue) }
     var themeName by rememberSaveable { mutableStateOf(draft["theme"] ?: initialTheme.storageValue) }
     var styleName by rememberSaveable { mutableStateOf(draft["style"] ?: initialStyle.storageValue) }
+    var wallpaperName by rememberSaveable { mutableStateOf(draft["wallpaper"] ?: "original") }
+    var patternName by rememberSaveable { mutableStateOf(draft["panel"] ?: "none") }
+    val decoration=DecorationPrefs(WorkspaceWallpaper.fromStored(wallpaperName),PanelPattern.fromStored(patternName))
     var folder by rememberSaveable { mutableStateOf(initialFolder) }
     var effects by rememberSaveable { mutableStateOf(draft["effects"]?.toBooleanStrictOrNull() ?: initialSound?.effects ?: true) }
     var effectsVolume by rememberSaveable { mutableIntStateOf(draft["effectVol"]?.toIntOrNull()?.coerceIn(0,100) ?: initialSound?.effectsVolume ?: 65) }
@@ -95,7 +102,7 @@ internal fun FirstRunScreen(
     val guideTried = remember { mutableStateListOf<NotchLesson>() }
     val scope = rememberCoroutineScope()
     val snapshot = mapOf("step" to step, "language" to preferenceName, "mode" to appearanceModeName,
-        "theme" to themeName, "style" to styleName, "effects" to effects.toString(), "effectVol" to effectsVolume.toString(),
+        "theme" to themeName, "style" to styleName, "wallpaper" to wallpaperName, "panel" to patternName, "effects" to effects.toString(), "effectVol" to effectsVolume.toString(),
         "music" to music.toString(), "musicVol" to musicVolume.toString(), "notch" to notch.toString(),
         "expand" to expansion.toString(), "individual" to individualDevices.toString(),
         "hidden" to hiddenIndicators.joinToString(","), "ip" to showAddresses.toString(), "auto" to automaticUpdates.toString())
@@ -154,7 +161,7 @@ internal fun FirstRunScreen(
     val showingNotch = current == SetupStep.NOTCH
     val notchSpace = if (showingNotch) with(density) { notchHeaderPx.toDp().coerceAtLeast(48.dp) } else 0.dp
     CompositionLocalProvider(LocalWorkspaceCue provides cue) {
-    CremaAppTheme(theme = theme, buttonStyle = style, appearanceMode = appearanceMode) {
+    CremaAppTheme(theme = theme, buttonStyle = style, appearanceMode = appearanceMode, decoration=decoration) {
         Surface(Modifier.fillMaxSize()) { Box(Modifier.fillMaxSize().safeContentPadding(), contentAlignment = Alignment.TopCenter) {
             Column(
                 Modifier.padding(top = notchSpace).widthIn(max = 720.dp).fillMaxSize()
@@ -241,6 +248,7 @@ internal fun FirstRunScreen(
                                         }
                                     }
                                 }
+                                DecorationPicker(decoration) { wallpaperName=it.wallpaper.stored;patternName=it.panel.stored }
                             }
                             SetupStep.SOUND -> {
                                 SetupVolume(tr("ui_efectos_de_sonido_24e936fc"), effects, { enabled ->
@@ -360,7 +368,7 @@ internal fun FirstRunScreen(
                             busy = true
                             try {
                                 onFinish(SetupChoices(theme, style, notch, expansion, effects, effectsVolume, music, musicVolume,
-                                    hidden, individualDevices, languageChoice, appearanceMode, showAddresses, automaticUpdates))
+                                    hidden, individualDevices, languageChoice, appearanceMode, showAddresses, automaticUpdates,decoration))
                             } catch (cancel: CancellationException) { throw cancel }
                               catch (failure: Exception) { message = failure.message ?: tr("ui_no_se_pudo_guardar_fc403c37") }
                             finally { busy = false }

@@ -26,6 +26,20 @@ internal suspend fun persistLanguage(language: LanguagePreference) {
 }
 private val BUTTON_STYLE_KEY = stringPreferencesKey("button_style")
 private val APPEARANCE_MODE_KEY = stringPreferencesKey("appearance_mode")
+private val WALLPAPER_KEY = stringPreferencesKey("workspace_wallpaper")
+private val PANEL_PATTERN_KEY = stringPreferencesKey("workspace_panel_pattern")
+private val REDUCED_MOTION_KEY = booleanPreferencesKey("workspace_reduced_motion")
+internal val reducedMotionPreference get()=themeDataStore.data.map { it[REDUCED_MOTION_KEY] ?: false }
+internal suspend fun persistReducedMotion(value:Boolean){themeDataStore.edit { it[REDUCED_MOTION_KEY]=value }}
+internal val decorationPreferences get()=themeDataStore.data.map {
+    DecorationPrefs(WorkspaceWallpaper.fromStored(it[WALLPAPER_KEY]),PanelPattern.fromStored(it[PANEL_PATTERN_KEY]))
+}
+internal suspend fun persistDecoration(value: DecorationPrefs) {
+    themeDataStore.edit {
+        it[WALLPAPER_KEY]=value.wallpaper.stored
+        it[PANEL_PATTERN_KEY]=value.panel.stored
+    }
+}
 private val SMART_COVER_DOWNLOAD_KEY = booleanPreferencesKey("smart_cover_download")
 private val PRIVATE_MODE_KEY = booleanPreferencesKey("private_mode")
 private val SHOW_LAN_ADDRESSES_KEY = booleanPreferencesKey("show_lan_addresses")
@@ -158,6 +172,8 @@ internal suspend fun persistFirstRun(choices: SetupChoices, automaticUpdatesKey:
         it[THEME_KEY] = choices.theme.storageValue
         it[BUTTON_STYLE_KEY] = choices.style.storageValue
         it[APPEARANCE_MODE_KEY] = choices.appearanceMode.storageValue
+        it[WALLPAPER_KEY]=choices.decoration.wallpaper.stored
+        it[PANEL_PATTERN_KEY]=choices.decoration.panel.stored
         it[notchVisibleKey] = choices.notch
         it[notchExpandableKey] = choices.expansion
         it[notchHiddenKey] = choices.hiddenIndicators.map { option -> option.name }.toSet()

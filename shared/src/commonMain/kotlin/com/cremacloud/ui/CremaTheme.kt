@@ -9,6 +9,7 @@ import androidx.compose.material.ripple.RippleAlpha
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
@@ -315,8 +316,12 @@ fun CremaAppTheme(
     theme: CremaAppTheme,
     buttonStyle: ButtonStyle = ButtonStyle.SOLIDO,
     appearanceMode: AppearanceMode = AppearanceMode.SYSTEM,
+    decoration: DecorationPrefs? = null,
+    reducedMotion: Boolean? = null,
     content: @Composable () -> Unit
 ) {
+    val inheritedDecoration=LocalDecoration.current
+    val inheritedMotion=LocalReducedMotion.current
     val dark = appearanceMode.isDark(isSystemInDarkTheme())
     val colors = remember(theme, dark) { theme.colorScheme(dark) }
     val updateBars = LocalSystemBarAppearance.current
@@ -325,10 +330,12 @@ fun CremaAppTheme(
         color = colors.primary,
         rippleAlpha = RippleAlpha(draggedAlpha = .10f, focusedAlpha = .13f, hoveredAlpha = .09f, pressedAlpha = .14f)
     )
-    CompositionLocalProvider(LocalButtonStyle provides buttonStyle, LocalRippleConfiguration provides feedback) {
+    CompositionLocalProvider(LocalButtonStyle provides buttonStyle, LocalRippleConfiguration provides feedback,
+        LocalDecoration provides (decoration ?: inheritedDecoration), LocalReducedMotion provides (reducedMotion ?: inheritedMotion)) {
         MaterialTheme(
             colorScheme = colors,
-            shapes = CremaShapes,
+            shapes = if (buttonStyle == ButtonStyle.RETRO) Shapes(extraSmall=CutCornerShape(3.dp),
+                small=CutCornerShape(4.dp),medium=CutCornerShape(6.dp),large=CutCornerShape(8.dp),extraLarge=CutCornerShape(9.dp)) else CremaShapes,
             content = content
         )
     }
