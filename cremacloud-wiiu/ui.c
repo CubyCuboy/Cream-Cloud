@@ -7779,13 +7779,16 @@ static void draw_rail_ticket(const UiView *v,Rect r,bool open){
     draw_pad_button(r.x+(r.w-pad_width(key))/2,r.y+r.h/2-11,key,pad_colors(open));
 
 }
-static int nav_led_from,nav_led_goal=-1;
+#include "elastic_rail.h"
+static ElasticRail nav_led_from;
+static int nav_led_goal=-1;
 static OSTime nav_led_started;
-static int nav_led_position(OSTime now)
+static ElasticRail nav_led_frame(OSTime now)
 {
-    unsigned elapsed=nav_led_started?(unsigned)OSTicksToMilliseconds(now-nav_led_started):220u;
-    if(elapsed>=220u || notch_options&NOTCH_REDUCE_MOTION)return nav_led_goal;
-    const int t=220-(int)elapsed;return nav_led_goal+(nav_led_from-nav_led_goal)*t*t/(220*220);
+    unsigned elapsed=nav_led_started?(unsigned)OSTicksToMilliseconds(now-nav_led_started):260u;
+    ElasticRail target={(float)nav_led_goal,(float)nav_led_goal+39};
+    if(elapsed>=260 || notch_options&NOTCH_REDUCE_MOTION)return target;
+    return elastic_rail_frame(nav_led_from,target,(float)elapsed/260);
 }
 static void draw_workspace_rail(const UiView *view,unsigned active)
 {
@@ -7797,10 +7800,10 @@ static void draw_workspace_rail(const UiView *view,unsigned active)
     }
     sc_rail_ready=false;
     const int slide=compact_drawer?rail_motion.px-DRAWER_TRAVEL:0;
-    const int goal=79+(int)(view->workspace_nav?view->workspace_cursor:active)*46+8;
+    const int goal=79+(int)(view->workspace_nav?view->workspace_cursor:active)*46;
     OSTime now=OSGetSystemTime();
     if(nav_led_goal<0 || notch_options&NOTCH_REDUCE_MOTION){nav_led_goal=goal;nav_led_started=0;}
-    else if(goal!=nav_led_goal){nav_led_from=nav_led_position(now);nav_led_goal=goal;nav_led_started=now;}
+    else if(goal!=nav_led_goal){nav_led_from=nav_led_frame(now);nav_led_goal=goal;nav_led_started=now;}
     card((Rect){slide-13,70,175,408},view->workspace_nav?accent:border,cream);
     const char *names[]={cc_text(CC_TX_HOME_0516),cc_text(CC_TX_LAN_1243),cc_text(CC_TX_CLOUD_0713),cc_text(CC_TX_SAVED_GAMES_0481),cc_text(CC_TX_STORAGE_0157),cc_text(CC_TX_GALLERY_0471),cc_text(CC_TX_ACTIVITY_0139),cc_text(CC_TX_SETTINGS_0154)};
     for(unsigned i=0;i<8;++i) {
@@ -12852,7 +12855,7 @@ bool ui_animating(const UiView *view)
     const bool notice_cpu_pulse=!renderer&&!reduce_hud&&view->alerts_modal&&view->inbox.popup==NP_PROBE&&nc_probe_active(&view->inbox.probe);
     if(notice_cpu_pulse&&now-last_present>=OSMillisecondsToTicks(40))return true;
     bool live_motion = lid_motion || gallery_scroll_running(view,now) ||
-        (nav_led_started && now-nav_led_started<OSMillisecondsToTicks(220));
+        (nav_led_started && now-nav_led_started<OSMillisecondsToTicks(260));
     static bool lan_probe_was_visible = false,lan_scan_was_visible=false;
     const bool lan_scan_motion=!reduce_hud && view->connections_open && !view->lan_ip_open &&
         !view->target && !view->settings_open && !view->resting && !view->queue_open && !view->alerts_modal &&
@@ -13297,17 +13300,26 @@ static unsigned draw_nav_led(SDL_Renderer *out,const UiView *v,OSTime now)
 {
     if(!out || nav_led_goal<0 || ui_workspace_section(v)<0 || v->queue_open || v->alerts_modal ||
         (compact_drawer&&!rail_motion.px))return 0;
-    int x=8+(compact_drawer?rail_motion.px-DRAWER_TRAVEL:0);
-    if(x+3<0)return 0;
-    int pos=nav_led_position(now),end=pos+19;
-    unsigned ms=nav_led_started?(unsigned)OSTicksToMilliseconds(now-nav_led_started):220;
-    if(ms<220 && !(notch_options&NOTCH_REDUCE_MOTION)){
-        int distance=nav_led_goal-nav_led_from;
-        int stretch=(distance<0?-distance:distance)*(int)(ms<110?ms:220-ms)/260;
-        if(stretch>60)stretch=60;
-        if(distance>=0)pos-=stretch;else end+=stretch;
+    int slide=compact_drawer?rail_motion.px-DRAWER_TRAVEL:0, x=8+slide;
+    ElasticRail frame=nav_led_frame(now);
+    int pos=(int)(frame.top+.5f),end=(int)(frame.bottom+.5f);
+    unsigned ms=nav_led_started?(unsigned)OSTicksToMilliseconds(now-nav_led_started):260;
+    if(end<=pos)return 0;
+    if(ms<260 && !(notch_options&NOTCH_REDUCE_MOTION)){
+        /* The actual Android/PC elastic envelope travels through every
+           intermediate row. Its outline leaves all native icon/text ink
+           visible; no CPU reraster is needed on animation-only frames. */
+        const int left=5+slide,w=153,h=end-pos;
+        SDL_SetRenderDrawColor(out,accent>>24,accent>>16,accent>>8,255);
+        SDL_Rect spans[]={{left+5,pos,w-10,2},{left+5,end-2,w-10,2},
+            {left,pos+5,2,h>10?h-10:1},{left+w-2,pos+5,2,h>10?h-10:1},
+            {left+2,pos+2,3,3},{left+w-5,pos+2,3,3},{left+2,end-5,3,3},{left+w-5,end-5,3,3}};
+        SDL_RenderFillRects(out,spans,sizeof(spans)/sizeof(spans[0]));
+        if(x+3>=0)lan_render_fill(out,(Rect){x,pos+7,4,h>14?h-14:1},accent);
+        return 2;
     }
-    lan_render_fill(out,(Rect){x,pos,4,end-pos},accent);
+    if(x+3<0)return 0;
+    lan_render_fill(out,(Rect){x,pos+8,4,19},accent);
     return 1;
 }
 static unsigned draw_shared_scroll(SDL_Renderer *out,const UiView *v)
