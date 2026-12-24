@@ -7,25 +7,35 @@
         else if((pad_sample&&down)||(ir.visible&&ir.held)){view.controller_pointer=ir;goto update_input_finished;}
         else if(!pad_sample&&!ir.visible)update_layer_drain=false;
     }
+    const bool update_work=drive_view()->busy||drive_view()->restoring||
+        lan_transfer_active()||send_queue_busy()||media_work_active()||media_loading()||
+        file_browser_view()->loading||file_browser_view()->scanning||saves_background_busy()||
+        audio_picker_busy()||audio_picker_scanning()||discovery.started||link_job.active||online_job.active||
+        view.activity!=UI_IDLE||(speed_view()->stage>=SPEED_LATENCY&&speed_view()->stage<=SPEED_UPLOAD)||
+        video_status()==VIDEO_PLAYING||video_status()==VIDEO_LOADING||
+        view.resting||view.media_detail||view.file_preview||view.online_exporting;
+    update_background_pause(update_work||!network);
+    const bool foreground_update=view.settings_open&&view.settings_page==UI_UPDATE_PAGE&&!view.update_layer;
+    if(foreground_update&&!update_work&&update_promote_background())dirty=true;
     if(graphics && update_first_draw && scroll_now>=update_poll_at){
         update_poll_at=scroll_now+1000;
         if(!update_mark_attempted){update_mark_attempted=true;update_mark_foreground_ready();}
-        bool quiet=view.home && !view.setup.active && !view.settings_open && !view.queue_open && !view.workspace_nav &&
-            !view.alerts_modal && !view.offer_open && !view.offer_pending && !view.drop_plan && !view.delete_dialog &&
-            !view.resting && !view.target && !view.toast_started && !view.gallery && !view.media_detail &&
-            view.transfer.page==TRANSFER_NONE && !view.update_layer && !view.lan_incoming &&
-            !drive_view()->busy && !lan_transfer_active() && !send_queue_busy() && !media_work_active() &&
-            video_status()!=VIDEO_PLAYING && video_status()!=VIDEO_LOADING &&
-            !down && !touched && !external_buttons && !(ir.visible&&ir.held) && !(pad_sample&&(pad.hold||pad.trigger));
-        update_startup_poll(network,quiet);
-        if(update_take_prompt(quiet)){
+        /* Metadata may check in an idle workspace. Present the full-screen
+           offer only at a safe home frame, never on top of user work. */
+        const bool quiet=!update_work&&!foreground_update&&!view.setup.active&&!view.queue_open&&!view.workspace_nav&&
+            !view.alerts_modal&&!view.offer_open&&!view.offer_pending&&!view.drop_plan&&!view.delete_dialog&&
+            !view.target&&!view.toast_started&&view.transfer.page==TRANSFER_NONE&&!view.update_layer&&!view.lan_incoming&&
+            !down&&!touched&&!external_buttons&&!(ir.visible&&ir.held)&&!(pad_sample&&(pad.hold||pad.trigger));
+        bool resumed=false;
+        if(update_take_prompt(quiet&&view.home&&!view.settings_open&&!view.gallery&&!view.files_open,&resumed)){
             view.update_layer=UPDATE_LAYER_OFFER;view.update_choice=1;view.update_save_error=false;
-            update_layer_touch=down;ui_scroll_abort(1);ui_scroll_abort(2);audio_play(SOUND_RESULTS);dirty=true;
-            goto update_input_finished;
+            update_layer_touch=down;ui_scroll_abort(1);ui_scroll_abort(2);
+            if(!resumed)audio_play(SOUND_RESULTS);
+            dirty=true;goto update_input_finished;
         }
+        update_startup_poll(network,quiet,scroll_now);
     }
-    if(view.update_layer==UPDATE_LAYER_OFFER && (view.offer_pending||view.offer_open||view.lan_incoming||
-       drive_view()->busy||lan_transfer_active()||send_queue_busy()||video_status()==VIDEO_PLAYING)){
+    if(view.update_layer==UPDATE_LAYER_OFFER&&(view.offer_pending||view.offer_open||view.lan_incoming||update_work)){
         update_defer_prompt();view.update_layer=0;dirty=true;
     }
     uint32_t keys=(pad_sample?pad.trigger:0)|(ir.visible?(external_buttons&~VPAD_BUTTON_A):external_buttons);
@@ -55,7 +65,7 @@
                 ir.x!=view.controller_pointer.x||ir.y!=view.controller_pointer.y))remote_hint=true;
             if(remote_hint!=view.wiimote_control){view.wiimote_control=remote_hint;dirty=true;}
             view.controller_pointer=ir;
-            unsigned count=view.update_layer==UPDATE_LAYER_OFFER?(update_view()->notes[0]?5u:4u):(update_recovery_available()||update_legacy_backup_name()[0])?4u:3u;
+            unsigned count=view.update_layer==UPDATE_LAYER_OFFER?(update_has_selected_notes(update_view())?5u:4u):(update_recovery_available()||update_legacy_backup_name()[0])?4u:3u;
             if(view.update_layer==UPDATE_LAYER_RECOVERY)count=4u;
             unsigned old=view.update_choice;
             if(keys&VPAD_BUTTON_RIGHT)view.update_choice=(view.update_choice+1)%count;

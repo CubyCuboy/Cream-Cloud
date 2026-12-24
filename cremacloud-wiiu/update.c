@@ -1,4 +1,5 @@
 #include "update.h"
+#include "update_http_policy.h"
 #include "display_bytes.h"
 #include "update_transaction.h"
 #include "cream_paths.h"
@@ -63,7 +64,14 @@ static char running_app[352],staged_app[448],result_path[448];
 static CcUpdatePolicy policy;
 static CcUpdateSession boot_session;
 static bool auto_job,boot_marked,legacy_result,foreground_seen;
-static bool offer_dismissed_this_session;
+static bool maintenance_done,worker_maintenance;
+static uint64_t worker_retry_ms;
+static int64_t policy_last_flush;
+static Metadata metadata_cache;
+static char metadata_etag[CC_UPDATE_ETAG_CAP];
+static void clear_metadata_cache(void){
+    free(metadata_cache.data);metadata_cache=(Metadata){0};metadata_etag[0]=0;
+}
 static char legacy_name[72];
 static int policy_slot=-1;
 static char policy_paths[2][448],boot_target[352],boot_backup[448],trial_path[448],boot_marker_path[448];
@@ -445,26 +453,65 @@ static bool select_catalog(UpdateView *target,UpdateOffer *asset,const UpdateCat
     snprintf(target->status,sizeof(target->status),cc_text(relation<0?CC_TX_UP_OLDER_AVAILABLE:CC_TX_VERSION_S_AVAILABLE_U_MIB_1065),asset->version,size);
     return true;
 }
+static size_t update_header_cb(char *bytes,size_t size,size_t count,void *userdata){
+    if(size&&count>SIZE_MAX/size)return 0;
+    const size_t n=size*count;
+    CcUpdateHttp *h=userdata;
+    cc_update_header(h,bytes,n);
+    /* GitHub normally uses numeric Retry-After; the HTTP-date variant is
+       also permitted. Parse only this bounded, exact header with libcurl. */
+    const char *colon=memchr(bytes,':',n);
+    if(colon&&cc_update_header_name(bytes,(size_t)(colon-bytes),"retry-after")){
+        const char *v=colon+1;size_t len=n-(size_t)(v-bytes);
+        while(len&&(*v==' '||*v=='\t')){++v;--len;}
+        while(len&&(v[len-1]=='\r'||v[len-1]=='\n'||v[len-1]==' '||v[len-1]=='\t'))--len;
+        uint64_t seconds;
+        if(!cc_update_uint(v,len,&seconds)&&len&&len<80){
+            char date[80];memcpy(date,v,len);date[len]=0;
+            time_t epoch=curl_getdate(date,NULL);
+            if(epoch>0)h->retry_epoch=(uint64_t)epoch;
+        }
+    }
+    return n;
+}
+
 static void check_release(void)
 {
-    /* Verify local receipts even if the subsequent HTTP check fails. */
-    if(!recovery_job)migrate_recovery(NULL);
+    /* Do not rescan recovery files every thirty seconds. Keep one
+       automatic maintenance pass and the explicit manual/recovery path. */
+    if(!recovery_job&&worker_maintenance)migrate_recovery(NULL);
     if(atomic_load(&canceled))return;
     Metadata input={0};
     CURL *curl=update_connection(UPDATE_API,false);
     if(!curl){fail(cc_text(CC_TX_COULD_NOT_CONFIGURE_A_SECURE_CONNECTIO_0664));return;}
     struct curl_slist *headers=curl_slist_append(NULL,"Accept: application/vnd.github+json");
+    const bool conditional=!recovery_job&&metadata_cache.data&&metadata_cache.length&&
+        cc_update_etag_valid(metadata_etag,strlen(metadata_etag));
+    if(headers&&conditional){
+        char match[CC_UPDATE_ETAG_CAP+20];snprintf(match,sizeof(match),"If-None-Match: %s",metadata_etag);
+        struct curl_slist *next=curl_slist_append(headers,match);
+        if(!next){curl_slist_free_all(headers);headers=NULL;}else headers=next;
+    }
+    CcUpdateHttp http={0};
     CURLcode rc=CURLE_FAILED_INIT;
     long response=0;
     if(headers && curl_easy_setopt(curl,CURLOPT_HTTPHEADER,headers)==CURLE_OK &&
        curl_easy_setopt(curl,CURLOPT_WRITEFUNCTION,metadata_cb)==CURLE_OK &&
-       curl_easy_setopt(curl,CURLOPT_WRITEDATA,&input)==CURLE_OK) {
+       curl_easy_setopt(curl,CURLOPT_WRITEDATA,&input)==CURLE_OK &&
+       curl_easy_setopt(curl,CURLOPT_HEADERFUNCTION,update_header_cb)==CURLE_OK &&
+       curl_easy_setopt(curl,CURLOPT_HEADERDATA,&http)==CURLE_OK) {
         rc=curl_easy_perform(curl);
         curl_easy_getinfo(curl,CURLINFO_RESPONSE_CODE,&response);
     }
     curl_easy_cleanup(curl);curl_slist_free_all(headers);
-    if(rc!=CURLE_OK || response!=200 || !input.length || memchr(input.data,0,input.length)) {
-        free(input.data);
+    worker_retry_ms=cc_update_http_delay(&http,response,(int64_t)time(NULL));
+    /* A 304 may reuse only the exact, previously fully validated public
+       response tied to the If-None-Match request, never an arbitrary disk
+       file or stale selection. Recovery still requires fresh metadata. */
+    bool reused=rc==CURLE_OK&&response==304&&conditional;
+    if(reused){free(input.data);input=metadata_cache;}
+    if(rc!=CURLE_OK || (response!=200&&!reused) || !input.length || memchr(input.data,0,input.length)) {
+        if(!reused)free(input.data);else clear_metadata_cache();
         fail(input.overflow?cc_text(CC_TX_GITHUB_RELEASE_LIST_EXCEEDS_THE_LIMIT_0542):
              (response==403 || response==429)?cc_text(CC_TX_GITHUB_RATE_LIMITED_REQUESTS_TRY_AGAIN_0473):
              cc_text(CC_TX_COULD_NOT_QUERY_GITHUB_OVER_HTTPS_0666));
@@ -507,13 +554,22 @@ static void check_release(void)
     OfferResult result=read_offer(doc,&worker_offer,worker_view.notes,sizeof(worker_view.notes));
     const bool catalog_ok=result!=OFFER_BAD&&read_catalog(doc,&worker_catalog);
     const unsigned selected=catalog_find(&worker_catalog,result==OFFER_CURRENT?CREAM_UPDATE_VERSION:worker_offer.version);
-    cJSON_Delete(doc);free(input.data);
-    if(!catalog_ok||!select_catalog(&worker_view,&worker_offer,&worker_catalog,selected)){
-        worker_catalog.count=0;
+    cJSON_Delete(doc);
+    const bool valid=catalog_ok&&select_catalog(&worker_view,&worker_offer,&worker_catalog,selected);
+    if(!valid){
+        if(!reused)free(input.data);
+        /* Force an unconditional retry if the validator's response was bad. */
+        clear_metadata_cache();worker_catalog.count=0;
         fail(cc_text(CC_TX_WII_U_RELEASE_LACKS_A_PACKAGE_WITH_PUB_0554));
         return;
     }
-    if(!atomic_load(&canceled))migrate_recovery(&worker_catalog);
+    if(!reused){
+        clear_metadata_cache();
+        if(http.etag[0]&&!atomic_load(&canceled)){
+            metadata_cache=input;snprintf(metadata_etag,sizeof(metadata_etag),"%s",http.etag);
+        }else free(input.data);
+    }
+    if(!atomic_load(&canceled)&&worker_maintenance)migrate_recovery(&worker_catalog);
     if(result==OFFER_CURRENT)
         snprintf(worker_view.status,sizeof(worker_view.status),"%s",cc_text(CC_TX_NO_NEWER_STABLE_VERSION_0642));
 }
@@ -728,6 +784,7 @@ static bool launch(bool installing)
 {
     if(active)return false;
     install_job=installing;
+    worker_retry_ms=0;worker_maintenance=!auto_job||!maintenance_done;
     migration_sibling[0]=migration_target[0]=0;
     if(!installing&&!recovery_job&&boot_marked&&boot_target[0]&&boot_backup[0]){
         char hidden[128];
@@ -742,10 +799,16 @@ static bool launch(bool installing)
     atomic_store(&worker_phase,installing?UPDATE_DOWNLOADING:UPDATE_CHECKING);
     snprintf(worker_installed_notes,sizeof(worker_installed_notes),"%s",installed_notes);
     if(installing){worker_view=view;worker_offer=offer;}
-    else{worker_view=(UpdateView){0};worker_offer=(UpdateOffer){0};view=(UpdateView){0};
-        release_catalog.count=worker_catalog.count=0;}
-    view.phase=installing?UPDATE_DOWNLOADING:UPDATE_CHECKING;view.failed_phase=UPDATE_IDLE;view.progress=0;view.status[0]=0;
-    view.received_bytes=view.elapsed_seconds=0;view.expected_bytes=installing?(unsigned)offer.bytes:0;
+    else{
+        worker_view=(UpdateView){0};worker_offer=(UpdateOffer){0};worker_catalog.count=0;
+        if(!auto_job){view=(UpdateView){0};release_catalog.count=0;}
+    }
+    /* An invisible metadata probe must not erase an available package,
+       browsed catalogue or its notes on a background network failure. */
+    if(!auto_job){
+        view.phase=installing?UPDATE_DOWNLOADING:UPDATE_CHECKING;view.failed_phase=UPDATE_IDLE;view.progress=0;view.status[0]=0;
+        view.received_bytes=view.elapsed_seconds=0;view.expected_bytes=installing?(unsigned)offer.bytes:0;
+    }
     pthread_attr_t attrs;
     if(pthread_attr_init(&attrs)==0) {
         if(pthread_attr_setstacksize(&attrs,256*1024)==0)
@@ -753,8 +816,10 @@ static bool launch(bool installing)
         pthread_attr_destroy(&attrs);
     }
     if(!active) {
-        view.failed_phase=view.phase;view.phase=UPDATE_ERROR;
-        snprintf(view.status,sizeof(view.status),cc_text(CC_TX_COULD_NOT_START_UPDATE_MANAGER_0681));
+        if(auto_job){worker_view.failed_phase=UPDATE_CHECKING;worker_view.phase=UPDATE_ERROR;
+            snprintf(worker_view.status,sizeof(worker_view.status),cc_text(CC_TX_COULD_NOT_START_UPDATE_MANAGER_0681));}
+        else{view.failed_phase=view.phase;view.phase=UPDATE_ERROR;
+            snprintf(view.status,sizeof(view.status),cc_text(CC_TX_COULD_NOT_START_UPDATE_MANAGER_0681));}
     }
     return active;
 }
@@ -764,6 +829,7 @@ const char *update_installed_notes(void){return installed_notes[0]?installed_not
 static int64_t update_now(void){
     time_t now=time(NULL);return now>0?(int64_t)now:0;
 }
+static uint64_t update_ms(void){return OSTicksToMilliseconds(OSGetSystemTime());}
 static bool save_policy(const CcUpdatePolicy *next){
     int slot=policy_slot==0?1:0;
     if(!policy_paths[slot][0]||policy.sequence==UINT32_MAX)return false;
@@ -771,45 +837,77 @@ static bool save_policy(const CcUpdatePolicy *next){
     if(!f)return false;
     bool ok=cc_policy_encode(f,next,seq)&&flush_file(f);
     if(fclose(f)!=0)ok=false;
-    if(ok){policy=*next;policy.sequence=seq;policy_slot=slot;}
+    if(ok){policy=*next;policy.sequence=seq;policy_slot=slot;policy_last_flush=update_now();}
     return ok;
 }
 const CcUpdatePolicy *update_policy(void){return &policy;}
 bool update_set_automatic(bool enabled){
     CcUpdatePolicy next=policy;next.automatic=enabled;
     if(!save_policy(&next))return false;
-    if(!enabled)boot_session.offer_pending=false;
+    if(!enabled){
+        cc_policy_clear_offer(&boot_session);
+        if(active&&auto_job)atomic_store(&canceled,true);
+    }else if(!active)boot_session.next_check_ms=boot_session.server_until_ms;
+    return true;
+}
+bool update_promote_background(void){
+    if(!active){
+        /* A regular wizard already displays this exact available release.
+           Returning home should not turn it into another automatic notice. */
+        if(view.phase==UPDATE_AVAILABLE&&!view.downgrade&&boot_session.offer_pending){
+            cc_policy_observe(&boot_session,view.version);cc_policy_clear_offer(&boot_session);
+        }
+        return false;
+    }
+    if(!auto_job||atomic_load(&canceled))return false;
+    /* Joining the existing HTTPS worker is an explicit foreground check,
+       not a second request or consent to download. */
+    auto_job=false;cc_policy_clear_offer(&boot_session);
+    view=(UpdateView){.phase=UPDATE_CHECKING};
     return true;
 }
 bool update_check(void){
-    /* An explicit search ignores snooze/skip and never triggers a second popup. */
-    if(active)return false;
-    boot_session.session_checked=true;boot_session.offer_pending=false;auto_job=false;offer_dismissed_this_session=false;
-    return launch(false);
+    /* Manual search ignores skip/snooze, never triggers a second popup. */
+    if(active)return update_promote_background();
+    cc_policy_clear_offer(&boot_session);boot_session.checking=true;auto_job=false;
+    if(launch(false))return true;
+    cc_policy_finished(&boot_session,update_ms(),CC_UPDATE_CHECK_FAILED,0);
+    return false;
 }
-void update_startup_poll(bool network,bool quiet){
-    if(active||view.phase!=UPDATE_IDLE||!cc_policy_start(&boot_session,&policy,network,quiet))return;
+void update_startup_poll(bool network,bool quiet,uint64_t now){
+    if(active||view.phase==UPDATE_READY||recovery_ready||
+       !cc_policy_start(&boot_session,&policy,network,quiet,now))return;
     auto_job=true;
-    if(!launch(false))auto_job=false;
+    if(!launch(false)){
+        auto_job=false;
+        cc_policy_finished(&boot_session,now,CC_UPDATE_CHECK_FAILED,0);
+    }
 }
-bool update_take_prompt(bool quiet){
-    if(!quiet||offer_dismissed_this_session||!boot_session.offer_pending||view.phase!=UPDATE_AVAILABLE||view.downgrade)return false;
-    boot_session.offer_pending=false;return cc_policy_offer(&policy,view.version,update_now());
+void update_background_pause(bool blocked){
+    /* A real transfer, scan, restore or playback wins over a metadata
+       probe even when it begins after the probe started. */
+    if(blocked&&active&&auto_job&&!atomic_load(&finished))atomic_store(&canceled,true);
 }
-void update_defer_prompt(void){if(!offer_dismissed_this_session && view.phase==UPDATE_AVAILABLE&&!view.downgrade)boot_session.offer_pending=true;}
+bool update_take_prompt(bool quiet,bool *resumed){
+    if(resumed)*resumed=false;
+    if(!quiet||active||view.phase!=UPDATE_AVAILABLE||view.downgrade)return false;
+    return cc_policy_take_offer(&boot_session,&policy,view.version,update_now(),resumed);
+}
+void update_defer_prompt(void){
+    if(view.phase==UPDATE_AVAILABLE&&!view.downgrade)cc_policy_defer_offer(&boot_session,view.version);
+}
 bool update_offer_action(UpdateOfferAction action){
-    if(action==UPDATE_OFFER_OPEN)return true;
+    if(action==UPDATE_OFFER_OPEN){cc_policy_clear_offer(&boot_session);return true;}
     if(action==UPDATE_OFFER_DISABLE)return update_set_automatic(false);
     CcUpdatePolicy next=policy;
     if(action==UPDATE_OFFER_SKIP)snprintf(next.skipped,sizeof(next.skipped),"%s",view.version);
     else if(action==UPDATE_OFFER_LATER){
-        next.snoozed[0]=0;
-        next.snooze_until=0;
-        boot_session.offer_pending=false;
-        boot_session.session_checked=true;
-        offer_dismissed_this_session=true;
+        /* Keep the same release quiet until the next launch, without
+           hiding a different (newer) release published during this one. */
+        next.snoozed[0]=0;next.snooze_until=0;
     }else return false;
-    return save_policy(&next);
+    if(!save_policy(&next))return false;
+    cc_policy_clear_offer(&boot_session);return true;
 }
 bool update_release_step(int direction)
 {
@@ -818,7 +916,7 @@ bool update_release_step(int direction)
     const int next=(int)view.release_index+direction;
     if(next<0||next>=(int)release_catalog.count||!select_catalog(&view,&offer,&release_catalog,(unsigned)next))return false;
     /* Manual browsing is never an automatic offer, particularly a downgrade. */
-    boot_session.offer_pending=false;boot_session.session_checked=true;offer_dismissed_this_session=true;
+    cc_policy_clear_offer(&boot_session);
     return true;
 }
 static bool install_selected(bool older_confirmed)
@@ -879,25 +977,54 @@ bool update_tick(void)
     if(!active)return false;
     if(atomic_load(&finished)) {
         pthread_join(thread,NULL);
-        active=false;view=worker_view;offer=worker_offer;
-        if(!recovery_job)resolve_boot_backup();
-        if(!install_job&&!recovery_job&&!atomic_load(&canceled)&&view.release_count==worker_catalog.count){
-            release_catalog=worker_catalog;
-            snprintf(installed_notes,sizeof(installed_notes),"%s",worker_installed_notes);
-        }else if(!install_job){
-            release_catalog.count=0;view.release_count=view.release_index=0;
+        const bool background=auto_job,was_cancelled=atomic_load(&canceled);
+        const bool check=!install_job&&!recovery_job;
+        const bool check_ok=check&&!was_cancelled&&
+            (worker_view.phase==UPDATE_AVAILABLE||worker_view.phase==UPDATE_CURRENT);
+        active=false;
+        if(!background||check_ok){
+            view=worker_view;offer=worker_offer;
+            if(!recovery_job)resolve_boot_backup();
+            if(check_ok&&view.release_count==worker_catalog.count){
+                release_catalog=worker_catalog;
+                snprintf(installed_notes,sizeof(installed_notes),"%s",worker_installed_notes);
+            }else if(!install_job){
+                release_catalog.count=0;view.release_count=view.release_index=0;
+            }
+        }
+        if(check){
+            cc_policy_finished(&boot_session,update_ms(),was_cancelled?CC_UPDATE_CHECK_CANCELLED:
+                check_ok?CC_UPDATE_CHECK_OK:CC_UPDATE_CHECK_FAILED,worker_retry_ms);
+            if(check_ok)maintenance_done=true;
+            if(background&&check_ok){
+                if(view.phase==UPDATE_AVAILABLE&&!view.downgrade)
+                    cc_policy_queue_offer(&boot_session,&policy,view.version,update_now());
+                else cc_policy_clear_offer(&boot_session);
+            }else if(check_ok&&view.phase==UPDATE_AVAILABLE&&!view.downgrade)
+                cc_policy_observe(&boot_session,view.version);
         }
         recovery_job=false;
-        if(!atomic_load(&canceled)){
+        if(!was_cancelled){
             CcUpdatePolicy next=policy;
             if(!install_job)next.checked=update_now();
-            if(view.phase==UPDATE_ERROR)snprintf(next.failure,sizeof(next.failure),"%s",view.status);
-            if(!install_job||view.phase==UPDATE_ERROR)save_policy(&next);
-            if(auto_job&&view.phase==UPDATE_AVAILABLE)boot_session.offer_pending=true;
+            if(worker_view.phase==UPDATE_ERROR)snprintf(next.failure,sizeof(next.failure),"%s",worker_view.status);
+            else if(check_ok)next.failure[0]=0;
+            /* Repeated identical 304/current results still update the
+               in-memory last-check time without writing the SD twice/min. */
+            if(!background||strcmp(next.failure,policy.failure)||!policy_last_flush||
+               (next.checked>policy_last_flush&&next.checked-policy_last_flush>=300)){
+                if(!install_job||worker_view.phase==UPDATE_ERROR){
+                    if(!save_policy(&next)&&background){
+                        policy.checked=next.checked;
+                        snprintf(policy.failure,sizeof(policy.failure),"%s",next.failure);
+                    }
+                }
+            }else policy.checked=next.checked;
         }
         auto_job=false;
-        return true;
+        return !background||check_ok;
     }
+    if(auto_job)return false; /* Background metadata has no synthetic UI progress. */
     UpdatePhase phase=(UpdatePhase)atomic_load(&worker_phase);
     unsigned percent=atomic_load(&worker_progress);
     bool changed=phase!=view.phase || percent!=view.progress;
@@ -926,7 +1053,8 @@ void update_init(const char *mount)
 {
     if(active)return;
     recovery_job=recovery_ready=recovery_authorized=false;recovery_candidate[0]=0;
-    offer_dismissed_this_session=false;installed_notes[0]=worker_installed_notes[0]=0;
+    clear_metadata_cache();maintenance_done=false;worker_retry_ms=0;policy_last_flush=0;
+    installed_notes[0]=worker_installed_notes[0]=0;
     view=(UpdateView){0};offer=(UpdateOffer){0};mount_path[0]=0;running_app[0]=staged_app[0]=0;
     release_catalog.count=worker_catalog.count=0;
     result_path[0]=0;
@@ -993,10 +1121,11 @@ void update_init(const char *mount)
 
 void update_shutdown(void)
 {
-    if(!active)return;
-    if(!atomic_load(&committing))atomic_store(&canceled,true);
-    pthread_join(thread,NULL);
-    active=false;
+    if(active){
+        if(!atomic_load(&committing))atomic_store(&canceled,true);
+        pthread_join(thread,NULL);active=false;
+    }
+    clear_metadata_cache();
 }
 
 

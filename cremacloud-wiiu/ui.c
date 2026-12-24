@@ -3174,7 +3174,7 @@ static Rect up_action_rect(unsigned layer,unsigned i){
     return (Rect){48+(int)(i%2)*384,layer==UPDATE_LAYER_DIAGNOSTICS?366+(int)(i/2)*45:332+(int)(i/2)*48,374,layer==UPDATE_LAYER_DIAGNOSTICS?40:43};
 }
 static int up_layer_hit(unsigned layer,int x,int y){
-    unsigned count=layer==UPDATE_LAYER_OFFER?(update_view()->notes[0]?5:4):layer==UPDATE_LAYER_RECOVERY?4:(update_recovery_available()||update_legacy_backup_name()[0])?4:3;
+    unsigned count=layer==UPDATE_LAYER_OFFER?(update_has_selected_notes(update_view())?5:4):layer==UPDATE_LAYER_RECOVERY?4:(update_recovery_available()||update_legacy_backup_name()[0])?4:3;
     for(unsigned i=layer==UPDATE_LAYER_RECOVERY?2u:0u;i<count;i++)if(contains(up_action_rect(layer,i),x,y))return UI_UP_ACTION0-(int)i;
     return UI_NONE;
 }
@@ -14010,7 +14010,7 @@ static void draw_detected_update(const UiView *v){
         fit_label(604,201,161,1,ink,size);
     }
     const Rect notes=up_action_rect(UPDATE_LAYER_OFFER,4);
-    const bool have_notes=u->notes[0]!=0;
+    const bool have_notes=update_has_selected_notes(u);
     card(notes,v->update_choice==4&&have_notes?accent:border,icon_mix(cream,accent,16));
     if(v->update_choice==4&&have_notes)focus_line(notes);
     action_icon(94,249,3,ICON_INFO,have_notes?accent:muted);

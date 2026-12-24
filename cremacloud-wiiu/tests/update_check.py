@@ -92,13 +92,13 @@ static void mbedtls_sha256_free(mbedtls_sha256_context *c){EVP_MD_CTX_free(*c);}
 static atomic_bool canceled;
 """
 decl=cut("#define UPDATE_REPO","typedef struct { char *data")
-funcs=cut("static bool parse_version","static void fail(")+cut("static bool select_catalog(","static void check_release(")+cut("static int exclusive_file","static size_t download_cb")+cut("static bool verify_asset",'#include "update_recovery_archive.inc"')
+funcs=cut("static bool parse_version","static void fail(")+cut("static bool select_catalog(","static size_t update_header_cb(")+cut("static int exclusive_file","static size_t download_cb")+cut("static bool verify_asset",'#include "update_recovery_archive.inc"')
 selection_globals=r"""
 static UpdateCatalog release_catalog;
 static UpdateView view;
 static UpdateOffer offer;
 static CcUpdateSession boot_session;
-static bool active,recovery_ready,offer_dismissed_this_session;
+static bool active,recovery_ready;
 static char running_app[64]="sd/fake.wuhb",mount_path[16]="sd";
 static unsigned launches,loader_calls;
 static bool launch(bool installing){assert(installing);++launches;return true;}
@@ -219,7 +219,7 @@ int main(void){
     assert(!strcmp(view.notes,"Fix B notes")&&!strcmp(offer.version,FIX_B));
     assert(!update_install_older()&&launches==0);
     boot_session.offer_pending=true;
-    assert(update_release_step(1)&&!boot_session.offer_pending&&offer_dismissed_this_session);
+    assert(update_release_step(1)&&!boot_session.offer_pending&&!boot_session.visible_version[0]);
     assert(!strcmp(view.notes,"Fix A notes")&&!strcmp(offer.version,FIX_A));
     assert(!strcmp(view.filename,offer.name)&&view.expected_bytes==128);
     assert(strcmp(catalog_at(&release_catalog,0)->asset.url,offer.url));

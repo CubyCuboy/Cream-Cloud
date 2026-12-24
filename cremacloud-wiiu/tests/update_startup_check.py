@@ -42,8 +42,23 @@ static void closedir(DIR *dir){FindClose(dir->h);free(dir);}
 typedef struct {unsigned part[4];} Version;
 typedef struct{unsigned tag;char version[32];} UpdateOffer;
 static CcUpdatePolicy policy;static CcUpdateSession boot_session;
-static bool active,install_job,boot_marked,auto_job,legacy_result,foreground_seen,offer_dismissed_this_session,recovery_job,recovery_ready,recovery_authorized;
+static bool active,install_job,boot_marked,auto_job,legacy_result,foreground_seen,recovery_job,recovery_ready,recovery_authorized;
 static struct {unsigned count;} release_catalog,worker_catalog;
+static UpdateView worker_view;
+static UpdateOffer worker_offer;
+static bool maintenance_done,worker_maintenance,launch_ok=true,canceled,finished;
+static unsigned worker_phase,worker_progress,worker_received;
+static uint64_t worker_retry_ms,download_start_ms,mono;
+static int64_t policy_last_flush;
+static int thread;
+#define atomic_load(ptr) (*(ptr))
+#define atomic_store(ptr,value) (*(ptr)=(value))
+#define pthread_join(t,p) ((void)(t),(void)(p))
+#define OSGetSystemTime() mono
+#define OSTicksToMilliseconds(x) (x)
+static uint64_t update_ms(void){return mono;}
+static void resolve_boot_backup(void);
+static void clear_metadata_cache(void){}
 static char recovery_candidate[768];
 static char installed_notes[16384],worker_installed_notes[16384];
 static char legacy_name[72],mount_path[256],result_path[448],running_app[352],staged_app[448],policy_paths[2][448],
@@ -53,7 +68,11 @@ enum { CC_TX_UPDATE_COMMIT_FAILED,CC_TX_UPDATE_RECOVERY_REQUIRED };
 static const char *cc_text(int ignored){(void)ignored;return "Commit failed";}
 static bool flush_file(FILE *f){return fflush(f)==0;}
 static int64_t now=864000;static int64_t update_now(void){return now;}
-static bool launch(bool installing){launch_calls++;install_job=installing;return true;}
+static bool launch(bool installing){
+    launch_calls++;install_job=installing;active=launch_ok;canceled=finished=false;worker_retry_ms=0;
+    if(active&&!auto_job)view=(UpdateView){.phase=UPDATE_CHECKING};
+    return active;
+}
 static bool loader_destination(void){
  ++loader_reads;if(!loader_path[0])return false;snprintf(running_app,sizeof(running_app),"%s",loader_path);return true;
 }
@@ -64,25 +83,68 @@ static void put(const char *p,const char *text){FILE *f=fopen(p,"wb");assert(f);
 """
 archive=(r/'update_recovery_archive.inc').read_text('utf-8')
 directory=archive[:archive.index('static bool recovery_receipt')]
-impl=directory+cut("static bool parse_version(","static const char *json_text(")+cut("static int hex_digit(","static bool parse_digest(")+cut("static bool save_policy(","bool update_release_step(")+cut("static void resolve_boot_backup(void)\n{","void update_shutdown(")+cut("const char *update_backup_name(","static int apply_staged_update(")
+impl=directory+cut("static bool parse_version(","static const char *json_text(")+cut("static int hex_digit(","static bool parse_digest(")+cut("static bool save_policy(","bool update_release_step(")+cut("bool update_tick(void)\n{","/* Deterministic archive mapping")+cut("static void resolve_boot_backup(void)\n{","void update_shutdown(")+cut("const char *update_backup_name(","static int apply_staged_update(")
 checks=r"""
+static void complete(UpdatePhase phase,const char *version,uint64_t at){
+    assert(active);mono=at;worker_view=(UpdateView){.phase=phase,.release_count=1};
+    worker_catalog.count=1;
+    snprintf(worker_view.version,sizeof(worker_view.version),"%s",version);
+    strcpy(worker_view.notes,"verified synthetic notes");
+    if(phase==UPDATE_ERROR)strcpy(worker_view.status,"synthetic failure");
+    worker_offer=(UpdateOffer){0};finished=true;update_tick();assert(!active);
+}
 int main(void){
  mkdir("sd",0777);mkdir("sd/wiiu",0777);mkdir("sd/wiiu/apps",0777);mkdir("sd/wiiu/apps/Cream_Cloud",0777);mkdir("sd/wiiu/apps/Cream_Cloud/confi",0777);
  update_init("sd");assert(policy.automatic&&!launch_calls&&!loader_reads&&!boot_marked);
- update_startup_poll(false,true);update_startup_poll(true,false);assert(!launch_calls);
- update_startup_poll(true,true);update_startup_poll(true,true);assert(launch_calls==1&&auto_job);
- view.phase=UPDATE_AVAILABLE;strcpy(view.version,"9.8.7");update_defer_prompt();
- assert(!update_take_prompt(false));assert(update_take_prompt(true));assert(!update_take_prompt(true));
- view.downgrade=true;update_defer_prompt();assert(!update_take_prompt(true));view.downgrade=false;
- assert(update_offer_action(UPDATE_OFFER_LATER));update_defer_prompt();assert(!update_take_prompt(true));
+ update_startup_poll(false,true,1000);update_startup_poll(true,false,1000);assert(!launch_calls);
+ update_startup_poll(true,true,1000);update_startup_poll(true,true,1001);assert(launch_calls==1&&auto_job&&active);
+ assert(view.phase==UPDATE_IDLE); /* no visible state overwritten for an idle probe */
+ complete(UPDATE_AVAILABLE,"9.8.7",1100);
+ bool resumed=false;
+ assert(!update_take_prompt(false,&resumed));assert(update_take_prompt(true,&resumed)&&!resumed);
+ assert(!update_take_prompt(true,&resumed));
+ update_defer_prompt();assert(update_take_prompt(true,&resumed)&&resumed);
+ assert(update_offer_action(UPDATE_OFFER_LATER));update_defer_prompt();assert(!update_take_prompt(true,&resumed));
+ update_startup_poll(true,true,31099);assert(launch_calls==1);
+ update_startup_poll(true,true,31100);assert(launch_calls==2&&active);
+ complete(UPDATE_AVAILABLE,"9.8.7",31200);assert(!update_take_prompt(true,&resumed));
+ update_startup_poll(true,true,61200);assert(launch_calls==3);
+ complete(UPDATE_AVAILABLE,"9.8.7-fix2",61300);assert(update_take_prompt(true,&resumed)&&!resumed);
+ assert(update_offer_action(UPDATE_OFFER_OPEN));
+ update_startup_poll(true,true,91300);assert(launch_calls==4);
+ complete(UPDATE_ERROR,"",91400);assert(view.phase==UPDATE_AVAILABLE&&!strcmp(view.version,"9.8.7-fix2"));
+ update_startup_poll(true,true,151399);assert(launch_calls==4);
+ update_startup_poll(true,true,151400);assert(launch_calls==5&&active);
+ worker_retry_ms=600000;complete(UPDATE_ERROR,"",151500);
+ update_startup_poll(true,true,751499);assert(launch_calls==5);
+ update_startup_poll(true,true,751500);assert(launch_calls==6);
+ update_background_pause(true);assert(canceled);
+ complete(UPDATE_IDLE,"",751600);assert(view.phase==UPDATE_AVAILABLE);
+ update_startup_poll(true,true,781600);assert(launch_calls==7);
+ assert(update_promote_background()&&!auto_job&&view.phase==UPDATE_CHECKING);
+ complete(UPDATE_AVAILABLE,"9.8.8",781700);assert(!update_take_prompt(true,&resumed));
  ++now;update_init("sd");assert(policy.snooze_until==0);
  assert(cc_policy_offer(&policy,"9.8.7",now));assert(cc_policy_offer(&policy,"9.8.8",now));
- assert(cc_policy_offer(&policy,"9.8.7",950401));
  strcpy(view.version,"9.8.7");assert(update_offer_action(UPDATE_OFFER_SKIP));update_init("sd");
  assert(!cc_policy_offer(&policy,"9.8.7",1000000));assert(cc_policy_offer(&policy,"9.8.8",now));
  assert(update_set_automatic(false));update_init("sd");assert(!policy.automatic);
- update_startup_poll(true,true);assert(launch_calls==1);
- assert(update_check()&&launch_calls==2&&!auto_job&&!boot_session.offer_pending);
+ update_startup_poll(true,true,900000);assert(launch_calls==7);
+ assert(update_check()&&launch_calls==8&&!auto_job&&!boot_session.offer_pending);
+ complete(UPDATE_CURRENT,CREAM_UPDATE_VERSION,900100);
+ /* Failed starts also back off; deadlines saturate safely and never wrap. */
+ CcUpdateSession schedule={0};CcUpdatePolicy enabled=cc_policy_defaults();
+ uint64_t t=1;
+ for(unsigned k=0;k<12;++k){
+    assert(cc_policy_start(&schedule,&enabled,true,true,t));
+    cc_policy_finished(&schedule,t,CC_UPDATE_CHECK_FAILED,0);
+    assert(schedule.next_check_ms>t&&schedule.next_check_ms-t<=CC_UPDATE_BACKOFF_MAX_MS);
+    t=schedule.next_check_ms;
+ }
+ assert(schedule.next_check_ms-t==0&&schedule.failures==6);
+ assert(cc_policy_start(&schedule,&enabled,true,true,t));
+ cc_policy_finished(&schedule,t,CC_UPDATE_CHECK_OK,0);
+ assert(!schedule.failures&&schedule.next_check_ms-t==CC_UPDATE_POLL_MS);
+ assert(cc_update_deadline(UINT64_MAX-10,100)==UINT64_MAX);
  /* Simulate a power cut while the inactive slot is being written. */
  put(policy_paths[policy_slot^1],"CCUP1 999 1 1 0\n\n");update_init("sd");assert(!policy.automatic);
  /* Exact installed path + expected version + backup + displayed frame. */
@@ -123,4 +185,4 @@ with tempfile.TemporaryDirectory() as td:
  d=Path(td);(d/'check.c').write_text(header+impl+checks,'utf-8');exe='check.exe' if os.name=='nt' else 'check'
  cmd=['cl','/nologo','/std:c11','/utf-8','/I'+str(r),'check.c'] if shutil.which('cl') else ['cc','-std=c11','-I',str(r),'check.c','-o',exe]
  subprocess.run(cmd,cwd=d,check=True);subprocess.run([str(d/exe)],cwd=d,check=True)
-print('Startup policy, persistent skip/snooze, manual override, exact boot receipt, legacy and visible recovery passed.')
+print('Startup policy: 30-second idle cadence, joined worker, backoff, exact-version notice, manual override and recovery receipts passed.')

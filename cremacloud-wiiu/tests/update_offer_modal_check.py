@@ -11,19 +11,26 @@ decl=r"""
 #include "update.h"
 enum{UI_NONE=-1,UI_UP_ACTION0=-3101,UI_UP_DIAG=-3100,UI_UPDATE_PAGE=16,UPDATE_LAYER_OFFER=1,UPDATE_LAYER_DIAGNOSTICS=2,UPDATE_LAYER_RECOVERY=3,
  VPAD_CHAN_0,VPAD_TP_854X480,TRANSFER_NONE=0,VIDEO_PLAYING=2,VIDEO_LOADING=1,
- SOUND_RESULTS,SOUND_OPEN,SOUND_MOVE,SOUND_ERROR,SOUND_BACK,SOUND_ACCEPT,CC_TX_OFFLINE_CHECK_THE_WII_U_CONNECTION_AND_0965};
+ SOUND_RESULTS,SOUND_OPEN,SOUND_MOVE,SOUND_ERROR,SOUND_BACK,SOUND_ACCEPT,CC_TX_OFFLINE_CHECK_THE_WII_U_CONNECTION_AND_0965,UI_IDLE=0,SPEED_LATENCY=1,SPEED_UPLOAD=3};
 enum{VPAD_BUTTON_A=1,VPAD_BUTTON_B=2,VPAD_BUTTON_Y=4,VPAD_BUTTON_LEFT=8,VPAD_BUTTON_RIGHT=16,VPAD_BUTTON_UP=32,VPAD_BUTTON_DOWN=64,VPAD_BUTTON_X=128,VPAD_BUTTON_R=256};
 typedef struct{int x,y,touched;} VPADTouchData;
 static struct{VPADTouchData tpNormal;uint32_t trigger,hold;} pad;
 static struct{bool visible,held,clicked,grab_block;int x,y;} ir;
 static struct{
  bool home,settings_open,queue_open,workspace_nav,alerts_modal,offer_open,offer_pending,drop_plan,delete_dialog,resting,target,
- toast_started,gallery,media_detail,lan_incoming,update_save_error,update_confirm,update_notes_full,update_notes_current,update_notes_from_offer,wiimote_control;
+ toast_started,gallery,media_detail,files_open,file_preview,online_exporting,lan_incoming,update_save_error,update_confirm,update_notes_full,update_notes_current,update_notes_from_offer,wiimote_control;
+ unsigned activity;
  struct{bool active;}setup;struct{unsigned page;}transfer;
  unsigned update_layer,update_choice,settings_page,update_scroll,settings_selected;char settings_notice[192];
  typeof(ir) controller_pointer;
 }view;
-static struct{bool busy;}drive;
+static struct{bool busy,restoring;}drive;
+static struct{bool loading,scanning;}files;
+static struct{bool started;}discovery;
+static struct{bool active;}link_job,online_job;
+static struct{int stage;}speed;
+static bool saved_busy,audio_busy,audio_scanning,media_loading_now;
+static unsigned pauses,resume_cues;
 static UpdateView doc;
 static CcUpdatePolicy pol;
 static bool network=true,graphics=true,update_first_draw=true,update_mark_attempted,update_layer_drain,update_layer_touch,
@@ -37,8 +44,16 @@ static int video_status(void){return video;}
 static bool media_work_active(void){return work;}
 static bool lan_transfer_active(void){return lan;}
 static bool send_queue_busy(void){return send;}
-static void update_startup_poll(bool n,bool quiet){if(n&&quiet)checks++;}
-static bool update_take_prompt(bool quiet){if(!available||!quiet)return false;offers++;available=false;return true;}
+static void update_startup_poll(bool n,bool quiet,uint64_t time){if(n&&quiet)checks++;}
+static bool update_take_prompt(bool quiet,bool *resumed){*resumed=false;if(!available||!quiet)return false;offers++;available=false;return true;}
+static void update_background_pause(bool blocked){if(blocked)pauses++;}
+static bool update_promote_background(void){return false;}
+#define file_browser_view() (&files)
+#define speed_view() (&speed)
+#define media_loading() media_loading_now
+#define saves_background_busy() saved_busy
+#define audio_picker_busy() audio_busy
+#define audio_picker_scanning() audio_scanning
 static void update_defer_prompt(void){deferred++;available=true;}
 static void ui_scroll_abort(int i){(void)i;}
 static void audio_play(int s){(void)s;}
@@ -66,9 +81,9 @@ update_input_finished:scroll_now+=1001;pad.trigger=0;ir.clicked=false;
 }
 """
 # Replace GNU typeof to keep this harness portable to MSVC C11.
-decl=decl.replace('static struct{bool visible,held,clicked,grab_block;int x,y;} ir;', 'typedef struct{bool visible,held,clicked,grab_block;int x,y;} Pointer;static Pointer ir;').replace('typeof(ir)','Pointer').replace('static struct{bool busy;}drive;','typedef struct{bool busy;} Drive;static Drive drive;').replace('typeof(drive)','Drive')
+decl=decl.replace('static struct{bool visible,held,clicked,grab_block;int x,y;} ir;', 'typedef struct{bool visible,held,clicked,grab_block;int x,y;} Pointer;static Pointer ir;').replace('typeof(ir)','Pointer').replace('static struct{bool busy,restoring;}drive;','typedef struct{bool busy,restoring;} Drive;static Drive drive;').replace('typeof(drive)','Drive')
 # Shipping prototypes are extern; replace the fixture implementations' storage classes accordingly.
-for fn in ['update_mark_foreground_ready','update_startup_poll','update_take_prompt','update_defer_prompt','update_view','update_legacy_backup_name','update_find_legacy_backup','update_enable_legacy_backup','update_offer_action','update_policy','update_set_automatic','update_check']:
+for fn in ['update_mark_foreground_ready','update_startup_poll','update_take_prompt','update_defer_prompt','update_view','update_legacy_backup_name','update_find_legacy_backup','update_enable_legacy_backup','update_offer_action','update_policy','update_set_automatic','update_check','update_background_pause','update_promote_background']:
  import re
  decl=re.sub(r'(?m)^static ([^\n{};]*?\b'+fn+r'\()',r'\1',decl)
 tests=r"""
@@ -78,8 +93,21 @@ int main(void){
  send=false;drive.busy=true;step();assert(!offers);drive.busy=false;video=VIDEO_PLAYING;step();assert(!offers);video=0;
  view.offer_pending=true;step();assert(!offers);view.offer_pending=false;view.gallery=true;step();assert(!offers);view.gallery=false;
  view.resting=true;step();assert(!offers);view.resting=false;
+ files.scanning=true;step();assert(!offers);files.scanning=false;
+ files.loading=true;step();assert(!offers);files.loading=false;
+ saved_busy=true;step();assert(!offers);saved_busy=false;
+ audio_busy=true;step();assert(!offers);audio_busy=false;
+ audio_scanning=true;step();assert(!offers);audio_scanning=false;
+ discovery.started=true;step();assert(!offers);discovery.started=false;
+ link_job.active=true;step();assert(!offers);link_job.active=false;
+ online_job.active=true;step();assert(!offers);online_job.active=false;
+ speed.stage=SPEED_LATENCY;step();assert(!offers);speed.stage=0;
+ drive.restoring=true;step();assert(!offers);drive.restoring=false;
+ media_loading_now=true;step();assert(!offers);media_loading_now=false;
+ view.media_detail=true;step();assert(!offers);view.media_detail=false;
+ assert(pauses>=13);
  int g=globals;step();assert(offers==1&&view.update_layer==UPDATE_LAYER_OFFER&&view.update_choice==1&&globals==g);
- doc.phase=UPDATE_AVAILABLE;
+ doc.phase=UPDATE_AVAILABLE;strcpy(doc.version,"9.8.7");
  /* If a receive offer arrives while reading notes, release the modal. */
  view.offer_pending=true;step();assert(deferred==1&&!view.update_layer);view.offer_pending=false;step();assert(offers==2&&view.update_layer);
  pad.trigger=VPAD_BUTTON_A;step();assert(actions[UPDATE_OFFER_LATER]==1&&!view.update_layer&&!view.settings_open);
@@ -108,6 +136,7 @@ int main(void){
  view.home=true;view.settings_open=false;view.update_notes_full=false;view.update_notes_from_offer=false;
  ir.visible=false;ir.clicked=false;pointer_hit=UI_NONE;external_buttons=0;external_action_channel=-1;available=true;step();
  assert(view.update_layer==UPDATE_LAYER_OFFER);
+ doc.notes[0]=0; /* Details still opens the exact selected release's empty reader. */
  external_action_channel=0;external_battery[0].kind=CC_PAD_REMOTE;external_buttons=VPAD_BUTTON_R;step();
  assert(view.wiimote_control&&view.update_notes_full&&view.update_notes_from_offer&&!view.update_layer);
  assert(actions[UPDATE_OFFER_OPEN]==1);
@@ -177,9 +206,10 @@ static int cloud_wrap(int x,int y,int w,int size,uint32_t c,const char *s,int ma
 static int saw(const char *s){for(int i=0;i<labels;i++)if(!strcmp(texts[i],s))return 1;return 0;}
 """ +block('static Rect up_action_rect(', 'static const Rect drop_no_box=')+block('static void update_version_pair(', '/* The only targets')+block('static void draw_detected_update(', 'static void draw_up_layer(')+r"""
 int main(void){
- snprintf(u.version,sizeof(u.version),"9.12.100");snprintf(u.notes,sizeof(u.notes),"Wii U release notes");
+ u.phase=UPDATE_AVAILABLE;snprintf(u.version,sizeof(u.version),"9.12.100");snprintf(u.notes,sizeof(u.notes),"Wii U release notes");
  for(lang=0;lang<2;lang++)for(height=16;height<=22;height+=2)for(int error=0;error<2;error++)for(int known=0;known<2;known++)
- for(int choice=0;choice<5;choice++)for(int remote=0;remote<2;remote++){
+ for(int choice=0;choice<5;choice++)for(int remote=0;remote<2;remote++)for(int notes=0;notes<2;notes++){
+    snprintf(u.notes,sizeof(u.notes),"%s",notes?"Wii U release notes":"");
     UiView v={.update_save_error=error,.update_choice=choice,.wiimote_control=remote};
     u.expected_bytes=known?3145728:0;snprintf(u.filename,sizeof(u.filename),"%s",known?"Cream_Cloud.wuhb":"");
     labels=focused=body_rows=notes_glyphs=0;draw_detected_update(&v);assert(focused==1&&body_rows==0&&notes_glyphs==1&&notes_glyph_key==(remote?PAD_Y:PAD_R));
