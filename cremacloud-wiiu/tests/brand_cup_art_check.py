@@ -6,10 +6,13 @@ root=Path(__file__).resolve().parents[1]
 ui=(root/'ui.c').read_text('utf8')
 main=(root/'main.c').read_text('utf8')
 assert 'rest_brand_cup_draw(out,r,amount' in ui and 'rest_brand_steam(out,cup,fill,ms,tone)' in ui
-assert 'brand_cup_alpha(rest_art,x,y)' in ui and 'brand_steam_alpha(rest_art,frame,x,y)' in ui
+assert 'brand_cup_alpha(rest_art,x,y)' in ui and 'brand_steam_alpha(rest_art,BRAND_ATLAS_FRAMES-1,x,y)' in ui
 assert 'SDL_DestroyTexture(rest_brand_steam_layers[output])' in ui
 assert 'SDL_DestroyTexture(rest_brand_cups[output].texture)' in ui
 assert 'brand_steam_pose(ms,(notch_options&NOTCH_REDUCE_MOTION)!=0)' in ui
+assert "rest_brand_steam_masks" in ui and "renderer?33u:(view->resting?72u:100u)" in ui
+body=ui[ui.index("static bool rest_brand_steam(SDL_Renderer"):ui.index("static void rest_steam(SDL_Renderer")]
+assert body.count("SDL_RenderCopy(")==1 and "rest_brand_steam_cache()" in body
 assert 'hud_ring_fraction(out,rest_hold_button.x+' in ui # protect smooth arc
 assert 'REST_HOLD_MS = 3000, REST_HOLD_AUDIO_DELAY_MS=150' in main
 atlas=root.parent/'shared/src/commonMain/composeResources/drawable/welcome_cafe_solid.png'
@@ -48,20 +51,42 @@ int main(int argc,char **argv){
     previous=total;
   }
   assert(first<20&&last>300&&last<900);
-  for(unsigned ms=0;ms<4400;ms+=11){
-    BrandSteamPose pose=brand_steam_pose(ms,false);
-    assert(pose.first>=6&&pose.first<=17&&pose.second>=pose.first&&pose.second<=17);
-    assert(pose.blend<=255);
+  uint8_t original[BRAND_STEAM_W*BRAND_STEAM_H];
+  uint8_t frames[BRAND_FLAME_FRAMES][BRAND_STEAM_W*BRAND_STEAM_H];
+  for(unsigned y=0;y<BRAND_STEAM_H;++y)for(unsigned x=0;x<BRAND_STEAM_W;++x)
+    original[y*BRAND_STEAM_W+x]=(uint8_t)brand_steam_alpha(pixels,17,x,y);
+  unsigned min_tip=1000,max_tip=0,changed=0;
+  for(unsigned frame=0;frame<BRAND_FLAME_FRAMES;++frame){
+    unsigned total=0,tip=BRAND_STEAM_H;
+    for(unsigned y=0;y<BRAND_STEAM_H;++y)for(unsigned x=0;x<BRAND_STEAM_W;++x){
+      unsigned i=y*BRAND_STEAM_W+x,a=brand_flame_alpha(original,frame,x,y);
+      assert(a<=255);frames[frame][i]=(uint8_t)a;
+      if(y==BRAND_STEAM_H-1)assert(a==original[i]);
+      if(a>100){total++;if(y<tip)tip=y;}
+      assert(brand_flame_alpha(original,BRAND_FLAME_STILL,x,y)==original[i]);
+    }
+    assert(total>200&&total<900);if(tip<min_tip)min_tip=tip;if(tip>max_tip)max_tip=tip;
   }
-  BrandSteamPose begin=brand_steam_pose(0,false),loop=brand_steam_pose(2200,false),still=brand_steam_pose(300,true);
-  assert(begin.first==loop.first&&begin.second==loop.second&&begin.blend==loop.blend);
-  assert(still.first==17&&still.second==17&&still.blend==0);
+  assert(max_tip>=min_tip+3); // breathing tapered tips, not an empty wrap
+  for(unsigned frame=0;frame<BRAND_FLAME_FRAMES;++frame){
+    unsigned delta=0,next=(frame+1)%BRAND_FLAME_FRAMES;
+    for(unsigned i=0;i<sizeof(original);++i){
+      int d=(int)frames[frame][i]-frames[next][i];delta+=(unsigned)(d<0?-d:d);
+    }
+    assert(delta<25000);changed+=delta>100;
+  }
+  assert(changed>=44); // flowing silhouette, including final->first
+  for(unsigned ms=0;ms<4800;ms+=11){
+    unsigned pose=brand_steam_pose(ms,false);
+    assert(pose<BRAND_FLAME_FRAMES&&pose==brand_steam_pose(ms+BRAND_FLAME_MS,false));
+    assert(brand_steam_pose(ms,true)==BRAND_FLAME_STILL);
+  }
   for(unsigned x=0;x<BRAND_CUP_H;++x){
     assert(brand_cup_fill(x,0)==0&&brand_cup_fill(x,100)==255);
     for(unsigned p=1;p<=100;++p)assert(brand_cup_fill(x,p)>=brand_cup_fill(x,p-1));
   }
   free(pixels);
-  puts("Shared brand cup, bean/handle cutouts, original steam frames, bounded smooth loop and fixed reduced-motion frame passed.");
+  puts("Shared brand cup, bean/handle cutouts, original steam curls, native rising flame loop, anchored roots and fixed reduced-motion frame passed.");
 }
 """
 with tempfile.TemporaryDirectory() as tmp:

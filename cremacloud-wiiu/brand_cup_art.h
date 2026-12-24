@@ -45,16 +45,58 @@ static inline unsigned brand_steam_alpha(const uint8_t *art,unsigned frame,unsig
     if(iy>=66 && (ix<59 || ix>92))return 0;
     return brand_stroke_alpha(brand_atlas_pixel(art,frame,ix,iy),237);
 }
-typedef struct {unsigned first,second,blend;} BrandSteamPose;
-static inline BrandSteamPose brand_steam_pose(uint64_t ms,bool reduce_motion)
+/* Keep both original flame-shaped curls from the final Welcome frame.
+ * Instead of growing and reversing the whole logo, bend and breathe the
+ * curls continuously: the root at the cup rim is fixed and a wave moves
+ * upwards, changing the taper/tip. 48 cached native-size masks at 30Hz,
+ * and one unmodified source mask for reduced motion. */
+enum { BRAND_FLAME_FRAMES=48, BRAND_FLAME_STILL=48, BRAND_FLAME_TOTAL=49,
+       BRAND_FLAME_COLS=7, BRAND_FLAME_MS=1600 };
+static inline int brand_flame_wave(unsigned phase)
 {
-    if(reduce_motion)return (BrandSteamPose){17,17,0};
-    /* Grow and relax using the original drawn frames, no generic wisps,
-       no abrupt wrap to an empty first frame. */
-    unsigned t=(unsigned)(ms%2200u);
-    if(t>1100)t=2200-t;
-    unsigned frame=6+t/100u;
-    return (BrandSteamPose){frame,frame<17?frame+1:17,(t%100u)*255/100u};
+    static const int16_t wave[BRAND_FLAME_FRAMES]={0,33,66,98,128,156,181,203,222,237,247,254,256,254,247,237,222,203,181,156,128,98,66,33,0,-33,-66,-98,-128,-156,-181,-203,-222,-237,-247,-254,-256,-254,-247,-237,-222,-203,-181,-156,-128,-98,-66,-33};
+    return wave[phase%BRAND_FLAME_FRAMES];
+}
+static inline unsigned brand_steam_pose(uint64_t ms,bool reduce_motion)
+{
+    if(reduce_motion)return BRAND_FLAME_STILL;
+    return (unsigned)(ms%BRAND_FLAME_MS)*BRAND_FLAME_FRAMES/BRAND_FLAME_MS;
+}
+static inline unsigned brand_steam_sample(const uint8_t *original,int x,int y)
+{
+    if(x<0||x>=BRAND_STEAM_W||y<0||y>=BRAND_STEAM_H)return 0;
+    return original[(size_t)y*BRAND_STEAM_W+x];
+}
+static inline unsigned brand_steam_bilinear(const uint8_t *original,int xq,int yq)
+{
+    const int x=xq>=0?xq/256:(xq-255)/256,y=yq>=0?yq/256:(yq-255)/256;
+    const unsigned fx=(unsigned)(xq-x*256),fy=(unsigned)(yq-y*256);
+    const unsigned a=brand_steam_sample(original,x,y)*(256-fx)+brand_steam_sample(original,x+1,y)*fx;
+    const unsigned b=brand_steam_sample(original,x,y+1)*(256-fx)+brand_steam_sample(original,x+1,y+1)*fx;
+    return (a*(256-fy)+b*fy+32768u)/65536u;
+}
+static inline unsigned brand_flame_alpha(const uint8_t *original,unsigned frame,unsigned x,unsigned y)
+{
+    if(!original||x>=BRAND_STEAM_W||y>=BRAND_STEAM_H)return 0;
+    if(frame==BRAND_FLAME_STILL)return original[(size_t)y*BRAND_STEAM_W+x];
+    frame%=BRAND_FLAME_FRAMES;
+    const int below=BRAND_STEAM_H-1-(int)y;
+    const int z=below*256/(BRAND_STEAM_H-1);
+    /* Anchor the rim. Each later row receives the same bend later,
+       so the motion runs ONLY upwards, not a backtracking grow/shrink. */
+    const unsigned lag=(unsigned)(z*20/256);
+    const unsigned phase=(frame+BRAND_FLAME_FRAMES-lag)%BRAND_FLAME_FRAMES;
+    const int wave=brand_flame_wave(phase),ripple=brand_flame_wave(phase*2u+9u);
+    const int envelope=z*(128+z/2)/256;
+    const int sway=envelope*(6*wave+2*ripple)/256;
+    const int width=256+envelope*(18*wave+7*ripple)/65536;
+    const int height=234+brand_flame_wave(frame+11)*13/256+brand_flame_wave(frame*2u+3u)*5/256;
+    const int center=20*256;
+    /* Inverse sample the two real curls together: preserve their shape
+       and spacing while rolling their edges and tapering their tips. */
+    const int sx=center+(((int)x*256-center-sway)*256)/width;
+    const int sy=(BRAND_STEAM_H-1)*256-below*65536/height;
+    return brand_steam_bilinear(original,sx,sy);
 }
 static inline unsigned brand_cup_fill(unsigned y,unsigned progress)
 {

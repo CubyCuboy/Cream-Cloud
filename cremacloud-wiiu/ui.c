@@ -101,6 +101,7 @@ static Rect rockola_exclude(Rect row){return (Rect){row.x+row.w-90,row.y+5,84,ro
 typedef struct {SDL_Texture *texture;unsigned key;uint32_t a,b,c;} RestGlyph;
 static RestGlyph rest_glyphs[2][2];
 static SDL_Texture *rest_steam_layers[2],*rest_brand_steam_layers[2];
+static uint8_t *rest_brand_steam_masks;
 static RestGlyph rest_brand_cups[2];
 static unsigned rest_gpu_progress=101,rest_gpu_lid=256,rest_gpu_arc=2401;
 static bool hud_touch_visible,hud_warning_visible;
@@ -1586,6 +1587,7 @@ void ui_shutdown(void)
         if(rest_glyphs[output][kind].texture)SDL_DestroyTexture(rest_glyphs[output][kind].texture);
         rest_glyphs[output][kind]=(RestGlyph){0};
     }
+    free(rest_brand_steam_masks);rest_brand_steam_masks=NULL;
     free(rest_art);rest_art=NULL;
 #ifndef CREAM_PERF_BASELINE
     free(workspace_previous);workspace_previous=NULL;
@@ -10364,12 +10366,29 @@ static void draw_rest_key(SDL_Renderer *out,Rect area,bool resting,bool held,boo
     SDL_RenderCopy(out,rest_plus[slot].surface,NULL,&target);
 }
 
-/* Cache all the real steam silhouettes in one small texture per display.
- * Frame selection/tint requires no decoding, no upload and no page repaint. */
+/* Cache the animated, antialiased silhouettes once. TV and DRC each
+ * upload their own small atlas; frame selection and tint never decode,
+ * upload or repaint a page. Software uses the exact same mask frame. */
+static bool rest_brand_steam_cache(void)
+{
+    if(rest_brand_steam_masks)return true;
+    if(!rest_art)return false;
+    const size_t frame_size=BRAND_STEAM_W*BRAND_STEAM_H;
+    uint8_t original[BRAND_STEAM_W*BRAND_STEAM_H];
+    rest_brand_steam_masks=malloc(frame_size*BRAND_FLAME_TOTAL);
+    if(!rest_brand_steam_masks)return false;
+    for(unsigned y=0;y<BRAND_STEAM_H;++y)for(unsigned x=0;x<BRAND_STEAM_W;++x)
+        original[y*BRAND_STEAM_W+x]=(uint8_t)brand_steam_alpha(rest_art,BRAND_ATLAS_FRAMES-1,x,y);
+    for(unsigned frame=0;frame<BRAND_FLAME_TOTAL;++frame)
+        for(unsigned y=0;y<BRAND_STEAM_H;++y)for(unsigned x=0;x<BRAND_STEAM_W;++x)
+            rest_brand_steam_masks[frame*frame_size+y*BRAND_STEAM_W+x]=(uint8_t)brand_flame_alpha(original,frame,x,y);
+    return true;
+}
 static bool rest_brand_steam(SDL_Renderer *out,Rect cup,unsigned fill,uint64_t ms,uint32_t tone)
 {
-    if(!rest_art)return false;
-    const BrandSteamPose pose=brand_steam_pose(ms,(notch_options&NOTCH_REDUCE_MOTION)!=0);
+    if(!rest_brand_steam_cache())return false;
+    const unsigned frame=brand_steam_pose(ms,(notch_options&NOTCH_REDUCE_MOTION)!=0);
+    const uint8_t *mask=rest_brand_steam_masks+(size_t)frame*BRAND_STEAM_W*BRAND_STEAM_H;
     const Rect body=rest_brand_body(cup);
     const Rect dest={body.x+(BRAND_STEAM_X-BRAND_CUP_X)*body.w/BRAND_CUP_W,
         cup.y,BRAND_STEAM_W*body.w/BRAND_CUP_W,15};
@@ -10379,23 +10398,23 @@ static bool rest_brand_steam(SDL_Renderer *out,Rect cup,unsigned fill,uint64_t m
             unsigned sum=0,n=0;
             for(unsigned sy=(unsigned)y*BRAND_STEAM_H/dest.h;sy<(unsigned)(y+1)*BRAND_STEAM_H/dest.h;++sy)
                 for(unsigned sx=(unsigned)x*BRAND_STEAM_W/dest.w;sx<(unsigned)(x+1)*BRAND_STEAM_W/dest.w;++sx){
-                    sum+=brand_steam_alpha(rest_art,pose.first,sx,sy)*(255-pose.blend)+
-                         brand_steam_alpha(rest_art,pose.second,sx,sy)*pose.blend;++n;
+                    sum+=mask[sy*BRAND_STEAM_W+sx];++n;
                 }
-            const unsigned a=n?sum*strength/(n*255u*255u):0;
+            const unsigned a=n?sum*strength/(n*255u):0;
             if(a)hud_pixel(dest.x+x,dest.y+y,tone,a);
         }
         return true;
     }
     SDL_Texture **slot=&rest_brand_steam_layers[out==pad_renderer];
     if(!*slot){
-        const unsigned tw=BRAND_ATLAS_COLS*BRAND_STEAM_W,th=3u*BRAND_STEAM_H;
-        uint32_t *pixels=malloc((size_t)tw*th*4);
+        const unsigned tw=BRAND_FLAME_COLS*BRAND_STEAM_W,
+            th=((BRAND_FLAME_TOTAL+BRAND_FLAME_COLS-1)/BRAND_FLAME_COLS)*BRAND_STEAM_H;
+        uint32_t *pixels=calloc((size_t)tw*th,4);
         if(!pixels)return false;
-        for(unsigned frame=0;frame<BRAND_ATLAS_FRAMES;++frame)
+        for(unsigned f=0;f<BRAND_FLAME_TOTAL;++f)
             for(unsigned y=0;y<BRAND_STEAM_H;++y)for(unsigned x=0;x<BRAND_STEAM_W;++x)
-                pixels[(frame/BRAND_ATLAS_COLS*BRAND_STEAM_H+y)*tw+frame%BRAND_ATLAS_COLS*BRAND_STEAM_W+x]=
-                    0xffffff00u|brand_steam_alpha(rest_art,frame,x,y);
+                pixels[(f/BRAND_FLAME_COLS*BRAND_STEAM_H+y)*tw+f%BRAND_FLAME_COLS*BRAND_STEAM_W+x]=
+                    0xffffff00u|rest_brand_steam_masks[(f*BRAND_STEAM_H+y)*BRAND_STEAM_W+x];
         *slot=SDL_CreateTexture(out,SDL_PIXELFORMAT_RGBA8888,SDL_TEXTUREACCESS_STATIC,tw,th);
         if(*slot&&SDL_UpdateTexture(*slot,NULL,pixels,tw*4)!=0){SDL_DestroyTexture(*slot);*slot=NULL;}
         free(pixels);
@@ -10404,14 +10423,12 @@ static bool rest_brand_steam(SDL_Renderer *out,Rect cup,unsigned fill,uint64_t m
     }
     SDL_SetTextureColorMod(*slot,tone>>24,tone>>16,tone>>8);
     const SDL_Rect target={dest.x,dest.y,dest.w,dest.h};
-    const unsigned frames[]={pose.first,pose.second},weights[]={255-pose.blend,pose.blend};
-    for(unsigned i=0;i<2;++i){
-        if(!weights[i])continue;
-        const SDL_Rect src={frames[i]%BRAND_ATLAS_COLS*BRAND_STEAM_W,
-            frames[i]/BRAND_ATLAS_COLS*BRAND_STEAM_H,BRAND_STEAM_W,BRAND_STEAM_H};
-        SDL_SetTextureAlphaMod(*slot,(Uint8)(strength*weights[i]/255u));
-        SDL_RenderCopy(out,*slot,&src,&target);
-    }
+    const SDL_Rect src={frame%BRAND_FLAME_COLS*BRAND_STEAM_W,
+        frame/BRAND_FLAME_COLS*BRAND_STEAM_H,BRAND_STEAM_W,BRAND_STEAM_H};
+    /* One mask per scan-out; no overlapping alphas that dim the flame
+       at each old cross-fade midpoint. */
+    SDL_SetTextureAlphaMod(*slot,(Uint8)strength);
+    SDL_RenderCopy(out,*slot,&src,&target);
     return true;
 }
 static void rest_steam(SDL_Renderer *out,Rect cup,unsigned fill,uint64_t ms)
@@ -13851,7 +13868,7 @@ bool ui_animating(const UiView *view)
     const bool hud_changed=(touch_active!=hud_touch_visible || warning!=hud_warning_visible);
     const bool rest_meter_due=view->resting && !view->rest_rockola && !view->queue_open && !view->offer_open &&
         audio_has_tracks() && !audio_paused_music() && !audio_music_silenced() && !reduce_hud;
-    const bool steam_due=!reduce_hud && !view->gallery_full && !view->setup.active && !view->update_layer && !view->alerts_modal && !(compact_drawer&&view->workspace_nav) && now-last_present>=OSMillisecondsToTicks(view->resting?(renderer?44:72):100);
+    const bool steam_due=!reduce_hud && !view->gallery_full && !view->setup.active && !view->update_layer && !view->alerts_modal && !(compact_drawer&&view->workspace_nav) && now-last_present>=OSMillisecondsToTicks(renderer?33u:(view->resting?72u:100u));
     const bool meter_due=(settings_music_meter(view) || rest_meter_due) &&
         !audio_paused_music() && now-last_present>=OSMillisecondsToTicks(48);
     const bool lid_motion=view->resting &&
