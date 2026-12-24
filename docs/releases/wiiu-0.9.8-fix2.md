@@ -12,8 +12,8 @@ Corrección de la 0.9.8, sin pasar a 0.9.9. La publicación anterior y sus archi
 
 ## Retoques
 - Retro diferenciado con superficies mate, relieve de 6 px, acentos y paletas claras/oscuras. Sombras de 4 px perceptibles en el resto de estéticas.
-- Controles redistribuidos por esquema, accesibilidad, pantalla táctil y Stylus, puntero y Wiimote; Movimiento reducido usa un interruptor.
-- Sonido y vibración reorganizado: reproductor, volumen, biblioteca, Rockola, efectos, avisos del Wiimote y vibración. Se conserva la lógica de reproducción de la 0.9.8.
+- Controles redistribuidos en un único panel con divisiones internas por esquema, accesibilidad, pantalla táctil y Stylus, puntero y Wiimote; Movimiento reducido usa un interruptor.
+- Sonido y vibración reorganizado en un panel continuo: reproductor, volumen, biblioteca, Rockola, efectos, avisos del Wiimote y vibración. Se conserva la lógica de reproducción de la 0.9.8.
 - Archivos online cuenta con una pantalla específica y acciones claras de exportación local.
 
 No se modifican las versiones de Android/Windows. La prueba física de interacción, contraste y exportación queda pendiente en Wii U.
