@@ -103,9 +103,17 @@ for name,(x,y,w,h) in boxes.items():
     for other,(a,b,c,d) in boxes.items():
         if other!=name:
             assert x+w<=a or a+c<=x or y+h<=b or b+d<=y, (name,other)
-assert 'fit_label(x+badge+10,y+3,measured+2,2,light,text);' in ui
-assert 'const char *text=cc_text(id);' in ui
-assert "rest_hint_button(306" in ui and py>=355
+# Hint layout is now an actual centered, measured UTF-8 flow. Keep its
+# translated input, key/text spacing and separation from playback controls;
+# rest_hints_check exercises each production line in both languages.
+hint_start=ui.index('typedef struct {char line[2][192];unsigned count;')
+hint_flow=ui[hint_start:ui.index('static void player_repeat_glyph',hint_start)]
+assert 'cloud_line(f.line[0],text,max,2)' in hint_flow
+assert 'const Rect body={121,y,612,38};' in hint_flow
+assert 'body.w-badge-gap' in hint_flow and 'body.w-badge-gap-flow.longest)/2' in hint_flow
+assert 'draw_font_mode(body_font,lx,ly,w,row,light,flow.line[i],false,true)' in hint_flow
+assert 'rest_hint_copy(y,(int)key,cc_text(id),light);' in hint_flow
+assert 'rest_hint_button(300' in ui and 'rest_hint_copy(300,-1' in ui and py>=355
 assert all(f'rest_player_button(rest_music_{name},{pad},NULL,false)' in ui
     for name,pad in [('prev','PAD_L'),('play','PAD_X'),('next','PAD_R')])
 print("Rest music pauses at end without repeat, rewinds correctly, and mute keeps effects and progression.")
