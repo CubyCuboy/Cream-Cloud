@@ -74,7 +74,7 @@ private class AndroidDriveAuthorization(
     override fun savedAccount(): DriveAccount? {
         val email = preferences.getString("email", null) ?: return null
         val folder = preferences.getString("folder", null) ?: return null
-        return DriveAccount(email, folder)
+        return DriveAccount(email, folder, preferences.getString("displayName",null), preferences.getString("photoUrl",null))
     }
 
     override suspend fun signIn(): String? {
@@ -94,7 +94,12 @@ private class AndroidDriveAuthorization(
             ?: error(tr("android_drive_reauthorize"))
 
     override fun rememberAccount(account: DriveAccount) {
-        preferences.edit().putString("email", account.email).putString("folder", account.folderId).apply()
+        preferences.edit().putString("email", account.email).putString("folder", account.folderId).putString("displayName",account.displayName).putString("photoUrl",account.photoUrl).apply()
+    }
+
+    override fun rememberProfile(account:DriveAccount) {
+        if(savedAccount()?.email!=account.email || savedAccount()?.folderId!=account.folderId) return
+        preferences.edit().putString("displayName",account.displayName).putString("photoUrl",account.photoUrl).apply()
     }
 
     override suspend fun signOut() {

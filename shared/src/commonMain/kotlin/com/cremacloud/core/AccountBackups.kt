@@ -71,4 +71,5 @@ internal expect object AccountBackups {
     suspend fun importArchive(name: String, bytes: ByteArray): ReceivedBackup
     suspend fun list(): List<AccountBackupSummary>
     suspend fun isAccountArchive(bytes: ByteArray): Boolean
+    suspend fun prepareExport(bytes: ByteArray, includeOnline: Boolean): ByteArray
 }

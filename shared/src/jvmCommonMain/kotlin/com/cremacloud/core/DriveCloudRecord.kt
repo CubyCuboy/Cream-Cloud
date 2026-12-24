@@ -68,7 +68,9 @@ internal data class DriveCloudRecord(
                 updatedAt = safeTime(text("updatedAt")),
                 sizeBytes = size,
                 miiAvatar = if(text("kind") == "account" && text("miiAvatarFormat") == "rgba32-v1")
-                    validatedDriveMii(text("miiAvatarProfile"),text("miiAvatarData"),text("miiAvatarSha256")) else null
+                    validatedDriveMii(text("miiAvatarProfile"),text("miiAvatarData"),text("miiAvatarSha256"))?.let {
+                        withHighDriveMii(it,details?.objOrNull("miiAvatarHigh"))
+                    } else null
             )
         }
 

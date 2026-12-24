@@ -12,7 +12,8 @@ internal const val DRIVE_FOLDER_MIME = "application/vnd.google-apps.folder"
 
 /** Bounded, content-addressed thumbnail of one account's actual Mii.
  * The payload is only in the hidden TXT, never in Drive appProperties. */
-internal data class DriveMiiAvatar(val profileId: String, val rgbaBase64: String, val sha256: String)
+internal data class DriveMiiAvatar(val profileId: String, val rgbaBase64: String, val sha256: String, val high: DriveMiiHigh? = null)
+internal data class DriveMiiHigh(val side: Int, val packedBase64: String, val packedBytes: Int, val sha256: String)
 internal expect fun driveMiiPng(avatar: DriveMiiAvatar): ByteArray?
 
 internal data class DriveFile(
@@ -39,13 +40,26 @@ internal data class DriveFile(
     val isSaveFolder: Boolean get() = isFolder && kind == "save"
     val isBinary: Boolean get() = !mimeType.startsWith("application/vnd.google-apps.")
 }
-internal data class DriveAccount(val email: String, val folderId: String)
+internal data class DriveAccount(val email: String, val folderId: String, val displayName: String? = null, val photoUrl: String? = null)
+internal data class DriveFolderSize(val bytes: Long, val complete: Boolean)
+internal fun formatDriveBytes(bytes: Long): String {
+    val units = listOf("B", "KB", "MB", "GB", "TB")
+    var divisor = 1L
+    var unit = 0
+    while (unit < units.lastIndex && bytes / divisor >= 1000) { divisor *= 1000; unit++ }
+    val value = bytes.coerceAtLeast(0)
+    val decimal = (value % divisor) * 10 / divisor
+    return "${value / divisor}" + (if(decimal > 0 && unit > 0) ".$decimal" else "") + " " + units[unit]
+}
+internal expect fun driveTimeZones(): List<String>
+internal expect fun formatDriveTimeInZone(timestamp: String, zone: String?): String
 
 internal interface DriveAuthorization {
     fun savedAccount(): DriveAccount?
     suspend fun signIn(): String?
     suspend fun accessToken(account: DriveAccount): String
     fun rememberAccount(account: DriveAccount)
+    fun rememberProfile(account: DriveAccount) {}
     suspend fun signOut()
 }
 
@@ -54,7 +68,10 @@ internal expect fun rememberDriveAuthorization(): DriveAuthorization
 
 internal expect object GoogleDrive {
     suspend fun prepareAccount(token: String): DriveAccount
+    suspend fun refreshProfile(token:String,account:DriveAccount):DriveAccount
     suspend fun list(token: String, folderId: String): List<DriveFile>
+    suspend fun folderSize(token: String, folderId: String): DriveFolderSize
+    suspend fun profilePhoto(account: DriveAccount): ByteArray?
     suspend fun readMetadata(token: String, file: DriveFile): DriveFile
     suspend fun upload(
         token: String, folderId: String, name: String, mimeType: String, bytes: ByteArray,

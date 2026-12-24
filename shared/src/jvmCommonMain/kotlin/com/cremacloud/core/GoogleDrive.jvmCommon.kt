@@ -16,6 +16,9 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import okhttp3.Request
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.concurrent.TimeUnit
 import java.net.URLEncoder
@@ -37,7 +40,7 @@ internal actual object GoogleDrive {
         .build()
 
     actual suspend fun prepareAccount(token: String): DriveAccount {
-        val user = json(get("$DRIVE/drive/v3/about?fields=user(emailAddress)", token))
+        val user = json(get("$DRIVE/drive/v3/about?fields=user(emailAddress,displayName,photoLink)", token))
         val email = checkNotNull(user.objOrNull("user")?.stringOrNull("emailAddress")) {
             tr("core_drive_account_email")
         }
@@ -56,8 +59,75 @@ internal actual object GoogleDrive {
                 "application/json; charset=UTF-8", payload))
             json(created).string("id")
         }
-        return DriveAccount(email, folderId)
+        val info = user.objOrNull("user")
+        return DriveAccount(email, folderId, info?.stringOrNull("displayName")?.take(128),
+            info?.stringOrNull("photoLink")?.takeIf { safePhotoUrl(it) })
     }
+
+    actual suspend fun refreshProfile(token:String,account:DriveAccount):DriveAccount {
+        val info=json(get("$DRIVE/drive/v3/about?fields=user(emailAddress,displayName,photoLink)",token)).objOrNull("user")
+            ?: return account
+        check(info.stringOrNull("emailAddress")?.equals(account.email,true)==true) { tr("drive5_trash_changed") }
+        return account.copy(displayName=info.stringOrNull("displayName")?.take(128),
+            photoUrl=info.stringOrNull("photoLink")?.takeIf(::safePhotoUrl))
+    }
+
+    private fun safePhotoUrl(value: String): Boolean {
+        val url = value.takeIf { it.length <= 2048 }?.toHttpUrlOrNull() ?: return false
+        return url.isHttps && url.port == 443 && url.username.isEmpty() && url.password.isEmpty() &&
+            (url.host == "googleusercontent.com" || url.host.endsWith(".googleusercontent.com"))
+    }
+    private val photos = LinkedHashMap<String, ByteArray>()
+    actual suspend fun profilePhoto(account: DriveAccount): ByteArray? = withContext(Dispatchers.IO) {
+        val url = account.photoUrl?.takeIf(::safePhotoUrl) ?: return@withContext null
+        val key = "${account.email}|${account.folderId}|$url"
+        synchronized(photos) { photos[key] }?.let { return@withContext it }
+        try {
+            // The photo link is public to the authorized user; never attach OAuth to a CDN.
+            val req = Request.Builder().url(url).build()
+            client.newCall(req).execute().use { r ->
+                if (!r.isSuccessful || r.body?.contentType()?.type != "image") return@withContext null
+                val body = r.body ?: return@withContext null
+                val limit = 512 * 1024
+                if (body.contentLength() > limit) return@withContext null
+                val buffer = ByteArray(8192)
+                val bytes = ByteArrayOutputStream()
+                body.byteStream().use { stream ->
+                    while (true) {
+                        val count = stream.read(buffer)
+                        if (count < 0) break
+                        if (bytes.size()+count > limit) return@withContext null
+                        bytes.write(buffer,0,count)
+                    }
+                }
+                val data = bytes.toByteArray()
+                if (data.isEmpty()) return@withContext null
+                synchronized(photos) {
+                    photos[key] = data
+                    if (photos.size > 6) photos.remove(photos.keys.first())
+                }
+                data
+            }
+        } catch (c: CancellationException) { throw c }
+        catch (_: Exception) { null }
+    }
+
+    actual suspend fun folderSize(token: String, folderId: String): DriveFolderSize =
+        scanDriveFolderSize(folderId) { id, page ->
+            val query = "'$id' in parents and trashed = false"
+            val fields = "nextPageToken,incompleteSearch,files(id,mimeType,size)"
+            val next = page?.let { "&pageToken=${encode(it)}" }.orEmpty()
+            val obj = json(get("$DRIVE/drive/v3/files?q=${encode(query)}&fields=${encode(fields)}&pageSize=100$next", token))
+            val rows=obj.arrayOrNull("files")?.items ?: emptyList()
+            val parsed=rows.mapNotNull {
+                val f = it as? JsonValue.Obj ?: return@mapNotNull null
+                val ident = f.stringOrNull("id") ?: return@mapNotNull null
+                DriveSizeEntry(ident, f.stringOrNull("mimeType") == DRIVE_FOLDER_MIME,
+                    f.stringOrNull("size")?.toLongOrNull()?.takeIf { size -> size >= 0 })
+            }
+            DriveSizePage(parsed, obj.stringOrNull("nextPageToken"),
+                obj.boolOrNull("incompleteSearch") != true && rows.size == parsed.size && obj.arrayOrNull("files") != null)
+        }
 
     actual suspend fun list(token: String, folderId: String): List<DriveFile> {
         val raw = listEntries(token, folderId)
@@ -92,7 +162,7 @@ internal actual object GoogleDrive {
         if (!file.isFolder) return file
         check(file.id.matches(Regex("[a-zA-Z0-9_-]+")))
         val query = "'${file.id}' in parents and trashed = false and name = '$DRIVE_PRIVATE_METADATA'"
-        val fields = "nextPageToken,files(id,name,mimeType,size,capabilities(canDownload))"
+        val fields = "nextPageToken,files(id,name,mimeType,size,description,capabilities(canDownload))"
         val listing = json(get("$DRIVE/drive/v3/files?q=${encode(query)}&fields=${encode(fields)}&pageSize=2", token))
         if (!listing.stringOrNull("nextPageToken").isNullOrEmpty()) return file
         val marker = listing.arrayOrNull("files")?.items?.singleOrNull() as? JsonValue.Obj ?: return file
@@ -103,7 +173,10 @@ internal actual object GoogleDrive {
         if (length !in 1L..DRIVE_RECORD_LIMIT.toLong()) return file
         val id = marker.stringOrNull("id")?.takeIf { it.matches(Regex("[a-zA-Z0-9_-]+")) } ?: return file
         val bytes = checked(request("$DRIVE/drive/v3/files/${encode(id)}?alt=media", token, limit = DRIVE_RECORD_LIMIT))
-        val record = DriveCloudRecord.decode(bytes) ?: return file
+        val decoded = DriveCloudRecord.decode(bytes) ?: return file
+        val record = decoded.copy(miiAvatar = decoded.miiAvatar?.let {
+            if (it.high == null) withHighMiiDescription(it,marker.stringOrNull("description")) else it
+        })
         if (record.kind == "pending") return file
         return file.withCloudRecord(record)
     }
@@ -301,8 +374,10 @@ internal actual object GoogleDrive {
 
     private suspend fun writeFolderMetadataText(token: String, folderId: String, properties: Map<String, String>,
                                                 avatar: DriveMiiAvatar? = null) {
-        val metadata = jsonObjectOf("name" to DRIVE_PRIVATE_METADATA, "mimeType" to "text/plain",
+        val base = jsonObjectOf("name" to DRIVE_PRIVATE_METADATA, "mimeType" to "text/plain",
             "parents" to listOf(folderId), "appProperties" to mapOf("kind" to DRIVE_PRIVATE_METADATA_KIND))
+        val extra = highMiiDescription(avatar)
+        val metadata = if (extra == null) base else JsonValue.Obj(base.entries + ("description" to JsonValue.Str(extra)))
         val payload = DriveCloudRecord.encode(properties,avatar)
         writeMedia("$DRIVE/upload/drive/v3/files", token, "POST", metadata, "text/plain", payload)
     }
@@ -323,7 +398,27 @@ internal actual object GoogleDrive {
     }
 
     actual suspend fun trash(token: String, id: String) {
-        writeMetadata("$DRIVE/drive/v3/files/${encode(id)}", token, "PATCH", jsonObjectOf("trashed" to true))
+        require(id.matches(Regex("[A-Za-z0-9_-]{1,160}")))
+        val base = "$DRIVE/drive/v3/files/${encode(id)}"
+        val preflight = try { json(get("$base?fields=id,trashed,capabilities(canTrash)", token)) }
+            catch (c: CancellationException) { throw c }
+            catch (e: Exception) { error(tr("drive5_trash_preflight", e.message.orEmpty())) }
+        check(preflight.stringOrNull("id") == id) { tr("drive5_trash_receipt") }
+        if (preflight.boolOrNull("trashed") == true) return
+        check(preflight.objOrNull("capabilities")?.boolOrNull("canTrash") == true) { tr("drive5_trash_denied") }
+        // Exactly one authorized PATCH. A lost/invalid receipt is checked read-only, never retried blindly.
+        try {
+            val raw = checked(request("$base?fields=id,trashed", token, "application/json; charset=UTF-8",
+                JsonCodec.stringify(jsonObjectOf("trashed" to true)).encodeToByteArray(), method="PATCH"))
+            val receipt = runCatching { json(raw) }.getOrNull()
+            if (receipt?.stringOrNull("id") == id && receipt.boolOrNull("trashed") == true) return
+        } catch (c: CancellationException) { throw c }
+          catch (e: IllegalStateException) { error(tr("drive5_trash_patch", e.message.orEmpty())) }
+          catch (_: Exception) { /* ambiguous transport outcome, verify once */ }
+        val receipt = try { json(get("$base?fields=id,trashed", token)) }
+            catch (c: CancellationException) { throw c }
+            catch (_: Exception) { error(tr("drive5_trash_receipt")) }
+        check(receipt.stringOrNull("id") == id && receipt.boolOrNull("trashed") == true) { tr("drive5_trash_receipt") }
     }
 
     private suspend fun writeMetadata(url: String, token: String, method: String, metadata: JsonValue.Obj): JsonValue.Obj =
@@ -464,3 +559,48 @@ internal actual object GoogleDrive {
         }
     }
 }
+
+
+internal data class DriveSizeEntry(val id: String, val folder: Boolean, val bytes: Long?)
+internal data class DriveSizePage(val entries: List<DriveSizeEntry>, val next: String?, val complete: Boolean = true)
+internal suspend fun scanDriveFolderSize(root: String,
+    list: suspend (String, String?) -> DriveSizePage): DriveFolderSize {
+    var bytes = 0L
+    var complete = true
+    var pages = 0
+    val seen = mutableSetOf(root)
+    val folders = ArrayDeque<Pair<String, Int>>()
+    if (!root.matches(Regex("[A-Za-z0-9_-]{1,160}"))) return DriveFolderSize(0,false)
+    folders.add(root to 0)
+    while (folders.isNotEmpty()) {
+        currentCoroutineContext().ensureActive()
+        val (id, depth) = folders.removeFirst()
+        if (depth > 48 || pages >= 200 || seen.size >= 20_000) return DriveFolderSize(bytes,false)
+        var next: String? = null
+        val pageTokens = mutableSetOf<String>()
+        do {
+            if (++pages > 200) return DriveFolderSize(bytes,false)
+            val page = try { list(id,next) }
+                catch (c: CancellationException) { throw c }
+                catch (_: Exception) { complete = false; break }
+            if (!page.complete) complete = false
+            for (entry in page.entries) {
+                if (!entry.id.matches(Regex("[A-Za-z0-9_-]{1,160}"))) { complete = false; continue }
+                if (!seen.add(entry.id)) continue
+                if (seen.size >= 20_000) return DriveFolderSize(bytes,false)
+                if (entry.folder) folders.add(entry.id to depth+1)
+                else if (entry.bytes == null || entry.bytes < 0 || Long.MAX_VALUE - bytes < entry.bytes) complete = false
+                else bytes += entry.bytes
+            }
+            next = page.next?.takeIf { it.isNotBlank() }
+            if (next != null && !pageTokens.add(next)) { complete = false; break }
+        } while (next != null)
+    }
+    return DriveFolderSize(bytes,complete)
+}
+
+internal actual fun driveTimeZones(): List<String> = ZoneId.getAvailableZoneIds().sorted()
+internal actual fun formatDriveTimeInZone(timestamp: String, zone: String?): String = runCatching {
+    DateTimeFormatter.ofPattern("dd/MM/yyyy · HH:mm").withZone(if (zone == null) ZoneId.systemDefault() else ZoneId.of(zone))
+        .format(Instant.parse(timestamp))
+}.getOrDefault(timestamp)

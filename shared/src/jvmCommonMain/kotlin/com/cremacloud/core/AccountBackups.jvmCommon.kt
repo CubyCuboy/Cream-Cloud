@@ -80,7 +80,7 @@ internal actual object AccountBackups {
     }
     internal fun avatarFromZip(zip:ZipFile):DriveMiiAvatar? {
         val (id,raster)=profileRaster(zip,null)?:return null
-        return driveMiiFromRaw(id, miiThumbnail(raster))
+        return driveMiiFromRaw(id, miiThumbnail(raster))?.let { driveMiiWithRaster(it,raster) }
     }
 
     internal fun localProfileFromZip(zip:ZipFile,sourceId:String): OfflineMiiSource {
@@ -188,6 +188,58 @@ internal actual object AccountBackups {
         val visible = summary(backup)?.profiles?.singleOrNull { it.id == sourceId } ?: error(tr("profile_target_unavailable"))
         val png = ZipFile(ReceivedBackups.archiveFile(backupId)).use { zip -> profileRaster(zip,sourceId)?.second?.let(::miiRasterPng) }
         return LocalProfileAppearance.Public(visible.name,png)
+    }
+
+    /** Keep original only upon the user's explicit opt-in. Offline copies preserve safe public
+     * appearance and recognized game saves; they never contain the original ACT record or keys. */
+    actual suspend fun prepareExport(bytes: ByteArray, includeOnline: Boolean):ByteArray = withContext(Dispatchers.IO) {
+        check(isTransferAccountZip(bytes)) { tr("core_account_zip_missing") }
+        if(includeOnline) return@withContext bytes
+        val tmp=java.nio.file.Files.createTempFile("cream-account-scope-", ".zip").toFile()
+        try {
+            tmp.writeBytes(bytes)
+            ZipFile(tmp).use { zip ->
+                require(zip.size()<=8192)
+                val profiles=zip.entries().asSequence().filterNot { it.isDirectory }.mapNotNull { entry ->
+                    actPathRegex.matchEntire(normalizedEntry(entry.name))?.takeIf { it.groupValues[2].equals("account.dat",true) }?.groupValues?.get(1)?.lowercase()
+                }.toList()
+                check(profiles.isNotEmpty() && profiles.distinct().size==profiles.size) { tr("drive5_offline_invalid") }
+                val out=ByteArrayOutputStream()
+                var total=0L
+                val written=mutableSetOf<String>()
+                java.util.zip.ZipOutputStream(out).use { dest ->
+                    fun write(name:String, data:ByteArray) {
+                        require(written.add(name) && !name.startsWith("/") && name.split('/').none { it==".." || it=="." || it.isEmpty() })
+                        total+=data.size
+                        require(total<=MAX_DRIVE_FILE_BYTES)
+                        dest.putNextEntry(ZipEntry(name));dest.write(data);dest.closeEntry()
+                    }
+                    val labels=mutableListOf<Map<String,String>>()
+                    for(id in profiles) {
+                        val (profile,entries)=checkNotNull(selectedProfileEntries(zip,id))
+                        val record=entries.single { it.first.groupValues[2].equals("account.dat",true) }.second
+                        val public=parseOfflineMii(readEntry(zip,record,65536),profile)
+                            ?: error(tr("drive5_offline_invalid"))
+                        val base="mlc01/usr/save/system/act/$profile/"
+                        write(base+"account.dat",offlineAccountRecord(profile,public))
+                        profileRaster(zip,profile)?.second?.let { write(base+"miiimg00.dat",miiRasterTga(it)) }
+                        labels+=mapOf("id" to profile,"name" to public.name)
+                    }
+                    // Save archives can contain legitimate user data but not arbitrary system paths.
+                    // Only accept the game's existing interoperable save-tree paths, or the canonical Wii U user-save prefix.
+                    val canonical=Regex("mlc01/usr/save/[0-9a-fA-F]{8}/[0-9a-fA-F]{8}/user/(?:common|[0-9a-fA-F]{8})/.+")
+                    for(entry in zip.entries().asSequence().filterNot { it.isDirectory }) {
+                        val name=normalizedEntry(entry.name)
+                        if(com.cremacloud.testtransfer.LanSaveTree.savePath.matches(name) || canonical.matches(name)) {
+                            require(name.length<=1024 && name.split('/').none { it.isEmpty() || it=="." || it==".." || it.any(Char::isISOControl) })
+                            write(name,readEntry(zip,entry,MAX_DRIVE_FILE_BYTES.toLong()-total))
+                        }
+                    }
+                    write("creamcloud-account.json",JsonCodec.stringify(jsonObjectOf("type" to "wiiu-account","online" to false,"accounts" to labels)).encodeToByteArray())
+                }
+                out.toByteArray().also { require(it.size<=MAX_DRIVE_FILE_BYTES) }
+            }
+        } finally { tmp.delete() }
     }
 
     actual suspend fun importArchive(name: String, bytes: ByteArray): ReceivedBackup = withContext(Dispatchers.IO) {

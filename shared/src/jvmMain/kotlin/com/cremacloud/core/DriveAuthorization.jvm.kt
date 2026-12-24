@@ -35,7 +35,7 @@ private class DesktopDriveAuthorization : DriveAuthorization {
         if (preferences.getByteArray("refresh", null) == null) return null
         val email = preferences.get("email", null) ?: return null
         val folder = preferences.get("folder", null) ?: return null
-        return DriveAccount(email, folder)
+        return DriveAccount(email, folder, preferences.get("displayName",null), preferences.get("photoUrl",null))
     }
 
     override suspend fun signIn(): String? = withContext(Dispatchers.IO) {
@@ -111,15 +111,26 @@ private class DesktopDriveAuthorization : DriveAuthorization {
         val encrypted = Crypt32Util.cryptProtectData(refresh.encodeToByteArray())
         preferences.put("email", account.email)
         preferences.put("folder", account.folderId)
+        if (account.displayName == null) preferences.remove("displayName") else preferences.put("displayName",account.displayName)
+        if (account.photoUrl == null) preferences.remove("photoUrl") else preferences.put("photoUrl",account.photoUrl)
         preferences.putByteArray("refresh", encrypted)
         preferences.flush()
         pendingRefresh = null
+    }
+
+    override fun rememberProfile(account:DriveAccount) {
+        if(savedAccount()?.email!=account.email || savedAccount()?.folderId!=account.folderId) return
+        if (account.displayName == null) preferences.remove("displayName") else preferences.put("displayName",account.displayName)
+        if (account.photoUrl == null) preferences.remove("photoUrl") else preferences.put("photoUrl",account.photoUrl)
+        preferences.flush()
     }
 
     override suspend fun signOut(): Unit = withContext(Dispatchers.IO) {
         preferences.remove("refresh")
         preferences.remove("email")
         preferences.remove("folder")
+        preferences.remove("displayName")
+        preferences.remove("photoUrl")
         preferences.flush()
     }
 

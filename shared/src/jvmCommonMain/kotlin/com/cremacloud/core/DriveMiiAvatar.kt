@@ -6,6 +6,8 @@ import java.security.MessageDigest
 import java.util.Base64
 import java.util.zip.CRC32
 import java.util.zip.DeflaterOutputStream
+import java.util.zip.Inflater
+import java.util.zip.Deflater
 
 internal expect fun decodeMiiPngPixels(bytes: ByteArray, width: Int, height: Int): IntArray?
 
@@ -118,7 +120,8 @@ internal fun miiThumbnail(raster: MiiRaster): ByteArray {
 
 internal actual fun driveMiiPng(avatar:DriveMiiAvatar):ByteArray? {
     val verified=validatedDriveMii(avatar.profileId,avatar.rgbaBase64,avatar.sha256) ?: return null
-    return miiRasterPng(MiiRaster(MII_SIDE,MII_SIDE,Base64.getDecoder().decode(verified.rgbaBase64)))
+    val high = avatar.high?.let(::decodeHighPixels)
+    return miiRasterPng(high ?: MiiRaster(MII_SIDE,MII_SIDE,Base64.getDecoder().decode(verified.rgbaBase64)))
 }
 
 internal fun miiRasterPng(raster:MiiRaster):ByteArray {
@@ -157,4 +160,96 @@ internal fun miiRasterTga(raster:MiiRaster):ByteArray {
         bytes[dst+2]=raster.rgba[src];bytes[dst+3]=raster.rgba[src+3]
     }
     return bytes
+}
+
+private fun decodeHighPixels(high: DriveMiiHigh): MiiRaster? = runCatching {
+    if (high.side !in 33..96 || high.packedBytes !in 1..17700 ||
+        high.packedBase64.length != ((high.packedBytes + 2) / 3) * 4 ||
+        !digestPattern.matches(high.sha256)) return null
+    val packed = Base64.getDecoder().decode(high.packedBase64)
+    if (packed.size != high.packedBytes || Base64.getEncoder().encodeToString(packed) != high.packedBase64) return null
+    val raw = ByteArray(high.side * high.side * 4)
+    val inflater = Inflater()
+    try {
+        inflater.setInput(packed)
+        var written = 0
+        while (!inflater.finished() && written < raw.size) {
+            val n = inflater.inflate(raw, written, raw.size-written)
+            if (n <= 0) return null
+            written += n
+        }
+        if (written != raw.size || !inflater.finished() || inflater.remaining != 0 ||
+            hash(raw) != high.sha256 || (3 until raw.size step 4).none { raw[it] != 0.toByte() }) return null
+        MiiRaster(high.side,high.side,raw)
+    } finally { inflater.end() }
+}.getOrNull()
+
+internal fun withHighDriveMii(legacy: DriveMiiAvatar, value: JsonValue.Obj?): DriveMiiAvatar {
+    if (value == null || value.stringOrNull("format") != "rgba-zlib-v2" ||
+        value.stringOrNull("profile") != legacy.profileId || value.stringOrNull("legacySha256") != legacy.sha256) return legacy
+    val side = (value.entries["side"] as? JsonValue.Num)?.raw?.toIntOrNull() ?: return legacy
+    val bytes = (value.entries["bytes"] as? JsonValue.Num)?.raw?.toIntOrNull() ?: return legacy
+    val obj = DriveMiiHigh(side,value.stringOrNull("data") ?: return legacy,bytes,value.stringOrNull("sha256") ?: return legacy)
+    return if (decodeHighPixels(obj) != null) legacy.copy(high=obj) else legacy
+}
+
+internal fun highMiiDescription(avatar: DriveMiiAvatar?): String? {
+    val high = avatar?.high ?: return null
+    if (decodeHighPixels(high) == null) return null
+    return JsonCodec.stringify(jsonObjectOf("format" to "rgba-zlib-v2", "profile" to avatar.profileId,
+        "legacySha256" to avatar.sha256, "side" to high.side, "bytes" to high.packedBytes,
+        "sha256" to high.sha256, "data" to high.packedBase64)).takeIf { it.length <= 24576 }
+}
+
+internal fun withHighMiiDescription(legacy: DriveMiiAvatar, description: String?): DriveMiiAvatar {
+    if (description == null || description.length !in 2..24576) return legacy
+    // The extension is flat, with bounded nesting before invoking the recursive parser.
+    var depth = 0
+    var quoted = false
+    var escaped = false
+    for (c in description) {
+        if (quoted) {
+            if (escaped) escaped = false else if (c == '\\') escaped = true else if (c == '"') quoted = false
+        } else when(c) {
+            '"' -> quoted = true
+            '{','[' -> if (++depth > 2) return legacy
+            '}',']' -> if (--depth < 0) return legacy
+        }
+    }
+    if (quoted || depth != 0) return legacy
+    return withHighDriveMii(legacy,runCatching { JsonCodec.parseObject(description) }.getOrNull())
+}
+
+internal fun driveMiiWithRaster(legacy: DriveMiiAvatar, raster: MiiRaster): DriveMiiAvatar {
+    // Match the native 96 px extension. Never enlarge a genuinely low-resolution source.
+    val sourceMax = minOf(raster.width, raster.height, 96)
+    if (sourceMax < 33) return legacy
+    for (side in listOf(sourceMax, minOf(sourceMax,80), minOf(sourceMax,64)).distinct()) {
+        val raw = ByteArray(side*side*4)
+        val scale = minOf(side.toDouble()/raster.width, side.toDouble()/raster.height)
+        val width = (raster.width*scale).toInt().coerceIn(1,side)
+        val height = (raster.height*scale).toInt().coerceIn(1,side)
+        val offsetX = (side-width)/2; val offsetY = (side-height)/2
+        fun sample(x:Int,y:Int,c:Int) = raster.rgba[(y*raster.width+x)*4+c].toInt() and 255
+        for (y in 0 until height) for (x in 0 until width) {
+            val fx = x*(raster.width-1)*256 / maxOf(width-1,1)
+            val fy = y*(raster.height-1)*256 / maxOf(height-1,1)
+            val sx=fx shr 8; val sy=fy shr 8
+            val nx=minOf(sx+1,raster.width-1); val ny=minOf(sy+1,raster.height-1)
+            val tx=fx and 255; val ty=fy and 255
+            for(c in 0..3) {
+                val a=sample(sx,sy,c)*(256-tx)+sample(nx,sy,c)*tx
+                val b=sample(sx,ny,c)*(256-tx)+sample(nx,ny,c)*tx
+                raw[((y+offsetY)*side+x+offsetX)*4+c]=((a*(256-ty)+b*ty) shr 16).toByte()
+            }
+        }
+        val output = ByteArrayOutputStream()
+        val compressor = Deflater(Deflater.BEST_COMPRESSION)
+        try { DeflaterOutputStream(output,compressor).use { it.write(raw) } }
+        finally { compressor.end() }
+        val packed = output.toByteArray()
+        if (packed.size <= 17700) return legacy.copy(high=DriveMiiHigh(side,
+            Base64.getEncoder().encodeToString(packed),packed.size,hash(raw)))
+    }
+    return legacy
 }

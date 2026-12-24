@@ -62,6 +62,20 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import kotlinx.coroutines.flow.first
+import com.cremacloud.core.DriveFolderSize
+import com.cremacloud.core.formatDriveBytes
+import com.cremacloud.core.formatDriveTimeInZone
+import com.cremacloud.core.driveTimeZones
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -182,10 +196,11 @@ internal class DriveConnection(
     var incident by mutableStateOf<DriveIncident?>(null)
         private set
     private var retryAction: (suspend () -> Unit)? = null
+    val canRetryIncident get() = retryAction != null
 
     fun retryIncident() {
         val action = retryAction ?: return
-        perform(action)
+        perform(block=action)
     }
 
     fun dismissIncident() {
@@ -211,6 +226,31 @@ internal class DriveConnection(
 
     var account by mutableStateOf(authorization.savedAccount())
         private set
+    private val zoneKey = stringPreferencesKey("drive_time_zone")
+    var timeZone by mutableStateOf<String?>(null); private set
+    init { scope.launch { timeZone = themeDataStore.data.first()[zoneKey] } }
+    fun chooseTimeZone(zone: String?) {
+        if (zone != null && zone !in driveTimeZones()) return
+        timeZone = zone
+        scope.launch { themeDataStore.edit { if (zone == null) it.remove(zoneKey) else it[zoneKey] = zone } }
+    }
+    private val folderSizes = mutableStateMapOf<String, DriveFolderSize>()
+    private fun sizeKey(file: DriveFile) = "${account?.email}|${account?.folderId}|${file.id}"
+    fun sizeOf(file: DriveFile): DriveFolderSize? = folderSizes[sizeKey(file)]
+    suspend fun scanSize(file: DriveFile) {
+        if (!file.isFolder || cachedView || busy || sizeOf(file) != null) return
+        val linked = account ?: return
+        val key = sizeKey(file)
+        val result = try { GoogleDrive.folderSize(authorization.accessToken(linked),file.id) }
+            catch (c: CancellationException) { throw c }
+            catch (_: Exception) { DriveFolderSize(0,false) }
+        if (account == linked) {
+            folderSizes[key] = result
+            if (folderSizes.size > 120) folderSizes.remove(folderSizes.keys.first())
+        }
+    }
+    var trashResult by mutableStateOf<Triple<String, Boolean?, String? >?>(null); private set
+    fun closeTrashResult() { if (trashResult?.second != null) trashResult = null }
     var busy by mutableStateOf(false)
         private set
     var message by mutableStateOf("")
@@ -302,6 +342,9 @@ internal class DriveConnection(
                                   send: suspend (PickedTestFile) -> Unit) {
         lanIssue = null
         try {
+            if(game != null) check(profiles.isNotEmpty() && profiles.all { id -> game.profiles.any { it.id==id } }) {
+                tr("drive5_select_profiles")
+            }
             val bytes = ReceivedBackups.tree(backup.id, game, profiles)
             val rawName = (game?.name ?: backup.name).removeSuffix(".zip")
             val safeName = rawName.map { char ->
@@ -336,6 +379,9 @@ internal class DriveConnection(
     }
 
     fun exportBackup(backup: ReceivedBackup, game: BackupGame?, profiles: Set<String>, share: Boolean = false) = perform {
+        if(game != null) check(profiles.isNotEmpty() && profiles.all { id -> game.profiles.any { it.id==id } }) {
+            tr("drive5_select_profiles")
+        }
         if (!share) {
             val folder = ReceivedBackups.exportFolder(backup, game, profiles)
             message = tr("ui_carpeta_exportada_en_db641041", folder)
@@ -365,15 +411,11 @@ internal class DriveConnection(
     }
 
     /** Sube una cuenta (ZIP de cuenta Wii U) a Drive, en la carpeta Cuentas. */
-    fun uploadAccountToDrive(name: String, bytes: ByteArray, device: String = "Cream Cloud") = perform {
+    fun uploadAccountToDrive(name: String, bytes: ByteArray, device: String = "Cream Cloud") = perform(retryable=false) {
         val linked = account ?: return@perform
-        check(bytes.size <= MAX_DRIVE_FILE_BYTES) { tr("ui_el_archivo_supera_los_490212dd") }
-        val token = authorization.accessToken(linked)
-        val parent = ensureDriveFolder(token, linked.folderId, "Cuentas", device)
-        GoogleDrive.placeAccountFolder(token,parent.id,name,device,currentIsoTimestamp(),bytes)
-        recordDriveTransfer(name, "application/zip", bytes.size, "Cuentas")
-        message = tr("ui_subido_a_drive_efaaf6bf", name)
-        files = GoogleDrive.list(token, currentFolder(linked.folderId))
+        validateSize(bytes)
+        check(AccountBackups.isAccountArchive(bytes)) { tr("core_account_zip_missing") }
+        pendingAccountUpload = Triple(linked,PickedTestFile(name,"application/zip",bytes),device)
     }
 
     fun uploadSlot(
@@ -412,6 +454,7 @@ internal class DriveConnection(
         }
         recordDriveTransfer("${game.name} · $assigned", LAN_SAVE_TREE_MIME, payload.size, "Saves")
         message = tr("ui_guardado_en_drive_573e4bc9", assigned)
+        folderSizes.clear(); cachedFolders.clear()
         files = GoogleDrive.list(token, currentFolder(linked.folderId))
     }
 
@@ -443,6 +486,7 @@ internal class DriveConnection(
         val linked = GoogleDrive.prepareAccount(token)
         authorization.rememberAccount(linked)
         account = linked
+        folderSizes.clear(); cachedFolders.clear(); trashResult = null; pendingAccountUpload = null
         message = tr("ui_cuenta_vinculada_tu_carpeta_45642e62")
         folderPath = emptyList()
         rootFolders = emptyList()
@@ -458,6 +502,7 @@ internal class DriveConnection(
             account = authorization.savedAccount()
             files = null
             cachedFolders.clear()
+            folderSizes.clear(); trashResult = null; pendingAccountUpload = null
             cachedView = false
             rootFolders = emptyList()
             _upload.value = null
@@ -466,7 +511,13 @@ internal class DriveConnection(
     }
 
     fun refresh() = perform {
+        folderSizes.clear()
         val linked = account ?: return@perform
+        try {
+            val profile=GoogleDrive.refreshProfile(authorization.accessToken(linked),linked)
+            authorization.rememberProfile(profile)
+            if(account==linked) account=profile
+        } catch(c:CancellationException) { throw c } catch(_:Exception) { /* retain cached profile; browse still works */ }
         files = readFolder(linked, currentFolder(linked.folderId)).also {
             if (folderPath.isEmpty()) rootFolders = it
         }
@@ -493,10 +544,30 @@ internal class DriveConnection(
         if (path.isEmpty()) rootFolders = next
     }
 
-    fun upload(deviceName: String) = perform {
+    var pendingAccountUpload by mutableStateOf<Triple<DriveAccount, PickedTestFile, String>?>(null); private set
+    fun cancelAccountUpload() { pendingAccountUpload = null }
+    fun confirmAccountUpload(includeOnline: Boolean) {
+        val request=pendingAccountUpload ?: return
+        pendingAccountUpload=null
+        perform(retryable=false) {
+            check(account==request.first) { tr("drive5_trash_changed") }
+            val prepared=AccountBackups.prepareExport(request.second.bytes,includeOnline)
+            uploadPicked(request.first,PickedTestFile(request.second.filename,request.second.mimeType,prepared),request.third,true)
+        }
+    }
+    fun upload(deviceName: String) = perform(retryable=false) {
         val linked = account ?: return@perform
         val file = pickLocalTestFile() ?: return@perform
         validateSize(file.bytes)
+        val isAccount=file.filename.endsWith(".zip",true) && AccountBackups.isAccountArchive(file.bytes)
+        if(isAccount) {
+            pendingAccountUpload=Triple(linked,file,deviceName)
+            return@perform
+        }
+        uploadPicked(linked,file,deviceName,false)
+    }
+    private suspend fun uploadPicked(linked:DriveAccount,file:PickedTestFile,deviceName:String,isAccount:Boolean) {
+        check(account==linked) { tr("drive5_trash_changed") }
         val folder = currentFolder(linked.folderId)
         val start = DriveUpload(file.filename, currentIsoTimestamp(), deviceName)
         _upload.value = start
@@ -505,7 +576,13 @@ internal class DriveConnection(
             authorization.accessToken(linked).also { access ->
                 val games = if (file.filename.endsWith(".zip", true))
                     runCatching { ReceivedBackups.inspect(file.bytes) }.getOrDefault(emptyList()) else emptyList()
-                if (games.isNotEmpty()) {
+                if (isAccount) {
+                    destinationLibrary = "Cuentas"
+                    val accounts = ensureDriveFolder(access, linked.folderId,"Cuentas",deviceName)
+                    GoogleDrive.placeAccountFolder(access,accounts.id,file.filename,deviceName,start.timestamp,file.bytes) {
+                        fraction -> _upload.update { it?.copy(progress = (fraction*0.95f).coerceIn(0f,0.95f)) }
+                    }
+                } else if (games.isNotEmpty()) {
                     destinationLibrary = "Saves"
                     val saves = ensureDriveFolder(access, linked.folderId, "Saves", deviceName)
                     val group = ensureDriveFolder(access, saves.id, games.singleOrNull()?.name?.take(100) ?: "Respaldo múltiple", deviceName)
@@ -513,12 +590,6 @@ internal class DriveConnection(
                     val name = generateSequence(1) { it + 1 }.map { "Slot $it" }
                         .first { candidate -> existing.none { it.name.removeSuffix(".zip").equals(candidate, true) } }
                     GoogleDrive.placeSaveFolder(access, group.id, name, games.first().id, deviceName, start.timestamp, file.bytes)
-                } else if (file.filename.endsWith(".zip", true) && AccountBackups.isAccountArchive(file.bytes)) {
-                    destinationLibrary = "Cuentas"
-                    val accounts = ensureDriveFolder(access, linked.folderId,"Cuentas",deviceName)
-                    GoogleDrive.placeAccountFolder(access,accounts.id,file.filename,deviceName,start.timestamp,file.bytes) {
-                        fraction -> _upload.update { it?.copy(progress = (fraction*0.95f).coerceIn(0f,0.95f)) }
-                    }
                 } else {
                     val debugDay = com.cremacloud.core.debugReportDay(file.filename, file.bytes)
                     val media = if (debugDay != null) {
@@ -547,6 +618,7 @@ internal class DriveConnection(
             destinationLibrary
         )
         _upload.update { it?.copy(progress = 1f, status = DriveUploadStatus.COMPLETE) }
+        folderSizes.clear(); cachedFolders.clear()
         files = GoogleDrive.list(token, folder)
     }
 
@@ -569,18 +641,39 @@ internal class DriveConnection(
         GoogleDrive.rename(token, file.id, renamed)
     }
 
-    fun trash(file: DriveFile) = mutate(tr("ui_movido_a_la_papelera_3745ff22")) { token, _ ->
-        GoogleDrive.trash(token, file.id)
+    fun trash(file: DriveFile) {
+        val linked = account ?: return
+        val parent = currentFolder(linked.folderId)
+        if (busy || cachedView || files.orEmpty().none { it.id == file.id && it.canTrash }) return
+        trashResult = Triple(file.name,null,null)
+        perform(retryable=false) {
+            try {
+                check(account == linked && parent == currentFolder(linked.folderId)) { tr("drive5_trash_changed") }
+                GoogleDrive.trash(authorization.accessToken(linked),file.id)
+                // Receipt verified. A failure to reload the list cannot turn the completed operation into error.
+                folderSizes.clear(); cachedFolders.clear()
+                files = files.orEmpty().filterNot { it.id == file.id }
+                if (folderPath.isEmpty()) rootFolders = files.orEmpty()
+                trashResult = Triple(file.name,true,null)
+                message = tr("ui_movido_a_la_papelera_3745ff22")
+            } catch (c: CancellationException) { throw c }
+            catch (e: Exception) {
+                trashResult = Triple(file.name,false,e.message ?: tr("drive5_trash_receipt"))
+                throw e
+            }
+        }
     }
 
     fun replace(file: DriveFile, deviceName: String) = perform {
         val linked = account ?: return@perform
         val replacement = pickLocalTestFile() ?: return@perform
         validateSize(replacement.bytes)
+        check(!AccountBackups.isAccountArchive(replacement.bytes)) { tr("drive5_online_choice_warning") }
         val token = authorization.accessToken(linked)
         GoogleDrive.replace(token, file, replacement.mimeType, replacement.bytes, currentIsoTimestamp(), deviceName)
         recordDriveTransfer(file.name, replacement.mimeType, replacement.bytes.size, "Multimedia")
         message = tr("ui_contenido_reemplazado_05e13f4f")
+        folderSizes.clear(); cachedFolders.clear()
         files = GoogleDrive.list(token, currentFolder(linked.folderId))
     }
 
@@ -642,11 +735,12 @@ internal class DriveConnection(
         val folder = currentFolder(linked.folderId)
         val token = authorization.accessToken(linked)
         action(token, folder)
+        folderSizes.clear(); cachedFolders.clear()
         message = success
         files = GoogleDrive.list(token, folder).also { if (folderPath.isEmpty()) rootFolders = it }
     }
 
-    private fun perform(block: suspend () -> Unit) {
+    private fun perform(retryable: Boolean = true, block: suspend () -> Unit) {
         if (busy) return
         busy = true
         message = ""
@@ -662,7 +756,7 @@ internal class DriveConnection(
             } catch (failure: Exception) {
                 message = if (failure is IllegalStateException) failure.message ?: tr("ui_no_se_pudo_completar_5f98e8c0")
                     else tr("ui_no_se_pudo_completar_2cc41b27")
-                retryAction = block
+                retryAction = if(retryable) block else null
                 incident = DriveIncident(currentIsoTimestamp(), message)
             } finally {
                 busy = false
@@ -676,6 +770,7 @@ internal class DriveConnection(
 internal fun DriveAccountControls(connection: DriveConnection, onOpenBackups: (() -> Unit)? = null) {
     val account = connection.account
     var confirmUnlink by remember { mutableStateOf(false) }
+    var confirmChange by remember { mutableStateOf(false) }
     if (account == null) {
         Text(
             tr("ui_vincula_tu_cuenta_para_7b609c37"),
@@ -683,18 +778,36 @@ internal fun DriveAccountControls(connection: DriveConnection, onOpenBackups: ((
         )
         Button(onClick = connection::link, enabled = !connection.busy) { Text(tr("ui_vincular_google_drive_228ba730")) }
     } else {
-        Text(account.email, style = MaterialTheme.typography.titleMedium)
+        Row(verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+            val photo by produceState<ImageBitmap?>(null,account) {
+                value = GoogleDrive.profilePhoto(account)?.let { decodeImagePreviewOrNull(it,"profile.jpg","image/jpeg") }
+            }
+            if(photo != null) MiiPortrait(photo!!,account.displayName ?: account.email,
+                Modifier.size(56.dp).clip(RoundedCornerShape(28.dp)))
+            else Box(Modifier.size(56.dp).clip(RoundedCornerShape(28.dp)).background(MaterialTheme.colorScheme.secondaryContainer),
+                contentAlignment=Alignment.Center) { Text(initialsOf(account.displayName ?: account.email)) }
+            Column(Modifier.weight(1f)) {
+                Text(account.displayName ?: account.email,style=MaterialTheme.typography.titleMedium)
+                if(account.displayName != null) Text(account.email,style=MaterialTheme.typography.bodySmall)
+            }
+        }
         Text(tr("ui_carpeta_de_respaldos_creamcloud_bd572178"), style = MaterialTheme.typography.bodyMedium)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (onOpenBackups != null) {
                 Button(onClick = onOpenBackups) { Text(tr("ui_ver_archivos_c93776d9")) }
             }
+            OutlinedButton(onClick={confirmChange=true},enabled=!connection.busy) { Text(tr("drive5_change_account")) }
             OutlinedButton(
                 onClick = { confirmUnlink = true },
                 enabled = !connection.busy
             ) { Text(tr("ui_desvincular_cuenta_9d75223f")) }
         }
     }
+    DriveZoneSetting(connection)
+    if (confirmChange && account != null) AlertDialog(onDismissRequest={confirmChange=false},
+        title={Text(tr("drive5_change_account"))},text={Text(tr("drive5_change_account_confirm"))},
+        confirmButton={TextButton(onClick={confirmChange=false;connection.link()}){Text(tr("drive5_change_account"))}},
+        dismissButton={TextButton(onClick={confirmChange=false}){Text(tr("ui_cancelar_c111e0ab"))}})
     if (connection.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (connection.message.isNotEmpty()) SelectionContainer { Text(connection.message) }
     if (confirmUnlink && account != null) {
@@ -711,6 +824,32 @@ internal fun DriveAccountControls(connection: DriveConnection, onOpenBackups: ((
             dismissButton = { TextButton(onClick = { confirmUnlink = false }) { Text(tr("ui_cancelar_c111e0ab")) } }
         )
     }
+}
+
+@Composable private fun DriveZoneSetting(connection: DriveConnection) {
+    var expanded by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    val zones=remember { driveTimeZones() }
+    Text(tr("drive5_timezone"),style=MaterialTheme.typography.titleSmall)
+    OutlinedButton(onClick={expanded=true}) { Text(connection.timeZone ?: tr("drive5_zone_system")) }
+    if(expanded) AlertDialog(onDismissRequest={expanded=false},title={Text(tr("drive5_timezone"))},
+        text={Column(Modifier.heightIn(max=360.dp).verticalScroll(rememberScrollState())) {
+            OutlinedTextField(query,{query=it},label={Text(tr("drive5_zone_search"))},singleLine=true)
+            TextButton(onClick={connection.chooseTimeZone(null);expanded=false}) { Text(tr("drive5_zone_system")) }
+            zones.filter { it.contains(query,ignoreCase=true) }.take(100).forEach { zone ->
+                TextButton(onClick={connection.chooseTimeZone(zone);expanded=false}) { Text(zone) }
+            }
+        }},confirmButton={TextButton(onClick={expanded=false}){Text(tr("ui_cerrar_4b0816bb"))}})
+}
+
+@Composable private fun driveFileSizeLabel(file: DriveFile, connection: DriveConnection): String {
+    val aggregate = connection.sizeOf(file)
+    return if (!file.isFolder) file.sizeBytes?.let(::formatDriveBytes) ?: tr("ui_no_disponible_9def5fe2")
+    else if (aggregate != null) {
+        if (aggregate.complete) formatDriveBytes(aggregate.bytes)
+        else if (aggregate.bytes > 0) tr("drive5_size_partial",formatDriveBytes(aggregate.bytes))
+        else tr("ui_no_disponible_9def5fe2")
+    } else if (connection.cachedView) tr("ui_no_disponible_9def5fe2") else tr("drive5_size_scanning")
 }
 
 internal fun orderedDriveFiles(files: List<DriveFile>): List<DriveFile> =
@@ -817,7 +956,7 @@ internal fun DrivePanel(
                             verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(tr("ui_detalles_b1bb8ea5"), style = MaterialTheme.typography.titleSmall)
                             if (detailFile != null) {
-                                DriveFileMetadata(detailFile)
+                                DriveFileMetadata(detailFile,connection)
                                 TextButton(onClick = { expandedDetail = true }) { Text(tr("ui_ver_detalles_3eb6d473")) }
                             } else Text(connection.folderTrail.lastOrNull()?.name ?: tr("ui_creamcloud_e6c7525f"))
                             if (!connection.busy) connection.files?.let { entries ->
@@ -919,6 +1058,19 @@ private fun DriveSection(
         }
         return
     }
+    connection.pendingAccountUpload?.let { request ->
+        AlertDialog(onDismissRequest=connection::cancelAccountUpload,
+            title={Text(tr("drive5_online_choice"))},
+            text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                Text(request.second.filename,style=MaterialTheme.typography.titleSmall)
+                Text(tr("drive5_online_choice_warning"))
+            }},
+            confirmButton={Button(onClick={connection.confirmAccountUpload(false)}){Text(tr("drive5_without_online"))}},
+            dismissButton={Column {
+                TextButton(onClick={connection.confirmAccountUpload(true)}){Text(tr("drive5_with_online"),color=MaterialTheme.colorScheme.error)}
+                TextButton(onClick=connection::cancelAccountUpload){Text(tr("ui_cancelar_c111e0ab"))}
+            }})
+    }
     var showNewFolder by remember(account) { mutableStateOf(false) }
     var selected by remember(account, connection.browseKey) { mutableStateOf<String?>(null) }
     var rename by remember(account) { mutableStateOf<DriveFile?>(null) }
@@ -927,6 +1079,23 @@ private fun DriveSection(
         if (connection.account != null && connection.files == null) connection.refresh()
     }
     upload?.let { DriveUploadCard(it) }
+    AnimatedVisibility(connection.trashResult != null,enter=fadeIn()+expandVertically(),exit=fadeOut()+shrinkVertically()) {
+        connection.trashResult?.let { result ->
+            Surface(color=if(result.second == false) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.secondaryContainer,
+                shape=RoundedCornerShape(14.dp)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp),horizontalAlignment=Alignment.CenterHorizontally,
+                    verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                    if(result.second==null) CircularProgressIndicator(Modifier.size(28.dp))
+                    else Text(if(result.second==true) "✓" else "×",style=MaterialTheme.typography.headlineLarge)
+                    Text(tr(if(result.second==true) "ui_movido_a_la_papelera_3745ff22" else if(result.second==false) "drive5_trash_error" else "drive5_trashing"),
+                        style=MaterialTheme.typography.titleMedium)
+                    Text(result.first)
+                    result.third?.let { Text(it,style=MaterialTheme.typography.bodySmall) }
+                    if(result.second!=null) TextButton(onClick=connection::closeTrashResult) {Text(tr("ui_cerrar_4b0816bb"))}
+                }
+            }
+        }
+    }
     GlassSurface(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -946,12 +1115,15 @@ private fun DriveSection(
                     contentColor = MaterialTheme.colorScheme.onErrorContainer, shape = RoundedCornerShape(12.dp)) {
                     Column(Modifier.fillMaxWidth().padding(12.dp)) {
                         SelectionContainer { Text(error) }
-                        TextButton(onClick = connection::retryIncident) { Text(tr("ui_reintentar_adec7b4f")) }
+                        if(connection.canRetryIncident) TextButton(onClick = connection::retryIncident) { Text(tr("ui_reintentar_adec7b4f")) }
                     }
                 }
             } else if (connection.message.isNotBlank()) SelectionContainer { Text(connection.message) }
             val files = connection.files
             val ordered = remember(files) { orderedDriveFiles(files.orEmpty()) }
+            LaunchedEffect(account,connection.browseKey,files,connection.cachedView,connection.busy) {
+                if (!connection.cachedView && !connection.busy) ordered.filter { it.isFolder }.forEach { connection.scanSize(it) }
+            }
             ordered.forEachIndexed { index, file ->
                 if (index == 0 || ordered[index - 1].isFolder != file.isFolder) {
                     Text(if (file.isFolder) tr("ui_carpetas_d3363c39") else tr("ui_archivos_9cc5b00d"),
@@ -978,10 +1150,11 @@ private fun DriveSection(
                         Text(file.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         if (file.isSaveFolder) Text(tr("ui_respaldo_f5fa8480"), style = MaterialTheme.typography.labelSmall)
                         else if (file.isFolder) Text(tr("ui_carpeta_26085753"), style = MaterialTheme.typography.labelSmall)
+                        Text(driveFileSizeLabel(file,connection),style=MaterialTheme.typography.labelSmall)
                         if (file.isSaveFolder) file.note?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                         if (!file.isFolder || file.isSaveFolder) {
                             val date = file.uploadedAt ?: file.driveCreatedAt
-                            if (date != null) UploadDetails(date, file.uploadedFrom)
+                            if (date != null) UploadDetails(date, file.uploadedFrom, connection.timeZone)
                         }
                     }
                     Box {
@@ -1029,7 +1202,7 @@ private fun DriveSection(
                 }
                 if (inlineDetail?.id == file.id) GlassSurface(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        DriveFileMetadata(inlineDetail)
+                        DriveFileMetadata(inlineDetail,connection)
                         TextButton(onClick = { onDetails(file, true) }) { Text(tr("ui_ver_detalles_3eb6d473")) }
                     }
                 }
@@ -1075,7 +1248,7 @@ private fun CloudMiiPicture(file:DriveFile,side:Int) {
 }
 
 @Composable
-private fun DriveFileMetadata(file: DriveFile) {
+private fun DriveFileMetadata(file: DriveFile, connection: DriveConnection) {
     if(file.kind=="account") Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
         CloudMiiPicture(file,64)
         Column {
@@ -1083,14 +1256,14 @@ private fun DriveFileMetadata(file: DriveFile) {
             file.miiAvatar?.let { Text("Mii · ${it.profileId.uppercase()}",style=MaterialTheme.typography.labelSmall) }
         }
     } else Text(file.name, style = MaterialTheme.typography.titleMedium, softWrap = true)
-    val size = file.sizeBytes?.let { tr("ui_bytes_beedf531", it) } ?: tr("ui_no_disponible_9def5fe2")
+    val size = driveFileSizeLabel(file,connection)
     val fields = listOf(
         tr("ui_tamano_78c6e9b4") to size,
         tr("ui_origen_0285f6d3") to (file.uploadedFrom ?: tr("ui_no_registrado_b1144655")),
         (if (file.uploadedAt != null) tr("ui_subida_cad118b7") else tr("ui_creacion_en_drive_ece22a59")) to
-            ((file.uploadedAt ?: file.driveCreatedAt)?.let(GoogleDrive::formatUploadTime) ?: tr("ui_no_registrada_644f5983")),
-        tr("ui_modificacion_en_drive_218579d4") to (file.modifiedAt?.let(GoogleDrive::formatUploadTime) ?: tr("ui_no_registrada_644f5983")),
-        tr("ui_actualizacion_en_creamcloud_db7201ac") to (file.updatedAt?.let(GoogleDrive::formatUploadTime) ?: tr("ui_no_registrada_644f5983")),
+            ((file.uploadedAt ?: file.driveCreatedAt)?.let { formatDriveTimeInZone(it,connection.timeZone) } ?: tr("ui_no_registrada_644f5983")),
+        tr("ui_modificacion_en_drive_218579d4") to (file.modifiedAt?.let { formatDriveTimeInZone(it,connection.timeZone) } ?: tr("ui_no_registrada_644f5983")),
+        tr("ui_actualizacion_en_creamcloud_db7201ac") to (file.updatedAt?.let { formatDriveTimeInZone(it,connection.timeZone) } ?: tr("ui_no_registrada_644f5983")),
         tr("ui_actualizado_desde_5b264211") to (file.updatedFrom ?: tr("ui_no_registrado_b1144655"))
     )
     fields.forEach { (label, value) ->
@@ -1101,6 +1274,7 @@ private fun DriveFileMetadata(file: DriveFile) {
 
 @Composable
 private fun DriveFileDialog(connection: DriveConnection, file: DriveFile, close: () -> Unit) {
+    LaunchedEffect(file.id,connection.cachedView,connection.busy) { connection.scanSize(file) }
     val slots by produceState<Result<List<DriveFile>>?>(null, file.id, connection.cachedView) {
         if (file.isFolder && !file.isSaveFolder && !connection.cachedView) {
             value = try {
@@ -1119,7 +1293,7 @@ private fun DriveFileDialog(connection: DriveConnection, file: DriveFile, close:
             verticalArrangement = Arrangement.spacedBy(5.dp)) {
             SelectionContainer {
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    DriveFileMetadata(file)
+                    DriveFileMetadata(file,connection)
                     Text(tr("ui_tipo_6cc6198d"), style = MaterialTheme.typography.labelSmall)
                     Text(if (file.isSaveFolder) tr("ui_slot_de_partida_0ee24d67") else if (file.isFolder) tr("ui_carpeta_26085753") else file.mimeType)
                     file.note?.let { Text(it) }
@@ -1146,7 +1320,7 @@ private fun DriveFileDialog(connection: DriveConnection, file: DriveFile, close:
                                         throw cancelled
                                     } catch (_: Exception) { slot }
                                 }
-                                DriveFileMetadata(resolvedSlot)
+                                DriveFileMetadata(resolvedSlot,connection)
                                 TextButton(enabled = !connection.busy && (resolvedSlot.isSaveFolder || resolvedSlot.canDownload),
                                     onClick = { close(); connection.download(resolvedSlot) }) { Text(tr("ui_descargar_slot_327d68b4")) }
                             }
@@ -1195,8 +1369,8 @@ private fun DriveUploadCard(upload: DriveUpload) {
 }
 
 @Composable
-private fun UploadDetails(timestamp: String, device: String?) {
-    val date = remember(timestamp) { GoogleDrive.formatUploadTime(timestamp) }
+private fun UploadDetails(timestamp: String, device: String?, zone: String? = null) {
+    val date = remember(timestamp,zone) { formatDriveTimeInZone(timestamp,zone) }
     Text(
         listOfNotNull(date, device?.let { tr("ui_desde_29936d1b", it) }).joinToString(" · "),
         style = MaterialTheme.typography.bodySmall,
@@ -1355,12 +1529,24 @@ internal fun BackupDetails(
 ) {
     val shown = connection.received.firstOrNull { it.id == backup.id } ?: backup
     var game by remember(backup.id) { mutableStateOf(backup.games.firstOrNull()) }
-    var selected by remember(game) { mutableStateOf(game?.profiles?.filter { it.id != "common" }?.map { it.id }?.toSet().orEmpty()) }
+    val profileChoices=game?.profiles.orEmpty().map { it.id to it.displayName }
+    val (favorite,toggleFavorite)=rememberFavoriteProfile("received:${backup.source}",profileChoices)
+    var selected by remember(game) { mutableStateOf<Set<String>>(emptySet()) }
+    var touched by remember(game) { mutableStateOf(false) }
+    LaunchedEffect(game,favorite) {
+        if(!touched && selected.isEmpty() && favorite != null) selected=setOf(favorite)
+    }
     var restore by remember(backup.id) { mutableStateOf(false) }
     if (restore) {
         game?.let { CemuRestoreDialog(backup, it) { restore = false } }
         return
     }
+    var wholeExport by remember(backup.id) { mutableStateOf(false) }
+    if(wholeExport) AlertDialog(onDismissRequest={wholeExport=false},
+        title={Text(tr("drive5_whole_export"))},text={Text(tr("drive5_whole_export_confirm",backup.games.size))},
+        confirmButton={TextButton(onClick={wholeExport=false;connection.exportBackup(backup,null,emptySet());onClose()}) {
+            Text(tr("drive5_whole_export"))
+        }},dismissButton={TextButton(onClick={wholeExport=false}) {Text(tr("ui_cancelar_c111e0ab"))}})
     var slot by remember(backup.id) { mutableStateOf(false) }
     var name by remember(backup.id) { mutableStateOf("") }
     var note by remember(backup.id) { mutableStateOf(backup.note.orEmpty()) }
@@ -1383,10 +1569,22 @@ internal fun BackupDetails(
                 }
                 game?.let { current ->
                     Text(tr("ui_juego_3aa9ffed", current.id))
+                    Text(tr("drive5_select_profiles"),style=MaterialTheme.typography.titleSmall)
                     current.profiles.forEach { profile ->
-                        OutlinedButton(onClick = {
-                            selected = if (profile.id in selected) selected - profile.id else selected + profile.id
-                        }) { Text((if (profile.id in selected) "✓ " else "") + profile.displayName) }
+                        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = {
+                                touched=true
+                                selected = if (profile.id in selected) selected - profile.id else selected + profile.id
+                            },modifier=Modifier.weight(1f)) { Text((if (profile.id in selected) "✓ " else "") + profile.displayName) }
+                            if(profile.id!="common") TextButton(onClick={toggleFavorite(profile.id)}) {
+                                Text(if(favorite==profile.id) "★" else "☆",Modifier.semantics {
+                                    contentDescription=tr(if(favorite==profile.id) "drive5_unfavorite" else "drive5_favorite")
+                                })
+                            }
+                        }
+                    }
+                    TextButton(onClick={touched=true;selected=current.profiles.filter { it.id!="common" }.map { it.id }.toSet()}) {
+                        Text(tr("drive5_all_profiles"))
                     }
                 }
                 if (slot) {
@@ -1406,19 +1604,18 @@ internal fun BackupDetails(
                         Text(tr("ui_restaurar_en_el_emulador_ea679d46"))
                     }
                     OutlinedButton(enabled = !connection.busy, onClick = {
-                        connection.exportBackup(backup, null, emptySet())
-                        onClose()
-                    }) { Text(tr("ui_exportar_carpeta_87ce3b0b")) }
+                        wholeExport=true
+                    }) { Text(tr("drive5_whole_export")) }
                     OutlinedButton(enabled = selected.isNotEmpty() && !connection.busy, onClick = {
                         connection.exportBackup(backup, game, selected)
                         onClose()
                     }) { Text(tr("ui_exportar_seleccion_f624b51f")) }
-                    if (canShareReceivedBackup) OutlinedButton(enabled = !connection.busy, onClick = {
-                        connection.exportBackup(backup, game?.takeIf { selected.isNotEmpty() }, selected, share = true)
+                    if (canShareReceivedBackup) OutlinedButton(enabled = !connection.busy && (game==null || selected.isNotEmpty()), onClick = {
+                        connection.exportBackup(backup, game, selected, share = true)
                         onClose()
                     }) { Text(tr("ui_compartir_zip_579fc030")) }
-                    if (send != null) OutlinedButton(enabled = !connection.busy && backup.issue == null, onClick = {
-                        connection.sendBackup(backup, game?.takeIf { selected.isNotEmpty() }, selected, send)
+                    if (send != null) OutlinedButton(enabled = !connection.busy && backup.issue == null && (game==null || selected.isNotEmpty()), onClick = {
+                        connection.sendBackup(backup, game, selected, send)
                         onClose()
                     }) { Text(tr("ui_enviar_por_red_local_7d30118a")) }
                     if (!slot && connection.account != null) {
@@ -1447,7 +1644,7 @@ internal fun DriveIncidentDetails(connection: DriveConnection) {
         Text(GoogleDrive.formatUploadTime(incident.time))
         SelectionContainer { Text(incident.reason, color = MaterialTheme.colorScheme.error) }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(enabled = !connection.busy, onClick = connection::retryIncident) { Text(tr("ui_reintentar_adec7b4f")) }
+            if(connection.canRetryIncident) Button(enabled = !connection.busy, onClick = connection::retryIncident) { Text(tr("ui_reintentar_adec7b4f")) }
             OutlinedButton(enabled = !connection.busy, onClick = connection::dismissIncident) { Text(tr("ui_descartar_63a77c77")) }
             TextButton(enabled = !connection.busy, onClick = connection::saveIncidentLog) { Text(tr("ui_guardar_log_4c29a680")) }
         }
