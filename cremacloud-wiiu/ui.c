@@ -2678,10 +2678,16 @@ static Rect alert_btn(Rect r,unsigned col){
     }
 }
 static Rect alert_foot(unsigned col){static const int xx[]={58,178,363,576},ww[]={110,175,203,213};return(Rect){xx[col],392,ww[col],36};}
+/* Empty inbox has a single obvious, centered dismissal. Geometry must be
+ * shared by draw/hover/touch, including when the last notification leaves. */
+static Rect alert_foot_for(bool empty,unsigned col){
+    return empty&&col==NC_BACK?(Rect){277,392,300,36}:alert_foot(col);
+}
 static const Rect notice_popup={159,126,536,228};
 static Rect notice_option(unsigned i){return(Rect){177,184+(int)i*36,500,32};}
 static uint64_t painted_notices[ISSUE_LIMIT+1];
 static unsigned painted_row_buttons[ISSUE_LIMIT+1],painted_foot_buttons,painted_option_buttons;
+static bool painted_alerts_empty;
 uint64_t ui_inbox_painted(unsigned i){return i<=ISSUE_LIMIT?painted_notices[i]:0;}
 static size_t alerts_first(size_t at){return at<ALERT_VIEWS?0:at-(ALERT_VIEWS-1);}
 static const Rect restore_leave={68,392,174,44},restore_retry_button={516,392,270,44};
@@ -3246,7 +3252,8 @@ static int ui_touch_at(int x,int y,const UiView *view)
 {
     if(view->alerts_modal && !view->offer_open){
         if(contains(notch_bell,x,y))return UI_DOCK_ALERTS;
-        if(view->inbox.popup){
+        const unsigned n=ui_alert_item_count(view);
+        if(view->inbox.popup&&(n||view->inbox.popup==NP_PROBE)){
             if(view->inbox.popup==NP_PROBE)return contains((Rect){177,305,500,33},x,y)?UI_BACK:UI_NONE;
             if(view->inbox.popup!=NP_ACTIONS){
                 if(contains(notice_option(1),x,y))return NB_NO;
@@ -3257,8 +3264,13 @@ static int ui_touch_at(int x,int y,const UiView *view)
             }
             return UI_NONE;
         }
-        for(unsigned col=0;col<4;++col)if((painted_foot_buttons&(1u<<col)) && contains(alert_foot(col),x,y))return NB_FOOT-(int)col;
-        const unsigned n=ui_alert_item_count(view);
+        /* Between model changes and the next render, only dismissing the
+           actually painted footer is safe; never activate a ghost bulk/row. */
+        if((painted_foot_buttons&(1u<<NC_BACK)) &&
+            contains(alert_foot_for(painted_alerts_empty,NC_BACK),x,y))return NB_FOOT-NC_BACK;
+        if(!n||painted_alerts_empty)return UI_NONE;
+        for(unsigned col=1;col<4;++col)if((painted_foot_buttons&(1u<<col)) &&
+            contains(alert_foot_for(false,col),x,y))return NB_FOOT-(int)col;
         const size_t first=sc_index(alerts_first(n&&view->alerts_cursor>=n?n-1:view->alerts_cursor));
         for(unsigned i=0;i<ALERT_VIEWS&&first+i<n;++i){
             Rect r=alerts_row(i);
@@ -8045,6 +8057,20 @@ static void draw_issue_actions_popup(const UiView *view){
     }
 }
 
+/* Same calm no-content card in the real inbox, simulator, and notification
+ * history. No spinner or clickable shape for an empty list. */
+static void draw_notice_empty(Rect area,bool filtered)
+{
+    card(area,border,cream);
+    const int center=area.x+area.w/2,top=area.y+(area.h-126)/2;
+    pill((Rect){center-32,top,64,64},20,icon_mix(cream,accent,38));
+    action_icon(center-20,top+12,5,ICON_BELL,accent);
+    centered_notch_label(center,area.x+18,area.x+area.w-18,top+77,3,ink,
+        cc_text(filtered?CC_TX_NC_EMPTY_FILTER:CC_TX_NO_NOTIFICATIONS_0957));
+    centered_notch_label(center,area.x+18,area.x+area.w-18,top+108,1,muted,
+        cc_text(filtered?CC_TX_NC_EMPTY_FILTER_HINT:CC_TX_NC_EMPTY_HINT));
+}
+
 static void draw_issues(const UiView *view, bool dock)
 {
     char info[125];
@@ -8062,7 +8088,7 @@ static void draw_issues(const UiView *view, bool dock)
         if (dock || !view->issue_filter || view->issues[i].direction == view->issue_filter) matches[count++] = i;
     size_t selected = dock ? view->alert_selected : view->issue_selected;
     if (count && selected >= count) selected = count-1;
-    size_t first = sc_open(SC_ISSUES,(Rect){36,144,782,204},52,1,4,0,count,visible_start(selected));
+    size_t first = count?sc_open(SC_ISSUES,(Rect){36,144,782,204},52,1,4,0,count,visible_start(selected)):0;
     for (size_t row = 0; row < (ROWS_SHOWN+sc_extra) && first+row < count; ++row) {
         const TransferIssue *issue = &view->issues[matches[first+row]];
         Rect box = sc_box(queue_row(row));
@@ -8089,10 +8115,7 @@ static void draw_issues(const UiView *view, bool dock)
             shortcut_id(dock?issue_dock_action_button:issue_action_button,CC_TX_A_ACTIONS_0056);
         }else fit_label(36,415,782,1,muted,cc_text(CC_TX_SAMPLE_ALERTS_DO_NOT_CHANGE_YOUR_HISTO_0197));
     } else {
-        empty_panel((Rect){36,157,782,188},MASK(pattern_saves),MASK(empty_alerts),
-                    cc_text(CC_TX_NO_NOTIFICATIONS_0957),
-                    cc_text(CC_TX_TRANSFER_ALERTS_AND_RESULTS_WILL_APPEA_0579));
-        add_motion((Rect){214,300,130,4},accent,MOTION_FOCUS);
+        draw_notice_empty((Rect){36,157,782,188},!dock&&view->issue_filter&&view->issue_count);
     }
     if(!dock)shortcut_id(saved_button,CC_TX_B_BACK_0206);
     if (!dock) shortcut_id(search_button,CC_TX_DRIVE_DETAILS_0366);
@@ -13146,12 +13169,13 @@ static void draw_alerts_modal(const UiView *view){
     unsigned selected=0,unread=0,erasable=0;NoticeRow target={0};
     memset(painted_notices,0,sizeof(painted_notices));
     memset(painted_row_buttons,0,sizeof(painted_row_buttons));painted_option_buttons=0;
+    painted_alerts_empty=n==0;
     for(unsigned j=0;j<n;++j){NoticeRow row=ui_inbox_row(view,j);
         painted_notices[j]=row.id;selected+=row.selected;erasable+=row.selected&&row.kind!=NC_IN;unread+=!row.read;
         if(row.id==view->inbox.target)target=row;
     }
     char count[100];snprintf(count,sizeof(count),cc_text(CC_TX_NC_COUNTS),unread,selected);fit_label(508,60,280,2,muted,count);
-    const size_t first=sc_open(SC_ALERTS,alerts_clip,ALERT_PITCH,1,ALERT_VIEWS,0,n,alerts_first(at));
+    const size_t first=n?sc_open(SC_ALERTS,alerts_clip,ALERT_PITCH,1,ALERT_VIEWS,0,n,alerts_first(at)):0;
     for(unsigned i=0;i<(ALERT_VIEWS+sc_extra)&&first+i<n;++i){
         const unsigned k=(unsigned)first+i;NoticeRow row=ui_inbox_row(view,k);
         const bool offer=view->offer_pending&&k==0;
@@ -13199,14 +13223,21 @@ static void draw_alerts_modal(const UiView *view){
         }
     }
     sc_close();
-    if(!n)cloud_wrap(136,201,578,2,muted,cc_text(CC_TX_NO_NOTIFICATIONS_0957),2);
+    if(!n)draw_notice_empty((Rect){61,96,732,260},false);
     if(view->inbox.feedback)fit_label(61,371,730,1,muted,cc_text((CcTextId)view->inbox.feedback));
     const CcTextId foot[]={CC_TX_B_CLOSE_0204,n&&selected==n?CC_TX_NC_NONE:CC_TX_NC_ALL,CC_TX_NC_BULK_READ,CC_TX_NC_BULK_DELETE};
     painted_foot_buttons=nc_footer_buttons(n,selected,erasable);
-    for(unsigned c=0;c<4;++c){Rect b=alert_foot(c);bool enabled=(painted_foot_buttons&(1u<<c))!=0;
-        card(b,view->inbox.footer&&view->inbox.foot_col==c?accent:border,enabled?beige:cream);
-        fit_label(b.x+8,b.y+10,b.w-16,2,enabled?ink:muted,cc_text(foot[c]));}
-    if(view->inbox.popup){
+    for(unsigned c=0;c<4;++c){
+        if(!n&&c!=NC_BACK)continue;
+        Rect b=alert_foot_for(!n,c);bool enabled=(painted_foot_buttons&(1u<<c))!=0;
+        const bool focused=!n||(view->inbox.footer&&view->inbox.foot_col==c);
+        card(b,focused?accent:border,enabled?beige:cream);
+        if(!n)notice_button_label(b,foot[c],true);
+        else fit_label(b.x+8,b.y+10,b.w-16,2,enabled?ink:muted,cc_text(foot[c]));
+    }
+    /* A probe belongs to its live test, even if the corresponding alert
+       disappears. Other popup types require a surviving notification. */
+    if(view->inbox.popup&&(n||view->inbox.popup==NP_PROBE)){
         dim_zone(alerts_panel,0x000000ff,105);card(notice_popup,accent,cream);
         if(view->inbox.popup==NP_PROBE){draw_notice_probe(view);return;}
         CcTextId heading=view->inbox.popup==NP_ACTIONS?CC_TX_NC_OPTIONS:view->inbox.popup==NP_DELETE?CC_TX_NC_CONFIRM_DELETE:CC_TX_NC_CONFIRM_DROP;
@@ -15745,7 +15776,7 @@ static int sc_scope(const UiView *v){
     if(v->drop_plan || (compact_drawer && (v->workspace_nav||rail_motion.px)))return 0;
  if(v->offer_open||v->delete_dialog||v->issue_actions||v->dock_close_confirm||v->dock_stop_confirm||
     v->file_delete||v->lan_ip_open||v->drive_rename_open)return SC_NONE;
- if(v->alerts_modal)return v->inbox.popup?SC_NONE:SC_ALERTS;
+ if(v->alerts_modal)return v->inbox.popup||!ui_alert_item_count(v)?SC_NONE:SC_ALERTS;
  bool demo=!v->queue_open&&v->settings_open && v->settings_page==UI_NOTCH_PREVIEW_PAGE;
  if(v->queue_open||demo){
   if(demo&&!v->notch_preview_level)return SC_NONE;

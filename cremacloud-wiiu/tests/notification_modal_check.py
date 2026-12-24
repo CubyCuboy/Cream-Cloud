@@ -181,7 +181,12 @@ int main(void){
  now+=1650;dispatch(UI_NONE,0);assert(view.inbox.popup==NP_NONE);
  reduced=true;dispatch(NB_FOOT-NC_ALL,0);dispatch(NB_FOOT-NC_BULK_DELETE,0);dispatch(NB_YES,0);
  assert(!view.inbox.exit_ms&&ui_inbox_model(&view)->issue_count==0&&view.offer_pending&&view.issue_count==0);
- dispatch(UI_DOCK_ALERTS,0);assert(!view.alerts_modal&&view.notch_preview_level==2);
+ paint();dispatch(NB_FOOT-NC_ALL,0);assert(view.alerts_modal&&view.inbox.footer&&view.inbox.foot_col==NC_BACK);
+ dispatch(UI_NONE,VPAD_BUTTON_RIGHT);assert(view.inbox.foot_col==NC_BACK);
+ dispatch(NB_ROW-NC_MENU,0);assert(view.alerts_modal&&view.inbox.popup==NP_NONE&&mutations==before);
+ dispatch(UI_NONE,VPAD_BUTTON_A);assert(!view.alerts_modal&&view.notch_preview_level==2&&mutations==before);
+ dispatch(UI_DOCK_ALERTS,0);assert(view.alerts_modal);
+ dispatch(NB_FOOT-NC_BACK,0);assert(!view.alerts_modal&&view.notch_preview_level==2);
  /* Real completion is reported by the global probe, not disappearance of the error row. */
  view=(UiView){.links=&p,.link_count=1,.issue_count=1};
  view.issues[0]=(TransferIssue){.serial=552,.notice_kind=NC_LINK,.notice_peer=p};
@@ -192,6 +197,12 @@ int main(void){
  inbox_probe_job(&p,true,true,73);now+=500;dispatch(UI_NONE,0);
  assert(view.inbox.probe.state==NPR_OK&&view.inbox.probe.rtt==73&&view.inbox.popup==NP_PROBE);
  now+=1200;dispatch(UI_NONE,0);assert(!view.inbox.popup&&!view.issue_count);
+ assert(view.alerts_modal);paint();view.inbox.popup=NP_ACTIONS;
+ dispatch(NB_ACTION,0);assert(view.alerts_modal&&view.inbox.popup==NP_NONE);
+ dispatch(NB_ROW-NC_READ,0);
+ assert(view.alerts_modal&&view.inbox.popup==NP_NONE);
+ dispatch(UI_NONE,VPAD_BUTTON_B);assert(!view.alerts_modal);
+ dispatch(UI_DOCK_ALERTS,0);assert(view.alerts_modal);dispatch(UI_NONE,VPAD_BUTTON_A);assert(!view.alerts_modal);
  return 0;
 }
 '''

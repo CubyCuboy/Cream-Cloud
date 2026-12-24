@@ -18,8 +18,9 @@ static const Rect notch_bell={690,8,32,32};
 static bool contains(Rect r,int x,int y){return x>=r.x&&y>=r.y&&x<r.x+r.w&&y<r.y+r.h;}
 static size_t sc_index(size_t n){return n;}
 static size_t alerts_first(unsigned at){return at<3?0:at-2;}
-static unsigned ui_alert_item_count(const UiView *v){return 2;}
+static unsigned test_count=2;static unsigned ui_alert_item_count(const UiView *v){return test_count;}
 static unsigned painted_row_buttons[65],painted_foot_buttons,painted_option_buttons;
+static bool painted_alerts_empty;
 static Rect notice_option(unsigned i){return (Rect){177,184+36*(int)i,500,32};}
 """+ ui[ui.index('static Rect alerts_row('):ui.index('static const Rect notice_popup=')]+ "\nstatic int action(const UiView *view,int x,int y){\n"+ui[a:b]+" return UI_NONE;\n}\n"+r"""
 int main(void){
@@ -47,6 +48,20 @@ int main(void){
  painted_option_buttons=nc_option_buttons(NC_LINK,1u<<NA_TEST);
  assert(action(&v,200,188)==UI_NONE && action(&v,200,225)==NB_ACTION-1 && action(&v,200,262)==UI_NONE);
  assert(action(&v,200,318)==UI_BACK);
+ /* Last item disappears between paints: old dismissal stays valid, but
+    row and bulk hit areas must not become ghost actions. */
+ v.inbox.popup=NP_NONE;test_count=0;
+ assert(action(&v,580,100)==UI_NONE&&action(&v,200,402)==UI_NONE);
+ assert(action(&v,85,405)==NB_FOOT-NC_BACK&&action(&v,425,405)==UI_NONE);
+ painted_alerts_empty=true;painted_foot_buttons=nc_footer_buttons(0,0,0);
+ assert(action(&v,427,405)==NB_FOOT-NC_BACK);
+ assert(action(&v,85,405)==UI_NONE&&action(&v,200,402)==UI_NONE);
+ assert(action(&v,427,216)==UI_NONE&&action(&v,700,20)==UI_DOCK_ALERTS);
+ v.inbox.popup=NP_ACTIONS;assert(action(&v,200,188)==UI_NONE&&action(&v,427,405)==NB_FOOT-NC_BACK);
+ v.inbox.popup=NP_NONE;
+ /* New notice before redraw still cannot turn the old placeholder into a row. */
+ test_count=2;
+ assert(action(&v,580,100)==UI_NONE&&action(&v,427,405)==NB_FOOT-NC_BACK);
  return 0;
 }
 """

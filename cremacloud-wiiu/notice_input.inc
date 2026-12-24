@@ -169,8 +169,12 @@ static void inbox_input(int hit,uint32_t btn,bool sim,OutboundLink *pool,const L
                         LanServer *closing,size_t *closing_count){
     NoticeNav *v=&view.inbox;const UiView *m=ui_inbox_model(&view);
     unsigned n=m->issue_count+m->offer_pending;bool back=hit==UI_BACK||!!(btn&VPAD_BUTTON_B);
-    if(!n)view.alerts_cursor=0;
-    else if(view.alerts_cursor>=n)view.alerts_cursor=n-1;
+    if(!n){
+        view.alerts_cursor=0;
+        /* A live connection test has its own result. An action/confirmation
+           whose last notification vanished cannot accept another operation. */
+        if(v->popup!=NP_PROBE){v->popup=NP_NONE;v->available=0;v->delete_count=0;}
+    }else if(view.alerts_cursor>=n)view.alerts_cursor=n-1;
     if(v->exit_ms)return; /* Outgoing rows cannot intercept the incoming gesture. */
     if(v->popup==NP_PROBE){
         if(back){
@@ -225,6 +229,16 @@ static void inbox_input(int hit,uint32_t btn,bool sim,OutboundLink *pool,const L
         audio_play(ok?SOUND_ACCEPT:SOUND_ERROR);return;
     }
     if(back){view.alerts_modal=false;audio_play(SOUND_BACK);return;}
+    if(!n){
+        /* The placeholder is never a selectable row: only its visible Close
+           remains, with A/B available and no focus on nonexistent actions.
+           A stale row/bulk tap is ignored rather than reinterpreted. */
+        v->footer=true;v->foot_col=NC_BACK;
+        if(hit==NB_FOOT-NC_BACK || (hit==UI_NONE&&(btn&VPAD_BUTTON_A))){
+            view.alerts_modal=false;audio_play(SOUND_BACK);
+        }
+        return;
+    }
     if(hit==UI_NONE&&!btn)return;
     v->feedback=0;
     if(btn&VPAD_BUTTON_UP){if(v->footer)v->footer=false;else if(view.alerts_cursor)--view.alerts_cursor;return;}
