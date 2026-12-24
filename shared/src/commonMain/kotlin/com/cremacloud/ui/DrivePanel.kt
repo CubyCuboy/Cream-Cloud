@@ -1079,7 +1079,10 @@ private fun DriveSection(
         if (connection.account != null && connection.files == null) connection.refresh()
     }
     upload?.let { DriveUploadCard(it) }
-    AnimatedVisibility(connection.trashResult != null,enter=fadeIn()+expandVertically(),exit=fadeOut()+shrinkVertically()) {
+    val reduce = LocalReducedMotion.current
+    AnimatedVisibility(connection.trashResult != null,
+        enter=if(reduce) androidx.compose.animation.EnterTransition.None else fadeIn()+expandVertically(),
+        exit=if(reduce) androidx.compose.animation.ExitTransition.None else fadeOut()+shrinkVertically()) {
         connection.trashResult?.let { result ->
             Surface(color=if(result.second == false) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.secondaryContainer,
                 shape=RoundedCornerShape(14.dp)) {
@@ -1529,7 +1532,7 @@ internal fun BackupDetails(
 ) {
     val shown = connection.received.firstOrNull { it.id == backup.id } ?: backup
     var game by remember(backup.id) { mutableStateOf(backup.games.firstOrNull()) }
-    val profileChoices=game?.profiles.orEmpty().map { it.id to it.displayName }
+    val profileChoices=game?.profiles.orEmpty().map { it.id to it.name }
     val (favorite,toggleFavorite)=rememberFavoriteProfile("received:${backup.source}",profileChoices)
     var selected by remember(game) { mutableStateOf<Set<String>>(emptySet()) }
     var touched by remember(game) { mutableStateOf(false) }

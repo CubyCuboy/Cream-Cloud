@@ -185,7 +185,7 @@ private fun installStatus(s:UpdateSession,r:UpdateRelease):String = when {
                 failed -> MaterialTheme.colorScheme.errorContainer
                 current || i < stage -> MaterialTheme.colorScheme.secondaryContainer
                 else -> MaterialTheme.colorScheme.surface
-            }, tween(180))
+            }, tween(if (LocalReducedMotion.current) 0 else 180))
             Surface(shape=MaterialTheme.shapes.small, color=color,
                 contentColor=when {
                     failed -> MaterialTheme.colorScheme.onErrorContainer
@@ -300,7 +300,7 @@ internal fun readableUpdateSize(bytes: Long): String {
 
 @Composable private fun DownloadProgress(session: UpdateSession, release: UpdateRelease) {
     val fraction = (session.received.toDouble() / release.bytes).toFloat().coerceIn(0f,1f)
-    val animated by animateFloatAsState(fraction, tween(160))
+    val animated by animateFloatAsState(fraction, tween(if (LocalReducedMotion.current) 0 else 160))
     LinearProgressIndicator(progress = { animated }, modifier = Modifier.fillMaxWidth())
     Text(tr("p2_progress",(fraction * 100).toInt()), style = MaterialTheme.typography.labelLarge)
 }
