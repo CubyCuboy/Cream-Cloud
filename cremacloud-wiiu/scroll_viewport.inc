@@ -186,7 +186,7 @@ static bool sc_press(const UiView *v,int pointer,int x,int y,uint64_t ms){
  return true;
 }
 static bool sc_map(const UiView *v,int *x,int *y){
- int k=sc_owner;if(!sc_scrollable(k)||k==SC_LAN_MAP||k==SC_APPEARANCE||k==SC_INPUT_SETTINGS||k==SC_CACHE_SETTINGS||k==SC_CONNECTION_SETTINGS||k==SC_DEBUG||(k==SC_SETTINGS_OTHER&&sc_z[k].pitch==1)||sc_scope(v)!=k||sc_context(v)!=sc_key)return false; /* appearance uses continuous document-space targets */
+ int k=sc_owner;if(!sc_scrollable(k)||k==SC_LAN_MAP||k==SC_SETTINGS||k==SC_APPEARANCE||k==SC_INPUT_SETTINGS||k==SC_CACHE_SETTINGS||k==SC_CONNECTION_SETTINGS||k==SC_DEBUG||(k==SC_SETTINGS_OTHER&&sc_z[k].pitch==1)||sc_scope(v)!=k||sc_context(v)!=sc_key)return false; /* appearance uses continuous document-space targets */
  ScZone *z=&sc_z[k];Rect r=z->r;
  if(*x<r.x||*x>=r.x+r.w||*y<r.y||*y>=r.y+r.h)return false;
  int *along=z->horiz?x:y,start=z->horiz?r.x:r.y;

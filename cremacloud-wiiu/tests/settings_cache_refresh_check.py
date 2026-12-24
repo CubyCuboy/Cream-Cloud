@@ -12,10 +12,17 @@ def segment(s,a,b): x=s.index(a); return s[x:s.index(b,x)]
 source=r'''
 #include <assert.h>
 #include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
 #include "cache_sweep.h"
 typedef struct {unsigned settings_top;size_t settings_selected;} UiView;
+typedef struct{int x,y,w,h;} Rect;
+static bool compact_drawer=false;
+enum { UI_NONE=-1 };
+static bool contains(Rect r,int x,int y){return x>=r.x&&y>=r.y&&x<r.x+r.w&&y<r.y+r.h;}
 '''
 source+='\n'.join((line(header,'enum { UI_INPUT_SETTINGS_PAGE'),line(header,'enum { UI_LANGUAGE_PAGE'), 'enum {UI_DEBUG_SETTINGS_TILE=11,UI_SETUP_SETTINGS_TILE=12};',line(header,'enum { UI_UPDATE_PAGE'),
+                    line(ui,'static Rect settings_document_row'),segment(ui,'enum { SETTINGS_DOC_TOP=','int ui_update_primary('),
                     segment(ui,'static const unsigned proto_settings_order','static Rect controller_tile')))
 source+=r'''
 static void run(CcCacheSweep *s,int group){
@@ -24,12 +31,15 @@ static void run(CcCacheSweep *s,int group){
 }
 int main(void){
     UiView v={0};assert(settings_top(&v)==0);
-    ui_settings_scroll(&v,1);assert(v.settings_top==1 && v.settings_selected==2);
-    v.settings_selected=UI_UPDATE_SETTINGS_TILE;ui_settings_reveal(&v);assert(v.settings_top==1);
-    ui_settings_scroll(&v,-1);assert(v.settings_top==0 && v.settings_selected==5);
-    v.settings_selected=UI_LANGUAGE_SETTINGS_TILE;ui_settings_reveal(&v);assert(v.settings_top==1);
-    assert(settings_slot(UI_INPUT_SETTINGS_TILE)/2+1==settings_slot(5)/2);
-    assert(settings_slot(UI_UPDATE_SETTINGS_TILE)/2==settings_slot(UI_LANGUAGE_SETTINGS_TILE)/2);
+    ui_settings_scroll(&v,1);assert(v.settings_top==SETTINGS_ROW_H && v.settings_selected==2);
+    v.settings_selected=UI_UPDATE_SETTINGS_TILE;ui_settings_reveal(&v);
+    assert(settings_tile_visible(settings_slot(UI_UPDATE_SETTINGS_TILE),v.settings_top));
+    ui_settings_scroll(&v,-1);assert(v.settings_top==0 && v.settings_selected==1);
+    v.settings_selected=UI_LANGUAGE_SETTINGS_TILE;ui_settings_reveal(&v);
+    assert(v.settings_top>0&&settings_tile_visible(settings_slot(v.settings_selected),v.settings_top));
+    assert(settings_slot(UI_INPUT_SETTINGS_TILE)/4==settings_slot(2)/4);
+    assert(settings_slot(UI_UPDATE_SETTINGS_TILE)/4==settings_slot(3)/4);
+    assert(settings_slot(UI_LANGUAGE_SETTINGS_TILE)/4==settings_slot(5)/4);
     CcCacheSweep s={0};run(&s,CC_CACHE_INVENTORY);
     assert(s.files[0]==2 && s.bytes[0]==11 && s.files[1]==1 && s.bytes[1]==7 && s.files[2]==2 && s.bytes[2]==9);
     assert(!s.removed && s.visited>90);s=(CcCacheSweep){0};run(&s,1);assert(s.removed==1 && s.freed==7);

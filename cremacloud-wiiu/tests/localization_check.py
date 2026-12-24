@@ -94,7 +94,7 @@ ui=(root/'ui.c').read_text(encoding='utf8')
 main=(root/'main.c').read_text(encoding='utf8')
 assert 'cc_language_init(sd ? WHBGetSdCardMountPath() : NULL);' in main
 assert 'index==UI_LANGUAGE_SETTINGS_TILE' in main and 'cc_language_set(mode)' in main
-assert 'proto_settings_order[i+top*2]' in ui and 'CC_TX_LANGUAGE_0502' in ui and 'cc_language_caption()' in ui
+assert 'const unsigned id=proto_settings_order[i]' in ui and 'CC_TX_ROOT_NETWORK_DATA' in ui and 'CC_TX_LANGUAGE_0502' in ui and 'cc_language_caption()' in ui
 assert 'shortcut_icon(text)' in ui and 'shortcut_state_resolved(rect,cc_source(id),cc_text(id),focused)' in ui
 for file in ("ui.c","main.c","update.c"):
     source=(root/file).read_text(encoding="utf8")

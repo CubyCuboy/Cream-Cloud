@@ -13,8 +13,8 @@ assert 'shared_control_tile(pane_rect(pane_wide,r)' in ui and 'shared_control_ti
 assert 'if(!visible_pad_button(button))return;' in ui
 assert 'draw_direction_caption(' in ui and 'draw_pad_button(x,y-4,direction' in ui
 assert 'settings_scroll_down={' not in ui and 'settings_scroll_up={' not in ui
-assert 'contains(settings_scroll_axis,x,y))return top>=SETTINGS_MAX_TOP' in ui
-assert ui.count('card(settings_scroll_axis,')==1
+assert 'settings_root_hit(x,y,sc_owner==SC_SETTINGS?' in ui
+assert 'settings_scroll_axis' not in ui and 'draw_direction_caption(panel.x+118,451' in ui
 assert 'if(direction==PAD_UP && second==PAD_DOWN)' in ui
 assert '!(notch_options&NOTCH_REDUCE_MOTION) && !add_motion' in ui
 source=r"""

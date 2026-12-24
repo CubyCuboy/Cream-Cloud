@@ -81,6 +81,8 @@ static uint64_t OSGetSystemTime(void) { return 1000; }
     '#include "gallery_ui_helpers.h"',
     line(ui,'static Rect proto_media_filter'),
     line(ui,'static Rect sd_proto_row'),
+    line(ui,'enum { SETTINGS_DOC_TOP='),
+    function(ui,'static Rect settings_root_viewport('),
     function(ui,'static Rect proto_settings_tile('),
     '#include "appearance_theme.h"',
     '#include "input_preferences.h"',
@@ -282,19 +284,14 @@ assert(input_remote_has_button(PAD_LEFT) && input_remote_has_button(PAD_Y) && !i
         assert(proto_nav_row(i).y>=49 && proto_nav_row(i).y+proto_nav_row(i).h<=480);
         if(i)assert(disjoint(proto_nav_row(i),proto_nav_row(i-1)));
     }
-    assert(ui_settings_move(0,0,1,0)==6);
-    assert(ui_settings_move(0,6,0,1)==3);
-    assert(ui_settings_move(0,3,-1,0)==2);
-    assert(ui_settings_move(0,1,0,1)==4);
-    assert(ui_settings_move(0,5,0,-1)==UI_INPUT_SETTINGS_TILE);
-    assert(ui_settings_move(0,4,1,0)==5);
-    assert(ui_settings_move(0,UI_INPUT_SETTINGS_TILE,0,-1)==3);
-    assert(ui_settings_move(0,UI_INPUT_SETTINGS_TILE,0,1)==5);
-    assert(ui_settings_move(0,UI_UPDATE_SETTINGS_TILE,0,-1)==5);
-    assert(ui_settings_move(0,4,0,1)==UI_LANGUAGE_SETTINGS_TILE);
-    assert(ui_settings_move(0,UI_LANGUAGE_SETTINGS_TILE,1,0)==UI_UPDATE_SETTINGS_TILE);
-    assert(ui_settings_move(0,UI_LANGUAGE_SETTINGS_TILE,0,-1)==4);
-    assert(ui_settings_move(0,UI_UPDATE_SETTINGS_TILE,-1,0)==UI_LANGUAGE_SETTINGS_TILE);
+    /* Every directional transition follows the actual grouped 2-column document. */
+    const size_t root_order[]={0,6,2,UI_INPUT_SETTINGS_TILE,3,1,4,UI_UPDATE_SETTINGS_TILE,UI_LANGUAGE_SETTINGS_TILE,5,UI_DEBUG_SETTINGS_TILE,UI_SETUP_SETTINGS_TILE};
+    for(size_t slot=0;slot<sizeof(root_order)/sizeof(root_order[0]);slot++){
+        size_t id=root_order[slot],left=slot%2?root_order[slot-1]:id,right=slot%2?id:root_order[slot+1];
+        size_t up=slot>=2?root_order[slot-2]:id,down=slot+2<12?root_order[slot+2]:id;
+        assert(ui_settings_move(0,id,-1,0)==left&&ui_settings_move(0,id,1,0)==right);
+        assert(ui_settings_move(0,id,0,-1)==up&&ui_settings_move(0,id,0,1)==down);
+    }
     assert(ui_settings_move(5,0,1,0)==0 && ui_settings_move(5,2,-1,0)==2);
     assert(ui_settings_move(5,1,0,1)==2 && ui_settings_move(5,4,1,0)==4);
     assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_WIIU,1,0)==CONTROL_XBOX);

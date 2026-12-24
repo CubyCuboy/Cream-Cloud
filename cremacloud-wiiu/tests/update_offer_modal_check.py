@@ -127,7 +127,7 @@ layout=r"""
 typedef struct {int x,y,w,h;} Rect;
 typedef struct {bool update_save_error;unsigned update_choice;} UiView;
 typedef unsigned Icon;
-enum {ICON_UPDATE,ICON_BACK,ICON_STOP,ICON_GEAR,ICON_TRAY,ICON_INFO,UPDATE_LAYER_OFFER=1,UPDATE_LAYER_RECOVERY=3,UI_UP_ACTION0=-3101,UI_NONE=-1};
+enum {ICON_UPDATE,ICON_BACK,ICON_STOP,ICON_GEAR,ICON_TRAY,ICON_INFO,UPDATE_LAYER_OFFER=1,UPDATE_LAYER_DIAGNOSTICS=2,UPDATE_LAYER_RECOVERY=3,UI_UP_ACTION0=-3101,UI_NONE=-1};
 static uint32_t ink,accent=1,muted=2,cream=3,border=4;
 static int lang,height,labels,focused,body_rows;
 static Rect boxes[30];

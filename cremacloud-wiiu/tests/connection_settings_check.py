@@ -19,7 +19,7 @@ def function(text,prefix):
     at=text.index(prefix)
     return text[at:text.index("\n}",at)+3]
 
-layout=cut(ui,"static const Rect internet_run","static Rect proto_settings_tile")
+layout=cut(ui,"static const Rect internet_run","enum { SETTINGS_DOC_TOP=")
 source=r"""
 #include <assert.h>
 #include <stdbool.h>

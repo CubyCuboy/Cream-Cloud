@@ -1938,7 +1938,6 @@ static bool settings_document_visible(Rect r,int top,int height){return r.y+r.h>
 static bool settings_document_fully_visible(Rect r,int top,int height,int pos){return r.y>=top+pos && r.y+r.h<=top+pos+height;}
 static const Rect cache_detail_action={182,357,640,46};
 static const Rect cache_cancel={182,357,302,46},cache_confirm={497,357,325,46};
-static const Rect settings_scroll_axis={776,437,62,39};
 /* Full-screen update wizard; physical coordinates, independent of menu width. */
 static const Rect update_back={24,420,150,44},update_primary_button={440,420,390,44};
 static const Rect update_ready_return={174,290,506,46},update_ready_restart={440,290,240,46};
@@ -1971,8 +1970,15 @@ static bool connection_speed_testing(void)
     const SpeedStage stage=speed_view()->stage;
     return stage>=SPEED_LATENCY && stage<=SPEED_UPLOAD;
 }
-static Rect proto_settings_tile(unsigned slot){int x=compact_drawer?48:167,w=compact_drawer?394:333;
-    return (Rect){x+(int)(slot%2)*(w+7),142+(int)(slot/2)*72,w,65};
+enum { SETTINGS_DOC_TOP=142, SETTINGS_DOC_H=281, SETTINGS_GROUP_HEAD=36, SETTINGS_ROW_H=59, SETTINGS_GROUP_H=160, SETTINGS_DOC_END=488, SETTINGS_DOC_RANGE=SETTINGS_DOC_END-SETTINGS_DOC_H };
+static Rect settings_root_viewport(void){
+    return (Rect){compact_drawer?48:167,SETTINGS_DOC_TOP,compact_drawer?792:673,SETTINGS_DOC_H};
+}
+static Rect proto_settings_tile(unsigned slot){
+    Rect panel=settings_root_viewport();
+    const int gap=8,w=(panel.w-24-gap)/2;
+    const int y=SETTINGS_DOC_TOP+8+(int)(slot/4)*SETTINGS_GROUP_H+SETTINGS_GROUP_HEAD+(int)((slot%4)/2)*SETTINGS_ROW_H;
+    return (Rect){panel.x+12+(int)(slot%2)*(w+gap),y,w,SETTINGS_ROW_H};
 }
 int ui_update_primary(const UiView *view)
 {
@@ -2039,33 +2045,61 @@ static Rect demo_option(unsigned i){return (Rect){180+(int)(i%2)*325,208+(int)(i
 static const Rect demo_prev={168,385,104,39},demo_next={735,385,104,39};
 static const Rect demo_play={280,385,447,39},demo_back={168,439,115,34};
 static const Rect demo_tab_prev={292,439,145,34},demo_tab_next={444,439,145,34},demo_pin={597,439,242,34};
-static const unsigned proto_settings_order[]={0,6,2,3,1,UI_INPUT_SETTINGS_TILE,4,5,UI_LANGUAGE_SETTINGS_TILE,UI_UPDATE_SETTINGS_TILE,UI_DEBUG_SETTINGS_TILE,UI_SETUP_SETTINGS_TILE};
-enum { SETTINGS_VISIBLE_ROWS=4,SETTINGS_COLUMN_COUNT=2, SETTINGS_TILES=sizeof(proto_settings_order)/sizeof(*proto_settings_order),SETTINGS_MAX_TOP=(SETTINGS_TILES+1)/2-SETTINGS_VISIBLE_ROWS };
+/* Grouped in reading order, action IDs remain identical to all previous releases.
+ * Two columns in every section keep directional navigation predictable. */
+static const unsigned proto_settings_order[]={0,6,2,UI_INPUT_SETTINGS_TILE,3,1,4,UI_UPDATE_SETTINGS_TILE,UI_LANGUAGE_SETTINGS_TILE,5,UI_DEBUG_SETTINGS_TILE,UI_SETUP_SETTINGS_TILE};
+enum { SETTINGS_TILES=sizeof(proto_settings_order)/sizeof(*proto_settings_order) };
 static unsigned settings_slot(size_t id)
 {
-    for(unsigned n=0;n<sizeof(proto_settings_order)/sizeof(*proto_settings_order);++n)
+    for(unsigned n=0;n<SETTINGS_TILES;++n)
         if(proto_settings_order[n]==id)return n;
     return 0;
 }
+static unsigned settings_limit(unsigned pos){return pos>SETTINGS_DOC_RANGE?SETTINGS_DOC_RANGE:pos;}
+static bool settings_tile_visible(unsigned slot,unsigned pos){
+    Rect r=proto_settings_tile(slot);
+    return r.y>=SETTINGS_DOC_TOP+(int)pos && r.y+r.h<=SETTINGS_DOC_TOP+(int)pos+SETTINGS_DOC_H;
+}
 static unsigned settings_top(const UiView *v)
 {
-    const unsigned row=settings_slot(v->settings_selected)/2;
-    const unsigned top=v->settings_top>SETTINGS_MAX_TOP?SETTINGS_MAX_TOP:v->settings_top;
-    return row<top?row:row>=top+SETTINGS_VISIBLE_ROWS?row+1-SETTINGS_VISIBLE_ROWS:top;
+    const Rect r=proto_settings_tile(settings_slot(v->settings_selected));
+    unsigned pos=settings_limit(v->settings_top);
+    if(r.y<SETTINGS_DOC_TOP+(int)pos)return settings_limit((unsigned)(r.y-SETTINGS_DOC_TOP));
+    if(r.y+r.h>SETTINGS_DOC_TOP+(int)pos+SETTINGS_DOC_H)return settings_limit((unsigned)(r.y+r.h-SETTINGS_DOC_TOP-SETTINGS_DOC_H));
+    return pos;
 }
-/* Moving the viewport never opens a card. Keep the cursor in the same column. */
+static void settings_visible_focus(UiView *v,unsigned pos)
+{
+    pos=settings_limit(pos);v->settings_top=pos;
+    const unsigned slot=settings_slot(v->settings_selected);
+    if(settings_tile_visible(slot,pos))return;
+    unsigned best=SETTINGS_TILES;
+    unsigned best_distance=UINT32_MAX;
+    for(unsigned i=0;i<SETTINGS_TILES;++i){
+        if(!settings_tile_visible(i,pos))continue;
+        /* Keep the column if possible before choosing the nearest visible row. */
+        const unsigned distance=(i>slot?i-slot:slot-i)+((i%2!=slot%2)?SETTINGS_TILES:0);
+        if(distance<best_distance){best=i;best_distance=distance;}
+    }
+    if(best<SETTINGS_TILES)v->settings_selected=proto_settings_order[best];
+}
+/* Legacy swipe fallback shares the continuous document, not another scrollbar. */
 void ui_settings_scroll(UiView *v,int direction)
 {
-    unsigned old=settings_top(v),next=direction<0?(old?old-1:0):(old<SETTINGS_MAX_TOP?old+1:old);
-    if(next==old)return;
-    unsigned slot=settings_slot(v->settings_selected);
-    unsigned row=slot/2;
-    if(row<next)row=next;
-    if(row>=next+SETTINGS_VISIBLE_ROWS)row=next+SETTINGS_VISIBLE_ROWS-1;
-    v->settings_selected=proto_settings_order[2*row+(slot%2)<SETTINGS_TILES?2*row+(slot%2):SETTINGS_TILES-1];
-    v->settings_top=next;
+    const unsigned old=settings_top(v);
+    const unsigned next=direction<0?(old>SETTINGS_ROW_H?old-SETTINGS_ROW_H:0):settings_limit(old+SETTINGS_ROW_H);
+    if(next!=old)settings_visible_focus(v,next);
 }
 void ui_settings_reveal(UiView *v){v->settings_top=settings_top(v);}
+static int settings_root_hit(int x,int y,unsigned pos)
+{
+    if(!contains(settings_root_viewport(),x,y))return UI_NONE;
+    for(unsigned i=0;i<SETTINGS_TILES;i++){
+        Rect r=settings_document_row(proto_settings_tile(i),(int)pos);
+        if(contains(r,x,y))return (int)proto_settings_order[i];
+    }
+    return UI_NONE;
+}
 static Rect controller_tile(unsigned style){return control_document_box(style,168,145,654);}
 static int movement_touch(const UiView *view,int x,int y);
 static Rect language_choice(unsigned row){return (Rect){180,203+(int)row*63,646,60};}
@@ -2996,7 +3030,7 @@ static int dock_peer_card_touch(const UiView *view,Rect r,unsigned row,int x,int
 static int ui_touch_at(int x,int y,const UiView *view);
 static Rect up_action_rect(unsigned layer,unsigned i){
     if(layer==UPDATE_LAYER_OFFER)return i==4?(Rect){75,226,704,72}:(Rect){75+(int)(i%2)*357,350+(int)(i/2)*48,347,43};
-    return (Rect){48+(int)(i%2)*384,332+(int)(i/2)*48,374,43};
+    return (Rect){48+(int)(i%2)*384,layer==UPDATE_LAYER_DIAGNOSTICS?337+(int)(i/2)*45:332+(int)(i/2)*48,374,43};
 }
 static int up_layer_hit(unsigned layer,int x,int y){
     unsigned count=layer==UPDATE_LAYER_OFFER?(update_view()->notes[0]?5:4):layer==UPDATE_LAYER_RECOVERY?4:(update_recovery_available()||update_legacy_backup_name()[0])?4:3;
@@ -3464,14 +3498,8 @@ static int ui_touch_at(int x,int y,const UiView *view)
             return UI_NONE;
         }
         if (!view->cache_page && view->settings_page==4)return music_library_touch(view,x,y);
-        if (!view->cache_page && view->settings_page==0) {
-            unsigned top=(unsigned)sc_index(settings_top(view)*2)/2;
-            /* Two stops: tap anywhere in one big target for the other stop. */
-            if(contains(settings_scroll_axis,x,y))return top>=SETTINGS_MAX_TOP||(top&&y<settings_scroll_axis.y+settings_scroll_axis.h/2)?UI_SETTINGS_SCROLL_UP:UI_SETTINGS_SCROLL_DOWN;
-            for(unsigned i=0;i<SETTINGS_VISIBLE_ROWS*2;++i)
-                if(i+top*2<SETTINGS_TILES && contains(proto_settings_tile(i),x,y))return (int)proto_settings_order[i+top*2];
-            return UI_NONE;
-        }
+        if (!view->cache_page && view->settings_page==0)
+            return settings_root_hit(x,y,sc_owner==SC_SETTINGS?(unsigned)sc_pos():settings_top(view));
         if(!view->cache_page && view->settings_page>=7 && view->settings_page<=10){
             if(contains(about_back,x,y))return UI_BACK;
             if(contains(about_next,x,y))return UI_CREDIT_SECTION_NEXT;
@@ -6076,25 +6104,27 @@ static void draw_settings(const UiView *view)
                 cc_text(CC_TX_CONSOLE_TOOLS_0493),cc_text(CC_TX_CREDITS_LICENSES_AND_TERMS_0328),cc_text(CC_TX_STAGES_INDICATORS_AND_DEVICES_0453),cc_text(CC_TX_ICON_STYLE_AND_TOUCHSCREEN_0452),
                 cc_text(CC_TX_SETTINGS_BUILD_NOTES),cc_language_caption(),cc_text(CC_TX_MOVEMENT_OLD),cc_text(1801),cc_text(2001)};
             const Icon icons[]={ICON_PALETTE,ICON_SAVE,ICON_SPEAKER,ICON_LAN,ICON_NETWORK,ICON_INFO,ICON_BELL,ICON_GAMEPAD,ICON_UPDATE,ICON_LANGUAGE,ICON_TRAY,ICON_INFO,ICON_CHECK};
-            const unsigned top=(unsigned)sc_open(SC_SETTINGS,(Rect){compact_drawer?48:167,142,compact_drawer?799:673,281},72,2,4,0,SETTINGS_TILES,settings_top(view)*2)/2;
-            for(unsigned i=0;i<(SETTINGS_VISIBLE_ROWS*2+sc_extra);++i) {
-                if(i+top*2>=SETTINGS_TILES)break;unsigned id=proto_settings_order[i+top*2];Rect tile=sc_box(proto_settings_tile(i));
-                bool focus=view->settings_selected==id;
-                Rect physical=pane_rect(pane_wide,tile);
-                if(!focus && sc_card_copy(physical,id,border,cream))continue;
-                card(tile,focus?accent:border,focus?beige:cream);
-                if(focus)focus_line(tile);
-                action_icon(tile.x+11,tile.y+13,3,icons[id],ink);
-                fit_label(tile.x+53,tile.y+7,tile.w-66,2,ink,titles[id]);
-                fit_label(tile.x+53,tile.y+30,tile.w-66,1,muted,sub[id]);
-                if(!focus)sc_card_store(physical,id);
+            const Rect panel=settings_root_viewport();
+            const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
+            if(!sc_partial_rows)card(panel,border,cream); /* one parent for all three groups */
+            const int offset=(int)sc_open(SC_SETTINGS,panel,1,1,SETTINGS_DOC_H,0,SETTINGS_DOC_END,settings_top(view));
+            if(!sc_paint)sc_clip=panel;
+            const CcTextId headings[]={CC_TX_ROOT_EXPERIENCE,CC_TX_ROOT_NETWORK_DATA,CC_TX_SYSTEM_0980};
+            for(unsigned h=0;h<3;h++){
+                const int y=SETTINGS_DOC_TOP+8+(int)h*SETTINGS_GROUP_H-offset;
+                if(y>=panel.y&&y+SETTINGS_GROUP_HEAD<=panel.y+panel.h)
+                    settings_panel_heading(panel.x+12,y,panel.w-24,p,cc_text(headings[h]));
             }
-    sc_close();
+            for(unsigned i=0;i<SETTINGS_TILES;++i){
+                const Rect r=settings_document_row(proto_settings_tile(i),offset);
+                if(!settings_document_visible(r,panel.y,panel.h))continue;
+                const unsigned id=proto_settings_order[i];
+                settings_panel_tile(r,p,view->settings_selected==id&&!view->workspace_nav,icons[id],titles[id],sub[id]);
+            }
+            sc_close();
             if(sc_partial_rows)return;
-            card(settings_scroll_axis,border,cream);
-            draw_vertical_pad(settings_scroll_axis.x+(settings_scroll_axis.w-DPAD_SIDE)/2,
-                              settings_scroll_axis.y+(settings_scroll_axis.h-DPAD_SIDE)/2);
-            fit_label(278,452,440,1,muted,view->settings_notice);
+            if(view->settings_notice[0])fit_label(panel.x+118,444,panel.w-126,1,muted,view->settings_notice);
+            else draw_direction_caption(panel.x+118,451,panel.w-126,PAD_UP,PAD_DOWN,cc_text(CC_TX_MOVE_APPLY_WITH_A_0613),muted);
         } else if(page==1) {
 /* Scroll only the document. Fixed heading, sidebar handle and footer stay interactive. */
             if(appearance_last!=view->settings_selected){
@@ -12535,25 +12565,42 @@ static void draw_up_layer(const UiView *v){
         char when[38]={0};
         if(p->checked>0){time_t stamp=(time_t)p->checked;struct tm tm;
             if(localtime_r(&stamp,&tm))strftime(when,sizeof(when),"%Y-%m-%d %H:%M",&tm);}
+        const Palette *theme=appearance_material_palette(current_theme,dark_mode,solid_style);
         const char *items[]={CREAM_UPDATE_VERSION,when[0]?when:cc_text(CC_TX_UP_NO_DATA),
             p->skipped[0]?p->skipped:cc_text(CC_TX_UP_NO_DATA),p->failure[0]?p->failure:cc_text(CC_TX_UP_NO_DATA)};
         const CcTextId heads[]={CC_TX_UP_INSTALLED,CC_TX_UP_CHECKED,CC_TX_UP_SKIPPED,CC_TX_UP_LAST_ERROR};
+        settings_panel_heading(48,96,758,theme,cc_text(CC_TX_UP_STATE_GROUP));
         for(unsigned i=0;i<4;i++){
-            Rect r={48+(int)(i%2)*384,104+(int)(i/2)*58,374,52};
-            card(r,border,icon_mix(cream,accent,12));
-            fit_label(r.x+13,r.y+5,348,1,accent,cc_text(heads[i]));
-            fit_label(r.x+13,r.y+24,348,2,ink,items[i]);
+            Rect r={48+(int)(i%2)*384,133+(int)(i/2)*42,374,42};
+            settings_panel_row(r,theme,false,true); /* telemetry, never a target */
+            setup_copy((Rect){r.x+12,r.y+1,r.w-24,19},1,muted,cc_text(heads[i]),false);
+            setup_copy((Rect){r.x+12,r.y+21,r.w-24,20},2,ink,items[i],false);
         }
         const char *backup=update_backup_name(),*legacy=update_legacy_backup_name();
-        card((Rect){48,228,758,95},border,icon_mix(cream,accent,14));
-        fit_label(61,239,730,2,accent,cc_text(CC_TX_UP_BACKUP));
-        fit_label(61,264,730,1,ink,backup[0]?backup:legacy[0]?legacy:cc_text(CC_TX_RECOVERY_UNVERIFIED));
-        if(backup[0])fit_label(61,291,730,1,muted,cc_text(update_boot_verified()?CC_TX_UP_BOOT_OK:CC_TX_UP_BOOT_WAIT));
-        else if(legacy[0])fit_label(61,291,730,1,muted,cc_text(CC_TX_UP_LEGACY_HELP));
+        settings_panel_heading(48,219,758,theme,cc_text(CC_TX_UP_RECOVERY_GROUP));
+        const Rect meta={48,255,758,43};
+        settings_panel_row(meta,theme,false,false);
+        setup_copy((Rect){meta.x+12,meta.y+1,meta.w-24,21},2,ink,backup[0]?backup:legacy[0]?legacy:cc_text(CC_TX_RECOVERY_UNVERIFIED),false);
+        if(backup[0])setup_copy((Rect){meta.x+12,meta.y+22,meta.w-24,20},1,muted,cc_text(update_boot_verified()?CC_TX_UP_BOOT_OK:CC_TX_UP_BOOT_WAIT),false);
+        else if(legacy[0])setup_copy((Rect){meta.x+12,meta.y+22,meta.w-24,20},1,muted,cc_text(CC_TX_UP_LEGACY_HELP),false);
+        settings_panel_heading(48,300,758,theme,cc_text(CC_TX_UP_OPTIONS_GROUP));
+        const bool recover=update_recovery_available();
         const CcTextId ids[]={p->automatic?CC_TX_UP_AUTO_ON:CC_TX_UP_AUTO_OFF,CC_TX_UP_CHECK_NOW,CC_TX_UP_CLOSE,
-                             update_recovery_available()?CC_TX_RECOVERY_ACTION:CC_TX_UP_ENABLE_BACKUP};
-        for(unsigned i=0;i<((update_recovery_available()||legacy[0])?4u:3u);i++)
-            shortcut_state_id(up_action_rect(v->update_layer,i),ids[i],v->update_choice==i);
+                             recover?CC_TX_RECOVERY_ACTION:CC_TX_UP_ENABLE_BACKUP};
+        const Icon icons[]={ICON_UPDATE,ICON_TRAY,ICON_BACK,ICON_SAVE};
+        for(unsigned i=0;i<((recover||legacy[0])?4u:3u);i++){
+            const Rect r=up_action_rect(v->update_layer,i);const bool focus=v->update_choice==i;
+            if(i==0){
+                settings_panel_row(r,theme,focus,true);
+                action_icon(r.x+12,r.y+13,2,icons[i],accent);
+                setup_copy((Rect){r.x+42,r.y+3,r.w-112,r.h-6},2,ink,cc_text(ids[i]),false);
+                setting_switch((Rect){r.x+r.w-64,r.y+(r.h-28)/2,52,28},theme,p->automatic,true);
+            }else{
+                settings_panel_choice(r,theme,focus,false,true);
+                action_icon(r.x+12,r.y+13,2,icons[i],accent);
+                setup_copy((Rect){r.x+42,r.y+3,r.w-52,r.h-6},2,ink,cc_text(ids[i]),false);
+            }
+        }
     }
     if(v->update_save_error)fit_label(49,433,756,1,ink,cc_text(v->update_layer==UPDATE_LAYER_RECOVERY?CC_TX_RECOVERY_UNVERIFIED:CC_TX_UP_SAVE_ERROR));
 }
@@ -14603,7 +14650,7 @@ bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
      }
      case SC_DEBUG:v->debug.offset=(unsigned)(sc_pos()/z->pitch);cc_debug_view(&v->debug);break;
     case SC_ALERTS:SC_SYNC(v->alerts_cursor);break;
-    case SC_SETTINGS:{size_t slot=settings_slot(v->settings_selected);SC_SYNC(slot);v->settings_selected=proto_settings_order[slot];v->settings_top=sc_pos()/z->pitch;break;}
+    case SC_SETTINGS:settings_visible_focus(v,(unsigned)sc_pos());break;
     case SC_SAVES:SC_SYNC(v->game_selected);break;
     case SC_SAVE_LEGACY:if(v->save_detail){SC_SYNC(v->profile_selected);}else{SC_SYNC(v->game_selected);}break;
     case SC_ACCOUNTS:SC_SYNC(v->account_selected);break;
