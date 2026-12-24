@@ -8,6 +8,8 @@
 - Selector de versiones: izquierda para anteriores, derecha para recientes, con notas de la versión seleccionada.
 - Actualizador con secuencia de etapas visual ligada al proceso real, línea animada, aviso de versión encontrada y fallo identificado.
 
+- Los respaldos de recuperación verificados se guardan fuera de wiiu/apps; los duplicados antiguos se trasladan al comprobar actualizaciones, sin tocar copias manuales ni versiones desconocidas.
+
 ## Retoques
 - Inicio con seis tarjetas ampliadas, textos breves, ilustraciones de categoría y marca adaptada a paleta.
 - Vapor de taza con movimiento ascendente de llama, manteniendo su diseño y tema.
