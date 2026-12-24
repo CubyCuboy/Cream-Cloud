@@ -3933,9 +3933,10 @@ concentration_dispatch:
         }
         const uint32_t now_shortcut=VPAD_BUTTON_L|VPAD_BUTTON_R;
         const bool now_chord=pad_sample&&(pad.hold&now_shortcut)==now_shortcut&&(pad.trigger&now_shortcut)!=0;
+        const bool now_allowed=!view.alerts_motion_closing&&!view.alerts_motion_drain&&!view.rest_sleep_prompt&&view.transfer.page==TRANSFER_NONE&&!drive_view()->slot_chooser;
         const bool now_manual=now_chord&&!view.resting&&!view.setup.active&&!view.queue_open&&!view.offer_open&&!view.alerts_modal&&!view.concentration.target.kind&&!view.workspace_nav&&!view.update_layer&&!view.delete_dialog&&!view.cloud_progress&&
             (view.home||(view.settings_open&&!view.cache_page&&view.settings_page==2))&&*audio_current();
-        if((now_manual||((hit==UI_NOW_OPEN||now_chord)&&audio_now_playing_enabled()&&np_visible(&view.now_music,controller_now)))&&!view.now_playing){
+        if(now_allowed&&(now_manual||((hit==UI_NOW_OPEN||now_chord)&&audio_now_playing_enabled()&&np_visible(&view.now_music,controller_now)))&&!view.now_playing){
             np_open(&view.now_music,controller_now,ui_notice_reduced_motion());view.now_playing=true;
             view.now_music.last_level_paint=0;a_pending=gallery_a_pending=false;ir_hold_target=UI_NONE;ir_defer=false;ui_scroll_abort(1);ui_scroll_abort(2);dirty=true;hit=UI_NONE;buttons=0;goto update_input_finished;
         }
@@ -7387,7 +7388,7 @@ concentration_dispatch:
                 !view.delete_dialog&&!view.gallery_full&&!watching_video&&!view.online_exporting&&!view.workspace_nav&&
                 !view.update_layer&&!ui_update_sheet(&view)&&view.transfer.page==TRANSFER_NONE&&!view.drive_rename_open&&
                 !view.drop_plan&&!view.online_plan_stage&&!view.rest_controller_menu&&!view.lan_ip_open&&!view.file_delete&&!view.music_remove&&!view.cloud_account_confirm&&
-                !view.cloud_progress&&!view.notch_demo&&!view.notch_preview_level&&
+                !view.cloud_progress&&!view.notch_demo&&!view.notch_preview_level&&!view.alerts_motion_closing&&!view.alerts_motion_drain&&!view.rest_sleep_prompt&&!drive_view()->slot_chooser&&
                 !(view.settings_open&&view.settings_page==UI_EFFECTS_PAGE);
             if(np_observe(&view.now_music,&view.now_playing,audio_music_revision(),*audio_current()&&(view.now_playing||!audio_music_silenced()),eligible,np_now))dirty=true;
             if(!audio_now_playing_enabled()&&view.now_music.since){view.now_music.since=0;dirty=true;}

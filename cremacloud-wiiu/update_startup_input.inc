@@ -13,7 +13,7 @@
         audio_picker_busy()||audio_picker_scanning()||discovery.started||link_job.active||online_job.active||
         view.activity!=UI_IDLE||(speed_view()->stage>=SPEED_LATENCY&&speed_view()->stage<=SPEED_UPLOAD)||
         video_status()==VIDEO_PLAYING||video_status()==VIDEO_LOADING||
-        view.resting||view.media_detail||view.file_preview||view.online_exporting||view.online_plan_stage||view.rest_controller_menu||view.now_playing||view.concentration.target.kind;
+        view.resting||view.media_detail||view.file_preview||view.online_exporting||view.online_plan_stage||view.rest_controller_menu||view.rest_sleep_prompt||view.transfer.page==TRANSFER_LAN_REVIEW||drive_view()->slot_chooser||view.now_playing||view.concentration.target.kind;
     update_background_pause(update_work||!network);
     /* A notification opens its exact verified release, or checks metadata
        first. The recovery option is only a selector for the nearest earlier

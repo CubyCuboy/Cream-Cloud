@@ -13,7 +13,7 @@ static void np_release(SDL_Renderer *out){
     for(unsigned i=0;i<2;i++)if(np_output[i]==out){np_output[i]=NULL;np_textures[i]=NULL;np_texture_generation[i]=0;}
 }
 static uint64_t np_time(void){return OSTicksToMilliseconds(OSGetSystemTime());}
-static bool np_show(const UiView *v,uint64_t now){return audio_now_playing_enabled()&&!v->now_playing&&!v->concentration.target.kind&&!v->resting&&!v->queue_open&&!v->alerts_modal&&!v->offer_open&&!v->setup.active&&!v->workspace_nav&&!v->delete_dialog&&!v->gallery_full&&!v->online_exporting&&!v->online_plan_stage&&!v->rest_controller_menu&&!v->update_layer&&np_visible(&v->now_music,now);}
+static bool np_show(const UiView *v,uint64_t now){return audio_now_playing_enabled()&&!v->now_playing&&!v->concentration.target.kind&&!v->resting&&!v->queue_open&&!v->alerts_modal&&!v->offer_open&&!v->setup.active&&!v->workspace_nav&&!v->delete_dialog&&!v->gallery_full&&!v->online_exporting&&!v->online_plan_stage&&!v->rest_controller_menu&&!v->rest_sleep_prompt&&!v->alerts_motion_closing&&!v->alerts_motion_drain&&v->transfer.page==TRANSFER_NONE&&!drive_view()->slot_chooser&&!v->update_layer&&np_visible(&v->now_music,now);}
 static uint32_t np_pixel(int x,int y){if(capture){uint8_t *q=capture+(HEIGHT-1-y)*CAPTURE_STRIDE+x*3;return (uint32_t)q[2]<<24|(uint32_t)q[1]<<16|(uint32_t)q[0]<<8|255u;}return canvas[y*WIDTH+x];}
 static int np_bound(int v,int hi){return v<0?0:v>hi?hi:v;}
 /* Separable radius-5 region blur, once per toast cache, not during motion.

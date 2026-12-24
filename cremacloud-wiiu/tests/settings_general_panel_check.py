@@ -20,6 +20,13 @@ assert diag.count('settings_panel_heading(')==3
 assert 'settings_panel_row(r,theme,false,true)' in diag and 'setting_switch_keyed(' in diag
 assert 'settings_panel_choice(r,theme,focus,false,true)' in diag
 assert 'cloud_wrap(50,117,754,2,ink,cc_text(CC_TX_RECOVERY_DETAILS),5)' in diag
+# Without a local verified backup, slot four now offers read-only remote history.
+# It opens the previous-version chooser, not an immediate restore.
+startup=(root/'update_startup_input.inc').read_text('utf8')
+assert 'recover?CC_TX_RECOVERY_ACTION:legacy[0]?CC_TX_UP_ENABLE_BACKUP:CC_TX_RECOVERY_REMOTE' in diag
+assert 'if(update_recovery_available()){view.update_layer=UPDATE_LAYER_RECOVERY;view.update_choice=2;}' in startup
+assert 'else if(update_legacy_backup_name()[0]){ok=update_enable_legacy_backup();view.update_choice=0;}' in startup
+assert 'else{view.update_previous_request=true;view.update_notice_started=false;view.update_layer=0;view.settings_notice[0]=0;ok=true;}' in startup
 stub=r"""
 #include <stdbool.h>
 #include <stdint.h>
@@ -99,7 +106,7 @@ int main(void){
     for(unsigned i=0;i<4;i++){
         Rect b=up_action_rect(UPDATE_LAYER_DIAGNOSTICS,i);
         assert(b.y>=366&&b.y+b.h<=451&&b.w>=300&&b.h>=40);
-        assert(up_layer_hit(UPDATE_LAYER_DIAGNOSTICS,b.x+b.w/2,b.y+b.h/2)==(i<3||r||l?UI_UP_ACTION0-(int)i:UI_NONE));
+        assert(up_layer_hit(UPDATE_LAYER_DIAGNOSTICS,b.x+b.w/2,b.y+b.h/2)==UI_UP_ACTION0-(int)i);
         for(unsigned j=0;j<i;j++)assert(!overlap(b,up_action_rect(UPDATE_LAYER_DIAGNOSTICS,j)));
     }
     assert(up_layer_hit(UPDATE_LAYER_DIAGNOSTICS,150,145)==UI_NONE);

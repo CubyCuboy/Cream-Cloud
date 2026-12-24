@@ -767,7 +767,7 @@ bool lan_recovery_peer_matches(const LanServer *s,bool (*running)(void)){
 }
 bool lan_slot_scope_hash(const CcSlotScope *scope,char hash[65]){
     char text[CC_SLOT_TEXT_CAP];unsigned char digest[32];
-    if(!hash||!cc_slot_text(scope,text))return false;
+    if(!hash||!cc_lan_slot_text(scope,text))return false;
     if(mbedtls_sha256_ret((const unsigned char*)text,strlen(text),digest,0))return false;
     for(unsigned i=0;i<32;i++)snprintf(hash+i*2,3,"%02x",digest[i]);
     return true;

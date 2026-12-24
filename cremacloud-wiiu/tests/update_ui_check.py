@@ -102,7 +102,7 @@ notes=cut(ui,"enum { UPDATE_NOTES_WIDTH","static const char *update_phase_title"
 input_start=main.index("static bool update_staging(UpdatePhase phase)")
 input_end=main.index("\n}",main.index("static bool update_input(",input_start))+2
 input_impl=main[input_start:input_end]
-gate=cut(main,'        if(ui_update_sheet(&view)){','        if(graphics) {')
+gate=cut(main,'        if(ui_update_sheet(&view)){','        if(view.rest_sleep_prompt){')
 release=cut(main,'                /* Neither a press that opened the sheet', '            } else if(touched && notice_contact)')
 harness=r"""
 typedef struct {bool visible,clicked,held,grab_block,grabbing;} FakeIR;

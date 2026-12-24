@@ -3,7 +3,7 @@ from pathlib import Path
 import shutil,subprocess,tempfile,os
 r=Path(__file__).resolve().parents[1]
 m=(r/'main.c').read_text('utf8');u=(r/'ui.c').read_text('utf8')
-helpers=m[m.index('typedef enum { SAVE_PARENT_NONE,'):m.index('static void enqueue_save(bool sd, bool local)')]
+helpers=m[m.index('typedef enum { SAVE_PARENT_NONE,'):m.index('#include "lan_slot_review.inc"')]
 menu=u[u.index('unsigned ui_save_actions('):u.index('static Rect save_panel_button(')]
 # Validate all actual shared touch / IR / controller Back routes, and that
 # completion discards pending transfer fields rather than dispatching again.
@@ -13,7 +13,12 @@ assert 'if(t->selection||t->profile_backup)save_parent_finish_transfer();' in m
 assert 'if(back&&save_parent.kind==SAVE_PARENT_TRANSFER)save_parent_finish_transfer();' in m
 assert 't->page=t->fixed_action?TRANSFER_SCOPE:TRANSFER_ACTIONS;' in m
 assert 'if(save_parent.kind==SAVE_PARENT_PROFILES)save_parent_return();' in m
-assert m.count('if(save_parent.kind==SAVE_PARENT_CLOUD)save_parent_return();')==2
+assert m.count('if(save_parent.kind==SAVE_PARENT_CLOUD)save_parent_return();')==3
+# Newly added slot chooser has the same parent return at its root, while a
+# nested slot page calls drive_slot_back without abandoning the parent.
+assert 'drive_slot_back();audio_play(SOUND_BACK);\n            if(!d->slot_chooser){if(save_parent.kind==SAVE_PARENT_CLOUD)save_parent_return();else drive_refresh();}' in m
+assert 'view.cloud_progress==1 && (hit==UI_BACK || (buttons&VPAD_BUTTON_B))' in m
+assert 'else if(drive->page==DRIVE_HISTORY)open_section(UI_SAVED)' in m
 assert 'save_parent_cloud_section(UI_SAVE_VERSION_HISTORY);' in m
 assert 'save_parent_cloud_section(UI_RECEIVED);' in m
 assert 'save_parent_cloud_section(UI_CLOUD);' in m
@@ -35,7 +40,7 @@ typedef struct {uint64_t title_id;bool usb;} SaveExport;
 enum { UI_NONE=-1,UI_COPY=-2,UI_SEND_LAN=-3,UI_DRIVE_UPLOAD=-4,
  UI_SAVE_MANAGE=-5,UI_SAVE_PANEL_PROFILES=-6,UI_SAVE_REVIEW=-7,UI_SAVE_VERSION_HISTORY=-8,UI_SAVE_FAVORITE=-9,
  UI_SAVED=-10,UI_CLOUD=-11,UI_RECEIVED=-12,UI_SAVE_VERSION_HISTORY_SECTION=-13,UI_HOME=-14,SAVE_CONTEXT_LAYERS=3};
-enum {TRANSFER_NONE,TRANSFER_SCOPE,TRANSFER_TARGETS,TRANSFER_CONFIRM,TRANSFER_RESULT};
+enum {TRANSFER_NONE,TRANSFER_SCOPE,TRANSFER_TARGETS,TRANSFER_CONFIRM,TRANSFER_RESULT,TRANSFER_LAN_REVIEW};
 typedef struct {unsigned page,checked,scope_choice;bool scope_confirmed;} UiTransfer;
 static struct {
  bool saved,save_panel,account_panel,account_games,save_detail,save_search,save_accounts,multi;
@@ -77,7 +82,7 @@ int main(void){
     the first. Return must highlight the actual touched action. */
  capture(UI_SEND_LAN,SAVE_PARENT_TRANSFER,0,0);
  assert(save_parent.choice==1);
- view.transfer=(UiTransfer){.page=TRANSFER_SCOPE,.checked=3,.scope_choice=2,.scope_confirmed=true};
+ view.transfer=(UiTransfer){.page=TRANSFER_LAN_REVIEW,.checked=3,.scope_choice=2,.scope_confirmed=true};
  SaveExport tmp=items[0];items[0]=items[3];items[3]=tmp;
  save_parent_finish_transfer();
  assert(view.save_panel&&view.game_selected==3&&view.save_panel_layer==0&&view.save_panel_choice==1);

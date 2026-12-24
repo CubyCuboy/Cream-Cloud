@@ -17,10 +17,12 @@ def checker(n):
 jpeg=base64.b64decode('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAAIABADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABwj/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCfAF6PH//Z')
 c=r"""
 #include "music_art.h"
+#include "music_metadata.h"
 #include "album_raster.h"
 #include <assert.h>
 typedef unsigned atomic_uint; /* only unused spectrum declaration is included; no atomics on this synchronous host entry */
 #define AUDIO_SPECTRUM_BARS 8
+static const char *audio_current(void){return "test filename";} /* only metadata fallback in extracted entry */
 """+code("#define STB_IMAGE_STATIC","#include <SDL.h>")+code("typedef struct { uint32_t big[","void audio_music_spectrum(")+r"""
 int main(void){
  unsigned w,h; const uint32_t *p;

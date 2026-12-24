@@ -18,8 +18,11 @@ assert 'const uint32_t glyph=ticket.legend' in u
 assert 'hud_ring_fraction(out,rest_hold_button.x+rest_hold_button.w/2,rest_hold_button.y+20,21,view->rest_arc_progress' in u
 assert 'rest_gpu_arc!=view->rest_arc_progress' in u
 assert 'const bool update_keys=ui_update_sheet(layout)' in m
-assert 'WPAD_BUTTON_1) buttons |= layout->lan_ip_open?VPAD_BUTTON_Y:(update_keys||gallery_keys)?VPAD_BUTTON_L:VPAD_BUTTON_X' in m
-assert 'WPAD_BUTTON_2) buttons |= (layout->lan_ip_open||archive_key)?VPAD_BUTTON_PLUS:' in m and 'layout->update_layer==UPDATE_LAYER_OFFER)?VPAD_BUTTON_R:VPAD_BUTTON_Y' in m
+assert 'WPAD_BUTTON_1) buttons |= (layout->lan_ip_open||account_keys)?VPAD_BUTTON_Y:(update_keys||gallery_keys)?VPAD_BUTTON_L:VPAD_BUTTON_X' in m
+assert 'WPAD_BUTTON_2) buttons |= account_keys?VPAD_BUTTON_X:(layout->lan_ip_open||archive_key)?VPAD_BUTTON_PLUS:' in m and 'layout->update_layer==UPDATE_LAYER_OFFER)?VPAD_BUTTON_R:VPAD_BUTTON_Y' in m
+assert 'const bool account_keys=layout->saved&&layout->save_accounts&&!layout->account_panel&&!layout->queue_open&&' in m
+assert 'CC_TX_ACCOUNT_REMOTE_SET:CC_TX_ACCOUNT_BUTTON_SET' in u and 'CC_TX_ACCOUNT_REMOTE_REMOVE:CC_TX_ACCOUNT_BUTTON_REMOVE' in u
+assert 'if(nunchuk.plus_tap)buttons|=VPAD_BUTTON_ZR' in m and 'if(nunchuk.minus_tap)buttons|=VPAD_BUTTON_ZL' in m
 handler=cut(m,'if (view.connections_open && !view.lan_ip_open && !view.target && !view.queue_open && !view.settings_open &&','lan_detail_done: ;')
 assert 'lan_screen_command(hit,(buttons&VPAD_BUTTON_X)!=0,' in handler
 assert 'remote_current&&(buttons&VPAD_BUTTON_Y)' in handler

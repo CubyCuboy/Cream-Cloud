@@ -19,7 +19,7 @@ source=r'''
 typedef struct{uint32_t surface,outline,legend;}PadColors;
 typedef struct{int x,y,w,h;}Rect;typedef int TTF_Font;static TTF_Font fake_font,*body_font=&fake_font;
 static uint32_t ink=1,accent=2,cream=3;
-static bool render_wiimote=true;
+static bool render_wiimote=true,render_nunchuk=false;
 static unsigned badges,arrows,labels;
 static PadButton button;
 static int tx,tw,ty;
@@ -38,6 +38,7 @@ static void reset(void){badges=arrows=labels=0;caption[0]=0;button=PAD_NONE;}
 '''
 source+=extract("static PadButton pad_button(","static void draw_pad_symbol(").split('#include "control_symbols.h"')[0]
 # Keep only parser, badge width and color helper (before the high-DPI glyphs).
+source+=extract("static bool visible_pad_button(", "static void draw_wiimote_dpad(")
 source+=extract("static size_t shortcut_buttons(","static int draw_pad_hint(")
 source+=r'''
 int main(void){
@@ -55,6 +56,18 @@ int main(void){
     assert(tx==10&&tw==64&&!strcmp(caption,"Sin equipos para probar"));
     reset();adaptive_button_caption((Rect){10,40,64,24},ink,"No connected devices to test",true);
     assert(tx==10&&tw==64&&!strcmp(caption,"No connected devices to test"));
+    /* Real Nunchuk extension makes the mapped C/Z physical buttons available,
+       while unsupported shoulder buttons still remain hidden. */
+    render_nunchuk=true;reset();
+    assert(draw_pad_hint_resolved(22,50,150,"ZR  Ver detalles","ZR  More details",false)>0);
+    assert(badges==1&&button==PAD_ZR&&!arrows&&labels==1&&!strcmp(caption,"More details"));
+    reset();assert(draw_pad_hint_resolved(10,20,142,"A + ZL  Abrir","A + ZL  Open",true)>0);
+    assert(badges==2&&button==PAD_ZL&&!arrows&&labels==1&&!strcmp(caption,"Open"));
+    reset();assert(draw_pad_hint_resolved(10,20,142,"ZR + R  Abrir","ZR + R  Open",true)==0);
+    assert(!badges&&!arrows&&labels==1&&!strcmp(caption,"Open"));
+    reset();assert(draw_pad_hint_resolved(10,20,142,"ZL / R  Abrir","ZL / R  Open",true)>0);
+    assert(badges==1&&button==PAD_ZL&&!arrows&&labels==1&&!strcmp(caption,"Open"));
+    render_nunchuk=false;
     render_wiimote=false;reset();
     assert(draw_pad_hint_resolved(22,50,150,"ZR  Ver detalles","ZR  More details",false)>0);
     assert(badges==1&&button==PAD_ZR&&!arrows&&labels==1&&tx>22&&tw<150);

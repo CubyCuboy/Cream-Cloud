@@ -96,7 +96,7 @@ heading=part(setup,'static void settings_panel_heading(','static void shared_con
 assert ',3,p->text,title,false)' in heading and 'SETTINGS_SECTION_H-2' in heading
 assert 'settings_panel_heading(pane_x(pane_wide,180)' in sound
 assert 'setting_switch_keyed((Rect)' in setup and 'shared_control_tile(r,p,focus,control_document_order[i]' in setup
-assert 'if(i<7)setting_switch_keyed((Rect){r.x+r.w-65' in s and 'contains(sound_display(player_controls[i],sound_pos),x,y)' in s
+assert 'if(i<7||i==UI_NOTCH_POPUPS_OPTION)setting_switch_keyed((Rect){r.x+r.w-65' in s and 'contains(sound_display(player_controls[i],sound_pos),x,y)' in s
 appearance=part(s,'/* Scroll only the document. Fixed heading','    const char *titles[]={cc_text(CC_TX_SETTINGS_0301)')
 assert appearance.count('card(viewport,border,cream)')==1 and 'appearance_heading(APP_COLOR_HEADING-appearance_pos,CC_TX_STYLE_COLORS)' in appearance
 assert 'card(notch_doc_viewport,border,cream)' in appearance and 'notch_option_panel_row(r,p' in appearance and 'sc_open(SC_SETTINGS_OTHER,notch_doc_viewport' in appearance

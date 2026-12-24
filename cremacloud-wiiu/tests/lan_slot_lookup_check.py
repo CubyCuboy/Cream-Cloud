@@ -14,9 +14,9 @@ code=r"""
 int main(int argc,char**argv){
     assert(argc==3);CcSlotScope scope={.kind=CC_SLOT_GAME,.title=0x0005000012345678ULL};char text[CC_SLOT_TEXT_CAP];
     assert(cc_slot_add(&scope,0x80000002));assert(cc_slot_add(&scope,0));assert(cc_slot_add(&scope,0x80000002));
-    assert(scope.count==2&&cc_slot_text(&scope,text));
+    assert(scope.count==2&&cc_lan_slot_text(&scope,text));
     assert(!strcmp(text,"CC_SLOT_V1|G|0005000012345678|0|00000000,80000002"));
-    assert(slot_account_zip(argv[1],&scope)&&cc_slot_text(&scope,text));
+    assert(slot_account_zip(argv[1],&scope)&&cc_lan_slot_text(&scope,text));
     assert(!strcmp(text,"CC_SLOT_V1|A|0000000000000000|0|80000002"));
     assert(!slot_account_zip(argv[2],&scope));
     return 0;

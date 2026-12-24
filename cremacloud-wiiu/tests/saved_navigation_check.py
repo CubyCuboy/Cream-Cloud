@@ -33,6 +33,7 @@ def slice_ui(a,b):
 assert 'sc_open(SC_ROCKOLA,' in ui and 'Rect track={742,149,8,' not in ui
 shelf=slice_ui('static Rect profile_shelf(', 'static size_t first_save_card(')
 oldrects='\n'.join(l for l in ui.splitlines() if l.startswith(('static const Rect previous_button =','static const Rect next_button =','static const Rect transfer_button =')))
+rockola_geometry=next(l for l in ui.splitlines() if l.startswith('static const Rect rockola_viewport='))
 extras=r'''
 #include "workspace_width.h"
 #include "drawer_motion.h"
@@ -42,8 +43,9 @@ static void audio_scroll_step(bool horizontal,int direction){(void)horizontal;(v
 #include "scroll_viewport.inc"
 static int sc_scope(const UiView *v){return v->list;}
 static int sc_context(const UiView *v){return v->list;}
+'''+rockola_geometry+r'''
 static bool thumb(size_t count,size_t first){
-    sc_open(SC_ROCKOLA,(Rect){102,149,634,UI_ROCKOLA_ROWS*48-6},48,1,UI_ROCKOLA_ROWS,0,count,first);
+    sc_open(SC_ROCKOLA,rockola_viewport,49,1,UI_ROCKOLA_ROWS,0,count,first);
     sc_close();if(!sc_scrollable(SC_ROCKOLA))return false;
     last=sc_rail_thumb(SC_ROCKOLA,false);return true;
 }
@@ -84,13 +86,13 @@ static void draw_touch_chevron(int x,int y,bool forward,uint32_t c){
 """+function('static int material_radius(Rect r,unsigned material,bool control)\n{')+"\n"+function('static unsigned material_content_begin(')+"\n"+next(l for l in ui.splitlines() if l.startswith('static void material_content_end('))+"\n"+function('static void direction_button(')+"\n"+function('static void save_game_shoulder(')+extras+r"""
 int main(void){
     assert(!thumb(0,0)&&!thumb(5,0)); /* no phantom rail when everything fits */
-    assert(thumb(10,0)&&last.h==117&&last.y==149&&last.x==743);
-    assert(thumb(10,5)&&last.y+last.h==383);
+    assert(thumb(10,0)&&last.h==rockola_viewport.h/2&&last.y==rockola_viewport.y&&last.x==rockola_viewport.x+rockola_viewport.w+20);
+    assert(thumb(10,5)&&last.y+last.h==rockola_viewport.y+rockola_viewport.h);
     assert(thumb(10,0));
     UiView v={SC_ROCKOLA};
     assert(ui_scroll_begin(&v,1,300,300,1));
     assert(ui_scroll_drag(1,300,180,35));
-    assert(thumb(10,0)&&last.y==149+58);
+    assert(thumb(10,0)&&last.y==rockola_viewport.y+58);
     assert(ui_scroll_release(1,40,true));sc_reset();
     for(int mode=0;mode<2;mode++){
         Rect first=profile_shelf(mode,0),end=profile_shelf(mode,2);

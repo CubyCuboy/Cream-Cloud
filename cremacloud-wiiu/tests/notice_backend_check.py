@@ -49,10 +49,16 @@ int main(void){
  active=true;assert(!drive_retry_snapshot(14));active=false;view.linked=false;assert(!drive_retry_snapshot(14));
  view.linked=true;assert(drive_retry_snapshot(14)&&calls==1);assert(!drive_retry_snapshot(14)&&calls==1);
  failure_ticket=21;failed=999;assert(!drive_retry_snapshot(21));failed=UPLOAD;assert(drive_retry_snapshot(21)&&calls==2);
+ /* Scoped publication clears its ticket and failed action before exposure;
+    the actual backend guard must reject earlier and zero tickets. */
+ failed=-1;failure_ticket=0;assert(!drive_retry_snapshot(21)&&!drive_retry_snapshot(0)&&calls==2);
  return 0;
 }
 '''
-assert 'failure_ticket=++failure_sequence;issue_ticket=0;' in d and 'if(action==DOWNLOAD||action==UPLOAD)issue_ticket=failure_ticket' in d
+assert 'failure_ticket=++failure_sequence;issue_ticket=0;' in d
+assert 'if((action==DOWNLOAD||action==UPLOAD)&&!slot_active)issue_ticket=failure_ticket;' in d
+scoped=d[d.index('if(slot_active&&action==UPLOAD){'):d.index('strcpy(failed_request.name, filename);',d.index('if(slot_active&&action==UPLOAD){'))]
+assert 'failed=-1;failure_ticket=issue_ticket=0;' in scoped and 'slot_clear();' in scoped
 assert 'pending_offer.serial=++consent_sequence;' in l
 with tempfile.TemporaryDirectory() as f:
  f=Path(f);(f/'check.c').write_text(code,'utf8');exe='check.exe' if os.name=='nt' else 'check'

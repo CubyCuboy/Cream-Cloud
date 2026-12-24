@@ -20,7 +20,7 @@ static inline bool cc_slot_add(CcSlotScope *s,uint32_t id){
     if(s->count>=CC_SLOT_MAX_PROFILES)return false;
     memmove(s->ids+n+1,s->ids+n,(s->count-n)*sizeof(s->ids[0]));s->ids[n]=id;s->count++;return true;
 }
-static inline bool cc_slot_text(const CcSlotScope *s,char out[CC_SLOT_TEXT_CAP]){
+static inline bool cc_lan_slot_text(const CcSlotScope *s,char out[CC_SLOT_TEXT_CAP]){
     if(!s||!out||!s->count||s->count>CC_SLOT_MAX_PROFILES)return false;
     if(s->kind!=CC_SLOT_GAME&&s->kind!=CC_SLOT_ACCOUNT)return false;
     if(s->kind==CC_SLOT_GAME&&!s->title)return false;

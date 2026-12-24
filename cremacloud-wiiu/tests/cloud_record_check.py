@@ -7,9 +7,12 @@ a=drive.index("static bool cloud_record_text_valid(")
 b=drive.index("static bool write_folder_metadata(",a)
 mii=drive.index("static bool cloud_mii_hash(",a)
 origin=drive.index("static void restore_origin_from_record(",mii)
-assert 'return !strcasecmp(string(file,"name"),DRIVE_META_NAME);' in drive
+internal=drive[drive.index("static bool internal_metadata("):drive.index("static bool pending_cloud_folder(")]
+assert 'DRIVE_META_NAME' in internal and 'DRIVE_AVATAR_NAME' in internal
 assert 'pending_cloud_folder(entry)' in drive and '!strncmp(string(file,"name"),".Subiendo-",10)' in drive
-assert 'restore_origin_from_record(old_id,metadata);' in drive
+# The old in-place replacement caller was removed. Historical v1 parser behavior
+# is still tested directly, but a new version must never trash its old object.
+assert 'set_folder_status(old_id' not in drive and 'slot_confirm_publication(id,name)' in drive
 assert 'write_folder_metadata(id,info?"save":"account","Wii U",now,"",size,title)' in drive
 prefix=r"""
 #include <assert.h>
@@ -19,7 +22,13 @@ prefix=r"""
 #include <stdlib.h>
 #include <string.h>
 #include "cJSON.h"
+#ifdef _WIN32
+#define strcasecmp _stricmp
+#else
+#include <strings.h>
+#endif
 #define DRIVE_META_NAME ".creamcloud-meta-v1.txt"
+#define DRIVE_AVATAR_NAME ".creamcloud-avatar-v3.json"
 typedef int CURLcode;
 static CURLcode result=7;
 static long http=123;
@@ -54,6 +63,9 @@ static bool request_json(const char *url,const char *unused) {
 """
 tail=r"""
 int main(void) {
+  cJSON *hidden=cJSON_Parse("{\"name\":\".creamcloud-meta-v1.txt\"}");assert(internal_metadata(hidden));cJSON_Delete(hidden);
+  hidden=cJSON_Parse("{\"name\":\".CREAMCLOUD-AVATAR-V3.JSON\"}");assert(internal_metadata(hidden));cJSON_Delete(hidden);
+  hidden=cJSON_Parse("{\"name\":\".creamcloud-avatar-v3.json.bak\"}");assert(!internal_metadata(hidden));cJSON_Delete(hidden);
   cJSON *meta=cJSON_Parse("{\"description\":\"note\"}");
   restore_origin_from_record("slot",meta);
   cJSON *props=cJSON_GetObjectItemCaseSensitive(meta,"appProperties");
@@ -83,7 +95,7 @@ int main(void) {
 tail=tail.replace('cloud_record_text_valid("{\\"note\\":\\"{[x]}\\"}",16)', 'cloud_record_text_valid("{\\"note\\":\\"{[x]}\\"}",strlen("{\\"note\\":\\"{[x]}\\"}"))')
 with tempfile.TemporaryDirectory() as tmp:
     tmp=Path(tmp)
-    (tmp/"check.c").write_text(prefix+drive[a:mii]+drive[origin:b]+tail,encoding="utf8")
+    (tmp/"check.c").write_text(prefix+internal+drive[a:mii]+drive[origin:b]+tail,encoding="utf8")
     for n in ("cJSON.c","cJSON.h"):shutil.copyfile(root/"third_party"/n,tmp/n)
     exe="check.exe" if os.name=="nt" else "check"
     cmd=["cl","/nologo","/std:c11","check.c","cJSON.c"] if shutil.which("cl") else ["cc","-std=c11","check.c","cJSON.c","-o",exe]
