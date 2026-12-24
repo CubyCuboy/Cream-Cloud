@@ -14,10 +14,16 @@ assert "if(graphics && ir.clicked && !gamepad_action)" in main
 assert "if(click!=UI_REST_HOLD && click!=UI_REST_RESUME && click!=UI_REST_SLEEP" in main
 assert "click==CONTROL_TOUCH_OPTION" in main
 assert "track->seen=false" in main and "pad.trigger&arrows" in main
-remote_input=main[main.index("static bool ir_scroll,ir_defer,ir_grip;"):main.index("view.controller_pointer=ir;",main.index("static bool ir_scroll,ir_defer,ir_grip;"))]
+remote_input=main[main.index("static bool ir_scroll,ir_defer,ir_grip,ir_rail_grip;"):main.index("view.controller_pointer=ir;",main.index("static bool ir_scroll,ir_defer,ir_grip,ir_rail_grip;"))]
 assert "ui_drawer_pointer(&view,2,ir.grabbing&&!ir_grip,ir.grabbing" in remote_input
-assert remote_input.count("ui_scroll_drag(2,") == 1
-assert "if(ir.grabbing && ir_scroll)" in remote_input
+# Existing A+B region drag must remain distinct from direct A-only thumb.
+chord,rail=remote_input.split("if(gamepad_action || !ir.visible || ir_drawer) {",1)
+assert chord.count("ui_scroll_drag(2,") == 1
+assert "else if(ir.grab_block && !ir_rail_grip)" in chord
+assert "if(ir.grabbing && ir_scroll)" in chord
+assert rail.count("ui_scroll_drag(2,") == 1
+assert "ir.clicked && ir.held && ui_scroll_handle_at(&view,ir.x,ir.y)" in rail
+assert "ui_scroll_lock_pointer(2,&ir.x,&ir.y)" in rail and "ui_scroll_release(2,controller_now" in rail
 assert "if(ir_defer&&!ir.held)" in remote_input
 assert "draw_controller_pointer(renderer,view)" in ui and "draw_controller_pointer(pad_renderer,view)" in ui
 assert "draw_pointer_os(screen,view" in ui
@@ -40,7 +46,7 @@ assert "start_multi((size_t)ir_hold_target)" in main
 assert 'button==PAD_X?"1":"2"' in ui
 assert "view->wiimote_control?PAD_PLUS:PAD_ZL" in ui
 setup=(root/"setup_ui.inc").read_text("utf8")
-assert "render_wiimote?PAD_RIGHT:PAD_R" in setup and "render_wiimote?PAD_LEFT:PAD_L" in setup
+assert "w->step==SETUP_REVIEW?PAD_A:PAD_RIGHT" in setup and "prev?PAD_LEFT:PAD_B" in setup
 assert "if(cup.minus_tap)buttons|=VPAD_BUTTON_MINUS" in main
 assert "SDL_RenderCopy(out,(*pose),NULL,&target)" in ui and "&grip_texture[slot]:&pointer_texture[slot]" in ui
 assert "hand_fill()" in ui and "cc_point_rgba" in ui
@@ -53,7 +59,7 @@ source=r"""
 #include <stdio.h>
 int main(void){
     /* Both A+B orderings and both release orderings own the complete
-       sequence. A by itself never claims a drag, and ordinary B still returns. */
+       sequence. The A+B chord remains independent of the explicit A-only scrollbar thumb, and ordinary B still returns. */
     for(unsigned order=0;order<2;++order)for(unsigned release=0;release<2;++release){
         WiiScrollChord g={0};
         assert(!wiimote_scroll_chord(&g,true,true,order==0,order!=0,order==0,order!=0));

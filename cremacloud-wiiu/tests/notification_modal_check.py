@@ -11,6 +11,7 @@ code=r'''
 #include <assert.h>
 #include <string.h>
 #include "ui.h"
+#include "drive.h"
 #include "localization.h"
 enum {VPAD_BUTTON_A=1,VPAD_BUTTON_B=2,VPAD_BUTTON_UP=4,VPAD_BUTTON_DOWN=8,VPAD_BUTTON_X=16,VPAD_BUTTON_Y=32,
 VPAD_BUTTON_LEFT=64,VPAD_BUTTON_RIGHT=128};enum {SOUND_OPEN,SOUND_BACK,SOUND_ACCEPT,SOUND_ERROR,SOUND_MARK,SOUND_UNMARK,SOUND_ERASE};
@@ -65,7 +66,17 @@ static bool compact_drawer,alerts_backdrop_ready,alerts_composing,notch_backdrop
 enum {LAN_MOTION_NONE};static struct {int kind;} lan_motion;static int motion_count;
 static char passes[32];static unsigned pass_count;
 static void record(char c){assert(pass_count+1<sizeof(passes));passes[pass_count++]=c;passes[pass_count]=0;}
-static int ui_workspace_section(const UiView *v){(void)v;return 0;}
+static unsigned appearance_rev, test_section, media_rev;
+static size_t media_total, media_cursor, activity_count;
+static bool media_busy;
+static DriveView test_drive;
+static int ui_workspace_section(const UiView *v){(void)v;return test_section;}
+const DriveView *drive_view(void){return &test_drive;}
+unsigned media_revision(void){return media_rev;}
+size_t media_count(void){return media_total;}
+size_t media_selected(void){return media_cursor;}
+bool media_loading(void){return media_busy;}
+size_t ui_activity_count(const UiView *v){(void)v;return activity_count;}
 #define draw_scene(v) record('S')
 #define draw_clock_layer(...) do{assert(alerts_composing); record('C');}while(0)
 #define draw_rest_controls_layer(...) do{assert(alerts_composing); record('R');}while(0)
@@ -88,9 +99,17 @@ static void option(unsigned j){dispatch(NB_ACTION-j,0);}
 int main(void){
  /* Cold scene; drawer; convert drawer to notification without reusing its
     backdrop; reuse the notification snapshot on a second frame; then close. */
- expect_frame("S");compact_drawer=true;view.workspace_nav=true;expect_frame("SCRBW");expect_frame("BW");
+ expect_frame("S");compact_drawer=true;view.workspace_nav=true;expect_frame("SRBW");expect_frame("BW");
+ /* The clock is composed after the drawer, never baked into its blur.
+    Gallery and Activity cached snapshots must refresh on real changes. */
+ test_section=5;media_busy=true;expect_frame("SRBW");expect_frame("BW");
+ media_busy=false;media_total=8;media_rev=1;expect_frame("SRBW");expect_frame("BW");
+ media_rev++;expect_frame("SRBW");media_cursor=2;expect_frame("SRBW");
+ test_section=6;expect_frame("SRBW");activity_count=4;expect_frame("SRBW");
+ test_drive.busy=true;expect_frame("SRBW");test_drive.busy=false;expect_frame("SRBW");
+ appearance_rev++;expect_frame("SRBW");expect_frame("BW");
  view.alerts_modal=true;expect_frame("SCRBN");expect_frame("BN");
- view.alerts_modal=false;expect_frame("SCRBW");view.workspace_nav=false;expect_frame("S");
+ view.alerts_modal=false;expect_frame("SRBW");view.workspace_nav=false;expect_frame("S");
  view.drop_plan=(void *)&view;expect_frame("SCRBD");view.drop_plan=NULL;expect_frame("S");compact_drawer=false;
  view.update_notes_full=true;expect_frame("SCRKT");expect_frame("KT");
  view.update_notes_full=false;view.update_confirm=true;expect_frame("SCRKI");expect_frame("KI");

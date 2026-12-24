@@ -26,7 +26,8 @@ static int sc_scope(const UiView *v){return SC_APPEARANCE;}
 static int sc_context(const UiView *v){return 1;}
 static unsigned current_theme=4;
 static bool contains(Rect r,int x,int y){return x>=r.x&&x<r.x+r.w&&y>=r.y&&y<r.y+r.h;}
-static UiView mock;static bool expand=true;
+static UiView mock;static bool expand=true,has_content=true;
+static unsigned ui_dock_tabs(const UiView*v,unsigned tabs[3]){(void)v;(void)tabs;return has_content?1:0;}
 static const UiView *notch_preview_view(const UiView*v){return &mock;}
 static bool ui_dock_allows_expansion(void){return expand;}
 static int dock_summary_height(const UiView*v){return 150;}
@@ -76,11 +77,12 @@ int main(void){
  for(int mock_mode=0;mock_mode<2;mock_mode++)for(int level=1;level<3;level++){
    v=(UiView){.settings_open=mock_mode,.settings_page=UI_NOTCH_PREVIEW_PAGE,.notch_preview_level=level,.queue_open=!mock_mode,.dock_details=level==2};
    Rect more=level==2?dock_detail_footer(&v):dock_summary_footer(150);
-   assert(notch_hit(&v,more.x+1,more.y+1)==UI_DOCK_DETAILS); /* initial press incl. with no devices */
+   assert(notch_hit(&v,more.x+1,more.y+1)==UI_DOCK_DETAILS); /* first tap works immediately on live content */
    assert(notch_hit(&v,more.x+more.w-1,more.y+more.h-1)==UI_DOCK_DETAILS);
    assert(notch_hit(&v,more.x+more.w,more.y)==UI_NONE);
    v.dock_close_confirm=1;assert(notch_hit(&v,more.x+1,more.y+1)==UI_NONE);v.dock_close_confirm=0;
    expand=false;assert(notch_hit(&v,more.x+1,more.y+1)==UI_NONE);expand=true;
+   has_content=false;assert(notch_hit(&v,more.x+1,more.y+1)==UI_NONE);has_content=true;
  }
  return 0;
 }
@@ -91,4 +93,4 @@ with tempfile.TemporaryDirectory() as d:
  p=Path(d);(p/'test.c').write_text(code,'utf8');cl=shutil.which('cl')
  cmd=['cl','/nologo','/std:c11','/I'+str(r),'test.c'] if cl else ['cc','-std=c11','-I'+str(r),'test.c','-o','test']
  subprocess.run(cmd,cwd=p,check=True);subprocess.run([str(p/('test.exe' if cl else 'test'))],cwd=p,check=True)
-print('Actual appearance controls: every choice visible and touch-selectable in both widths; kinetic touch and Wiimote; isolated first-tap ZR in real/demo compact/expanded/empty.')
+print('Actual appearance controls: every choice visible and touch-selectable in both widths; kinetic touch and Wiimote; isolated first-tap ZR in real/demo compact/expanded with content; no phantom ZR when empty.')
