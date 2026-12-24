@@ -15,7 +15,10 @@ assert 'dp_request(link,NULL,NULL,&img)' in src and 'DP_OPT(CURLOPT_FOLLOWLOCATI
 assert 'DP_OPT(CURLOPT_SSL_VERIFYHOST,2L)' in src and 'DP_OPT(CURLOPT_SSL_VERIFYPEER,1L)' in src
 assert 'access && strcmp(url,DP_ABOUT)' in src and 'scope=' not in src and 'printf("http' not in src
 assert 'user(displayName,photoLink,permissionId)' in src and 'dp_reset();view.linked = false' in drive
-assert ui.count('draw_drive_account_card((Rect)')>=2 and 'drive_profile();' in wizard
+assert 'draw_drive_account_card((Rect){482,80,357,47},d->list_error||d->auth_error,true)' in ui
+assert 'drive_profile();' in wizard and 'draw_drive_face(account,' in wizard
+# Online Files is a local-only export screen, not a second Drive profile entry.
+assert 'draw_drive_account_card' not in (root/'online_export_settings.inc').read_text('utf8')
 fixture=r'''
 #include <stdint.h>
 #include <stdbool.h>
