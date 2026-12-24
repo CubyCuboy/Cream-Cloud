@@ -1244,7 +1244,9 @@ static void open_section(int section)
     view.lan_ip_open = view.lan_detail_open = false;
     view.lan_action = 0;
     view.received_actions = view.received_picker = false;
-    if ((section == UI_SAVED || section == UI_CLOUD || section == UI_RECEIVED) && !view.saved) saves_open();
+    /* The Drive library does not need the local ACP/save catalog. Restore's
+       download completion opens that catalog explicitly when required. */
+    if ((section == UI_SAVED || section == UI_RECEIVED) && !view.saved) saves_open();
     if (view.received_images || (section == UI_GALLERY && !view.gallery)) {
         if (view.received_images) media_list_received_images(); else media_list(false);
         view.media_delete[0] = 0;
@@ -1484,19 +1486,27 @@ static bool cloud_browser_input(int *input,uint32_t *keys,bool *network,bool *ac
        view.settings_open || view.delete_dialog || view.target || view.transfer.page!=TRANSFER_NONE ||
        view.drive_rename_open || view.upload_prompt_step)return false;
     const DriveView *d=drive_view();
-    if(d->slot_source || d->detail || d->pending || (d->page==DRIVE_CLOUD && !d->linked))return false;
+    const bool listing=drive_cloud_loading();
+    const bool entering=ui_cloud_entrance_active(&view);
+    const bool old_workspace=d->linked&&listing&&(d->page!=DRIVE_CLOUD||d->detail)&&
+        !d->pending&&!d->slot_source;
+    if(!old_workspace&&!entering&&(d->slot_source || d->detail || d->pending || (d->page==DRIVE_CLOUD && !d->linked)))return false;
     const int hit=*input;
     const uint32_t buttons=*keys;
     if(hit==UI_NONE && !buttons)return false;
     *input=UI_NONE;
     *keys=0;
     const bool back=hit==UI_BACK || (buttons&VPAD_BUTTON_B);
+    if(entering||old_workspace) {
+        if(back)open_section(UI_HOME);
+        return true; /* Never select stale rows beneath a complete skeleton/transition. */
+    }
     if(d->page!=DRIVE_CLOUD) {
         if(back)open_section(UI_HOME);
         return back;
     }
-    const bool have=d->selected<d->count;
-    const bool ready=!d->busy && !d->transfer && !d->list_error && !d->auth_error;
+    const bool have=!listing&&d->selected<d->count;
+    const bool ready=!listing&&!d->busy && !d->transfer && !d->list_error && !d->auth_error;
     if(view.cloud_account_open){
         if(back){if(view.cloud_account_confirm)view.cloud_account_confirm=false;else view.cloud_account_open=false;audio_play(SOUND_BACK);}
         else if(!d->busy&&!d->transfer&&(hit==UI_CLOUD_ACCOUNT_CHANGE||(buttons&VPAD_BUTTON_A))){
@@ -1557,7 +1567,7 @@ static bool cloud_browser_input(int *input,uint32_t *keys,bool *network,bool *ac
             else if(view.cloud_location==DRIVE_LIB_ACCOUNTS)view.cloud_location=DRIVE_LIB_MEDIA;
             else if(view.cloud_location==DRIVE_LIB_MEDIA)view.cloud_location=DRIVE_LIB_DEBUG;
         }
-    } else if(view.cloud_column==CLOUD_FOCUS_FILES) {
+    } else if(view.cloud_column==CLOUD_FOCUS_FILES && !listing) {
         if(buttons&VPAD_BUTTON_UP)cloud_row_move(d,-1);
         if(buttons&VPAD_BUTTON_DOWN)cloud_row_move(d,1);
     }
@@ -6233,11 +6243,14 @@ int main(int argc, char **argv)
             if(files->scan_result==SD_SCAN_SUCCESS)view.storage_reveal=OSGetSystemTime();
             dirty=true;
         }
-        if (saves_poll_loading() && (view.saved || view.cloud)) {
+        const DriveView *save_scene=drive_view();
+        const bool save_catalog_visible=view.saved||(view.cloud&&(!view.cloud_workspace||
+            save_scene->detail||save_scene->restoring||save_scene->restore_finished));
+        if (saves_poll_loading() && save_catalog_visible) {
             if (view.save_accounts) saves_prefetch_accounts();
             dirty = true;
         }
-        if (saves_poll_icons() && (view.saved || view.cloud) && !saves_filter_busy()) dirty = true;
+        if (saves_poll_icons() && save_catalog_visible && !saves_filter_busy()) dirty = true;
 #ifdef CREAM_PERF
         perf_logic(logic_begin, (unsigned)discovery.started + link_job.active +
                    saves_loading() + saves_thumbnails_loading() + (queue_view.active != 0));

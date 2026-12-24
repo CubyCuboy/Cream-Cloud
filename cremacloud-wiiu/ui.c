@@ -1,5 +1,6 @@
 #include "restore_feedback.h"
 #include "cream_paths.h"
+#include "cloud_entrance.h"
 #include "appearance_theme.h"
 #include "status_hud.h"
 #include "input_preferences.h"
@@ -300,6 +301,16 @@ static bool cloud_library_layout(const DriveView *d)
 {
     return d->page == DRIVE_CLOUD && d->linked && !d->detail && !d->pending && !d->slot_source &&
         !d->restoring && !d->upload_prompt;
+}
+static bool cloud_current_workspace(const UiView *v,const DriveView *d)
+{
+    return cloud_workspace_scene(v->cloud&&v->cloud_workspace&&!v->cloud_progress&&!v->drive_rename_open,
+        d->pending||d->slot_source||d->slot_review||d->restoring||d->restore_finished||d->upload_prompt,
+        d->detail,drive_cloud_loading());
+}
+static bool cloud_waiting_workspace(const UiView *v,const DriveView *d)
+{
+    return cloud_workspace_wait(cloud_current_workspace(v,d),d->linked,d->page==DRIVE_CLOUD,drive_cloud_loading());
 }
 static const Rect lan_connections = { 465, 408, 163, 44 };
 static const Rect drive_contents = {304, 133, 157, 38};
@@ -713,6 +724,11 @@ typedef enum { MOTION_BAR, MOTION_PACKET_OUT, MOTION_PACKET_BACK, MOTION_SKELETO
 #ifndef CREAM_PERF_BASELINE
 typedef struct { Rect area; uint32_t color; MotionKind kind; } Motion;
 static Motion motion[16];
+/* Independent bounded batch: Cloud has exactly 16 skeleton shapes, so it
+ * must never compete with the general 16-motion array and leave some behind. */
+static Rect cloud_skeletons[CLOUD_SKELETON_LIMIT];
+static unsigned cloud_skeleton_count;
+static bool cloud_entry_pending;
 static OSTime focus_start, storage_reveal_start;
 static uint64_t storage_values_revealed;
 #endif
@@ -2940,7 +2956,8 @@ int ui_workspace_section(const UiView *view)
     if(view->connections_open)return 1;
     if(view->cloud) {
         const DriveView *d=drive_view();
-        return cloud_library_layout(d)||cloud_empty_layout(d)||(view->cloud_workspace && d->page!=DRIVE_CLOUD && !d->detail)?2:-1;
+        return cloud_current_workspace(view,d)||cloud_library_layout(d)||cloud_empty_layout(d)||
+            (view->cloud_workspace && d->page!=DRIVE_CLOUD && !d->detail)?2:-1;
     }
     if(compact_drawer && view->saved && view->save_accounts && !view->account_panel && !view->account_games && !view->multi)return 3;
     if(view->saved)return !view->save_panel && !view->account_panel && !view->save_search &&
@@ -3448,7 +3465,9 @@ static int ui_touch_at(int x,int y,const UiView *view)
                contains(pane_rect(compact_drawer,cloud_progress_cancel),x,y))return UI_CLOUD_CANCEL_PROGRESS;
             return UI_NONE;
         }
-        if(view->cloud && view->cloud_workspace && drive->page!=DRIVE_CLOUD && !drive->detail)
+        if(view->cloud && view->cloud_workspace &&
+           (ui_cloud_entrance_active(view) || (cloud_current_workspace(view,drive) &&
+            (drive->page!=DRIVE_CLOUD||drive->detail))))
             return contains(pane_rect(compact_drawer,cloud_back),x,y)?UI_BACK:UI_NONE;
         if(view->cloud && cloud_empty_layout(drive)) {
             if(contains(cloud_link,x,y))return UI_DRIVE;
@@ -10555,6 +10574,15 @@ static void draw_cloud_progress(const UiView *view,const DriveView *d)
     if(!trash&&active&&!d->transfer_cancelling)cloud_action(pane_rect(compact_drawer,cloud_progress_cancel),cc_text(CC_TX_CLOUD_CANCEL_BUTTON));
 }
 
+static void cloud_skeleton_block(Rect area)
+{
+    const uint32_t tone=appearance_skeleton(appearance_material_palette(current_theme,dark_mode,solid_style),0);
+    pill(area,6,tone);
+#ifndef CREAM_PERF_BASELINE
+    if(renderer&&!capture&&!(notch_options&NOTCH_REDUCE_MOTION)&&cloud_skeleton_count<CLOUD_SKELETON_LIMIT)
+        cloud_skeletons[cloud_skeleton_count++]=area;
+#endif
+}
 static void draw_cloud_library(const UiView *view,const DriveView *d)
 {
     draw_proto_shell(view,2);
@@ -10578,9 +10606,10 @@ static void draw_cloud_library(const UiView *view,const DriveView *d)
     if(!view->workspace_nav&&view->cloud_column==CLOUD_FOCUS_PROFILE)focus_line(cloud_profile_rect());
     const char *locations[] = {cc_text(CC_TX_SAVES_0748),cc_text(CC_TX_MEDIA_0615),cc_text(CC_TX_ACCOUNTS_0336),cc_text(1800)};
     const Icon icons[] = {ICON_SAVE,ICON_PHOTO,ICON_INFO,ICON_INFO};
-    const bool loading=drive_cloud_loading();
-    const unsigned section = d->page==DRIVE_CLOUD?drive_cloud_library():view->cloud_location;
-    if(view->cloud_inspect && d->count && d->selected<d->count) {
+    const bool loading=drive_cloud_loading()||cloud_waiting_workspace(view,d);
+    const unsigned requested=drive_cloud_library();
+    const unsigned section=requested<DRIVE_LIB_COUNT?requested:DRIVE_LIB_SAVES;
+    if(!loading && view->cloud_inspect && d->count && d->selected<d->count) {
         size_t i=d->selected;
         const int left=x+14,right=x+w/2+10,col=w/2-24;
         card((Rect){x,137,w,295},border,cream);
@@ -10622,7 +10651,7 @@ static void draw_cloud_library(const UiView *view,const DriveView *d)
         return;
     }
     char info[214];
-    const char *folder=d->page==DRIVE_CLOUD?d->folder:"";
+    const char *folder=!loading&&d->page==DRIVE_CLOUD?d->folder:"";
     snprintf(info,sizeof(info),"CreamCloud / %s%s%.110s",locations[section],folder[0]?" / ":"",folder);
     fit_label(x+2,130,w-8,1,muted,info);
     const unsigned focus=view->workspace_nav?~0u:view->cloud_column;
@@ -10638,14 +10667,14 @@ static void draw_cloud_library(const UiView *view,const DriveView *d)
     label(files_panel.x+8,164,files_panel.w-96,2,ink,cc_text(CC_TX_FILES_0186));
     snprintf(info,sizeof(info),cc_text(CC_TX_U_ITEMS_0029),(unsigned)d->count);
     if (!loading) fit_label(files_panel.x+files_panel.w-112,165,104,1,muted,info);
-    else skeleton_block((Rect){files_panel.x+files_panel.w-83,165,70,9});
+    else cloud_skeleton_block((Rect){files_panel.x+files_panel.w-83,165,70,9});
     if (loading) {
         for (size_t i=0;i<ROWS_SHOWN;++i) {
             Rect row=cloud_library_row(i);
             card(row,border,cream);
-            skeleton_block((Rect){row.x+9,row.y+10,28,28});
-            skeleton_block((Rect){row.x+49,row.y+10,row.w-80,11});
-            skeleton_block((Rect){row.x+49,row.y+28,row.w/2,7});
+            cloud_skeleton_block((Rect){row.x+9,row.y+10,28,28});
+            cloud_skeleton_block((Rect){row.x+49,row.y+10,row.w-80,11});
+            cloud_skeleton_block((Rect){row.x+49,row.y+28,row.w/2,7});
         }
     } else if (!d->count) {
         const bool accounts=section==DRIVE_LIB_ACCOUNTS;
@@ -10678,9 +10707,9 @@ static void draw_cloud_library(const UiView *view,const DriveView *d)
     if(detail_avatar)draw_cloud_mii_picture(detail_avatar,804,154,28,cream);
     else cloud_top_label(797,160,35,1,muted,cc_text(CC_TX_UTC_1257));
     if (loading) {
-        skeleton_block((Rect){714,202,44,44});
-        skeleton_block((Rect){606,263,186,13});
-        skeleton_block((Rect){606,290,151,9});
+        cloud_skeleton_block((Rect){714,202,44,44});
+        cloud_skeleton_block((Rect){606,263,186,13});
+        cloud_skeleton_block((Rect){606,290,151,9});
     } else if (d->count && d->selected < d->count) {
         draw_cloud_overview(d,d->selected);
         if(!d->busy && !d->transfer)cloud_action(cloud_inspect,cc_text(CC_TX_ZR_VIEW_DETAILS_1159));
@@ -10688,7 +10717,8 @@ static void draw_cloud_library(const UiView *view,const DriveView *d)
     else cloud_empty_state((Rect){602,184,223,228},ICON_INFO,cc_text(CC_TX_SELECT_A_FILE_0923),"");
     cloud_action(pane_rect(compact_drawer,cloud_back),cc_text(CC_TX_B_BACK_0208));
     if (d->busy || d->transfer) {
-        if(!d->transfer)fit_label(244,450,590,1,muted,cc_tr(d->status));
+        if(!d->transfer)fit_label(244,450,590,1,muted,loading?
+            cc_text(CC_TX_LOADING_GOOGLE_DRIVE_CONTENTS_0266):cc_tr(d->status));
         return;
     }
     if(d->list_error || d->auth_error) {
@@ -11081,8 +11111,7 @@ static void draw_page(const UiView *view)
         draw_cloud_progress(view,drive);
         return;
     }
-    if(view->cloud && view->cloud_workspace && drive->linked && drive_cloud_loading() &&
-       drive->page!=DRIVE_CLOUD && !drive->detail){
+    if(cloud_waiting_workspace(view,drive)){
         draw_cloud_library(view,drive);
         return;
     }
@@ -12841,6 +12870,9 @@ static void draw_restore_feedback(const UiView *view,const DriveView *d)
 #include "online_export_modal.inc"
 static void draw_screen(const UiView *view)
 {
+#ifndef CREAM_PERF_BASELINE
+    if(!capture)cloud_skeleton_count=0;
+#endif
 #ifdef CC_HOVER_SHAPES
     if(!capture&&!sc_frame_only && ++hover_surfaces.generation==0)++hover_surfaces.generation;
 #endif
@@ -12919,6 +12951,9 @@ static void draw_screen(const UiView *view)
         }
     }
     if(drawer){
+#ifndef CREAM_PERF_BASELINE
+        cloud_skeleton_count=0;
+#endif
         alerts_blur();draw_workspace_rail(view,(unsigned)ui_workspace_section(view));
         if(!capture)lan_motion.kind=LAN_MOTION_NONE;
 #ifndef CREAM_PERF_BASELINE
@@ -12927,6 +12962,9 @@ static void draw_screen(const UiView *view)
         return;
     }
     if(modal){
+#ifndef CREAM_PERF_BASELINE
+        cloud_skeleton_count=0;
+#endif
         /* Erase motions from the blurred scene BEFORE composing the modal.
            Only the popup's single cheap signal primitive survives. */
 #ifndef CREAM_PERF_BASELINE
@@ -12975,6 +13013,9 @@ static void draw_screen(const UiView *view)
         }
     }
     if (!view->delete_dialog) return;
+#ifndef CREAM_PERF_BASELINE
+    if(!capture)cloud_skeleton_count=0;
+#endif
     if(!capture)lan_motion.kind=LAN_MOTION_NONE;
     card((Rect){124,148,606,202},accent,cream);
     label(151,169,540,3,ink,cc_text(CC_TX_DELETE_ITEM_1194));
@@ -13021,12 +13062,29 @@ static int page_id(const UiView *view)
     if (view->cloud) {
         const DriveView *drive = drive_view();
         if (view->drive_rename_open) return 28;
+        if(cloud_current_workspace(view,drive))return CLOUD_WORKSPACE_SCENE;
         return drive->detail ? 29 : drive->pending ? 30 : 31 + (int)drive->page;
     }
     if(view->gallery)return proto_media_grid(view)?90+(int)media_source()*MEDIA_FILTER_COUNT+(int)media_filter():46;
     if (view->target) return 2;
     if (view->connections_open) return 14;
     return 0;
+}
+
+static bool cloud_entrance_safe(const UiView *v)
+{
+    return cloud_current_workspace(v,drive_view())&&!v->settings_open&&!v->resting&&!v->queue_open&&
+        !v->target&&!v->offer_open&&!v->drop_plan&&!v->alerts_modal&&!v->delete_dialog&&!v->setup.active&&
+        !v->update_layer&&!v->cloud_inspect&&!v->cloud_account_open&&v->transfer.page==TRANSFER_NONE;
+}
+bool ui_cloud_entrance_active(const UiView *view)
+{
+#ifndef CREAM_PERF_BASELINE
+    return renderer && have_frame && !(notch_options&NOTCH_REDUCE_MOTION)&&cloud_entrance_safe(view)&&
+        ((transition_start&&transition_local==CLOUD_ENTRANCE_TRANSITION)||last_page!=CLOUD_WORKSPACE_SCENE);
+#else
+    (void)view;return false;
+#endif
 }
 
 static size_t page_focus(const UiView *view, int page)
@@ -13187,6 +13245,11 @@ bool ui_animating(const UiView *view)
     if(notice_cpu_pulse&&now-last_present>=OSMillisecondsToTicks(40))return true;
     bool live_motion = lid_motion || gallery_scroll_running(view,now) ||
         (nav_led_started && now-nav_led_started<OSMillisecondsToTicks(260));
+#ifndef CREAM_PERF_BASELINE
+    if(renderer && cloud_skeleton_count && !transition_start && !reduce_hud &&
+       !(compact_drawer&&(view->workspace_nav||rail_motion.px)) &&
+       now-last_present>=OSMillisecondsToTicks(50))return true;
+#endif
     static bool lan_probe_was_visible = false,lan_scan_was_visible=false;
     const bool lan_scan_motion=!reduce_hud && view->connections_open && !view->lan_ip_open &&
         !view->target && !view->settings_open && !view->resting && !view->queue_open && !view->alerts_modal &&
@@ -13333,7 +13396,11 @@ static void draw_frame(const UiView *view, bool redraw)
         (page!=3 || !ui_saved_grid_active(view));
     bool folder_ready = page == 53 && page == last_page && view->file_content_revision != last_file_content;
     const bool rest_change=page!=last_page && (page==80 || last_page==80);
-    bool change = !rest_change && !(page>=74&&page<=77&&last_page>=74&&last_page<=77) && (page != last_page || cards || folder_ready);
+    const bool cloud_entrance=page==CLOUD_WORKSPACE_SCENE&&page!=last_page;
+    /* Software fallback presents the complete new canvas once; no split
+       page fragments or CPU blend over hundreds of thousands of pixels. */
+    if(cloud_entrance)transition_start=0;
+    bool change = !cloud_entrance && !rest_change && !(page>=74&&page<=77&&last_page>=74&&last_page<=77) && (page != last_page || cards || folder_ready);
     if (have_frame && change && !(notch_options&NOTCH_REDUCE_MOTION)) {
         if (!previous_canvas) previous_canvas = malloc(sizeof(canvas));
         if (!base_canvas) base_canvas = malloc(sizeof(canvas));
@@ -13426,6 +13493,24 @@ static void advance_frame(OSTime now)
     frame_deadline += period;
 }
 
+static unsigned draw_cloud_skeletons(SDL_Renderer *out,const UiView *v,OSTime now)
+{
+    if(!cloud_skeleton_count || transition_start || (notch_options&NOTCH_REDUCE_MOTION)||
+       !v->cloud || v->queue_open || v->alerts_modal || v->delete_dialog || v->offer_open ||
+       (compact_drawer&&(v->workspace_nav||rail_motion.px)))return 0;
+    SDL_Rect boxes[CLOUD_SKELETON_LIMIT];
+    unsigned count=0;
+    for(unsigned i=0;i<cloud_skeleton_count;++i){
+        const Rect r=cloud_skeletons[i];
+        if(r.w>6&&r.h>4)boxes[count++]=(SDL_Rect){r.x+3,r.y+2,r.w-6,r.h-4};
+    }
+    if(!count)return 0;
+    const uint32_t tint=appearance_skeleton(appearance_material_palette(current_theme,dark_mode,solid_style),
+        (unsigned)OSTicksToMilliseconds(now));
+    SDL_SetRenderDrawColor(out,tint>>24,(tint>>16)&255u,(tint>>8)&255u,255);
+    SDL_RenderFillRects(out,boxes,(int)count);
+    return 1;
+}
 static unsigned draw_motions(SDL_Renderer *renderer, OSTime now)
 {
     unsigned ms = (unsigned)OSTicksToMilliseconds(now);
@@ -13804,11 +13889,24 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
         return 1;
     }
     unsigned elapsed = (unsigned)OSTicksToMilliseconds(now - transition_start);
-    unsigned duration = transition_local==3 || transition_local==4 || transition_local==10 || transition_local==11 ? 180u : transition_cards || transition_panel ? 165u : 240u;
+    unsigned duration = transition_local==CLOUD_ENTRANCE_TRANSITION?CLOUD_ENTRANCE_MS:
+        transition_local==3 || transition_local==4 || transition_local==10 || transition_local==11 ? 180u : transition_cards || transition_panel ? 165u : 240u;
     if (elapsed >= duration) {
         transition_start = 0;
         SDL_RenderCopy(renderer, texture, NULL, NULL);
         return 1;
+    }
+    if(transition_local==CLOUD_ENTRANCE_TRANSITION){
+        /* Cloud entry is one native-size scene dissolve, including every
+           placeholder; no moving duplicate scene or fixed-coordinate glow. */
+        SDL_RenderCopy(renderer,texture,NULL,NULL);
+        SDL_BlendMode blend;Uint8 alpha;
+        SDL_GetTextureBlendMode(previous_texture,&blend);SDL_GetTextureAlphaMod(previous_texture,&alpha);
+        SDL_SetTextureBlendMode(previous_texture,SDL_BLENDMODE_BLEND);
+        SDL_SetTextureAlphaMod(previous_texture,(Uint8)cloud_entrance_old_alpha(elapsed));
+        SDL_RenderCopy(renderer,previous_texture,NULL,NULL);
+        SDL_SetTextureAlphaMod(previous_texture,alpha);SDL_SetTextureBlendMode(previous_texture,blend);
+        return 2;
     }
     float t = (float)(duration - elapsed) / duration;
     int shift = (int)((transition_cards ? 86 : 34) * t * t * t);
@@ -14526,6 +14624,16 @@ static void gpu_frame(const UiView *view, bool redraw)
     } else if(gpu_clip_scene_pending)redraw=true;
     if(clip_geometry_new && (clip_now || was_clip_playing))redraw=true;
     if(!ui_live_target(view))gpu_clip_pacer=(ClipPacer){0};
+    /* If a live notch takes over, the pending Cloud change belongs to its
+       immutable-endpoint redraw queue, not an extra repaint mid-drawer. */
+    if(gpu_notch_started&&!notch_restart){gpu_notch_pending_redraw|=cloud_entry_pending;cloud_entry_pending=false;}
+    bool cloud_entry_started=false;
+    const bool cloud_inflight=transition_start&&transition_local==CLOUD_ENTRANCE_TRANSITION;
+    const bool cloud_safe=cloud_entrance_safe(view)&&!layout_change&&!reset_output&&!warning_open&&
+        !notch_changed&&!gpu_notch_started&&!gpu_dock_tab_started&&!gpu_dock_exit_started&&!transfer_exit;
+    const unsigned cloud_elapsed=cloud_inflight?(unsigned)OSTicksToMilliseconds(start-transition_start):CLOUD_ENTRANCE_MS;
+    redraw=cloud_entrance_repaint(cloud_inflight,cloud_safe,cloud_elapsed,redraw,&cloud_entry_pending);
+    if(cloud_inflight&&(!cloud_safe||cloud_elapsed>=CLOUD_ENTRANCE_MS))transition_start=0;
     if(redraw && view) {
         if(!sc_frame_only || warning_open || transfer_exit){sc_plane.valid=false;sc_card_clear(false);}
         dock_panel_valid=false;
@@ -14550,6 +14658,7 @@ static void gpu_frame(const UiView *view, bool redraw)
         const bool saved_grid_move=page==3 && page==last_page && rail_stable && !view->save_panel &&
             ui_saved_grid_active(view) && focus/SAVE_GRID_SLOTS!=last_focus/SAVE_GRID_SLOTS;
         const bool rest_change=page!=last_page && (page==80 || last_page==80);
+        const bool cloud_entry=page==CLOUD_WORKSPACE_SCENE&&last_page!=CLOUD_WORKSPACE_SCENE&&cloud_safe;
         const bool regular_slide=(page!=last_page || section_changed) && !rest_change && page!=13 && last_page!=13 && !notch && !view->save_panel;
         const bool cards=page==last_page && (page==3 || page==4 || page==11 || page==12) && focus!=last_focus &&
             !view->save_panel && rail_stable && (page!=3 || !ui_saved_grid_active(view));
@@ -14561,7 +14670,8 @@ static void gpu_frame(const UiView *view, bool redraw)
             transition_cards=cards;transition_panel=folder;
             transition_full_film=view->gallery_full;
             transition_photo=film_move && !old_gallery_video && !gallery_video();
-        transition_local=credit_sections||credit_move?11:saved_preview_change?7:media_page_move?9:saved_grid_move?8:film_move?6:filter_slide?1:context_move?2:settings_slide?4:cards&&page==3?5:regular_slide?3:0;
+            transition_local=cloud_entry?CLOUD_ENTRANCE_TRANSITION:credit_sections||credit_move?11:saved_preview_change?7:media_page_move?9:saved_grid_move?8:film_move?6:filter_slide?1:context_move?2:settings_slide?4:cards&&page==3?5:regular_slide?3:0;
+            cloud_entry_started=cloud_entry;
             const bool forward=section_changed?section<old_section:
                 (cards||context_move||media_page_move||saved_grid_move||film_move||saved_preview_change||credit_move?focus>last_focus:page>last_page);
             transition_direction=forward?1:-1;
@@ -14598,6 +14708,7 @@ static void gpu_frame(const UiView *view, bool redraw)
             for(unsigned i=0;i<2;++i)if(shelf_scene[i].tv==texture)shelf_scene[i].valid=false;
         }else update_scene_saved(page==3 || page==4 || page==11 || page==12 || sc_frame_only);
         scroll_upload_us=(unsigned)OSTicksToMicroseconds(OSGetSystemTime()-upload_begin);
+        if(cloud_entry_started)transition_start=OSGetSystemTime();
         if(ui_live_target(view))video_note_scene();
         gpu_clip_last_scene=start;gpu_clip_scene_pending=false;
         was_drawer=drawer_now;was_full=view->gallery_full;was_controls=controls_now;
@@ -14611,9 +14722,11 @@ static void gpu_frame(const UiView *view, bool redraw)
        Wii U. Start the visual clock only AFTER both scene textures exist. */
     const OSTime notch_present=OSGetSystemTime();
     if(notch_restart && gpu_notch_started)gpu_notch_started=notch_present;
+    const OSTime scene_now=cloud_entry_started?transition_start:start;
     unsigned draws = gpu_notch_started ? composite_notch(renderer,texture,previous_texture,notch_present) :
                     gpu_dock_tab_started ? composite_dock_tab(renderer,texture,previous_texture,start):
-                                  copy_scene(renderer,texture,previous_texture,start) + draw_motions(renderer,start);
+                                  copy_scene(renderer,texture,previous_texture,scene_now) + draw_motions(renderer,start);
+    if(!gpu_notch_started&&!gpu_dock_tab_started)draws+=draw_cloud_skeletons(renderer,view,scene_now);
     draws += dock_exit_layer(renderer,texture,previous_texture,gpu_notch_started?notch_present:start);
     if(!view->alerts_modal && !(compact_drawer&&view->workspace_nav)){
         if(!gpu_notch_started)draws+=draw_lan_motion(renderer,start);
@@ -14637,7 +14750,8 @@ static void gpu_frame(const UiView *view, bool redraw)
         if (reset_output) clear_output(pad_renderer);
         draws += gpu_notch_started ? composite_notch(pad_renderer,pad_texture,pad_previous,notch_present) :
             gpu_dock_tab_started ? composite_dock_tab(pad_renderer,pad_texture,pad_previous,start):
-                              copy_scene(pad_renderer,pad_texture,pad_previous,start) + draw_motions(pad_renderer,start);
+                              copy_scene(pad_renderer,pad_texture,pad_previous,scene_now) + draw_motions(pad_renderer,start);
+        if(!gpu_notch_started&&!gpu_dock_tab_started)draws+=draw_cloud_skeletons(pad_renderer,view,scene_now);
         draws += dock_exit_layer(pad_renderer,pad_texture,pad_previous,gpu_notch_started?notch_present:start);
         if(!view->alerts_modal && !(compact_drawer&&view->workspace_nav)){
             if(!gpu_notch_started)draws+=draw_lan_motion(pad_renderer,start);

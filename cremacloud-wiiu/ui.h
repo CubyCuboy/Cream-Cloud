@@ -281,6 +281,8 @@ bool ui_video_needs_redraw(const UiView *view);
 void ui_idle(const UiView *view);
 bool ui_ready(void);
 bool ui_accelerated(void);
+/* No new file actions against a Cloud destination that is still entering. */
+bool ui_cloud_entrance_active(const UiView *view);
 const char *ui_backend(void);
 
 unsigned ui_tv_height(void);

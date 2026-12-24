@@ -67,7 +67,8 @@ typedef struct {
 static UiView view;
 static DriveView state;
 static unsigned current_library, loads, opened, downloaded, backs, section, refreshed, unlinked;
-static bool listing;
+static bool listing,entering;
+static bool ui_cloud_entrance_active(const UiView *v){return entering;}
 static const DriveView *drive_view(void){return &state;}
 static void drive_select(int dir){state.selected=dir<0?state.selected-1:state.selected+1;}
 static void drive_choose(size_t index){state.selected=(unsigned)index;}
@@ -151,6 +152,12 @@ int main(void)
     assert(state.selected==2 && downloaded==1 && opened==3);
     input(touch(cloud_primary),0);
     assert(downloaded==2 && opened==3 && state.page==DRIVE_CLOUD);
+    entering=true;input(UI_DRIVE,VPAD_BUTTON_A);assert(downloaded==2&&opened==3);
+    input(UI_CLOUD_INSPECT,VPAD_BUTTON_ZR);assert(!view.cloud_inspect);
+    entering=false;
+    listing=true;state.busy=true;state.page=DRIVE_RECEIVED;state.detail=true;
+    input(0,VPAD_BUTTON_A);assert(downloaded==2&&opened==3&&state.selected==2);
+    state.page=DRIVE_CLOUD;state.detail=false;state.busy=listing=false;
     state.list_error=true;
     assert(touch(cloud_library_row(2))==2);
     input(touch(cloud_inspect),0);
