@@ -15,7 +15,10 @@ assert "if(click!=UI_REST_HOLD && click!=UI_REST_RESUME && click!=UI_REST_SLEEP"
 assert "click==CONTROL_TOUCH_OPTION" in main
 assert "track->seen=false" in main and "pad.trigger&arrows" in main
 remote_input=main[main.index("static bool ir_scroll,ir_defer,ir_grip,ir_rail_grip;"):main.index("view.controller_pointer=ir;",main.index("static bool ir_scroll,ir_defer,ir_grip,ir_rail_grip;"))]
-assert "ui_drawer_pointer(&view,2,ir.grabbing&&!ir_grip&&!ir_rail_grip,ir.grabbing" in remote_input
+assert "ui_drawer_pointer(&view,2,true,true,false,remote_drawer.anchor_x,remote_drawer.anchor_y" in remote_input
+assert "ui_drawer_pointer(&view,2,false,remote_drawer.down" in remote_input
+assert "wii_drawer_sample(drawer,now,point,tab" in main
+assert "remote_drawer=wii_drawer_contact(drawer)" in main
 # Existing A+B region drag must remain distinct from direct A-only thumb.
 chord,rail=remote_input.split("if(gamepad_action || !ir.visible || ir_drawer) {",1)
 assert chord.count("ui_scroll_drag(2,") == 1

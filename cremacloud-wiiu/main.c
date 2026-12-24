@@ -7,6 +7,7 @@
 #include "lan.h"
 #include "speedtest.h"
 #include "ui.h"
+#include "wiimote_drawer.h"
 #include "lan_screen_input.h"
 #include "localization.h"
 #include "gesture_swipe.h"
@@ -605,6 +606,7 @@ enum { REST_INPUT_STALE_MS = 350 };
 static bool wiimote_plus_held,wiimote_plus_pressed,wiimote_plus_released,wiimote_button_activity;
 static unsigned external_plus_kind=CC_PAD_REMOTE,external_plus_epoch;
 static int external_plus_channel=-1,external_action_channel=-1,external_pointer_channel=-1;
+static WiiDrawerContact remote_drawer;
 static uint64_t external_plus_seen;
 static unsigned active_controller_kind=CC_PAD_GAMEPAD;
 static int active_controller_channel=-1;
@@ -700,10 +702,12 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
 {
     uint32_t buttons=0;
     *pointer=(WiiPointerCursor){0};
+    remote_drawer=(WiiDrawerContact){0};
     wiimote_plus_pressed=wiimote_plus_released=wiimote_button_activity=false;
     external_action_channel=external_pointer_channel=-1;
     static uint32_t previous_stick[4];
     static WiiPointerTrack tracking[4];
+    static WiiDrawerChord drawer_chords[4];
     static bool ir_enabled[4];
     static uint64_t last_read[4];
     static WiiRemoteOwner owner={.channel=-1};
@@ -712,13 +716,17 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
     if(external_plus_channel>=0 && now-external_plus_seen>=REST_INPUT_STALE_MS)external_plus_lost(external_plus_channel);
     for (int channel=0;channel<4;++channel) {
         WiiPointerTrack *track=&tracking[channel];
+        WiiDrawerChord *drawer=&drawer_chords[channel];
+        wii_drawer_frame(drawer,now);
         wiimote_pointer_idle(track,now);
         KPADStatus pad;
         if(KPADRead((KPADChan)channel,&pad,1)<=0) {
             if(ir_enabled[channel] && now-last_read[channel]>=1200) {
                 ir_enabled[channel]=false;
                 *track=(WiiPointerTrack){0};
+                *drawer=(WiiDrawerChord){0};
             }
+            if(owner.channel==channel)remote_drawer=wii_drawer_contact(drawer);
             if(owner.channel==channel && track->cursor.visible && !pointer->visible){*pointer=track->cursor;external_pointer_channel=channel;}
             continue;
         }
@@ -733,7 +741,8 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
                 previous_stick[channel]=0;
                 wiimote_owner_disconnect(&owner,channel);
                 *track=(WiiPointerTrack){0};
-            }
+                *drawer=(WiiDrawerChord){0};
+            }else if(owner.channel==channel)remote_drawer=wii_drawer_contact(drawer);
             continue;
         }
         external_note_held[channel]=0; /* unknown extensions cannot retain an old D-pad hold */
@@ -744,6 +753,7 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
                 if(ir_enabled[channel])KPADDisableDPD((KPADChan)channel);
                 ir_enabled[channel]=false;
                 *track=(WiiPointerTrack){0};
+                *drawer=(WiiDrawerChord){0};
                 external_note_held[channel]=0;continue;
             }
             controller_external_battery(channel,CC_PAD_REMOTE,false,now);
@@ -758,6 +768,7 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
         } else {
             if(owner.channel==channel && external_plus_kind==CC_PAD_REMOTE)external_plus_lost(channel);
             wiimote_owner_disconnect(&owner,channel);
+            *drawer=(WiiDrawerChord){0};
         }
         if(remote && !ir_enabled[channel]) {
             KPADEnableDPD((KPADChan)channel);
@@ -776,14 +787,27 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
         bool back=false;
         if(remote){
             const bool point=track->cursor.visible;
-            bool zone=point && (pad.trigger&(WPAD_BUTTON_A|WPAD_BUTTON_B)) &&
-                (ui_scroll_at(layout,track->cursor.x,track->cursor.y) ||
-                 ui_drawer_at(layout,track->cursor.x,track->cursor.y));
-            back=wiimote_scroll_chord(&track->grab,point,zone,
-                !remote_a_released&&(pad.hold&WPAD_BUTTON_A)!=0,!remote_b_released&&(pad.hold&WPAD_BUTTON_B)!=0,
-                !remote_a_released&&(pad.trigger&WPAD_BUTTON_A)!=0,!remote_b_released&&(pad.trigger&WPAD_BUTTON_B)!=0);
-            track->cursor.grabbing=track->grab.grabbing;track->cursor.grab_block=track->grab.blocked;
-            if(track->grab.blocked){track->cursor.clicked=false;track->cursor.held=false;pointer_a=true;}
+            const bool tab=point&&ui_drawer_at(layout,track->cursor.x,track->cursor.y);
+            const bool a=(pad.hold&WPAD_BUTTON_A)!=0,b=(pad.hold&WPAD_BUTTON_B)!=0;
+            const bool down_a=(pad.trigger&WPAD_BUTTON_A)!=0,down_b=(pad.trigger&WPAD_BUTTON_B)!=0;
+            wii_drawer_sample(drawer,now,point,tab,track->cursor.x,track->cursor.y,
+                a,b,down_a||track->cursor.clicked,down_b,remote_a_released,remote_b_released);
+            remote_drawer=wii_drawer_contact(drawer);
+            if(remote_drawer.consumed){
+                /* The dedicated drawer owns both buttons until release; no
+                 * deferred tap, Back or generic scroll may consume its chord. */
+                track->grab=(WiiScrollChord){0};
+                track->cursor.grabbing=remote_drawer.down&&point;track->cursor.grab_block=true;
+                track->cursor.clicked=track->cursor.held=false;pointer_a=true;
+            }else{
+                bool zone=point && (pad.trigger&(WPAD_BUTTON_A|WPAD_BUTTON_B)) &&
+                    (tab||ui_scroll_at(layout,track->cursor.x,track->cursor.y));
+                back=wiimote_scroll_chord(&track->grab,point,zone,
+                    !remote_a_released&&a,!remote_b_released&&b,
+                    !remote_a_released&&down_a,!remote_b_released&&down_b);
+                track->cursor.grabbing=track->grab.grabbing;track->cursor.grab_block=track->grab.blocked;
+                if(track->grab.blocked){track->cursor.clicked=false;track->cursor.held=false;pointer_a=true;}
+            }
         }
         if(track->cursor.visible && (!pointer->visible || (track->cursor.clicked && !pointer->clicked))) {
             *pointer=track->cursor;external_pointer_channel=channel;
@@ -3282,10 +3306,25 @@ int main(int argc, char **argv)
         static int ir_gallery_x,ir_gallery_y;
         static bool ir_scroll,ir_defer,ir_grip,ir_rail_grip;
         static int ir_start_x,ir_start_y,ir_start_target;static uint64_t ir_notice_id;static bool ir_notice;
-        const bool ir_drawer=ui_drawer_pointer(&view,2,ir.grabbing&&!ir_grip&&!ir_rail_grip,ir.grabbing,
-            gamepad_action||!ir.visible,ir.x,ir.y,controller_now);
-        const bool ir_drawer_grip=ir_drawer&&ir.grabbing&&ir.visible&&!gamepad_action;
-        if(ir_drawer){if(!ir.grabbing)dirty=true;buttons&=~(VPAD_BUTTON_A|VPAD_BUTTON_B);ir.clicked=ir.held=ir.grabbing=false;ir.grab_block=true;}
+        /* Capture from the first physical contact, not from the later
+         * A+B packet (the pointer may already have moved past the tab).
+         * An intermittent IR loss freezes at the last confirmed point; an
+         * explicit release settles using that position, not a stale click. */
+        if(remote_drawer.began&&!ir_grip&&!ir_rail_grip&&!gamepad_action)
+            (void)ui_drawer_pointer(&view,2,true,true,false,remote_drawer.anchor_x,remote_drawer.anchor_y,controller_now);
+        if(remote_drawer.released&&!gamepad_action)
+            (void)ui_drawer_pointer(&view,2,false,true,false,remote_drawer.x,remote_drawer.y,controller_now);
+        const bool drawer_owned=ui_drawer_pointer(&view,2,false,remote_drawer.down,
+            gamepad_action||remote_drawer.cancelled||(!remote_drawer.down&&!remote_drawer.released),
+            remote_drawer.x,remote_drawer.y,controller_now);
+        const bool ir_drawer=drawer_owned||remote_drawer.consumed;
+        const bool ir_drawer_grip=drawer_owned&&remote_drawer.down&&ir.visible&&!gamepad_action;
+        if(ir_drawer){
+            if(drawer_owned&&!remote_drawer.down)dirty=true;
+            if(!gamepad_action)buttons&=~(VPAD_BUTTON_A|VPAD_BUTTON_B);
+            ir.clicked=ir.held=ir.grabbing=false;ir.grab_block=true;
+            ir_hold_target=UI_NONE;ir_issue_serial=0;ir_gallery.path[0]=0;ir_defer=false;
+        }
         if(gamepad_action||!ir.visible||ir_drawer){
             if(ir_scroll)ui_scroll_abort(2);
             ir_scroll=ir_defer=ir_grip=false;
