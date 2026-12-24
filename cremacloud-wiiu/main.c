@@ -2170,8 +2170,10 @@ static bool update_input(int hit,uint32_t buttons,bool *network,bool *ac,bool ot
         return hit!=UI_NONE||buttons!=0;
     }
     if(!view.update_confirm&&!waiting&&update_view()->release_count>1){
-        const int direction=hit==UI_UPDATE_VERSION_PREV||(hit==UI_NONE&&(buttons&VPAD_BUTTON_LEFT))?-1:
-            hit==UI_UPDATE_VERSION_NEXT||(hit==UI_NONE&&(buttons&VPAD_BUTTON_RIGHT))?1:0;
+        /* Catalog indices descend from newest. Visually, time advances
+           toward the right: left = older (+index), right = newer (-index). */
+        const int direction=hit==UI_UPDATE_VERSION_PREV||(hit==UI_NONE&&(buttons&VPAD_BUTTON_LEFT))?1:
+            hit==UI_UPDATE_VERSION_NEXT||(hit==UI_NONE&&(buttons&VPAD_BUTTON_RIGHT))?-1:0;
         if(direction){
             if(update_release_step(direction)){
                 view.settings_notice[0]=0;view.settings_selected=0;view.update_scroll=0;

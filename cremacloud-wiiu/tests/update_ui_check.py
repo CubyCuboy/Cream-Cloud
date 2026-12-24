@@ -9,6 +9,11 @@ import tempfile
 root=Path(__file__).resolve().parents[1]
 ui, header, main=((root/f).read_text(encoding="utf-8") for f in ("ui.c","ui.h","main.c"))
 
+# Render matches the touch and controller direction, and chronological position.
+assert "glossy_button_state(update_version_prev,older)" in ui
+assert "glossy_button_state(update_version_next,newer)" in ui
+assert "update->release_count-update->release_index,update->release_count" in ui
+
 def cut(text,a,b):
     start=text.index(a)
     return text[start:text.index(b,start)]
@@ -202,11 +207,17 @@ int main(void){
     assert(update_input(UI_NONE,VPAD_BUTTON_RIGHT,&network,&ac,false) && view.settings_selected==1);
     assert(update_input(UI_NONE,VPAD_BUTTON_A,&network,&ac,false) && !view.update_confirm && installs==1);
     doc.phase=UPDATE_AVAILABLE;doc.release_count=3;doc.release_index=0;
-    assert(tap(update_version_prev)==UI_NONE&&tap(update_version_next)==UI_UPDATE_VERSION_NEXT);
-    assert(update_input(tap(update_version_next),0,&network,&ac,false)&&doc.phase==UPDATE_CURRENT&&doc.release_index==1);
-    assert(tap(update_version_next)==UI_UPDATE_VERSION_NEXT); /* Catalog remains reachable at installed version. */
-    assert(update_input(UI_NONE,VPAD_BUTTON_RIGHT|VPAD_BUTTON_A,&network,&ac,false)&&doc.downgrade&&!view.update_confirm&&steps==2);
-    assert(tap(update_version_next)==UI_NONE&&tap(update_version_prev)==UI_UPDATE_VERSION_PREV&&installs==1);
+    assert(tap(update_version_prev)==UI_UPDATE_VERSION_PREV&&tap(update_version_next)==UI_NONE);
+    assert(update_input(UI_NONE,VPAD_BUTTON_RIGHT|VPAD_BUTTON_A,&network,&ac,false)&&doc.release_index==0&&steps==0&&!view.update_confirm);
+    assert(update_input(tap(update_version_prev),0,&network,&ac,false)&&doc.phase==UPDATE_CURRENT&&doc.release_index==1);
+    assert(tap(update_version_prev)==UI_UPDATE_VERSION_PREV&&tap(update_version_next)==UI_UPDATE_VERSION_NEXT); /* installed is reachable from both directions */
+    assert(update_input(UI_NONE,VPAD_BUTTON_LEFT|VPAD_BUTTON_A,&network,&ac,false)&&doc.downgrade&&!view.update_confirm&&steps==2);
+    assert(tap(update_version_prev)==UI_NONE&&tap(update_version_next)==UI_UPDATE_VERSION_NEXT&&installs==1);
+    assert(update_input(UI_NONE,VPAD_BUTTON_LEFT,&network,&ac,false)&&doc.release_index==2&&steps==2);
+    assert(update_input(tap(update_version_next),0,&network,&ac,false)&&doc.phase==UPDATE_CURRENT&&doc.release_index==1&&steps==3);
+    assert(update_input(UI_NONE,VPAD_BUTTON_RIGHT,&network,&ac,false)&&doc.release_index==0&&!doc.downgrade&&steps==4);
+    assert(update_input(UI_NONE,VPAD_BUTTON_LEFT,&network,&ac,false)&&doc.release_index==1&&steps==5);
+    assert(update_input(tap(update_version_prev),0,&network,&ac,false)&&doc.release_index==2&&doc.downgrade&&steps==6);
     assert(update_input(tap(update_notes_open),0,&network,&ac,false)&&view.update_notes_full&&!view.update_notes_current);
     ui_update_full_limit(&view);assert(!strcmp(update_notes_cache.raw,"Exact tagged notes 2"));
     assert(update_input(UI_BACK,0,&network,&ac,false)&&!view.update_notes_full);

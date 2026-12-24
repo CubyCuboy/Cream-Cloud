@@ -2106,8 +2106,8 @@ static int update_page_touch(const UiView *view,int x,int y)
     if(contains(update_notes_open,x,y))return UI_UPDATE_NOTES_FULL;
     if(!update_ui_busy(phase)&&contains(update_diag_entry,x,y))return UI_UP_DIAG;
     if(!update_ui_busy(phase)&&update_view()->release_count>1){
-        if(update_view()->release_index&&contains(update_version_prev,x,y))return UI_UPDATE_VERSION_PREV;
-        if(update_view()->release_index+1<update_view()->release_count&&contains(update_version_next,x,y))return UI_UPDATE_VERSION_NEXT;
+        if(update_view()->release_index+1<update_view()->release_count&&contains(update_version_prev,x,y))return UI_UPDATE_VERSION_PREV;
+        if(update_view()->release_index&&contains(update_version_next,x,y))return UI_UPDATE_VERSION_NEXT;
     }
     if(contains(update_primary_button,x,y))return ui_update_primary(view);
     return UI_NONE;
@@ -6279,11 +6279,12 @@ static void draw_update_settings(const UiView *view)
     if(browsing){
         const bool newer=update->release_index>0,older=update->release_index+1<update->release_count;
         /* A single explicit selector; disabled ends have no hit regions. */
-        glossy_button_state(update_version_prev,newer);
-        glossy_button_state(update_version_next,older);
-        draw_touch_chevron(update_version_prev.x+22,update_version_prev.y+22,false,newer?accent:muted);
-        draw_touch_chevron(update_version_next.x+22,update_version_next.y+22,true,older?accent:muted);
-        char count[64];snprintf(count,sizeof(count),cc_text(CC_TX_U_OF_U_0024),update->release_index+1,update->release_count);
+        glossy_button_state(update_version_prev,older);
+        glossy_button_state(update_version_next,newer);
+        draw_touch_chevron(update_version_prev.x+22,update_version_prev.y+22,false,older?accent:muted);
+        draw_touch_chevron(update_version_next.x+22,update_version_next.y+22,true,newer?accent:muted);
+        /* The oldest verifiable entry is 1, the newest is N at the right. */
+        char count[64];snprintf(count,sizeof(count),cc_text(CC_TX_U_OF_U_0024),update->release_count-update->release_index,update->release_count);
         centered_notch_label(307,235,379,426,1,muted,cc_text(CC_TX_UP_CATALOG_VERSIONS));
         centered_notch_label(307,235,379,446,1,ink,count);
     }
