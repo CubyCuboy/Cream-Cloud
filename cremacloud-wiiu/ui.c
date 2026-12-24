@@ -1534,7 +1534,7 @@ static void present_flat(const UiView *view)
     clear_output(renderer);
     SDL_RenderCopy(renderer,texture,NULL,NULL);
     const OSTime now=OSGetSystemTime();
-    if(!view->now_playing){
+    if(!view->now_playing&&!view->concentration.target.kind){
     draw_shared_scroll(renderer,view);
     draw_clock_layer(renderer,view,now);
     draw_rest_controls_layer(renderer,view,now);
@@ -1546,7 +1546,7 @@ static void present_flat(const UiView *view)
     if (pad_renderer) {
         clear_output(pad_renderer);
         SDL_RenderCopy(pad_renderer,pad_texture,NULL,NULL);
-        if(!view->now_playing){
+        if(!view->now_playing&&!view->concentration.target.kind){
         draw_shared_scroll(pad_renderer,view);
         draw_clock_layer(pad_renderer,view,now);
         draw_rest_controls_layer(pad_renderer,view,now);
@@ -3241,6 +3241,7 @@ static bool legacy_pane(const UiView *v){
        p==UI_NOTCH_PREVIEW_PAGE || p==UI_UPDATE_PAGE || (p>=7 && p<=10);
 }
 static bool drawer_available(const UiView *v){
+    if(v->concentration.target.kind||v->now_playing)return false;
     return compact_drawer && !v->online_plan_stage && !v->rest_controller_menu && !v->queue_open && !v->alerts_modal&&!v->drop_plan&&!v->setup.active&&!v->update_layer&&
         !v->update_notes_full&&!v->update_confirm&&update_view()->phase!=UPDATE_READY&&ui_workspace_section(v)>=0;
 }
@@ -3352,7 +3353,7 @@ static int up_layer_hit(unsigned layer,int x,int y){
 }
 static const Rect drop_no_box={97,386,311,43},drop_yes_box={446,386,311,43},drop_prev_box={645,148,54,32},drop_next_box={704,148,54,32};
 static bool audio_slider_track(const UiView *v,unsigned kind,Rect *result){
-    if(!v||v->queue_open||v->offer_open||v->alerts_modal||v->setup.active||v->update_layer||v->drop_plan||
+    if(!v||v->now_playing||v->concentration.target.kind||v->online_plan_stage||v->rest_controller_menu||v->queue_open||v->offer_open||v->alerts_modal||v->setup.active||v->update_layer||v->drop_plan||
        v->online_exporting||v->rest_order_phase||(compact_drawer&&(v->workspace_nav||rail_motion.px)))return false;
     if(v->resting){
         if(v->rest_rockola||v->rest_controller_menu)return false;
@@ -3383,6 +3384,13 @@ int ui_audio_slider_hit(const UiView *v,int x,int y,int *left,int *right){
 bool ui_audio_slider_valid(const UiView *v,unsigned kind){Rect track;return audio_slider_track(v,kind,&track);}
 int ui_touch(int x, int y, const UiView *view)
 {
+    if(view->concentration.target.kind){
+        int action=cc_focus_hit(view->concentration.target,x,y);
+        if(action>=0){CcFocusRect a=cc_focus_action_rect(view->concentration.target.count,(unsigned)action);
+            (void)contains((Rect){a.x,a.y,a.w,a.h},x,y);return UI_CONCENTRATION_ACTION0-action;}
+        if(action==-2 || cc_focus_contains((CcFocusRect){277,100,300,278},x,y))return UI_NONE;
+        return UI_CONCENTRATION_CLOSE;
+    }
     if(view->rest_controller_menu){
             if(view->rest_disconnect_target){
                 if(contains(rest_disconnect_yes,x,y))return UI_REST_DISCONNECT_ACCEPT;
@@ -3483,7 +3491,7 @@ void ui_hover_sample(const UiView *view,bool valid,int x,int y,uint64_t ms){
     int hit=ui_touch(x,y,view);hover_probe=false;
     sc_hit=prev_hit;sc_hit_first=prev_first;sc_mapped_base=prev_base;sc_dock_target=prev_target;
     Rect r=hover_probe_box;
-    if(hit!=UI_DRAWER_TOGGLE && hit!=UI_DOCK_DETAILS && y>=70 && compact_drawer && !rail_motion.px && !view->workspace_nav && !view->queue_open && !ui_update_sheet(view) && legacy_pane(view) &&
+    if(!view->now_playing&&!view->concentration.target.kind && hit!=UI_DRAWER_TOGGLE && hit!=UI_DOCK_DETAILS && y>=70 && compact_drawer && !rail_motion.px && !view->workspace_nav && !view->queue_open && !ui_update_sheet(view) && legacy_pane(view) &&
        (view->settings_page!=UI_NOTCH_PREVIEW_PAGE || !view->notch_preview_level)){
         int logical=pane_unx(true,x)+r.x-x;int right=pane_x(true,logical+r.w);r.x=pane_x(true,logical);r.w=right-r.x;
     }
@@ -3509,6 +3517,34 @@ void ui_hover_sample(const UiView *view,bool valid,int x,int y,uint64_t ms){
     hover_dirty|=hit!=hover_id || (hit!=UI_NONE && memcmp(&r,&hover_box,sizeof(r)));
     if(hit!=hover_id || !hc_same(r,hover_box)){hover_started=hit!=UI_NONE?(ms?ms:1):0;}
     hover_dirty|=hover_radius!=rad||hover_stepped!=stepped;hover_radius=rad;hover_stepped=stepped;hover_box=r;hover_id=hit;
+}
+/* Read-only pick against the same geometry used by pointer hit testing. A
+   controller resolves its actual selected visible row once on long-press. */
+static bool focus_probe_rect(const UiView *v,int wanted,int x,int y,CcFocusRect *out){
+    const int previous=sc_hit,oldx=hover_x,oldy=hover_y;
+    const size_t first=sc_hit_first,base=sc_mapped_base;const bool target=sc_dock_target,probe=hover_probe;
+    Rect old=hover_probe_box;hover_probe=true;hover_probe_box=(Rect){0};hover_x=x;hover_y=y;
+    const int hit=ui_touch(x,y,v);Rect r=hover_probe_box;
+    sc_hit=previous;sc_hit_first=first;sc_mapped_base=base;sc_dock_target=target;
+    hover_probe=probe;hover_probe_box=old;hover_x=oldx;hover_y=oldy;
+    if(hit!=wanted||r.w<8||r.h<8)return false;
+    if(y>=70&&compact_drawer&&!rail_motion.px&&legacy_pane(v)){
+        int logical=pane_unx(true,x)+r.x-x,right=pane_x(true,logical+r.w);r.x=pane_x(true,logical);r.w=right-r.x;
+    }
+    const int scope=sc_scope(v);if(scope>SC_NONE&&scope<SC_TOTAL){Rect c=sc_z[scope].r;
+        if(x>=c.x&&x<c.x+c.w&&y>=c.y&&y<c.y+c.h){int right=r.x+r.w<c.x+c.w?r.x+r.w:c.x+c.w;
+            int bottom=r.y+r.h<c.y+c.h?r.y+r.h:c.y+c.h;r.x=r.x>c.x?r.x:c.x;r.y=r.y>c.y?r.y:c.y;r.w=right-r.x;r.h=bottom-r.y;}}
+    if(r.x<0){r.w+=r.x;r.x=0;}if(r.y<0){r.h+=r.y;r.y=0;}
+    if(r.x+r.w>WIDTH)r.w=WIDTH-r.x;if(r.y+r.h>HEIGHT)r.h=HEIGHT-r.y;
+    if(r.w<8||r.h<8)return false;*out=(CcFocusRect){r.x,r.y,r.w,r.h};return true;
+}
+bool ui_concentration_rect(const UiView *v,int wanted,int x,int y,CcFocusRect *out){
+    if(!out||wanted<0)return false;
+    if(x>=0&&y>=0)return focus_probe_rect(v,wanted,x,y,out);
+    /* Bounded one-time scan, never part of rendering or input polling. */
+    for(int yy=130;yy<433;yy+=15)for(int xx=49;xx<WIDTH-20;xx+=19)
+        if(focus_probe_rect(v,wanted,xx,yy,out))return true;
+    return false;
 }
 static int ui_touch_at(int x,int y,const UiView *view)
 {
@@ -11804,7 +11840,7 @@ static void clock_surface_label(SDL_Surface *dst,const char *text,int center_y,b
 
 static void draw_clock_layer(SDL_Renderer *out,const UiView *view,OSTime now)
 {
-    if(view && (view->setup.active||view->update_layer))return;
+    if(view && (view->concentration.target.kind||view->setup.active||view->update_layer))return;
     if(update_view()->phase==UPDATE_READY)return;
     char time[8],meridiem[3];
     if(!view || ((ui_update_sheet(view)||view->drop_plan||(view->alerts_modal&&!view->offer_open))&&!alerts_composing) || !status_clock_text(clock_mode,view->clock_hour,view->clock_minute,view->clock_valid,time,meridiem))return;
@@ -11872,7 +11908,7 @@ static void draw_clock_layer(SDL_Renderer *out,const UiView *view,OSTime now)
 
 static void draw_rest_controls_layer(SDL_Renderer *out,const UiView *view,OSTime now)
 {
-    if(view && (view->setup.active||view->update_layer))return;
+    if(view && (view->concentration.target.kind||view->setup.active||view->update_layer))return;
     if(update_view()->phase==UPDATE_READY)return;
     if(!view)return;
     if((ui_update_sheet(view)||view->online_plan_stage||view->rest_controller_menu||view->drop_plan||(compact_drawer&&view->workspace_nav)||(view->alerts_modal&&!view->offer_open))&&!alerts_composing)return;
@@ -14767,6 +14803,7 @@ static void blur_backdrop(uint32_t **pixels,bool *ready,unsigned shade){
 static void alerts_blur_level(unsigned shade){blur_backdrop(&alerts_backdrop,&alerts_backdrop_ready,shade);}
 static void alerts_blur(void){alerts_blur_level(148);}
 #include "now_playing_ui.inc"
+#include "concentration_ui.inc"
 static CcTextId inbox_action_label(unsigned a){
     static const CcTextId ids[]={CC_TX_NC_ACCEPT_ONCE,CC_TX_NC_DENY,CC_TX_NC_WITHDRAW,CC_TX_NC_RETRY,CC_TX_NC_CONNECT,CC_TX_NC_PROBE,CC_TX_NC_DISCONNECT,CC_TX_NC_OPEN_FILE,CC_TX_NC_NO_ACTIONS};return ids[a];
 }
@@ -15134,6 +15171,7 @@ static bool switch_paint_due(const UiView *view,OSTime now){
     for(unsigned i=0;i<CC_SWITCH_COUNT;++i)if(cc_switch_due(&switch_motion[i],ms))return true;
     return false;
 }
+static bool concentration_underlay;
 static void draw_screen_base(const UiView *view)
 {
     /* Every full scene starts without an inherited content mask. A scoped
@@ -15331,10 +15369,37 @@ static void draw_screen_base(const UiView *view)
 }
 
 static void draw_screen(const UiView *view){
-    static bool np_blur_ready;static uint32_t *np_blur_pixels;
-    if(!view->now_playing)np_blur_ready=false;
+    if(view->concentration.target.kind){
+        if(focus_blur_owner!=1||!focus_blur_ready||capture){
+            concentration_underlay=true;draw_screen_base(view);concentration_underlay=false;concentration_capture(&view->concentration);
+            focus_blur_ready=false;
+        }
+        sc_close();scroll_tile.valid=sc_under_ready=sc_rail_ready=sc_plane.valid=false;
+        ui_modal_cached_blur(1);draw_concentration(view);
+        if(!capture){motion_count=0;lan_motion.kind=LAN_MOTION_NONE;
+#ifndef CREAM_PERF_BASELINE
+            cloud_skeleton_count=0;
+#endif
+        }
+        return;
+    }
+    if(view->now_playing){
+        if(focus_blur_owner!=2||!focus_blur_ready||capture){
+            draw_screen_base(view);
+            focus_blur_ready=false;
+        }
+        sc_close();scroll_tile.valid=sc_under_ready=sc_rail_ready=sc_plane.valid=false;
+        ui_modal_cached_blur(2);np_draw_modal(view);
+        if(!capture){
+            motion_count=0;lan_motion.kind=LAN_MOTION_NONE;
+#ifndef CREAM_PERF_BASELINE
+            cloud_skeleton_count=0;
+#endif
+        }
+        return;
+    }
+    if(focus_blur_owner)ui_modal_cached_blur(0);
     draw_screen_base(view);
-    if(view->now_playing){blur_backdrop(&np_blur_pixels,&np_blur_ready,142);np_draw_modal(view);}
 }
 
 static bool media_grid_page_id(int page){return page>=90 && page<90+3*MEDIA_FILTER_COUNT;}
@@ -15486,7 +15551,7 @@ static bool sd_reveal_due(const UiView *view,OSTime now){
 
 bool ui_animating(const UiView *view)
 {
-    if(np_show(view,np_time())&&OSGetSystemTime()-last_present>=OSMillisecondsToTicks(30))return true;
+    if(concentration_motion(view,OSTicksToMilliseconds(OSGetSystemTime())))return true;
     /* Do not spend the next VSync presenting the OLD list position with
        a freshly moved cursor while the scroll frame is due a few ms later. */
     if(sc_owner && sc_moving()){
@@ -15495,6 +15560,7 @@ bool ui_animating(const UiView *view)
            can consume its VBlank; share the same deadline for both layers. */
         if(!cc_scroll_due(sc_deadline30,OSTicksToMilliseconds(OSGetSystemTime())))return false;
     }
+    if(np_show(view,np_time())&&OSGetSystemTime()-last_present>=OSMillisecondsToTicks(30))return true;
     bool busy = !view->resting && ((view->saved && (saves_loading() || saves_thumbnails_loading() || saves_filter_busy())) ||
         (view->gallery && media_loading()) || (view->target && !view->verification) || view->activity == UI_SCANNING);
     OSTime now = OSGetSystemTime();
@@ -15815,7 +15881,7 @@ static void draw_frame(const UiView *view, bool redraw)
         redraw = true;
     }
     if(present_online_modal(view,redraw))return;
-    if(view->now_playing || view->setup.active || view->update_layer || ui_update_sheet(view) || update_view()->phase==UPDATE_READY){
+    if(view->now_playing || view->concentration.target.kind || view->setup.active || view->update_layer || ui_update_sheet(view) || update_view()->phase==UPDATE_READY){
         transition_start=0;
         if(redraw || !have_frame)draw_screen(view);
         else update_motion_partial(view);
@@ -17070,7 +17136,7 @@ static void gpu_frame(const UiView *view, bool redraw)
     }
     last_layout=(int)compact_drawer;last_sim=view->notch_demo;
     if(present_online_modal(view,redraw))return;
-    if(view->now_playing || view->setup.active || view->update_layer || ui_update_sheet(view) || update_view()->phase==UPDATE_READY){
+    if(view->now_playing || view->concentration.target.kind || view->setup.active || view->update_layer || ui_update_sheet(view) || update_view()->phase==UPDATE_READY){
         workspace_painted_ready=workspace_snapshot_valid=false;
         gallery_painted_safe=gallery_snapshot_valid=gallery_slide_pending=false;context_painted_ready=context_pending=false;
         workspace_entry_pending=cloud_entry_pending=false;transition_start=0;
@@ -17536,7 +17602,7 @@ void ui_animate(const UiView *view)
         if(demo_due)demo_refresh=now;
         bool header_motion=(notch_header_changed && now-notch_header_changed<OSMillisecondsToTicks(330)) || (notch_cells_changed && now-notch_cells_changed<OSMillisecondsToTicks(330));
         bool storage_due=(sd_scan_animating(view)&&now-last_present>=OSMillisecondsToTicks(65))||sd_reveal_due(view,now);
-        gpu_frame(view,header_motion || demo_due || lan_probe_scene_changed || notch_motion_repaint || rest_repaint || storage_due || switch_paint_due(view,now));
+        gpu_frame(view,concentration_motion(view,OSTicksToMilliseconds(now)) || header_motion || demo_due || lan_probe_scene_changed || notch_motion_repaint || rest_repaint || storage_due || switch_paint_due(view,now));
     }
     else {video_present_picture();draw_frame(view,update_motion_mode(view)==UP_MOTION_NONE);}
     sc_nav.active=false;
@@ -17598,6 +17664,7 @@ bool ui_save_capture(const char *path, const UiView *view)
 
 
 static int sc_scope(const UiView *v){
+    if(v->concentration.target.kind&&!concentration_underlay)return SC_NONE;
     if(v->now_playing||v->online_plan_stage||v->rest_controller_menu)return SC_NONE;
     if(v->setup.active)return v->setup.step==SETUP_APPEARANCE||v->setup.step==SETUP_CONTROLS?SC_SETUP:SC_NONE;
     if(update_view()->phase==UPDATE_READY||v->online_exporting||v->update_layer==UPDATE_LAYER_DIAGNOSTICS||v->update_layer==UPDATE_LAYER_RECOVERY)return SC_NONE;

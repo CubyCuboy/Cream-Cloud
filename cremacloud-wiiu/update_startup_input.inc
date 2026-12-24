@@ -13,7 +13,7 @@
         audio_picker_busy()||audio_picker_scanning()||discovery.started||link_job.active||online_job.active||
         view.activity!=UI_IDLE||(speed_view()->stage>=SPEED_LATENCY&&speed_view()->stage<=SPEED_UPLOAD)||
         video_status()==VIDEO_PLAYING||video_status()==VIDEO_LOADING||
-        view.resting||view.media_detail||view.file_preview||view.online_exporting;
+        view.resting||view.media_detail||view.file_preview||view.online_exporting||view.online_plan_stage||view.rest_controller_menu||view.now_playing||view.concentration.target.kind;
     update_background_pause(update_work||!network);
     const bool foreground_update=view.settings_open&&view.settings_page==UI_UPDATE_PAGE&&!view.update_layer;
     if(foreground_update&&!update_work&&update_promote_background())dirty=true;
@@ -41,7 +41,7 @@
     uint32_t keys=(pad_sample?pad.trigger:0)|(ir.visible?(external_buttons&~VPAD_BUTTON_A):external_buttons);
     int tap=UI_NONE;
     const bool settings_update=view.settings_open && view.settings_page==UI_UPDATE_PAGE && !view.queue_open &&
-        !view.alerts_modal && !view.offer_open && !view.delete_dialog && !view.update_notes_full && !view.update_confirm;
+        !view.now_playing && !view.concentration.target.kind && !view.alerts_modal && !view.offer_open && !view.delete_dialog && !view.update_notes_full && !view.update_confirm;
     if((view.update_layer||settings_update) && update_view()->phase!=UPDATE_READY){
         if(graphics&&ir.visible&&ir.clicked&&!ir.grab_block)tap=ui_touch(ir.x,ir.y,&view);
         if(graphics&&down&&!update_layer_touch&&ui_touch_enabled()){

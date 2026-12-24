@@ -10,7 +10,7 @@ typedef struct {
     bool initialized;
     uint64_t since,opened;
     int origin_x;
-    unsigned focus,drag;
+    unsigned focus,drag,drag_source,art_revision;
     uint32_t preview_position;
     uint64_t last_level_paint;
 } NowPlayingState;
@@ -52,10 +52,10 @@ static inline bool np_observe(NowPlayingState *s,bool *open,unsigned revision,bo
     bool redraw=false;
     if(!s->initialized){s->initialized=true;s->revision=revision;return false;}
     if(!eligible||!playing){
-        redraw=*open||s->since!=0;*open=false;s->since=0;s->drag=0;s->revision=revision;return redraw;
+        redraw=*open||s->since!=0;*open=false;s->since=0;s->drag=s->drag_source=0;s->revision=revision;return redraw;
     }
     if(revision!=s->revision){
-        s->revision=revision;s->drag=0;redraw=true;
+        s->revision=revision;s->drag=s->drag_source=0;redraw=true;
         if(!*open)s->since=now?now:1;
     }
     if(s->since && np_elapsed(now,s->since)>=NP_TOAST_MS){s->since=0;redraw=true;}
@@ -63,9 +63,9 @@ static inline bool np_observe(NowPlayingState *s,bool *open,unsigned revision,bo
 }
 static inline void np_open(NowPlayingState *s,uint64_t now,bool reduced){
     s->origin_x=np_toast_x(s,now,reduced);
-    s->since=0;s->opened=now;s->focus=1;s->drag=0;
+    s->since=0;s->opened=now;s->focus=1;s->drag=s->drag_source=0;
 }
-static inline void np_close(NowPlayingState *s){s->since=0;s->opened=0;s->drag=0;}
+static inline void np_close(NowPlayingState *s){s->since=0;s->opened=0;s->drag=s->drag_source=0;}
 
 enum { NP_SLIDER_X=297,NP_SLIDER_W=322 };
 static inline NpBox np_control(unsigned i){

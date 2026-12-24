@@ -1,7 +1,7 @@
 /* Independent Now Playing overlay: a small cached card, no full scene upload
  * for its timer or entrance. Transport is always the existing music session. */
 static bool np_tile_ready;
-static unsigned np_tile_rev,np_tile_appearance,np_tile_generation;
+static unsigned np_tile_rev,np_tile_appearance,np_tile_generation,np_tile_art_rev;
 static const uint32_t *np_tile_art;
 static unsigned np_tile_aw,np_tile_ah;
 static uint32_t np_tile[NP_W*NP_H],np_backup[NP_W*NP_H];
@@ -12,7 +12,7 @@ static void np_release(SDL_Renderer *out){
     for(unsigned i=0;i<2;i++)if(np_output[i]==out){np_output[i]=NULL;np_textures[i]=NULL;np_texture_generation[i]=0;}
 }
 static uint64_t np_time(void){return OSTicksToMilliseconds(OSGetSystemTime());}
-static bool np_show(const UiView *v,uint64_t now){return !v->now_playing&&!v->resting&&!v->queue_open&&!v->alerts_modal&&!v->offer_open&&!v->setup.active&&!v->workspace_nav&&!v->delete_dialog&&!v->gallery_full&&!v->online_exporting&&!v->online_plan_stage&&!v->rest_controller_menu&&!v->update_layer&&np_visible(&v->now_music,now);}
+static bool np_show(const UiView *v,uint64_t now){return !v->now_playing&&!v->concentration.target.kind&&!v->resting&&!v->queue_open&&!v->alerts_modal&&!v->offer_open&&!v->setup.active&&!v->workspace_nav&&!v->delete_dialog&&!v->gallery_full&&!v->online_exporting&&!v->online_plan_stage&&!v->rest_controller_menu&&!v->update_layer&&np_visible(&v->now_music,now);}
 static void np_art(Rect r,const uint32_t *art,unsigned w,unsigned h){
     pill(r,8,beige);
     if(!art||!w||!h){action_icon(r.x+(r.w-18)/2,r.y+(r.h-18)/2,2,ICON_SPEAKER,accent);return;}
@@ -35,14 +35,14 @@ static void np_toast_card(int x,int y,const uint32_t *art,unsigned aw,unsigned a
 }
 static void np_cache_toast(const UiView *v){
     unsigned w=0,h=0;const uint32_t *art=audio_music_art(true,&w,&h);
-    if(np_tile_ready&&np_tile_rev==v->now_music.revision&&np_tile_appearance==appearance_rev&&np_tile_art==art&&np_tile_aw==w&&np_tile_ah==h)return;
+    if(np_tile_ready&&np_tile_rev==v->now_music.revision&&np_tile_appearance==appearance_rev&&np_tile_art_rev==v->now_music.art_revision&&np_tile_art==art&&np_tile_aw==w&&np_tile_ah==h)return;
     Rect old_clip=sc_clip;CcContentClip old_content=content_clip;
     for(int y=0;y<NP_H;y++){memcpy(np_backup+y*NP_W,canvas+y*WIDTH,NP_W*sizeof(uint32_t));memset(canvas+y*WIDTH,0,NP_W*sizeof(uint32_t));}
     content_clip.count=0;sc_clip=(Rect){0,0,NP_W,NP_H};
     np_toast_card(0,0,art,w,h);
     for(int y=0;y<NP_H;y++){memcpy(np_tile+y*NP_W,canvas+y*WIDTH,NP_W*sizeof(uint32_t));memcpy(canvas+y*WIDTH,np_backup+y*NP_W,NP_W*sizeof(uint32_t));}
     sc_clip=old_clip;content_clip=old_content;
-    np_tile_ready=true;np_tile_rev=v->now_music.revision;np_tile_appearance=appearance_rev;np_tile_art=art;np_tile_aw=w;np_tile_ah=h;
+    np_tile_ready=true;np_tile_rev=v->now_music.revision;np_tile_appearance=appearance_rev;np_tile_art_rev=v->now_music.art_revision;np_tile_art=art;np_tile_aw=w;np_tile_ah=h;
     if(++np_tile_generation==0)++np_tile_generation;
 }
 static void np_draw_overlay(SDL_Renderer *out,const UiView *v,OSTime tick){
@@ -113,10 +113,10 @@ static int np_touch(const UiView *v,int x,int y){
     if(v->now_playing){
         if(!np_contains(np_modal_box(&v->now_music,now,ui_notice_reduced_motion()),x,y))return UI_NOW_CLOSE;
         if(np_open_progress(&v->now_music,now,ui_notice_reduced_motion())<1000)return UI_NONE;
-        if(np_contains(np_close_box(),x,y))return UI_NOW_CLOSE;
+        NpBox c=np_close_box();if(contains((Rect){c.x,c.y,c.w,c.h},x,y))return UI_NOW_CLOSE;
         const int ids[]={UI_NOW_PREVIOUS,UI_NOW_PAUSE,UI_NOW_NEXT,UI_NOW_VOLUME,UI_NOW_SEEK};
-        for(unsigned i=0;i<5;i++)if(np_contains(np_control(i),x,y))return ids[i];
+        for(unsigned i=0;i<5;i++){NpBox r=np_control(i);if(contains((Rect){r.x,r.y,r.w,r.h},x,y))return ids[i];}
         return UI_NONE;
     }
-    return np_show(v,now)&&np_contains((NpBox){np_toast_x(&v->now_music,now,ui_notice_reduced_motion()),74,NP_W,NP_H},x,y)?UI_NOW_OPEN:UI_NONE;
+    return np_show(v,now)&&contains((Rect){np_toast_x(&v->now_music,now,ui_notice_reduced_motion()),74,NP_W,NP_H},x,y)?UI_NOW_OPEN:UI_NONE;
 }

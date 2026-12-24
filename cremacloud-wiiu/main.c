@@ -631,6 +631,7 @@ static int active_controller_channel=-1;
 static CcBattery gamepad_battery,external_battery[4];
 static uint64_t gamepad_seen,external_seen[4],external_battery_poll[4];
 static uint32_t external_note_held[4],gamepad_note_held;
+static uint32_t concentration_external_confirm[4];
 static bool gamepad_notes_hold_fenced;
 static NavRepeat gamepad_nav_repeat,setup_nav_repeat,external_nav_repeat[4];
 static bool nav_repeat_allowed(const UiView *v){
@@ -845,6 +846,7 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
             continue;
         }
         external_note_held[channel]=0; /* unknown extensions cannot retain an old D-pad hold */
+        concentration_external_confirm[channel]=0;
         const bool remote=pad.extensionType==WPAD_EXT_CORE || pad.extensionType==WPAD_EXT_NUNCHUK ||
             pad.extensionType==WPAD_EXT_MPLUS || pad.extensionType==WPAD_EXT_MPLUS_NUNCHUK;
         if(remote) {
@@ -857,6 +859,7 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
             }
             controller_external_battery(channel,CC_PAD_REMOTE,false,now);
             const uint32_t held=pad.hold&~pad.release;
+            concentration_external_confirm[channel]=(held&WPAD_BUTTON_A?VPAD_BUTTON_A:0)|(held&WPAD_BUTTON_B?VPAD_BUTTON_B:0);
             external_note_held[channel]=(held&WPAD_BUTTON_UP?VPAD_BUTTON_UP:0)|(held&WPAD_BUTTON_DOWN?VPAD_BUTTON_DOWN:0);
             const WiiRestKeys cup=wii_rest_keys(&track->rest,(held&WPAD_BUTTON_PLUS)!=0,(held&WPAD_BUTTON_MINUS)!=0);
             external_plus_poll(channel,CC_PAD_REMOTE,cup.pressed,cup.held,cup.released,now);
@@ -920,6 +923,7 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
             uint32_t in = pro ? pad.pro.trigger : pad.classic.trigger;
             const uint32_t held=pro?pad.pro.hold:pad.classic.hold;
             const uint32_t released=pro?pad.pro.release:pad.classic.release;
+            concentration_external_confirm[channel]=((held&~released)&WPAD_PRO_BUTTON_A?VPAD_BUTTON_A:0)|((held&~released)&WPAD_PRO_BUTTON_B?VPAD_BUTTON_B:0);
             external_note_held[channel]=((held&~released)&WPAD_PRO_BUTTON_UP?VPAD_BUTTON_UP:0)|((held&~released)&WPAD_PRO_BUTTON_DOWN?VPAD_BUTTON_DOWN:0);
             external_plus_poll(channel,kind,(in&WPAD_PRO_BUTTON_PLUS)!=0,
                 (held&WPAD_PRO_BUTTON_PLUS)!=0,(released&WPAD_PRO_BUTTON_PLUS)!=0,now);
@@ -2474,6 +2478,7 @@ static bool update_input(int hit,uint32_t buttons,bool *network,bool *ac,bool ot
     return hit!=UI_NONE || buttons!=0;
 }
 
+#include "concentration_input.inc"
 int main(int argc, char **argv)
 {
     WHBProcInit();
@@ -3075,7 +3080,7 @@ int main(int argc, char **argv)
         bool fresh_touch=false;
         WiiPointerCursor ir;
         const uint32_t external_buttons=controller_buttons(&ir,&view);
-        bool gamepad_action=false,remote_current=false;
+        bool gamepad_action=false,remote_current=false,gamepad_focus_contact=false;
         uint32_t buttons=external_buttons,gamepad_stick=0;
 #ifdef CREAM_PERF
         bool profile_modifier = (buttons & VPAD_BUTTON_B) != 0;
@@ -3165,6 +3170,15 @@ int main(int argc, char **argv)
              * Transfer focus from the actual scrolled viewport before stepping. */
             if((buttons&arrows)&&!(sc_keys&scroll_nav)&&ui_scroll_frame(&view,scroll_now,true))dirty=true;
             if ((pad.hold & aroma_combo) == aroma_combo){buttons &= ~aroma_combo;gamepad_note_held=0;}
+            unsigned focus_pad=(concentration_pad.active||(pad.trigger&VPAD_BUTTON_A))?concentration_poll(&view,&concentration_pad,concentration_target(&view,0,true),
+                (pad.trigger&VPAD_BUTTON_A)!=0,(pad.hold&VPAD_BUTTON_A)!=0,
+                (pad.hold&VPAD_BUTTON_B)!=0||(buttons&arrows)!=0||pad.tpNormal.touched!=0,-1,-1,scroll_now,&dirty):CC_FOCUS_IGNORE;
+            if(focus_pad!=CC_FOCUS_IGNORE){
+                gamepad_focus_contact=true;
+                buttons&=~VPAD_BUTTON_A;if(focus_pad==CC_FOCUS_SHORT)buttons|=VPAD_BUTTON_A;
+                a_pending=gallery_a_pending=false;
+            }
+            if(focus_pad==CC_FOCUS_IGNORE && !view.concentration.target.kind){
             bool can_hold = !view.resting && view.saved && !view.workspace_nav && !view.save_panel && !view.account_panel && !view.queue_open && !view.settings_open &&
                             !view.save_search && !view.multi && view.transfer.page == TRANSFER_NONE;
             if (can_hold && (pad.trigger & VPAD_BUTTON_A)) {
@@ -3204,6 +3218,7 @@ int main(int argc, char **argv)
                     gallery_a_long=true;
                 }
             }
+            }
             const bool touch_enabled=graphics && ui_touch_enabled();
             const bool raw_touch=graphics && view.rest_display.phase==REST_DISPLAY_LIVE && pad.tpNormal.touched!=0;
             VPADTouchData touch={0};
@@ -3228,9 +3243,26 @@ int main(int argc, char **argv)
             static bool scroll_touch,notice_contact;static int notice_start;static uint64_t notice_id;
             bool scroll_owns=false;
             if(!touch_enabled || (raw_touch&&!touch_active)){ui_scroll_abort(1);scroll_touch=false;}
-            if(touch_active && !touched)scroll_touch=ui_scroll_begin(&view,1,touch.x,touch.y,OSTicksToMilliseconds(input_now));
+            if(!view.concentration.target.kind && touch_active && !touched)scroll_touch=ui_scroll_begin(&view,1,touch.x,touch.y,OSTicksToMilliseconds(input_now));
             if(scroll_touch && touch_active)scroll_owns=ui_scroll_drag(1,touch.x,touch.y,OSTicksToMilliseconds(input_now));
             if(scroll_owns)long_touch=true; /* permanently consumes this tap, even if it moves back */
+            const int focus_x=touch_active?touch.x:last_touch_x,focus_y=touch_active?touch.y:last_touch_y;
+            const bool focus_modal=view.concentration.target.kind!=0;
+            const bool focus_block=!touch_enabled||(raw_touch&&!touch_active)||scroll_owns||ui_scroll_handle_at(&view,focus_x,focus_y);
+            unsigned focus_touch=(concentration_touch.active||(touch_active&&!touched))?concentration_poll(&view,&concentration_touch,
+                concentration_target(&view,ui_touch(focus_x,focus_y,&view),false),touch_active&&!touched,touch_active,
+                focus_block,focus_x,focus_y,scroll_now,&dirty):CC_FOCUS_IGNORE;
+            const bool focus_contact=focus_modal||focus_touch_click.active||focus_touch!=CC_FOCUS_IGNORE;
+            if(focus_contact){
+                if(touch_active){last_touch_x=focus_x;last_touch_y=focus_y;fresh_touch|=!touched;}
+                if(!touch_active&&scroll_touch){(void)ui_scroll_release(1,scroll_now,ui_notice_reduced_motion());scroll_touch=false;}
+                if(focus_touch==CC_FOCUS_SHORT)hit=(int)concentration_touch.target.row;
+                else if(focus_touch==CC_FOCUS_IGNORE)
+                    hit=concentration_click(&focus_touch_click,&view,touch_active&&!touched,touch_active,focus_block,focus_x,focus_y);
+                else hit=UI_NONE;
+                touch_started_in_saves=false;long_touch=true;touched=touch_active;touch_rest_held=false;
+                notice_contact=false;
+            }else{
             if(touch_active) {
                 last_touch_x=touch.x;
                 last_touch_y=touch.y;
@@ -3254,7 +3286,7 @@ int main(int argc, char **argv)
                     buttons &= ~VPAD_BUTTON_ZL;
                     /* Cup and on-screen + own the full contact; moving off
                      * cancels the hold, never turns into a page tap or swipe. */
-                    touch_started_in_saves = !view.now_playing && !touch_rest_held && !view.resting && (view.saved || view.issues_open || view.gallery || view.queue_open || view.settings_open || view.cloud || view.sent_open || view.files_open);
+                    touch_started_in_saves = !view.now_playing && rest_touch!=UI_NOW_OPEN && !touch_rest_held && !view.resting && (view.saved || view.issues_open || view.gallery || view.queue_open || view.settings_open || view.cloud || view.sent_open || view.files_open);
                     if(view.resting && view.queue_open && !touch_rest_held)touch_started_in_saves=true;
                     touch_begin = OSGetSystemTime();
                     long_touch = false;
@@ -3391,10 +3423,12 @@ int main(int argc, char **argv)
                 else if (dx > -28 && dx < 28 && dy > -28 && dy < 28)
                     hit = ui_touch(touch_x, touch_y, &view);
             }
+            }
             if(!touch_active)scroll_touch=false;
             touched=touch_active;
             }
         } else if(OSGetSystemTime()-last_vpad_read>=OSMillisecondsToTicks(REST_INPUT_STALE_MS)) {
+            concentration_pad=(CcFocusHold){0};concentration_touch=(CcFocusHold){0};focus_touch_click=(CcFocusClick){0};
             gallery_a_pending=gallery_a_long=false;
             vpad_plus_held=touch_rest_held=false;
             if(ui_drawer_pointer(&view,1,false,false,true,0,0,scroll_now))dirty=true;
@@ -3406,7 +3440,7 @@ int main(int argc, char **argv)
         const bool gamepad_chord=rest_lcd_chord_edge(pad_sample,!!(pad.hold&VPAD_BUTTON_STICK_L),!!(pad.hold&VPAD_BUTTON_STICK_R),&rest_lcd_chord_latched);
         const bool gamepad_plus=pad_sample && (pad.trigger&VPAD_BUTTON_PLUS)!=0;
         const bool gamepad_plus_release=pad_sample && (pad.release&VPAD_BUTTON_PLUS)!=0;
-        gamepad_action=gamepad_touch_hit || fresh_touch || gamepad_stick ||
+        gamepad_action=gamepad_focus_contact || gamepad_touch_hit || fresh_touch || gamepad_stick ||
             (pad_sample && (pad.trigger || (pad.hold&(VPAD_BUTTON_UP|VPAD_BUTTON_DOWN|VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT|VPAD_BUTTON_PLUS)) ||
               (view.rest_display.phase==REST_DISPLAY_LIVE && pad.tpNormal.touched)));
         const bool ir_moved=ir.visible && (!view.controller_pointer.visible ||
@@ -3539,11 +3573,25 @@ int main(int argc, char **argv)
             else {(void)ui_scroll_release(2,controller_now,ui_notice_reduced_motion());ir_rail_grip=false;}
         }
         const int remote_target=graphics && ir.visible && !gamepad_action && !ir.grab_block && !ir_rail_grip && !slider_ir &&
-            (ir.clicked || ir.held || ir_hold_target>=0 || ir_issue_serial || ir_gallery.path[0])?
+            (ir.clicked || ir.held || ir_hold_target>=0 || ir_issue_serial || ir_gallery.path[0] || concentration_ir.active || focus_ir_click.active)?
             ui_touch(ir.x,ir.y,&view):UI_NONE;
         if(!gamepad_action && ir.clicked && remote_target!=UI_NONE && remote_current){
             static const uint8_t tap[]={0xff};
             controller_rumble_pulse(tap,8,ui_touch_vibration());
+        }
+        /* Delay actual row activation for a real A hold, including rows that
+           are not ordinarily inside a draggable region. Chords and rails
+           permanently consume the captured contact, without emitting a tap. */
+        const bool focus_ir_block=gamepad_action||!ir.visible||ir.grab_block||ir_drawer||ir_grip||ir_rail_grip;
+        unsigned focus_ir=(concentration_ir.active||ir.clicked)?concentration_poll(&view,&concentration_ir,concentration_target(&view,remote_target,false),
+            ir.clicked,ir.held,focus_ir_block,ir.x,ir.y,controller_now,&dirty):CC_FOCUS_IGNORE;
+        const bool focus_remote_modal=view.concentration.target.kind||focus_ir_click.active;
+        if(focus_ir!=CC_FOCUS_IGNORE||focus_remote_modal){
+            if(focus_ir==CC_FOCUS_SHORT)hit=(int)concentration_ir.target.row;
+            else if(focus_ir==CC_FOCUS_IGNORE&&!gamepad_action){int clicked=concentration_click(&focus_ir_click,&view,ir.clicked,ir.held,focus_ir_block,ir.x,ir.y);
+                if(clicked!=UI_NONE)hit=clicked;}
+            if(!gamepad_action)buttons&=~VPAD_BUTTON_A;
+            ir.clicked=false;ir_defer=false;ir_hold_target=UI_NONE;ir_issue_serial=0;ir_gallery.path[0]=0;
         }
         if(ir.visible&&!gamepad_action&&ir.clicked){
             ir_defer=false;
@@ -3619,9 +3667,40 @@ int main(int argc, char **argv)
                 if(click!=UI_NONE)buttons&=~VPAD_BUTTON_A;
             }
         }
+        if(concentration_external.active||(!gamepad_action&&!ir.visible&&active_controller_channel>=0&&(external_buttons&VPAD_BUTTON_A))){
+            if(!concentration_external.active)concentration_external_channel=active_controller_channel;
+            const int channel=concentration_external_channel;
+            const bool valid=channel>=0&&channel<4&&external_seen[channel]&&controller_now-external_seen[channel]<REST_INPUT_STALE_MS;
+            const unsigned held=valid?concentration_external_confirm[channel]:0;
+            unsigned focus=concentration_poll(&view,&concentration_external,concentration_target(&view,0,true),
+                !gamepad_action&&!ir.visible&&(external_buttons&VPAD_BUTTON_A)!=0,(held&VPAD_BUTTON_A)!=0,
+                !valid||channel!=active_controller_channel||gamepad_action||ir.visible||(held&VPAD_BUTTON_B)!=0||(buttons&(VPAD_BUTTON_UP|VPAD_BUTTON_DOWN|VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT))!=0,
+                -1,-1,controller_now,&dirty);
+            if(focus!=CC_FOCUS_IGNORE&&!gamepad_action){buttons&=~VPAD_BUTTON_A;if(focus==CC_FOCUS_SHORT)buttons|=VPAD_BUTTON_A;}
+        }
         if(gamepad_action)ir=(WiiPointerCursor){0};
         ir.grabbing=ir_drawer_grip || ir_rail_grip || (ir_scroll && ir.grabbing && !gamepad_action);
         view.controller_pointer=ir;
+        if(view.concentration.target.kind){
+            CcFocusModal *m=&view.concentration;CcFocusTarget latest=concentration_revalidate(&view,m->target);
+            if(!latest.kind||!cc_focus_available(latest)||hit==UI_CONCENTRATION_CLOSE||(buttons&VPAD_BUTTON_B)){
+                view.concentration=(CcFocusModal){0};audio_play(SOUND_BACK);dirty=true;hit=UI_NONE;buttons=0;goto update_input_finished;
+            }
+            /* Capabilities may become disabled while the modal is visible. */
+            bool change=false;for(unsigned i=0;i<m->target.count;i++)if((m->target.actions[i].enabled!=latest.actions[i].enabled||m->target.actions[i].label!=latest.actions[i].label)){m->target.actions[i]=latest.actions[i];change=true;}
+            if(!m->target.actions[m->selected].enabled){m->selected=cc_focus_step(m->target,m->selected,1);change=true;}
+            if(buttons&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT|VPAD_BUTTON_UP|VPAD_BUTTON_DOWN)){
+                const int dx=(buttons&VPAD_BUTTON_LEFT)?-1:(buttons&VPAD_BUTTON_RIGHT)?1:0;
+                const int dy=(buttons&VPAD_BUTTON_UP)?-1:(buttons&VPAD_BUTTON_DOWN)?1:0;
+                unsigned next=cc_focus_move(m->target,m->selected,dx,dy);if(next!=m->selected){m->selected=next;audio_play(SOUND_MOVE);change=true;}
+            }
+            int choice=hit<=UI_CONCENTRATION_ACTION0&&hit>UI_CONCENTRATION_ACTION0-CC_FOCUS_MAX?UI_CONCENTRATION_ACTION0-hit:
+                (buttons&VPAD_BUTTON_A)?(int)m->selected:-1;
+            hit=UI_NONE;buttons=0;dirty|=change;
+            if(choice>=0&&concentration_execute(&view,(unsigned)choice,&hit)){dirty=true;}
+            if(view.concentration.target.kind||hit==UI_NONE)goto update_input_finished;
+            /* Exactly one existing action is dispatched after closing. */
+        }
         if(view.rest_controller_menu){
             if(!view.settings_open||view.settings_page!=UI_INPUT_SETTINGS_PAGE){view.rest_controller_menu=false;view.rest_disconnect_target=0;dirty=true;}
             else {
@@ -3724,18 +3803,19 @@ int main(int argc, char **argv)
             const bool pointer=pointer_touch||pointer_ir;
             uint32_t pos=0,dur=0;bool timeline=audio_music_timeline(&pos,&dur)&&dur;
             if(ready&&pointer&&!n->drag&&(fresh_touch||ir.clicked)){
-                if(np_contains(np_control(3),px,py)){n->drag=1;n->focus=3;}
-                else if(timeline&&np_contains(np_control(4),px,py)){n->drag=2;n->focus=4;n->preview_position=pos;}
+                if(np_contains(np_control(3),px,py)){n->drag=1;n->focus=3;n->drag_source=pointer_touch?1:2;}
+                else if(timeline&&np_contains(np_control(4),px,py)){n->drag=2;n->focus=4;n->preview_position=pos;n->drag_source=pointer_touch?1:2;}
             }
             if(n->drag){
-                if(pointer){
+                const bool owns=n->drag_source==1?pointer_touch:pointer_ir;
+                if(owns){
                     unsigned pct=np_percent(px,NP_SLIDER_X,NP_SLIDER_W);
-                    if(n->drag==1){if(audio_set_level(0,(int)pct,false))dirty=true;}
+                    if(n->drag==1){if((int)pct!=audio_level(0)){audio_set_level(0,(int)pct,false);dirty=true;}}
                     else if(timeline){uint32_t next=(uint32_t)((uint64_t)dur*pct/100);if(n->preview_position!=next){n->preview_position=next;dirty=true;}}
-                }else if(pad_sample||!ir.held){
+                }else if(n->drag_source==1?pad_sample:(!ir.held||!ir.visible)){
                     if(n->drag==1)audio_set_level(0,audio_level(0),true);
                     else if(timeline)audio_music_seek(n->preview_position);
-                    n->drag=0;dirty=true;
+                    n->drag=n->drag_source=0;dirty=true;
                 }
                 hit=UI_NONE;buttons=0;goto update_input_finished;
             }
@@ -7099,10 +7179,10 @@ int main(int argc, char **argv)
         const bool watching_video=has_clip && !view.media_info;
         audio_update_preview_art(has_clip && !strncmp(media_mime(clip->name),"audio/",6)?clip->path:NULL);
         if(audio_music_tick())dirty=true;
-        if(audio_cover_tick())dirty=true;
+        if(audio_cover_tick()){view.now_music.art_revision++;dirty=true;}
         {
             uint64_t np_now=OSTicksToMilliseconds(OSGetSystemTime());
-            const bool eligible=!view.resting&&!view.setup.active&&!view.queue_open&&!view.alerts_modal&&!view.offer_open&&
+            const bool eligible=!view.concentration.target.kind&&!view.resting&&!view.setup.active&&!view.queue_open&&!view.alerts_modal&&!view.offer_open&&
                 !view.delete_dialog&&!view.gallery_full&&!watching_video&&!view.online_exporting&&!view.workspace_nav&&
                 !view.update_layer&&!ui_update_sheet(&view)&&view.transfer.page==TRANSFER_NONE&&!view.drive_rename_open&&
                 !view.drop_plan&&!view.online_plan_stage&&!view.rest_controller_menu&&!view.lan_ip_open&&!view.file_delete&&!view.music_remove&&!view.cloud_account_confirm&&
