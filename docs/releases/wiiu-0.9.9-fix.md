@@ -19,6 +19,7 @@
 - Al retroceder desde un submenú de juego, vuelve al contexto del mismo juego sin repetir la acción.
 
 ## Retoques
+- Se retiran los iconos genéricos de dedo en modo Wiimote, manteniendo el cursor y los controles.
 - Respaldos SD con icono de tarjeta y flecha de descarga, distinguidos de envío LAN/Drive.
 - Notch más rápido, mejor contraste en sus controles y salida animada de Cerrar LAN.
 - Tarjetas de Inicio, cabeceras de categorías, padding, scrolls redondeados y sombras cromáticas con distinta intensidad por tamaño.
