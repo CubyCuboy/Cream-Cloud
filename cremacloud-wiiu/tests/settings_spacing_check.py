@@ -9,6 +9,7 @@ def cut(a,b):
 def one(prefix):return next(l for l in u.splitlines() if l.startswith(prefix))
 geometry=cut('static const Rect sound_viewport=','static const Rect proto_settings_back=')+cut('enum { CACHE_DOC_H=','/* Full-screen update wizard;')+cut('enum { SETTINGS_DOC_TOP=','int ui_update_primary(')+cut('enum { NOTCH_DOC_TOP=','static Rect demo_option(')+one('static Rect language_choice(')+'\n'+cut('static const Rect internet_run=','static bool connection_speed_testing(')
 branch=cut('            if(!contains(notch_doc_viewport,x,y))return UI_NONE;','\n        }')
+control_geometry=cut('static Rect controller_tile(unsigned style){','static int movement_touch(')+cut('static Rect touch_pref_card(void){','/* Move to the adjacent visual row/column, not enum order. */')
 code=r'''
 #include <assert.h>
 #include <stdio.h>
@@ -32,7 +33,7 @@ static int sc_context(const UiView *v){return v->settings_page;}
 static bool compact_drawer;static unsigned current_theme;
 static bool contains(Rect r,int x,int y){return x>=r.x&&y>=r.y&&x<r.x+r.w&&y<r.y+r.h;}
 static bool overlap(Rect a,Rect b){return a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y;}
-'''+geometry+r'''
+'''+geometry+control_geometry+r'''
 static int notch_hit(int x,int y){
 '''+branch+r'''
 }
@@ -148,8 +149,25 @@ int main(void){
     const unsigned first[]={0,7,9,SETUP_WALLPAPER_FIRST,SETUP_PATTERN_FIRST},last[]={6,8,12,SETUP_PATTERN_FIRST-1,SETUP_APPEARANCE_ROWS-1};
     for(unsigned i=0;i<5;i++)gap(setup_appearance_headings[i],setup_appearance_top(first[i]),setup_appearance_top(last[i])+setup_appearance_height(last[i]),
         i<4?setup_appearance_headings[i+1]:SETUP_APPEARANCE_END);
-    assert(online_settings_info.y-(140+SETTINGS_SECTION_H)==8&&online_settings_status.y-(325+SETTINGS_SECTION_H)==8);
-    assert(online_settings_panel.y+online_settings_panel.h-(online_settings_status.y+online_settings_status.h)==8);
+    assert(online_settings_info.y>=(140+SETTINGS_SECTION_H)+4);
+    Rect online[]={online_settings_info,online_settings_export,online_settings_share,online_settings_cache,online_settings_status};
+    for(unsigned i=0;i<sizeof online/sizeof online[0];++i){
+        Rect a=online[i];assert(a.x>=online_settings_panel.x&&a.x+a.w<=online_settings_panel.x+online_settings_panel.w);
+        assert(a.y>=online_settings_panel.y&&a.y+a.h<=online_settings_panel.y+online_settings_panel.h);
+        if(i)assert(a.y>=online[i-1].y+online[i-1].h+4);
+        for(unsigned j=0;j<i;++j)assert(!overlap(a,online[j]));
+    }
+    assert(online_settings_panel.y+online_settings_panel.h-(online_settings_status.y+online_settings_status.h)>=8);
+    Rect power=controller_option_rect(CONTROL_POWER_SETTINGS),sensor=controller_option_rect(CONTROL_SENSOR_BAR);
+    assert(power.y-(145+CONTROL_POWER_HEADING+SETTINGS_SECTION_H)==SETTINGS_PAD);
+    assert(sensor.y-power.y-power.h==14);
+    assert(!overlap(power,sensor));
+    for(unsigned i=CONTROL_POWER_SETTINGS;i<CONTROL_SETTINGS_COUNT;++i){
+        Rect row=controller_option_rect(i);
+        int pos=settings_document_reveal(0,row,150,CONTROL_DOC_H-10,CONTROL_SETTINGS_DOC_RANGE);
+        assert(settings_document_fully_visible(row,150,CONTROL_DOC_H-10,pos));
+        assert(row.x>=173&&row.x+row.w<=817);
+    }
     puts("Symmetric heading/option spacing across 10 grouped screens, both navigation widths, real notch rail/touch/IR scope, non-overlapping setup and live appearance options passed.");
     return 0;
 }

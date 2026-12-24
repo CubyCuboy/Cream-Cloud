@@ -52,7 +52,12 @@ assert 'rest_cup_draw(out,rest_hold_button,cup_progress,view->resting);' in hud
 assert "draw_rest_key(out,key,view->resting,view->rest_progress!=0,view->controller_kind<4,false);" in hud
 assert "audio_rest_fill(!(rest.enter || remote_rest.enter) &&" in main
 assert "rest_audio_ready(&rest_hold,&rest,rest_ms)" in main and "rest_audio_ready(&remote_rest_hold,&remote_rest,rest_ms)" in main
-assert "touch_started_in_saves = !touch_rest_held" in main
+# New Now Playing slider guards join, rather than replace, the original
+# Rest cup ownership check. Neither special control may become a saved-row drag.
+touch_owner = next(line for line in main.splitlines() if "touch_started_in_saves = !view.now_playing" in line)
+assert "!touch_rest_held && !view.resting" in touch_owner
+assert "!view.now_playing && rest_touch!=UI_NOW_OPEN" in touch_owner
+assert "touch_rest_held=!scroll_touch && (rest_touch==UI_REST_HOLD || rest_touch==UI_REST_RESUME)" in main
 assert "draw_rest_logo(out" not in cup and "rest_glyph_draw(out,false" in cup
 assert "const bool chord=view->wiimote_control;" in hud
 assert "draw_rest_key(out,key,view->resting,view->rest_progress!=0,true,true);" in hud

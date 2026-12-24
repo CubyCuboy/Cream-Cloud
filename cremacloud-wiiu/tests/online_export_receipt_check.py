@@ -17,8 +17,14 @@ assert 'draw_motions(' not in present and 'draw_clock_layer(' not in present and
 assert present.index('if(renderer)update_scene();')<present.index('online_visual_begin(')
 assert 'online_visual_presented(' in present
 assert present.count('draw_online_motion(')==3 # both GPU outputs and software
-scope_guard=ui[ui.index('static int sc_scope(const UiView *v){'):].split('return SC_NONE;',1)[0]
-assert 'v->online_exporting' in scope_guard and 'update_view()->phase==UPDATE_READY' in scope_guard and '||' in scope_guard
+scope_start=ui.index('static int sc_scope(const UiView *v){')
+scope_guard=ui[scope_start:ui.index('\n}',scope_start)]
+assert 'if(update_view()->phase==UPDATE_READY||v->online_exporting||' in scope_guard
+assert 'if(v->now_playing||v->online_plan_stage||v->rest_controller_menu)return SC_NONE;' in scope_guard
+screen_start=ui.index('static void draw_screen_base(const UiView *view)')
+base=ui[screen_start:ui.index('\n}',screen_start)]
+assert base.index('if(view->online_exporting)')<base.index('if(view->setup.active)')
+assert 'sc_close();draw_online_export(view);return;' in base
 assert 'if(ui_update_sheet(view)||view->online_exporting||view->online_plan_stage||view->rest_controller_menu)return -1;' in ui
 assert 'sc_open(' not in page and 'sc_open(' not in modal
 settings_page=page[page.index('static void draw_online_settings'):];assert settings_page.count('card(')==1 and 'card(online_settings_panel,border,cream)' in settings_page

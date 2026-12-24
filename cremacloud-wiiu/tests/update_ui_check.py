@@ -65,7 +65,8 @@ bool update_release_step(int direction){
     int i=(int)doc.release_index+direction;
     if(i<0||i>=(int)doc.release_count)return false;
     doc.release_index=i;doc.downgrade=i>1;doc.phase=i==1?UPDATE_CURRENT:UPDATE_AVAILABLE;
-    snprintf(doc.version,sizeof(doc.version),"0.9.%d",8-i);
+    const char *versions[]={"0.10.1",CREAM_UPDATE_VERSION,"0.10.0"};
+    snprintf(doc.version,sizeof(doc.version),"%s",versions[i]);
     snprintf(doc.notes,sizeof(doc.notes),"Exact tagged notes %d",i);
     ++steps;return true;
 }
@@ -98,7 +99,9 @@ helpers=cut(ui,"int ui_update_primary(const UiView *view)\n{","enum { NOTCH_DOC_
 measure=cut(ui,"static size_t cloud_line(char line[192],const char *text,int width,int size)\n{",
     "static int cloud_wrap(int x,int y,int width,int size,uint32_t color,const char *text,int max_lines)\n{")
 notes=cut(ui,"enum { UPDATE_NOTES_WIDTH","static const char *update_phase_title")
-input_impl=cut(main,"static bool update_staging(UpdatePhase phase)","int main(int argc")
+input_start=main.index("static bool update_staging(UpdatePhase phase)")
+input_end=main.index("\n}",main.index("static bool update_input(",input_start))+2
+input_impl=main[input_start:input_end]
 gate=cut(main,'        if(ui_update_sheet(&view)){','        if(graphics) {')
 release=cut(main,'                /* Neither a press that opened the sheet', '            } else if(touched && notice_contact)')
 harness=r"""
@@ -155,7 +158,7 @@ int main(void){
     assert(checks==1 && installs==0 && doc.phase==UPDATE_CHECKING && network);
     assert(tap(update_primary_button)==UI_UPDATE_CANCEL);
     assert(update_input(UI_NONE,VPAD_BUTTON_B,&network,&ac,false) && cancels==1);
-    doc.phase=UPDATE_AVAILABLE;snprintf(doc.version,sizeof(doc.version),"0.9.10");
+    doc.phase=UPDATE_AVAILABLE;snprintf(doc.version,sizeof(doc.version),"0.10.1");
     snprintf(doc.notes,sizeof(doc.notes),"%s","Cambios\r\nPrimera línea\nÑandú\nRetoques\nNube\nGalería\nLAN");
     assert(update_page_touch(&view,200,360)==UI_UPDATE_NOTES_INSTALLED);
     assert(update_page_touch(&view,650,360)==UI_UPDATE_NOTES_FULL);

@@ -9,6 +9,7 @@ decl=r"""
 #include <stdio.h>
 #include <string.h>
 #include "update.h"
+#include "concentration.h"
 enum{UI_NONE=-1,UI_UP_ACTION0=-3101,UI_UP_DIAG=-3100,UI_UPDATE_PAGE=16,UPDATE_LAYER_OFFER=1,UPDATE_LAYER_DIAGNOSTICS=2,UPDATE_LAYER_RECOVERY=3,
  VPAD_CHAN_0,VPAD_TP_854X480,TRANSFER_NONE=0,VIDEO_PLAYING=2,VIDEO_LOADING=1,
  SOUND_RESULTS,SOUND_OPEN,SOUND_MOVE,SOUND_ERROR,SOUND_BACK,SOUND_ACCEPT,CC_TX_OFFLINE_CHECK_THE_WII_U_CONNECTION_AND_0965,UI_IDLE=0,SPEED_LATENCY=1,SPEED_UPLOAD=3};
@@ -19,7 +20,8 @@ static struct{bool visible,held,clicked,grab_block;int x,y;} ir;
 static struct{
  bool home,settings_open,queue_open,workspace_nav,alerts_modal,offer_open,offer_pending,drop_plan,delete_dialog,resting,target,
  toast_started,gallery,media_detail,files_open,file_preview,online_exporting,lan_incoming,update_save_error,update_confirm,update_notes_full,update_notes_current,update_notes_from_offer,wiimote_control;
- unsigned activity;
+ bool rest_controller_menu,now_playing;
+ unsigned online_plan_stage,activity;CcFocusModal concentration;
  struct{bool active;}setup;struct{unsigned page;}transfer;
  unsigned update_layer,update_choice,settings_page,update_scroll,settings_selected;char settings_notice[192];
  typeof(ir) controller_pointer;
@@ -105,7 +107,11 @@ int main(void){
  drive.restoring=true;step();assert(!offers);drive.restoring=false;
  media_loading_now=true;step();assert(!offers);media_loading_now=false;
  view.media_detail=true;step();assert(!offers);view.media_detail=false;
- assert(pauses>=13);
+ view.online_plan_stage=1;step();assert(!offers);view.online_plan_stage=0;
+ view.rest_controller_menu=true;step();assert(!offers);view.rest_controller_menu=false;
+ view.now_playing=true;step();assert(!offers);view.now_playing=false;
+ view.concentration.target.kind=CC_FOCUS_GAME;step();assert(!offers);view.concentration.target.kind=0;
+ assert(pauses>=17);
  int g=globals;step();assert(offers==1&&view.update_layer==UPDATE_LAYER_OFFER&&view.update_choice==1&&globals==g);
  doc.phase=UPDATE_AVAILABLE;strcpy(doc.version,"9.8.7");
  /* If a receive offer arrives while reading notes, release the modal. */

@@ -15,7 +15,7 @@ assert 'draw_lan_close_exit(renderer,previous_texture,notch_present)' in u and '
 assert 'prior_close_lan&&!close_lan' in u and 'gpu_lan_close_exit_started=notch_present' in u
 assert 'notch_ticket_palette(view->queue_open)' in u and 'notch_ticket_palette(detailed)' in u
 assert 'const uint32_t glyph=ticket.legend' in u
-assert 'hud_ring_fraction(out,rest_hold_button.x+rest_hold_button.w/2,rest_hold_button.y+17,17,view->rest_arc_progress' in u
+assert 'hud_ring_fraction(out,rest_hold_button.x+rest_hold_button.w/2,rest_hold_button.y+20,21,view->rest_arc_progress' in u
 assert 'rest_gpu_arc!=view->rest_arc_progress' in u
 assert 'const bool update_keys=ui_update_sheet(layout)' in m
 assert 'WPAD_BUTTON_1) buttons |= layout->lan_ip_open?VPAD_BUTTON_Y:(update_keys||gallery_keys)?VPAD_BUTTON_L:VPAD_BUTTON_X' in m
@@ -61,6 +61,10 @@ int main(void){
        if(n!=last)distinct++;last=n;
     }
     assert(distinct==72);
+    /* 21px radius is the enlarged cup ring; its exact endpoint still has
+       fractional coverage between the same 24 legacy subdivisions. */
+    assert(cc_ring_coverage_fraction(21,0,21,590)<cc_ring_coverage_fraction(21,0,21,600));
+    assert(cc_ring_coverage_fraction(21,0,21,600)<cc_ring_coverage_fraction(21,0,21,610));
     assert(cc_ring_coverage_fraction(17,0,17,590)<cc_ring_coverage_fraction(17,0,17,600));
     assert(cc_ring_coverage_fraction(17,0,17,600)<cc_ring_coverage_fraction(17,0,17,610));
     for(unsigned s=0;s<=24;s++)assert(cc_ring_coverage(17,0,17,s)==cc_ring_coverage_fraction(17,0,17,s*100));

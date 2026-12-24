@@ -153,7 +153,7 @@ static bool parse_version(const char *text,Version *v)
         if(++digits>3)return false;
         revision=revision*10u+(unsigned)(*text++-'0');
     }
-    if(*text||revision<2)return false;
+    if(*text||!revision)return false;
     v->part[3]=revision;
     return true;
 }

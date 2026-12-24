@@ -99,6 +99,7 @@ static uint64_t OSGetSystemTime(void) { return 1000; }
     line(ui,'static Rect controller_tile'),
     line(ui,'static Rect touch_pref_card'),
     line(ui,'static Rect input_effect_card'),
+    ui[ui.index('enum { CONTROL_POWER_HEADING='):ui.index('static Rect controller_option_rect(')],
     function(ui,'static Rect controller_option_rect'),
     function(ui,'static size_t controls_move'),
     '#include "appearance_document.h"',
@@ -343,6 +344,10 @@ for(unsigned i=CONTROL_POINTER_SIZE;i<CONTROL_OPTION_COUNT;++i){
     assert(disjoint(effect,touch_pref_card()));
     for(unsigned j=i+1;j<CONTROL_OPTION_COUNT;++j)assert(disjoint(effect,input_effect_card(j)));
 }
+assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_HOVER,0,1)==CONTROL_POWER_SETTINGS);
+assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_POWER_SETTINGS,0,1)==CONTROL_SENSOR_BAR);
+assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_SENSOR_BAR,0,-1)==CONTROL_POWER_SETTINGS);
+assert(disjoint(controller_option_rect(CONTROL_POWER_SETTINGS),controller_option_rect(CONTROL_SENSOR_BAR)));
 
     assert(ui_settings_move(1,2,0,1)==5 && ui_settings_move(1,5,0,-1)==2);
     assert(ui_settings_move(1,5,0,1)==APPEARANCE_SOLID && ui_settings_move(1,APPEARANCE_AERO,1,0)==APPEARANCE_SOLID);
@@ -369,7 +374,7 @@ for(unsigned i=CONTROL_POINTER_SIZE;i<CONTROL_OPTION_COUNT;++i){
        not just isolated pairs. Use the shipped move function. */
     const unsigned pages[]={0,1,2,5,11,UI_INPUT_SETTINGS_PAGE};
     const unsigned counts[]={sizeof(proto_settings_order)/sizeof(proto_settings_order[0]),
-        APPEARANCE_END,SOUND_OPTION_COUNT,CONNECTION_OPTIONS,9,CONTROL_OPTION_COUNT};
+        APPEARANCE_END,SOUND_OPTION_COUNT,CONNECTION_OPTIONS,9,CONTROL_SETTINGS_COUNT};
     for(unsigned p=0;p<sizeof(pages)/sizeof(pages[0]);++p){
         bool seen[128]={true};assert(counts[p]<128);
         for(unsigned pass=0;pass<counts[p];++pass)
@@ -469,6 +474,12 @@ assert "removing?SOUND_FAVORITE_REMOVE:SOUND_FAVORITE_ADD" in main
 assert "saves_game_count()?SOUND_RESULTS:SOUND_NO_RESULTS" in main
 assert main.index("size_t next = view.game_selected;") < main.index("&&saves_select_game(view.game_selected))")
 assert "view->dock_tab == DOCK_ALERTS && contains(dock_offer" in ui
+screen_base=function(ui,"static void draw_screen_base(const UiView *view)")
+screen=function(ui,"static void draw_screen(const UiView *view){")
+assert "if(view->online_exporting)" in screen_base and "sc_close();draw_online_export(view);return;" in screen_base
+assert screen_base.index("if(view->online_exporting)")<screen_base.index("if(view->setup.active)")
+assert "draw_screen_base(view)" in screen and "draw_concentration(view)" in screen and "np_draw_modal(view)" in screen
+
 with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp)
     (path / "check.c").write_text(source,encoding="utf-8")

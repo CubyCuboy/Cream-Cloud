@@ -3178,7 +3178,7 @@ int main(int argc, char **argv)
                 buttons&=~VPAD_BUTTON_A;if(focus_pad==CC_FOCUS_SHORT)buttons|=VPAD_BUTTON_A;
                 a_pending=gallery_a_pending=false;
             }
-            if(focus_pad==CC_FOCUS_IGNORE && !view.concentration.target.kind){
+            if(focus_pad==CC_FOCUS_IGNORE && !view.now_playing && !view.concentration.target.kind){
             bool can_hold = !view.resting && view.saved && !view.workspace_nav && !view.save_panel && !view.account_panel && !view.queue_open && !view.settings_open &&
                             !view.save_search && !view.multi && view.transfer.page == TRANSFER_NONE;
             if (can_hold && (pad.trigger & VPAD_BUTTON_A)) {
@@ -3243,7 +3243,7 @@ int main(int argc, char **argv)
             static bool scroll_touch,notice_contact;static int notice_start;static uint64_t notice_id;
             bool scroll_owns=false;
             if(!touch_enabled || (raw_touch&&!touch_active)){ui_scroll_abort(1);scroll_touch=false;}
-            if(!view.concentration.target.kind && touch_active && !touched)scroll_touch=ui_scroll_begin(&view,1,touch.x,touch.y,OSTicksToMilliseconds(input_now));
+            if(!view.now_playing && !view.concentration.target.kind && touch_active && !touched && ui_touch(touch.x,touch.y,&view)!=UI_NOW_OPEN)scroll_touch=ui_scroll_begin(&view,1,touch.x,touch.y,OSTicksToMilliseconds(input_now));
             if(scroll_touch && touch_active)scroll_owns=ui_scroll_drag(1,touch.x,touch.y,OSTicksToMilliseconds(input_now));
             if(scroll_owns)long_touch=true; /* permanently consumes this tap, even if it moves back */
             const int focus_x=touch_active?touch.x:last_touch_x,focus_y=touch_active?touch.y:last_touch_y;
@@ -3543,7 +3543,7 @@ int main(int argc, char **argv)
             ir_scroll=ir_defer=ir_grip=false;
         }else if(ir.grab_block && !ir_rail_grip){
             if(ir.grabbing && !ir_grip){
-                ir_scroll=ui_scroll_begin(&view,2,ir.x,ir.y,controller_now);ir_grip=true;
+                ir_scroll=!view.now_playing&&ui_touch(ir.x,ir.y,&view)!=UI_NOW_OPEN&&ui_scroll_begin(&view,2,ir.x,ir.y,controller_now);ir_grip=true;
             }
             if(ir.grabbing && ir_scroll){
                 ui_scroll_lock_pointer(2,&ir.x,&ir.y);
@@ -3558,7 +3558,7 @@ int main(int argc, char **argv)
             if(ir_rail_grip)ui_scroll_abort(2);
             ir_rail_grip=false;
         }else if(!ir_grip && ir.clicked && ir.held && ui_scroll_handle_at(&view,ir.x,ir.y)){
-            ir_rail_grip=ui_scroll_begin(&view,2,ir.x,ir.y,controller_now);
+            ir_rail_grip=!view.now_playing&&ui_touch(ir.x,ir.y,&view)!=UI_NOW_OPEN&&ui_scroll_begin(&view,2,ir.x,ir.y,controller_now);
         }
         if(ir_rail_grip){
             buttons&=~(VPAD_BUTTON_A|VPAD_BUTTON_B);ir.clicked=false;ir_defer=false;
@@ -3605,7 +3605,7 @@ int main(int argc, char **argv)
             }
             ir_defer=false;
         }
-        const bool ir_hold_allowed=!view.resting && view.saved && !view.workspace_nav && !view.save_panel &&
+        const bool ir_hold_allowed=!view.now_playing && !view.resting && view.saved && !view.workspace_nav && !view.save_panel &&
             !view.account_panel && !view.save_accounts && !view.account_games && !view.queue_open &&
             !view.settings_open && !view.offer_open && !view.delete_dialog && !view.save_search &&
             !view.multi && view.transfer.page==TRANSFER_NONE;
@@ -3790,9 +3790,11 @@ int main(int argc, char **argv)
             }
             hit=UI_NONE;buttons=0;goto update_input_finished;
         }
-        if(hit==UI_NOW_OPEN&&!view.now_playing&&np_visible(&view.now_music,controller_now)){
+        const uint32_t now_shortcut=VPAD_BUTTON_L|VPAD_BUTTON_R;
+        const bool now_chord=pad_sample&&(pad.hold&now_shortcut)==now_shortcut&&(pad.trigger&now_shortcut)!=0;
+        if((hit==UI_NOW_OPEN||now_chord)&&!view.now_playing&&np_visible(&view.now_music,controller_now)){
             np_open(&view.now_music,controller_now,ui_notice_reduced_motion());view.now_playing=true;
-            view.now_music.last_level_paint=0;dirty=true;hit=UI_NONE;buttons=0;goto update_input_finished;
+            view.now_music.last_level_paint=0;a_pending=gallery_a_pending=false;ir_hold_target=UI_NONE;ir_defer=false;ui_scroll_abort(1);ui_scroll_abort(2);dirty=true;hit=UI_NONE;buttons=0;goto update_input_finished;
         }
         if(view.now_playing){
             NowPlayingState *n=&view.now_music;

@@ -185,8 +185,10 @@ static OfferResult fixture_offer(const char *json,UpdateOffer *out,char notes[20
 int main(void){
     char notes[2048];
     UpdateOffer parsed={0},update;
-    Version plain,fix,next,invalid;
-    assert(parse_version("0.9.8",&plain)&&parse_version("0.9.8-fix2",&fix)&&parse_version("0.9.9",&next));
+    Version plain,first_fix,fix,next,invalid;
+    assert(parse_version(CREAM_UPDATE_VERSION,&invalid));
+    assert(parse_version("0.9.8",&plain)&&parse_version("0.9.8-fix1",&first_fix)&&parse_version("0.9.8-fix2",&fix)&&parse_version("0.9.9",&next));
+    assert(compare_version(first_fix,plain)>0&&compare_version(fix,first_fix)>0);
     assert(compare_version(plain,fix)<0&&compare_version(fix,next)<0);
     assert(!parse_version("0.9.8-fix0",&invalid)&&!parse_version("0.9.8-fix01",&invalid)&&!parse_version("0.9.8-beta",&invalid));
     assert(!parse_version("0.9.8-fix2/../bad",&invalid)&&!parse_version("12345678.12345678.12345678-fix999",&invalid));

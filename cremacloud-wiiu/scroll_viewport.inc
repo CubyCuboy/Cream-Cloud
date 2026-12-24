@@ -262,7 +262,7 @@ static bool sc_map(const UiView *v,int *x,int *y){
  /* Empty trailing cells must map to NONE, never fall back to a different row. */
  *along=start+p%z->pitch;sc_hit=k;return true;
 }
-bool ui_scroll_begin(const UiView *v,int id,int x,int y,uint64_t ms){if(v->now_playing||np_touch(v,x,y)==UI_NOW_OPEN)return false;return sc_press(v,id,x,y,ms);}
+bool ui_scroll_begin(const UiView *v,int id,int x,int y,uint64_t ms){return sc_press(v,id,x,y,ms);}
 bool ui_scroll_drag(int id,int x,int y,uint64_t ms){
  if(sc_revoked&sc_bit(id))return true; /* consumed until that physical contact is lifted */
  if(sc_pointer!=id || !sc_owner)return false;

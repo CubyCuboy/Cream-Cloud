@@ -6,7 +6,7 @@ root=Path(__file__).resolve().parents[1]
 main=(root/'main.c').read_text('utf8')
 ui=(root/'ui.c').read_text('utf8')
 start=main.index('        if(remote_drawer.began&&!ir_grip')
-end=main.index('        if(gamepad_action||!ir.visible||ir_drawer){',start)
+end=main.index('        if(gamepad_action||!ir.visible||ir_drawer||slider_ir){',start)
 dispatch=main[start:end]
 ui_impl=ui[ui.index('bool ui_drawer_frame('):ui.index('static Rect action_card',ui.index('bool ui_drawer_frame('))]
 src=r"""
@@ -25,12 +25,23 @@ static int ui_workspace_section(const UiView *v){(void)v;return 3;}
 """+ui_impl+r"""
 enum{VPAD_BUTTON_A=1,VPAD_BUTTON_B=2,UI_NONE=-1};
 static UiView view;
-static bool ir_grip,ir_rail_grip,dirty;
+static bool ir_scroll,ir_grip,ir_rail_grip,dirty;
 static unsigned ir_issue_serial;
 static int ir_hold_target;
 static struct {char path[8];} ir_gallery;
 static bool ir_defer;
 static WiiDrawerChord chord;
+/* Drawer fixture has no audio slider. Exercise the production arbitration
+   call and reject any new slider contact during an owned drawer gesture. */
+static bool audio_slider_contact(UiView *v,int source,bool pressed,bool held,bool cancel,
+                                 int x,int y,uint64_t now,bool *changed){
+    (void)v;(void)held;(void)x;(void)y;(void)now;(void)changed;
+    assert(source==1);
+    if(chord.active||chord.blocked)assert(!pressed&&cancel);
+    assert(!cancel||!pressed);
+    return false;
+}
+static void ui_scroll_abort(int source){assert(source==2);}
 static void route(uint64_t controller_now,bool visible,bool gamepad_action){
     WiiPointerCursor ir={.visible=visible,.clicked=true,.held=true};
     WiiDrawerContact remote_drawer=wii_drawer_contact(&chord);
@@ -58,7 +69,7 @@ static void reset(bool open){
     rail_motion=(DrawerMotion){0};
     drawer_target(&rail_motion,open,1,true);
     ir_hold_target=5;ir_defer=true;ir_issue_serial=42;ir_gallery.path[0]='x';
-    ir_rail_grip=ir_grip=dirty=false;
+    ir_scroll=ir_rail_grip=ir_grip=dirty=false;
 }
 int main(void){
     /* Both orders: store the initial contact and claim the chord even after

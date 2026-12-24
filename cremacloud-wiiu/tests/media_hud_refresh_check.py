@@ -14,7 +14,7 @@ def span(start,stop,offset=0):
 badge=span("enum { STYLUS_BADGE_SIDE", "static void draw_stylus_notice")
 notice=span("static void draw_stylus_notice","\n}\n",source.index(badge))
 assert "WIDTH-HUD_SIDE-HUD_EDGE,HUD_TOP,HUD_SIDE,HUD_SIDE" in notice
-assert "rest_hold_button={HUD_EDGE,1,HUD_SIDE,48}" in source
+hold=next(line for line in source.splitlines() if line.startswith("static const Rect rest_hold_button="))
 assert "HUD_EDGE=8, HUD_TOP=4, HUD_SIDE=44" in source
 lcd=next(line for line in source.splitlines() if line.startswith("static const Rect rest_lcd_button="))
 contains=span("static bool contains(Rect rect, int x, int y)", "\n}\n")+"\n}\n"
@@ -49,8 +49,15 @@ static void present(int i,const UiView *v){(void)i;(void)v;++swaps;}
 static int video_status(void){return status;}
 static int video_position(void){return position;}
 static unsigned video_frame_revision(void){return revision;}
-"""+badge+clip+idle+lcd+"\n"+contains+r"""
+"""+badge+clip+idle+lcd+"\n"+hold+"\n"+contains+r"""
 int main(void) {
+    /* Larger cup and + key remain one hit region, left of the notch's
+       74px shoulder and inside the reserved 59px-high corner. */
+    assert(rest_hold_button.x==10&&rest_hold_button.y==3&&rest_hold_button.w==52&&rest_hold_button.h==56);
+    assert(rest_hold_button.x+rest_hold_button.w<74&&rest_hold_button.y+rest_hold_button.h<=59);
+    assert(contains(rest_hold_button,rest_hold_button.x,rest_hold_button.y));
+    assert(contains(rest_hold_button,rest_hold_button.x+rest_hold_button.w-1,rest_hold_button.y+rest_hold_button.h-1));
+    assert(!contains(rest_hold_button,rest_hold_button.x+rest_hold_button.w,rest_hold_button.y));
     assert(rest_lcd_button.y==54 && rest_lcd_button.h==35 && rest_lcd_button.w>=44);
     assert(rest_lcd_button.x+rest_lcd_button.w==849);
     const int x=rest_lcd_button.x,y=rest_lcd_button.y;

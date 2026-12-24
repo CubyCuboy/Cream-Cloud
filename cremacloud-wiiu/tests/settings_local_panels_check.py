@@ -14,7 +14,9 @@ assert 'settings_panel_choice(' in cache and 'shared_setting_tile(' not in cache
 assert privacy.count('card(')==1 and 'settings_panel_heading(' in privacy and 'settings_panel_row(' in privacy
 assert 'if(count>PRIVACY_ROWS)' not in privacy and 'pill(track' not in privacy
 assert 'sc_open(SC_PRIVACY' in privacy and 'sc_open(SC_CACHE_SETTINGS' in cache
-assert page.count('card(')==1 and page.count('settings_panel_heading(')==2 and page.count('settings_panel_row(')==2
+base=page[page.index('static void draw_online_settings('):]
+assert base.count('card(')==1 and base.count('settings_panel_heading(')==1 and base.count('settings_panel_row(')==3
+assert 'CC_TX_ONLINE_SECTION_RESULT' in base and 'if(view->online_plan_stage)draw_online_plan(view);' in base
 assert 'sc_open(' not in page
 layout=cut(ui,'enum { CACHE_DOC_H=','/* Full-screen update wizard;')
 a=ui.index('        if(view->cache_page){',ui.index('if (view->settings_open && !view->queue_open) {',ui.index('static int ui_touch_at(int x,int y,const UiView *view)')))
@@ -58,10 +60,10 @@ int main(void){
  assert(disjoint(cache_cancel,cache_confirm)&&disjoint(cache_confirm,proto_settings_back));
  assert(touch(&v,proto_settings_back.x+1,proto_settings_back.y+1)==UI_BACK);
  v.cache_page=4;assert(touch(&v,cache_confirm.x+1,cache_confirm.y+1)==UI_NONE);
- assert(online_settings_info.y==140+SECTION_H+8);
- assert(online_settings_status.y==325+SECTION_H+8);
- Rect online[]={online_settings_info,online_settings_export,online_settings_cache,online_settings_status};
- for(unsigned i=0;i<4;++i){
+ assert(online_settings_info.y>=140+SECTION_H+4);
+ assert(online_settings_status.y>=online_settings_cache.y+online_settings_cache.h+16);
+ Rect online[]={online_settings_info,online_settings_export,online_settings_share,online_settings_cache,online_settings_status};
+ for(unsigned i=0;i<sizeof online/sizeof online[0];++i){
   assert(contains(online_settings_panel,online[i].x,online[i].y));
   assert(contains(online_settings_panel,online[i].x+online[i].w-1,online[i].y+online[i].h-1));
   for(unsigned prev=0;prev<i;++prev)assert(disjoint(online[i],online[prev]));

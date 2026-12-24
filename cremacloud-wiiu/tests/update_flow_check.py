@@ -9,7 +9,7 @@ import tempfile
 base=Path(__file__).resolve().parents[1]
 s=(base/"main.c").read_text(encoding="utf-8")
 start=s.index("static bool update_staging(")
-end=s.index("int main(int argc",start)
+end=s.index("\n}",s.index("static bool update_input(",start))+2
 router=s[start:end]
 assert 'update_init(sd ? WHBGetSdCardMountPath() : NULL);' in s
 assert s.index("    update_shutdown();") < s.index("    if (network) curl_global_cleanup();")
@@ -71,7 +71,7 @@ int main(void) {
     assert(update_input(UI_UPDATE_CHECK,0,&net,&ac,false));
     assert(net && checks==1 && fake.phase==UPDATE_CHECKING);
     assert(update_input(UI_BACK,0,&net,&ac,false) && cancels==1 && fake.phase==UPDATE_IDLE);
-    fake.phase=UPDATE_AVAILABLE;strcpy(fake.version,"0.9.10");strcpy(fake.notes,"new");
+    fake.phase=UPDATE_AVAILABLE;strcpy(fake.version,"0.10.1");strcpy(fake.notes,"new");
     assert(update_input(UI_UPDATE_NOTES_INSTALLED,0,&net,&ac,false)&&view.update_notes_full&&view.update_notes_current);
     for(unsigned i=0;i<30;++i)update_input(UI_UPDATE_NOTES_DOWN,0,&net,&ac,false);
     assert(view.update_scroll==12);

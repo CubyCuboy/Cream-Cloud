@@ -20,8 +20,14 @@ assert "ui_drawer_pointer(&view,2,false,remote_drawer.down" in remote_input
 assert "wii_drawer_sample(drawer,now,point,tab" in main
 assert "remote_drawer=wii_drawer_contact(drawer)" in main
 # Existing A+B region drag must remain distinct from direct A-only thumb.
-chord,rail=remote_input.split("if(gamepad_action || !ir.visible || ir_drawer) {",1)
+chord,rail=remote_input.split("if(gamepad_action || !ir.visible || ir_drawer||slider_ir) {",1)
 assert chord.count("ui_scroll_drag(2,") == 1
+# A volume slider may own the pointer; neither region nor rail may capture
+# that same press and drawer capture remains higher priority.
+assert "audio_slider_contact(&view,1,ir.clicked&&!ir_drawer&&!gamepad_action" in chord
+assert "if(gamepad_action||!ir.visible||ir_drawer||slider_ir){" in chord
+assert "if(slider_ir){buttons&=~VPAD_BUTTON_A;ir.clicked=false;ir.grabbing=false;" in chord
+assert "!ir_rail_grip && !slider_ir &&" in rail
 assert "else if(ir.grab_block && !ir_rail_grip)" in chord
 assert "if(ir.grabbing && ir_scroll)" in chord
 assert rail.count("ui_scroll_drag(2,") == 1

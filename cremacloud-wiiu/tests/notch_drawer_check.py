@@ -27,15 +27,43 @@ code=r"""
 #include <stdint.h>
 #include <assert.h>
 #include <stddef.h>
+#include <math.h>
 typedef struct{int x,y,w,h;}SDL_Rect;
+typedef SDL_Rect Rect;
+typedef struct{float x,y;} SDL_FPoint;
 typedef int SDL_Renderer,SDL_BlendMode;
 typedef uint8_t Uint8;
+typedef struct{Uint8 r,g,b,a;}SDL_Color;
+typedef struct{SDL_FPoint position;SDL_Color color;SDL_FPoint tex_coord;}SDL_Vertex;
 typedef uint64_t OSTime;
 typedef struct{int blend;Uint8 alpha;}SDL_Texture;
 enum {WIDTH=854,HEIGHT=480,DOCK_TOP=49,DRAWER_GRIP_W=46,SDL_BLENDMODE_NONE=0,SDL_BLENDMODE_BLEND=1};
 static int gpu_notch_goal,gpu_notch_from,gpu_notch_back_extent;
 static OSTime gpu_notch_started,gpu_dock_exit_started;
 static bool compact_drawer=true;
+enum{MATERIAL_ENAMEL=2};static unsigned solid_style;
+static unsigned shape_draws;static int drawn_bottom,renderer_blend=3;
+static uint32_t notch_face_tone(bool retro){return retro?0x304030ff:0xf2e7d7ff;}
+static uint32_t notch_rim_tone(bool retro){return retro?0x102a20ff:0x697a6aff;}
+static uint32_t icon_mix(uint32_t a,uint32_t b,unsigned n){
+    uint32_t c=255;for(unsigned sh=8;sh<=24;sh+=8)c|=(((((a>>sh)&255)*(255-n)+((b>>sh)&255)*n)+127)/255)<<sh;return c;
+}
+static void SDL_GetRenderDrawBlendMode(SDL_Renderer*r,SDL_BlendMode*b){*b=renderer_blend;}
+static void SDL_SetRenderDrawBlendMode(SDL_Renderer*r,SDL_BlendMode b){renderer_blend=b;}
+static void SDL_SetRenderDrawColor(SDL_Renderer*r,Uint8 a,Uint8 b,Uint8 c,Uint8 d){}
+static void SDL_RenderFillRects(SDL_Renderer*r,const SDL_Rect *p,unsigned n){
+    ++shape_draws;for(unsigned i=0;i<n;i++){
+        assert(p[i].x>=20&&p[i].x+p[i].w<=WIDTH-20&&p[i].y>=DOCK_TOP&&p[i].y+p[i].h<=HEIGHT);
+        if(p[i].y+p[i].h>drawn_bottom)drawn_bottom=p[i].y+p[i].h;
+    }
+}
+static int SDL_RenderGeometry(SDL_Renderer*r,SDL_Texture*t,SDL_Vertex*v,unsigned n,int*idx,unsigned k){
+    ++shape_draws;assert(!t&&n>0&&k>0);
+    for(unsigned i=0;i<n;i++){assert(v[i].position.x>=20&&v[i].position.x<=WIDTH-20&&v[i].position.y>=DOCK_TOP&&v[i].position.y<=HEIGHT);if(v[i].position.y>drawn_bottom)drawn_bottom=(int)v[i].position.y;}
+    for(unsigned i=0;i<k;i++)assert(idx[i]>=0&&(unsigned)idx[i]<n);
+    return 0;
+}
+static void SDL_RenderDrawPoint(SDL_Renderer*r,int x,int y){assert(0); /* geometry stub succeeds */}
 #define OSTicksToMilliseconds(t) (t)
 static SDL_Rect last_src,last_dst;static SDL_Texture *last_texture;static unsigned copies;
 static void SDL_RenderCopy(SDL_Renderer *r,SDL_Texture*t,const SDL_Rect*s,const SDL_Rect*d){
@@ -49,7 +77,7 @@ static void SDL_GetTextureBlendMode(SDL_Texture*t,SDL_BlendMode*b){*b=t->blend;}
 static void SDL_GetTextureAlphaMod(SDL_Texture*t,Uint8*a){*a=t->alpha;}
 static void SDL_SetTextureBlendMode(SDL_Texture*t,SDL_BlendMode b){t->blend=b;}
 static void SDL_SetTextureAlphaMod(SDL_Texture*t,Uint8 a){t->alpha=a;}
-""" + part('enum { NOTCH_MOTION_MS=', '\nstatic OSTime notch_motion_started') + part('static int notch_height_at(', 'static int notch_morph_height(') + part('static unsigned composite_notch(', '/* The Wii U SDL') + r"""
+""" + part('enum { NOTCH_MOTION_MS=', '\nstatic OSTime notch_motion_started') + part('static int notch_height_at(', 'static int notch_morph_height(') + part('enum { NOTCH_EDGE_HEIGHT=', 'static uint32_t notch_under_pixel') + part('typedef struct {int lo,hi;NotchCoverage edge[24];} NotchRow;','static uint32_t notch_face_tone(') + part('static unsigned notch_short_gpu(', '/* The Wii U SDL') + r"""
 int main(void){
     SDL_Renderer r=0;SDL_Texture front={3,197},back={4,239};
     const int small=198,large=416;assert(NOTCH_MOTION_MS>=220&&NOTCH_MOTION_MS<=300);
@@ -77,10 +105,26 @@ int main(void){
     composite_notch(&r,&front,&back,gpu_notch_started+80);
     assert(last_src.y+last_src.h==DOCK_TOP+large);
     assert(last_dst.y+last_dst.h<DOCK_TOP+305);
+    /* Short entrance/exit must execute the actual silhouette, not paint
+       a cropped full-width slab. Both materials finish at precisely h. */
+    for(solid_style=0;solid_style<3;solid_style++)for(int close=0;close<2;close++){
+        gpu_notch_from=close?small:0;gpu_notch_goal=close?0:small;gpu_notch_back_extent=gpu_notch_from;
+        unsigned short_frames=0;
+        for(unsigned ms=1;ms<NOTCH_MOTION_MS;ms++){
+            int h=notch_height_at(gpu_notch_from,gpu_notch_goal,ms);
+            if(h<=0||h>=48)continue;
+            shape_draws=0;drawn_bottom=0;
+            composite_notch(&r,&front,&back,gpu_notch_started+ms);
+            assert(shape_draws>0&&drawn_bottom==DOCK_TOP+h&&renderer_blend==3);
+            assert(last_texture==(close?&front:&back)&&last_dst.y==DOCK_TOP&&last_dst.h==h);
+            assert(back.blend==4&&back.alpha==239);++short_frames;
+        }
+        assert(short_frames>0);
+    }
 }
 """
 with tempfile.TemporaryDirectory() as d:
  p=Path(d);(p/'check.c').write_text(code,'utf8');exe='check.exe' if os.name=='nt' else 'check'
- subprocess.run(['cl','/nologo','/std:c11','/utf-8','check.c'] if shutil.which('cl') else ['cc','-std=c11','check.c','-o',exe],cwd=p,check=True)
+ subprocess.run(['cl','/nologo','/std:c11','/utf-8','check.c'] if shutil.which('cl') else ['cc','-std=c11','check.c','-lm','-o',exe],cwd=p,check=True)
  subprocess.run([str(p/exe)],cwd=p,check=True)
 print("Minus opens the real and simulated notch; ZR drawer renders distinct intermediate heights in both directions, including reversal and exact footer source. Sample close-all wiring verified.")

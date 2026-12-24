@@ -1,6 +1,6 @@
 /* Independent Now Playing overlay: a small cached card, no full scene upload
  * for its timer or entrance. Transport is always the existing music session. */
-static bool np_tile_ready;
+static bool np_tile_ready,np_tile_hint;
 static unsigned np_tile_rev,np_tile_appearance,np_tile_generation,np_tile_art_rev;
 static const uint32_t *np_tile_art;
 static unsigned np_tile_aw,np_tile_ah;
@@ -26,23 +26,25 @@ static void np_art(Rect r,const uint32_t *art,unsigned w,unsigned h){
         uint32_t p=art[(size_t)(yy*h/dh)*w+xx*w/dw];if(p&255)horizontal(ox+xx,oy+yy,1,album_on(p,beige));
     }
 }
-static void np_toast_card(int x,int y,const uint32_t *art,unsigned aw,unsigned ah){
+static void np_toast_card(int x,int y,const uint32_t *art,unsigned aw,unsigned ah,bool hint){
     pill((Rect){x,y,NP_W,NP_H},8,accent);
     pill((Rect){x+1,y+1,NP_W-2,NP_H-2},7,cream);
     np_art((Rect){x+9,y+9,54,54},art,aw,ah);
-    fit_label(x+73,y+13,NP_W-84,2,muted,cc_text(CC_TX_NOW_PLAYING));
+    fit_label(x+73,y+13,NP_W-(hint?148:84),2,muted,cc_text(CC_TX_NOW_PLAYING));
+    if(hint)fit_label(x+NP_W-61,y+13,52,1,muted,"L + R");
     fit_label(x+73,y+36,NP_W-84,2,ink,audio_current());
 }
 static void np_cache_toast(const UiView *v){
     unsigned w=0,h=0;const uint32_t *art=audio_music_art(true,&w,&h);
-    if(np_tile_ready&&np_tile_rev==v->now_music.revision&&np_tile_appearance==appearance_rev&&np_tile_art_rev==v->now_music.art_revision&&np_tile_art==art&&np_tile_aw==w&&np_tile_ah==h)return;
+    const bool hint=v->gamepad_control&&!v->wiimote_control;
+    if(np_tile_ready&&np_tile_hint==hint&&np_tile_rev==v->now_music.revision&&np_tile_appearance==appearance_rev&&np_tile_art_rev==v->now_music.art_revision&&np_tile_art==art&&np_tile_aw==w&&np_tile_ah==h)return;
     Rect old_clip=sc_clip;CcContentClip old_content=content_clip;
     for(int y=0;y<NP_H;y++){memcpy(np_backup+y*NP_W,canvas+y*WIDTH,NP_W*sizeof(uint32_t));memset(canvas+y*WIDTH,0,NP_W*sizeof(uint32_t));}
     content_clip.count=0;sc_clip=(Rect){0,0,NP_W,NP_H};
-    np_toast_card(0,0,art,w,h);
+    np_toast_card(0,0,art,w,h,hint);
     for(int y=0;y<NP_H;y++){memcpy(np_tile+y*NP_W,canvas+y*WIDTH,NP_W*sizeof(uint32_t));memcpy(canvas+y*WIDTH,np_backup+y*NP_W,NP_W*sizeof(uint32_t));}
     sc_clip=old_clip;content_clip=old_content;
-    np_tile_ready=true;np_tile_rev=v->now_music.revision;np_tile_appearance=appearance_rev;np_tile_art_rev=v->now_music.art_revision;np_tile_art=art;np_tile_aw=w;np_tile_ah=h;
+    np_tile_ready=true;np_tile_hint=hint;np_tile_rev=v->now_music.revision;np_tile_appearance=appearance_rev;np_tile_art_rev=v->now_music.art_revision;np_tile_art=art;np_tile_aw=w;np_tile_ah=h;
     if(++np_tile_generation==0)++np_tile_generation;
 }
 static void np_draw_overlay(SDL_Renderer *out,const UiView *v,OSTime tick){
@@ -52,7 +54,7 @@ static void np_draw_overlay(SDL_Renderer *out,const UiView *v,OSTime tick){
     unsigned e=np_elapsed(now,v->now_music.since),bar=(NP_W-18)*e/NP_TOAST_MS;
     if(!out){
         unsigned w=0,h=0;const uint32_t *art=audio_music_art(true,&w,&h);
-        np_toast_card(x,74,art,w,h);pill((Rect){x+9,143,NP_W-18,3},1,beige);
+        np_toast_card(x,74,art,w,h,v->gamepad_control&&!v->wiimote_control);pill((Rect){x+9,143,NP_W-18,3},1,beige);
         if(bar)pill((Rect){x+9,143,(int)bar,3},1,accent);return;
     }
     np_cache_toast(v);
@@ -89,7 +91,7 @@ static void np_draw_modal(const UiView *v){
     fit_label(160,107,438,3,ink,cc_text(CC_TX_NOW_PLAYING));
     unsigned w=0,h=0;const uint32_t *art=audio_music_art(false,&w,&h);
     np_art((Rect){162,143,112,112},art,w,h);
-    fit_label(291,150,398,3,ink,audio_current());
+    cloud_wrap(291,148,398,2,ink,audio_current(),2);
     for(unsigned i=0;i<3;i++){
         NpBox btn=np_control(i);Rect r={btn.x,btn.y,btn.w,btn.h};
         pill(r,8,v->now_music.focus==i?accent:beige);uint32_t c=v->now_music.focus==i?cream:ink;
@@ -102,11 +104,11 @@ static void np_draw_modal(const UiView *v){
     uint32_t pos=0,dur=0;
     if(audio_music_timeline(&pos,&dur)&&dur){
         if(v->now_music.drag==2)pos=v->now_music.preview_position;
-        if(pos>dur)pos=dur;char a[18],z[18];np_time_label(a,sizeof a,pos);np_time_label(z,sizeof z,dur-pos);
+        if(pos>dur)pos=dur;char a[18],z[18];np_time_label(a,sizeof a,pos);np_time_label(z+1,sizeof z-1,dur-pos);z[0]='-';
         fit_label(162,321,124,2,ink,a);fit_label(635,321,62,2,ink,z);
         np_slider((Rect){NP_SLIDER_X,330,NP_SLIDER_W,9},(unsigned)((uint64_t)pos*100/dur),v->now_music.focus==4);
     }else fit_label(162,321,525,2,muted,cc_text(CC_TX_NOW_LENGTH_UNKNOWN));
-    NpBox c=np_close_box();pill((Rect){c.x,c.y,c.w,c.h},8,beige);fit_label(c.x+10,c.y+8,c.w-20,2,ink,cc_text(CC_TX_NOW_CLOSE));
+    NpBox c=np_close_box();pill((Rect){c.x,c.y,c.w,c.h},8,beige);fit_label(c.x+10,c.y+8,c.w-20,2,ink,cc_text(CC_TX_CLOSE_0279));
 }
 static int np_touch(const UiView *v,int x,int y){
     uint64_t now=np_time();
