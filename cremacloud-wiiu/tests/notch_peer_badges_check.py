@@ -12,8 +12,8 @@ assert "notch_badge_text((Rect){x+22" in u and "notch_badge_text(pct,ink,text)" 
 sim=m[m.index('/* Dedicated preview consumes every interaction'):m.index('int rail=ui_workspace_section')]
 assert "demo_drop_open(id);" in sim and "view.notch_preview_probe_peer=id;" in sim
 confirm=m[m.index("if(p->sim){"):m.index('#include "notice_input.inc"')]
-assert "view.notch_preview_disconnected|=1u<<id;" in confirm
-assert confirm.index("view.notch_preview_disconnected|=1u<<id;")<confirm.index("connection_finish_drop(pool,")
+assert "view.notch_preview_disconnected|=mask;" in confirm
+assert confirm.index("view.notch_preview_disconnected|=mask;")<confirm.index("connection_finish_drop(pool,")
 assert "view.notch_preview_ips^=1u<<id" in sim and "if(!view.lan_private_ips)" in sim
 assert "connection_request_drop" not in sim and "send_queue_" not in sim and "buttons=0;hit=UI_NONE;" in sim
 assert m.count('view.notch_preview_ips=view.notch_preview_disconnected=0')==2
@@ -51,7 +51,8 @@ int main(void){
     UiView v={.connection_count=3};
     for(int mode=0;mode<2;++mode){
       v.notch_demo=mode;
-      if(mode)assert(ui_dock_link_action(&v,DOCK_SESSION_CLOSE)==UI_NONE);
+      assert(ui_dock_link_action(&v,DOCK_SESSION_CLOSE)==UI_ALL);
+      if(mode){v.hosting=true;assert(ui_dock_link_action(&v,DOCK_SESSION_STOP)==UI_NONE);v.hosting=false;}
       for(unsigned row=0;row<2;++row){
         Rect r={37,106+132*(int)row,775,125},drop=dock_card_action(r,DOCK_PEER_DROP),test=dock_card_action(r,DOCK_PEER_TEST),ip=dock_card_action(r,DOCK_PEER_IP);
         assert(test.x+test.w<drop.x);

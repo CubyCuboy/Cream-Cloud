@@ -13,7 +13,7 @@ s=r"""
 #include <assert.h>
 enum {LAN_MAX_SERVERS=8,QUEUE_BATCHES=4,QUEUE_MAX_TARGETS=3};
 typedef struct {char host[16],name[80],type[24];unsigned port;}LanServer;
-""" + rc('peer_drop.h').replace('#include "lan.h"','').replace('#pragma once','') + r"""
+""" + rc('peer_drop.h').replace('#include "lan.h"','').replace('#pragma once','') + rc('preview_peers.h').replace('#pragma once','') + rc('transfer_preview.h').replace('#pragma once','') + r"""
 typedef enum {QUEUED,PACKING,UPLOADING,SENT,OFFERED,SEND_REJECTED,SEND_FAILED,SEND_CANCELLED,RECONNECTING} SendState;
 typedef struct {LanServer device;SendState state;bool interrupted,yielded,priority,paused,pause_requested,can_pause;
  unsigned started_at,ended_at,attempts,progress;char offer_id[48],error[220];struct{char id[33];unsigned offset;}resume;}Destination;
@@ -28,13 +28,19 @@ static Batch batches[QUEUE_BATCHES];static unsigned revision;
 #define lan_offer_result(id) 0
 """ + cut(q,'static bool unfinished(','static bool running(') + cut(q,'static bool send_drop_visit(','bool send_queue_withdraw(') + r"""
 typedef char OutboundLink;
-enum{ISSUE_RECEIVED,NC_RECEIVE_FAIL,SOUND_ACCEPT,SOUND_ERROR,SOUND_BACK,SOUND_DISCONNECT};
+enum{ISSUE_RECEIVED,NC_RECEIVE_FAIL,SOUND_ACCEPT,SOUND_ERROR,SOUND_BACK,SOUND_DISCONNECT,SOUND_OPEN};
 enum{VPAD_BUTTON_B=2,VPAD_BUTTON_A=1,VPAD_BUTTON_LEFT=4,VPAD_BUTTON_RIGHT=8,VPAD_BUTTON_UP=16,VPAD_BUTTON_DOWN=32};
 static PeerDropPlan drop_pending,drop_check;
-static struct {PeerDropPlan *drop_plan;unsigned notch_preview_disconnected,notch_preview_cancelled,notch_preview_probe_peer,notch_preview_probe,notch_preview_ips;
+typedef int CcTextId;
+enum {CC_TX_TV_SCREENSHOT_PNG_0257,CC_TX_WII_U_ACCOUNT_ZIP_0334,CC_TX_SAMPLE_VIDEO_MP4_1093,CC_TX_MARIO_KART_8_ZIP_1281,CC_TX_SAMPLE_PROFILE_ZIP_0759,CC_TX_DRC_SCREENSHOT_PNG_0256};
+typedef struct {PeerDropPlan *drop_plan;unsigned notch_preview_disconnected,notch_preview_cancelled,notch_preview_probe_peer,notch_preview_probe,notch_preview_ips;
  int notch_preview_focus,notch_preview_peer,notch_preview_transfer,notch_preview_tab,notch_preview_level,notch_preview_changed;
- bool hosting;struct{int notice_kind;} issues[1];}view;
-static void drop_collect(PeerDropPlan *p){p->count=0;p->ambiguous=false;send_queue_drop_list(p);}
+ unsigned notch_preview_scenario,notch_preview_completed,notch_preview_paused;TransferPreview preview_queue;
+ bool hosting,notch_demo;size_t connection_count;struct{LanServer device;}connections[3];struct{int notice_kind;} issues[1];}UiView;
+static UiView view,demo;
+static const UiView *ui_inbox_model(const UiView *v){return &demo;}
+""" + cut(main,'static void drop_collect_demo(','static void drop_collect(') + r"""
+static void drop_collect(PeerDropPlan *p){p->count=0;p->ambiguous=false;if(p->sim)drop_collect_demo(p);else send_queue_drop_list(p);}
 static unsigned drops;
 #define ui_notch_preview_peer_count(v) 1
 #define ui_notch_preview_transfer_count(v) 1
@@ -44,7 +50,7 @@ static unsigned drops;
 #define audio_play(s) ((void)0)
 #define audio_connection_notice(s) ((void)0)
 #define add_transfer_issue(...) ((void)0)
-""" + cut(main,'static bool drop_refresh(','static void drop_open(') + cut(main,'static void drop_input(','#include "notice_input.inc"') + r"""
+""" + cut(main,'static bool drop_refresh(','static void demo_drop_open(') + cut(main,'static void demo_drop_all_open(','static void connection_request_drop(') + cut(main,'static void drop_input(','#include "notice_input.inc"') + r"""
 int main(void){
  bool host=false,listener=false;size_t closing=0;
  LanServer a={.host="192.0.2.1",.name="PC",.port=123}, b={.host="192.0.2.2",.name="Phone",.port=123};
@@ -73,6 +79,21 @@ int main(void){
  assert(batches[1].targets[0].state==SEND_FAILED&&batches[2].targets[0].state==SEND_FAILED);
  batches[1].targets[0].state=QUEUED;batches[1].targets[0].device.port=124;
  drop_collect(&drop_pending);assert(drop_pending.ambiguous&&!send_queue_drop_apply(&drop_pending)&&batches[1].targets[0].state==QUEUED);
+ /* The same entry point invoked by the simulated Equipos footer. A canceled
+    review changes neither sample nor real state. A confirmed review cancels
+    only the synthetic LAN rows, never the combined scenario's Drive rows. */
+ view=(UiView){.notch_preview_scenario=4,.notch_preview_level=2,.notch_preview_ips=7,.notch_preview_probe_peer=1,.notch_preview_probe=20};
+ demo=(UiView){.notch_demo=true,.connection_count=3};
+ demo.connections[0].device=a;demo.connections[1].device=b;
+ demo.connections[2].device=(LanServer){.host="192.0.2.3",.name="PC 2"};
+ preview_reset(&view.preview_queue,100);
+ demo_drop_all_open();assert(view.drop_plan&&drop_pending.sim&&drop_pending.peers_n==3&&drop_pending.count==4&&drop_demo_mask(&drop_pending)==7);
+ for(size_t i=0;i<drop_pending.count;++i)assert(drop_pending.ops[i].key%3!=2&&drop_pending.ops[i].peer==drop_pending.ops[i].key%3);
+ drop_input(DROP_NO,0,NULL,NULL,&closing,&host,&listener);
+ assert(!view.drop_plan&&!view.notch_preview_cancelled&&!view.notch_preview_disconnected&&drops==1);
+ demo_drop_all_open();drop_input(DROP_YES,0,NULL,NULL,&closing,&host,&listener);
+ assert(!view.drop_plan&&view.notch_preview_disconnected==7&&view.notch_preview_cancelled==27);
+ assert(!view.notch_preview_ips&&!view.notch_preview_probe&&drops==1&&batches[1].targets[0].state==QUEUED);
  return 0;
 }
 """

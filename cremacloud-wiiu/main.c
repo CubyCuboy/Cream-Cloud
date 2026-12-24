@@ -1848,22 +1848,29 @@ static void connection_finish_drop(OutboundLink *pool,const LanServer *peer,LanS
     }
 }
 static PeerDropPlan drop_pending,drop_check;
-static void drop_collect(PeerDropPlan *p){
-    p->count=0;p->ambiguous=false;
-    if(p->sim){
+static void drop_collect_demo(PeerDropPlan *p){
         unsigned gone=view.notch_preview_cancelled|view.notch_preview_completed;
         unsigned scenario=view.notch_preview_scenario;
         static const CcTextId names[]={CC_TX_TV_SCREENSHOT_PNG_0257,CC_TX_WII_U_ACCOUNT_ZIP_0334,CC_TX_SAMPLE_VIDEO_MP4_1093,
                                       CC_TX_MARIO_KART_8_ZIP_1281,CC_TX_SAMPLE_PROFILE_ZIP_0759,CC_TX_DRC_SCREENSHOT_PNG_0256};
-        for(unsigned i=0;i<6;++i)if(!(gone&(1u<<i))&&(i%3==1?1u:0u)==p->demo_id &&
+        for(unsigned i=0;i<6;++i)if(!(gone&(1u<<i)) &&
             (scenario==4||(i<3&&scenario==3)||(i>=3&&scenario==2))){
+            /* Drive rows in the combined scenario are not LAN operations:
+               closing sample LAN must leave both cloud transfers running. */
+            if(scenario==4 && i%3==2)continue;
+            unsigned id=i%3==1?1u:0u;
+            char host[16];snprintf(host,sizeof(host),"192.0.2.%u",id+1);
+            size_t peer=drop_peer_index(p,host);
+            if(peer==p->peers_n)continue;
             uint64_t ms=view.preview_queue.elapsed[i];
             unsigned active=preview_order_at(&view.preview_queue,i<3?0:3,0,gone,view.notch_preview_paused);
             DropPhase phase=view.notch_preview_paused&(1u<<i)?DP_PAUSED:i!=active?DP_WAITING:DP_NORMAL;
-            drop_metrics(drop_append(p,0,i<3?DROP_RECEIVE:DROP_SEND,i,cc_text(names[i])),(int)(ms*100/preview_duration(i)),ms,phase);
+            drop_metrics(drop_append(p,(unsigned)peer,i<3?DROP_RECEIVE:DROP_SEND,i,cc_text(names[i])),(int)(ms*100/preview_duration(i)),ms,phase);
         }
-        return;
-    }
+}
+static void drop_collect(PeerDropPlan *p){
+    p->count=0;p->ambiguous=false;
+    if(p->sim){drop_collect_demo(p);return;}
     for(size_t i=0;i<view.connection_count;++i){const LanServer *d=&view.connections[i].device;
         size_t j=drop_peer_index(p,d->host);if(j<p->peers_n&&(p->peers[j].port!=d->port||
           strcmp(p->peers[j].type,d->type)||strcmp(p->peers[j].name,d->name)))p->ambiguous=true;
@@ -1900,7 +1907,7 @@ static bool drop_refresh(PeerDropPlan *p){
 static void drop_open(const LanServer *peer,size_t n,bool stop,unsigned demo_id){
     if(!peer||!n||n>DROP_PEERS||view.drop_plan)return;
     PeerDropPlan *p=&drop_pending;p->peers_n=0;p->count=0;p->first=0;p->yes=p->changed=false;
-    p->stop_host=stop;p->sim=demo_id<PREVIEW_PEER_LIMIT;p->demo_id=demo_id;
+    p->stop_host=stop;p->sim=demo_id<PREVIEW_PEER_LIMIT||demo_id==PREVIEW_DROP_ALL;p->demo_id=demo_id;
     for(size_t i=0;i<n;++i)if(peer[i].host[0]&&drop_peer_index(p,peer[i].host)==p->peers_n)p->peers[p->peers_n++]=peer[i];
     if(!p->peers_n)return;
     drop_collect(p);view.drop_plan=p;audio_play(SOUND_OPEN);
@@ -1910,6 +1917,16 @@ static void demo_drop_open(unsigned id){
     LanServer p={0};snprintf(p.host,sizeof(p.host),"192.0.2.%u",id+1);
     snprintf(p.name,sizeof(p.name),"%s%s",cc_text(id==1?CC_TX_SAMPLE_PHONE_0620:CC_TX_SAMPLE_PC_0737),id==2?" 2":"");
     drop_open(&p,1,false,id);
+}
+static void demo_drop_all_open(void){
+    /* Same modal and exact peer snapshot as an individual disconnect, but
+       entirely backed by the simulation model. The real view is never used. */
+    const UiView *demo=ui_inbox_model(&view);
+    if(!demo || !demo->notch_demo || !demo->connection_count)return;
+    LanServer peers[PREVIEW_PEER_LIMIT];
+    size_t n=demo->connection_count<PREVIEW_PEER_LIMIT?demo->connection_count:PREVIEW_PEER_LIMIT;
+    for(size_t i=0;i<n;++i)peers[i]=demo->connections[i].device;
+    drop_open(peers,n,false,PREVIEW_DROP_ALL);
 }
 static void connection_request_drop(OutboundLink *pool,const LanServer *peer,LanServer *closing,size_t *count){
     (void)pool;(void)closing;(void)count;drop_open(peer,1,false,PREVIEW_PEER_LIMIT);
@@ -1929,10 +1946,11 @@ static void drop_input(int hit,uint32_t buttons,OutboundLink *pool,LanServer *cl
         drop_collect(p);p->changed=true;p->first=0;p->yes=false;audio_play(SOUND_ERROR);return;
     }
     if(p->sim){
-        unsigned id=p->demo_id;view.notch_preview_disconnected|=1u<<id;
+        unsigned mask=drop_demo_mask(p);
+        view.notch_preview_disconnected|=mask;
         for(size_t i=0;i<p->count;++i)view.notch_preview_cancelled|=1u<<(unsigned)p->ops[i].key;
-        if(view.notch_preview_probe_peer==id)view.notch_preview_probe=0;
-        view.notch_preview_ips&=~(1u<<id);view.notch_preview_focus=-1;
+        if(view.notch_preview_probe_peer<PREVIEW_PEER_LIMIT && (mask&(1u<<view.notch_preview_probe_peer)))view.notch_preview_probe=0;
+        view.notch_preview_ips&=~mask;view.notch_preview_focus=-1;
         view.notch_preview_peer=view.notch_preview_transfer=0;
         if(!ui_notch_preview_peer_count(&view)){view.notch_preview_tab=ui_notch_preview_step(&view,1);
             if(!ui_notch_preview_transfer_count(&view))view.notch_preview_level=0;}
@@ -3482,7 +3500,7 @@ int main(int argc, char **argv)
                     if(view.notch_preview_level&&view.notch_preview_tab==DOCK_ALERTS)view.notch_preview_tab=ui_notch_preview_step(&view,1);
                     view.notch_preview_changed=now;dirty=true;
                 }
-            }else if((hit==UI_DOCK_DETAILS || ((buttons&VPAD_BUTTON_ZR)&&view.notch_preview_level)) && view.notch_preview_tab!=DOCK_ALERTS){
+            }else if(view.notch_preview_level && (hit==UI_DOCK_DETAILS || (buttons&VPAD_BUTTON_ZR)) && view.notch_preview_tab!=DOCK_ALERTS){
                 if(ui_dock_allows_expansion() && ui_dock_has_content(ui_inbox_model(&view))){
                     view.notch_preview_level=view.notch_preview_level==2?1:2;view.notch_preview_focus=-1;
                     view.notch_preview_changed=now;dirty=true;
@@ -3492,7 +3510,8 @@ int main(int argc, char **argv)
                     view.alerts_modal=true;view.alerts_cursor=0;view.inbox=(NoticeNav){.col=NC_MENU};
                     audio_play(SOUND_TAB);dirty=true;
                 }
-            }else if(hit==UI_NOTCH_DEMO_PIN || (hit<=UI_DOCK_PIN_ROW0&&hit>=UI_DOCK_PIN_ROW3) || (buttons&VPAD_BUTTON_Y)){
+            }else if(hit==UI_NOTCH_DEMO_PIN || (hit<=UI_DOCK_PIN_ROW0&&hit>=UI_DOCK_PIN_ROW3) ||
+                      ((buttons&VPAD_BUTTON_Y) && !(view.notch_preview_level==2 && view.notch_preview_tab==DOCK_LINKS))){
                 if(hit<=UI_DOCK_PIN_ROW0&&hit>=UI_DOCK_PIN_ROW3){
                     unsigned visible=view.notch_preview_level==2?2:3;
                     size_t first=ui_scroll_dock_base(view.notch_preview_transfer<visible?0:view.notch_preview_transfer-visible+1);
@@ -3546,7 +3565,9 @@ int main(int argc, char **argv)
                         hit=ui_preview_peer_action(&view,view.notch_preview_focus);
                 }
                 unsigned id=preview_peer_id(view.notch_preview_scenario,view.notch_preview_disconnected,view.notch_preview_peer);
-                if(detail && (hit==UI_DROP_LINK || (buttons&VPAD_BUTTON_X)) && id<PREVIEW_PEER_LIMIT &&
+                if(detail && peers && (hit==UI_ALL || (buttons&VPAD_BUTTON_Y))){
+                    demo_drop_all_open();
+                }else if(detail && (hit==UI_DROP_LINK || (buttons&VPAD_BUTTON_X)) && id<PREVIEW_PEER_LIMIT &&
                    !(view.notch_preview_disconnected&(1u<<id))){
                     demo_drop_open(id);
                 }else if(id<PREVIEW_PEER_LIMIT && (hit==UI_DOCK_PEER_IP||(buttons&VPAD_BUTTON_STICK_R))){

@@ -2498,6 +2498,7 @@ enum { DOCK_SUMMARY_ROWS=3 };
 static Rect dock_summary_row(unsigned row){return (Rect){38,104+(int)row*52,772,47};}
 static size_t dock_summary_first(size_t chosen){return chosen<DOCK_SUMMARY_ROWS?0:chosen-DOCK_SUMMARY_ROWS+1;}
 static unsigned dock_summary_height(const UiView *view);
+static int notch_visible_extent(void);
 static const UiView *notch_preview_view(const UiView *view);
 static const DriveView *notch_drive(const UiView *view)
 {
@@ -2525,9 +2526,9 @@ static const Rect delete_cancel = {151,280,237,44}, delete_accept = {465,280,237
 int ui_dock_link_action(const UiView *view,int focus)
 {
     if(focus<0 || focus>=DOCK_LINK_ACTION_COUNT)return UI_NONE;
-    /* The isolated sample supports all per-device actions (including drop),
-       but never offers the real session-wide stop/close controls. */
-    if(view->notch_demo && focus>=DOCK_SESSION_IP)return UI_NONE;
+    /* Simulation shares the same close confirmation; actual host shutdown
+       and host IP actions are never exposed by the sample. */
+    if(view->notch_demo && focus==DOCK_SESSION_STOP)return UI_NONE;
     const int actions[]={UI_TEST_LINK,UI_DOCK_PEER_IP,UI_DROP_LINK,UI_LAN_SHOW_IP,UI_ALL,UI_STOP};
     const bool enabled=focus==DOCK_PEER_IP?view->connection_count&&!view->lan_private_ips:
         focus==DOCK_SESSION_IP?false:
@@ -3077,7 +3078,17 @@ int ui_touch(int x, int y, const UiView *view)
             panel=notch_preview_view(view);detail=view->notch_preview_level==2;
         }
         unsigned available[3];
-        if(panel && ui_dock_tabs(panel,available) && panel->dock_tab!=DOCK_ALERTS && contains(detail?dock_detail_footer(panel):dock_summary_footer(dock_summary_height(panel)),x,y))return UI_DOCK_DETAILS;
+        if(panel && ui_dock_tabs(panel,available) && panel->dock_tab!=DOCK_ALERTS){
+            Rect handle=detail?dock_detail_footer(panel):dock_summary_footer(dock_summary_height(panel));
+            const int extent=notch_visible_extent();
+            if(extent>=0 && y>=DOCK_TOP){
+                /* Do not hit-test rows hidden behind the moving drawer edge.
+                   The actual moving handle can still reverse the animation. */
+                handle.y=DOCK_TOP+extent-handle.h;
+                return extent>=48 && contains(handle,x,y)?UI_DOCK_DETAILS:UI_NONE;
+            }
+            if(contains(handle,x,y))return UI_DOCK_DETAILS;
+        }
     }
     sc_map(view,&x,&y);
     if(y>=70 && !view->queue_open && legacy_pane(view) &&
@@ -3177,6 +3188,8 @@ static int ui_touch_at(int x,int y,const UiView *view)
             int scrolled=dock_scroll_touch(demo,x,y);if(scrolled!=UI_NONE)return scrolled;
             if(n && contains(level==2?dock_detail_footer(demo):dock_summary_footer(dock_summary_height(demo)),x,y))return UI_DOCK_DETAILS;
             if(demo->dock_tab==DOCK_LINKS){
+                if(level==2 && contains(dock_link_button(DOCK_SESSION_CLOSE),x,y))
+                    return ui_dock_link_action(demo,DOCK_SESSION_CLOSE);
                 size_t first=sc_index(level==2?dock_peer_first(demo->dock_peer):dock_summary_first(demo->dock_peer));
                 for(unsigned row=0;row<(level==2?DOCK_DETAIL_PEERS:DOCK_SUMMARY_ROWS)&&first+row<demo->connection_count;++row){
                     Rect r=level==2?dock_peer_card(row,demo->connection_count):dock_summary_row(row);
@@ -3197,7 +3210,6 @@ static int ui_touch_at(int x,int y,const UiView *view)
         if(contains(demo_play,x,y)||contains(demo_tab_prev,x,y))return UI_NOTCH_DEMO_PLAY;
         if(contains(demo_tab_next,x,y)){
             if(view->notch_preview_scenario>=2)return UI_DEMO_FREEZE;
-            if(demo->dock_tab==DOCK_LINKS&&demo->connection_count)return UI_DOCK_DETAILS;
         }
         NotchTransfer item;
         if(contains(demo_pin,x,y)&&notch_header_transfer(demo,&item))return UI_NOTCH_DEMO_PIN;
@@ -7408,8 +7420,8 @@ static void draw_notch_controls(const UiView *view)
         pill(r,9,border);pill((Rect){r.x+1,r.y,r.w-2,r.h-1},8,cream);
         for(int x=r.x+7;x<r.x+r.w-5;x+=7)horizontal(x,r.y+2,4,icon_mix(cream,muted,148));
         int cx=r.x+r.w/2,cy=r.y+r.h/2;
-        if(visible_pad_button(PAD_ZR)){
-            draw_pad_button(cx-pad_width(PAD_ZR)/2,cy-14,PAD_ZR,pad_colors(view->queue_open));
+        if(visible_pad_button(PAD_MINUS)){
+            draw_pad_button(cx-pad_width(PAD_MINUS)/2,cy-14,PAD_MINUS,pad_colors(view->queue_open));
             cy=r.y+r.h-6;
         }
         for(int i=-4;i<=4;i++)
@@ -11891,13 +11903,12 @@ static void draw_notch_preview(const UiView *view)
     shortcut_id(demo_back,CC_TX_B_BACK_0208);
     shortcut_id(demo_tab_prev,CC_TX_OPEN_1215);
     if(which>=2)shortcut_id(demo_tab_next,view->preview_halted?CC_TX_X_RESUME_1123:CC_TX_X_PAUSE_1120);
-    else if(view->dock_tab==DOCK_LINKS && view->connection_count)shortcut_id(demo_tab_next,CC_TX_ZR_DETAILS_1158);
     NotchTransfer item;
     if(notch_header_transfer(view,&item))shortcut_state_id(demo_pin,view->notch_preview_pinned?CC_TX_Y_UNPIN_1143:CC_TX_Y_PIN_1144,view->notch_preview_pinned);
 #include "workspace_end.inc"
 }
 
-enum { NOTCH_MOTION_MS=232, NOTCH_REGION_X=20, NOTCH_REGION_W=814, NOTCH_REGION_H=HEIGHT-DOCK_TOP };
+enum { NOTCH_MOTION_MS=420, NOTCH_REGION_X=20, NOTCH_REGION_W=814, NOTCH_REGION_H=HEIGHT-DOCK_TOP };
 static OSTime notch_motion_started,gpu_notch_started,gpu_dock_tab_started;
 static int gpu_dock_tab_direction;
 static OSTime gpu_dock_exit_started;
@@ -11905,7 +11916,8 @@ static Rect gpu_dock_exit_source;
 static DockTransferPixels exit_ghosts,exit_survivors_from,exit_survivors_to;
 static bool exit_map_animation;static int exit_clip_bottom;
 
-static int gpu_notch_goal,gpu_notch_from;
+static int gpu_notch_goal,gpu_notch_from,gpu_notch_back_extent;
+static bool gpu_notch_pending_redraw;
 static unsigned transition_local;
 static bool transition_full_film,transition_photo;
 static int notch_motion_from,notch_motion_to;
@@ -11915,15 +11927,25 @@ static uint32_t *notch_underlay,*notch_previous;
 static int notch_height_at(int from,int to,unsigned elapsed)
 {
     if(elapsed>=NOTCH_MOTION_MS)return to;
-    const int64_t rest=NOTCH_MOTION_MS-(int)elapsed;
-    return to+(int)((int64_t)(from-to)*rest*rest*rest/
-        ((int64_t)NOTCH_MOTION_MS*NOTCH_MOTION_MS*NOTCH_MOTION_MS));
+    /* Smoothstep, with equal acceleration and deceleration. Both directions
+       stay visible through the middle of the drawer instead of snapping
+       almost all of the distance during the first few frames. */
+    const int64_t t=elapsed,d=NOTCH_MOTION_MS;
+    return from+(int)((int64_t)(to-from)*t*t*(3*d-2*t)/(d*d*d));
 }
 static int notch_morph_height(OSTime now)
 {
     if(!notch_motion_started)return notch_motion_to;
     return notch_height_at(notch_motion_from,notch_motion_to,
         (unsigned)OSTicksToMilliseconds(now-notch_motion_started));
+}
+
+static int notch_visible_extent(void){
+    const OSTime now=OSGetSystemTime();
+    if(gpu_notch_started && now-gpu_notch_started<OSMillisecondsToTicks(NOTCH_MOTION_MS))
+        return notch_height_at(gpu_notch_from,gpu_notch_goal,(unsigned)OSTicksToMilliseconds(now-gpu_notch_started));
+    if(notch_motion_started && now-notch_motion_started<OSMillisecondsToTicks(NOTCH_MOTION_MS))return notch_morph_height(now);
+    return -1;
 }
 
 static void draw_dock_transfers(const UiView *view){
@@ -12048,7 +12070,7 @@ static void draw_dock_panel(const UiView *view)
     sc_close();
         if(sc_partial_rows)return;
         if(!count)empty_panel((Rect){36,129,782,155},MASK(pattern_lan),MASK(empty_lan),cc_text(CC_TX_NO_CONNECTED_DEVICES_0948),cc_text(CC_TX_DEVICES_IN_THIS_SESSION_APPEAR_HERE_0580));
-        if(!view->notch_demo && count)shortcut_state_id(dock_link_button(DOCK_SESSION_CLOSE),CC_TX_LAN_CLOSE_SHORT_3050,view->dock_link_focus==DOCK_SESSION_CLOSE);
+        if(ui_dock_link_action(view,DOCK_SESSION_CLOSE)!=UI_NONE)shortcut_state_id(dock_link_button(DOCK_SESSION_CLOSE),CC_TX_LAN_CLOSE_SHORT_3050,view->dock_link_focus==DOCK_SESSION_CLOSE);
         if(!view->notch_demo && view->hosting)shortcut_state_id(dock_link_button(DOCK_SESSION_STOP),CC_TX_STOP_SERVER_0168,view->dock_link_focus==DOCK_SESSION_STOP);
     } else if (view->dock_tab == DOCK_ALERTS) {
         draw_issues(view,true);
@@ -12142,6 +12164,7 @@ static void render_notch_overlay(const UiView *view)
     if(!capture && (notch_options&NOTCH_REDUCE_MOTION)){
         notch_motion_to=goal;notch_motion_started=0;
     }
+    bool started_now=false;
     if(!capture && goal!=notch_motion_to) {
         if(!notch_previous)notch_previous=malloc((size_t)NOTCH_REGION_W*NOTCH_REGION_H*sizeof(uint32_t));
         if(!notch_underlay)notch_underlay=malloc((size_t)NOTCH_REGION_W*NOTCH_REGION_H*sizeof(uint32_t));
@@ -12151,6 +12174,7 @@ static void render_notch_overlay(const UiView *view)
         notch_motion_from=notch_morph_height(now);
         notch_motion_to=goal;
         notch_motion_started=notch_previous&&notch_underlay?now:0;
+        started_now=notch_motion_started!=0;
     }
     if(opened) {
         under=*view;under.queue_open=false;
@@ -12178,13 +12202,23 @@ static void render_notch_overlay(const UiView *view)
         for(int y=height;y<goal;++y)memcpy(notch_underlay+(size_t)y*NOTCH_REGION_W,
              canvas+(size_t)(DOCK_TOP+y)*WIDTH+NOTCH_REGION_X,NOTCH_REGION_W*sizeof(uint32_t));
         if(opened)draw_dock_panel(view);
+        if(height>=48 && height<goal){
+            for(int y=0;y<48;++y)memmove(canvas+(size_t)(DOCK_TOP+height-48+y)*WIDTH+NOTCH_REGION_X,
+                canvas+(size_t)(DOCK_TOP+goal-48+y)*WIDTH+NOTCH_REGION_X,NOTCH_REGION_W*sizeof(uint32_t));
+        }
         for(int y=height;y<goal;++y)memcpy(canvas+(size_t)(DOCK_TOP+y)*WIDTH+NOTCH_REGION_X,
              notch_underlay+(size_t)y*NOTCH_REGION_W,NOTCH_REGION_W*sizeof(uint32_t));
     } else {
         if(opened)draw_dock_panel(view);
-        for(int y=goal;y<height;++y)memcpy(canvas+(size_t)(DOCK_TOP+y)*WIDTH+NOTCH_REGION_X,
+        const int floor=goal>=48?goal-48:goal;
+        for(int y=floor;y<height;++y)memcpy(canvas+(size_t)(DOCK_TOP+y)*WIDTH+NOTCH_REGION_X,
              notch_previous+(size_t)y*NOTCH_REGION_W,NOTCH_REGION_W*sizeof(uint32_t));
+        if(height>=48 && notch_motion_from>=48 && height<notch_motion_from){
+            for(int y=0;y<48;++y)memcpy(canvas+(size_t)(DOCK_TOP+height-48+y)*WIDTH+NOTCH_REGION_X,
+                notch_previous+(size_t)(notch_motion_from-48+y)*NOTCH_REGION_W,NOTCH_REGION_W*sizeof(uint32_t));
+        }
     }
+    if(started_now)notch_motion_started=OSGetSystemTime();
 }
 
 static void draw_dock(const UiView *view)
@@ -12484,6 +12518,17 @@ static void draw_drop(const PeerDropPlan *p){
     card((Rect){76,43,702,399},accent,cream);
     fit_label(98,57,656,3,ink,cc_text(p->peers_n>1?CC_TX_DROP_MANY:CC_TX_DROP_TITLE));
     if(p->peers_n==1)fit_label(98,93,652,2,accent,p->peers[0].name[0]?p->peers[0].name:cc_text(CC_TX_DEVICE_0372));
+    else {
+        /* Include device identities even when no transfers are affected. */
+        char names[512]={0};size_t used=0;
+        for(size_t i=0;i<p->peers_n && used<sizeof(names)-1;++i){
+            int n=snprintf(names+used,sizeof(names)-used,"%s%s",i?"  /  ":"",
+                p->peers[i].name[0]?p->peers[i].name:cc_text(CC_TX_DEVICE_0372));
+            if(n<0 || (size_t)n>=sizeof(names)-used)break;
+            used+=(size_t)n;
+        }
+        fit_label(98,93,652,2,accent,names);
+    }
     cloud_wrap(99,120,650,1,muted,cc_text(p->ambiguous?CC_TX_DROP_SCOPE:p->changed?CC_TX_DROP_CHANGED:CC_TX_DROP_WARN),2);
     char count[96];if(p->count>DROP_VISIBLE)snprintf(count,sizeof(count),"%s: %u–%u / %u",cc_text(CC_TX_DROP_REVIEW),(unsigned)p->first+1,
         (unsigned)(p->first+DROP_VISIBLE<p->count?p->first+DROP_VISIBLE:p->count),(unsigned)p->count);
@@ -14024,8 +14069,11 @@ static unsigned composite_notch(SDL_Renderer *output,SDL_Texture *front,SDL_Text
     if(ms>=NOTCH_MOTION_MS){SDL_RenderCopy(output,front,NULL,NULL);return 1;}
     int h=notch_height_at(gpu_notch_from,gpu_notch_goal,ms);
     const bool opening=gpu_notch_goal>gpu_notch_from;
-    SDL_Rect patch={NOTCH_REGION_X,DOCK_TOP+(opening?h:gpu_notch_goal),NOTCH_REGION_W,
-                    opening?gpu_notch_goal-h:h-gpu_notch_goal};
+    /* On contraction conceal the destination footer until the moving footer
+       reaches it. Otherwise two detail handles appear at once. */
+    int floor=opening?h:gpu_notch_goal>=48?gpu_notch_goal-48:gpu_notch_goal;
+    SDL_Rect patch={NOTCH_REGION_X,DOCK_TOP+floor,NOTCH_REGION_W,
+                    opening?gpu_notch_goal-h:h-floor};
     SDL_RenderCopy(output,front,NULL,NULL);
     SDL_BlendMode backdrop_blend;Uint8 backdrop_alpha;
     SDL_GetTextureBlendMode(back,&backdrop_blend);SDL_GetTextureAlphaMod(back,&backdrop_alpha);
@@ -14044,8 +14092,8 @@ static unsigned composite_notch(SDL_Renderer *output,SDL_Texture *front,SDL_Text
         else{
             SDL_BlendMode blend;Uint8 alpha;
             SDL_GetTextureBlendMode(back,&blend);SDL_GetTextureAlphaMod(back,&alpha);
-            SDL_SetTextureBlendMode(back,SDL_BLENDMODE_BLEND);
-            SDL_SetTextureAlphaMod(back,(Uint8)((NOTCH_MOTION_MS-ms)*255/NOTCH_MOTION_MS));
+            SDL_SetTextureBlendMode(back,gpu_dock_exit_started?SDL_BLENDMODE_BLEND:SDL_BLENDMODE_NONE);
+            SDL_SetTextureAlphaMod(back,gpu_dock_exit_started?(Uint8)((NOTCH_MOTION_MS-ms)*255/NOTCH_MOTION_MS):255);
             /* During a row exit the GPU already paints the old cards as shrinking
                bubbles. Stretch the clean inset here instead of drawing them twice. */
             if(gpu_dock_exit_started){
@@ -14059,7 +14107,7 @@ static unsigned composite_notch(SDL_Renderer *output,SDL_Texture *front,SDL_Text
        Carry its entire footer/corners with the expanding/contracting panel.
        When transfers finish, the dedicated row-exit compositor owns it. */
     unsigned footer=0;
-    const int extent=opening?gpu_notch_goal:gpu_notch_from;
+    const int extent=opening?gpu_notch_goal:gpu_notch_back_extent;
     if(!gpu_dock_exit_started && extent>=48 && h>=48 && h!=extent){
         SDL_Rect source={NOTCH_REGION_X,DOCK_TOP+extent-48,NOTCH_REGION_W,48};
         SDL_Rect dest=source;dest.y=DOCK_TOP+h-48;
@@ -14191,7 +14239,7 @@ static void gpu_frame(const UiView *view, bool redraw)
         sc_rail_ready=sc_under_ready=sc_plane.valid=alerts_backdrop_ready=notch_backdrop_ready=false;
         dock_under_valid=dock_panel_valid=save_blur_ready=false;
         transition_start=gpu_dock_tab_started=gpu_notch_started=gpu_dock_exit_started=0;
-        notch_motion_started=0;gpu_notch_goal=notch_goal(view);gpu_clip_last_scene=0;
+        notch_motion_started=0;gpu_notch_goal=notch_goal(view);gpu_notch_pending_redraw=false;gpu_clip_last_scene=0;
         if(fresh_sim)have_frame=false; /* no stale menu in the very first simulator frame */
         redraw=true;
     }
@@ -14257,21 +14305,32 @@ static void gpu_frame(const UiView *view, bool redraw)
     static unsigned previous_dock_tab=DOCK_LINKS;
     const bool tab_changed=notch && gpu_notch_goal && previous_dock_tab!=view->dock_tab;
     previous_dock_tab=view->dock_tab;
+    bool notch_restart=false;
     if(!have_frame || warning_open || (notch_options&NOTCH_REDUCE_MOTION) || !previous_texture || (view&&(view->offer_open||view->alerts_modal))) {
         gpu_notch_started=gpu_dock_tab_started=0;gpu_notch_goal=notch;
+        redraw|=gpu_notch_pending_redraw;gpu_notch_pending_redraw=false;
     } else if(notch_changed){
-        const bool retarget=gpu_notch_started||gpu_dock_tab_started;
+        const int prior_goal=gpu_notch_goal;
         const int current=gpu_notch_started?notch_height_at(gpu_notch_from,gpu_notch_goal,
             (unsigned)OSTicksToMilliseconds(start-gpu_notch_started)):gpu_notch_goal;
         gpu_dock_tab_started=0;
-        gpu_notch_from=current;gpu_notch_goal=notch;
-        gpu_notch_started=start;
-        if((!retarget||transfer_exit)&&!(transfer_exit&&kept_warning))swap_scene_buffers();
+        gpu_notch_from=current;gpu_notch_goal=notch;gpu_notch_back_extent=prior_goal;
+        gpu_notch_started=start;notch_restart=true;
+        gpu_notch_pending_redraw=false;
+        /* On a quick ZR reversal the painted old endpoint becomes the new
+           back texture; current gives the visible height, not its source size. */
+        if(!(transfer_exit&&kept_warning))swap_scene_buffers();
         gpu_dock_exit_started=transfer_exit?start:0;
         transition_start=0;
         redraw=true;
     } else if(gpu_notch_started && start-gpu_notch_started>=OSMillisecondsToTicks(NOTCH_MOTION_MS)) {
         gpu_notch_started=0;
+        redraw|=gpu_notch_pending_redraw;gpu_notch_pending_redraw=false;
+    }
+    if(gpu_notch_started && !notch_restart && !tab_changed && !changed_model && !transfer_exit){
+        /* Keep the two endpoint textures immutable while the drawer moves.
+           Preview/progress ticks cannot spend the whole animation rerasterizing. */
+        gpu_notch_pending_redraw|=redraw;redraw=false;
     }
     if(gpu_dock_tab_started&&start-gpu_dock_tab_started>=OSMillisecondsToTicks(180))gpu_dock_tab_started=0;
     if(transfer_exit&&!notch_changed&&!gpu_notch_started){
@@ -14401,11 +14460,18 @@ static void gpu_frame(const UiView *view, bool redraw)
     if(transfer_exit && gpu_dock_exit_started &&
        !dock_prepare_exit(view,old_scope,&old_pixels,&dock_pixels))gpu_dock_exit_started=0;
     if (reset_output) clear_output(renderer);
-    unsigned draws = gpu_notch_started ? composite_notch(renderer,texture,previous_texture,start) :
+    /* Painting and uploading the target can take longer than an animation on
+       Wii U. Start the visual clock only AFTER both scene textures exist. */
+    const OSTime notch_present=OSGetSystemTime();
+    if(notch_restart && gpu_notch_started)gpu_notch_started=notch_present;
+    unsigned draws = gpu_notch_started ? composite_notch(renderer,texture,previous_texture,notch_present) :
                     gpu_dock_tab_started ? composite_dock_tab(renderer,texture,previous_texture,start):
                                   copy_scene(renderer,texture,previous_texture,start) + draw_motions(renderer,start);
-    draws += dock_exit_layer(renderer,texture,previous_texture,start);
-    if(!view->alerts_modal && !(compact_drawer&&view->workspace_nav))draws += draw_lan_motion(renderer,start) + draw_photo_output(renderer,view,start);
+    draws += dock_exit_layer(renderer,texture,previous_texture,gpu_notch_started?notch_present:start);
+    if(!view->alerts_modal && !(compact_drawer&&view->workspace_nav)){
+        if(!gpu_notch_started)draws+=draw_lan_motion(renderer,start);
+        draws+=draw_photo_output(renderer,view,start);
+    }
     if(!selected_early && gpu_clip_picture.w)video_present_picture();
     unsigned visible_clip=draw_gpu_clip(renderer);
     draws += visible_clip + draw_gpu_clip_progress(renderer,view,start);
@@ -14422,11 +14488,14 @@ static void gpu_frame(const UiView *view, bool redraw)
         SDL_RenderPresent(renderer);
         tv_swap=(unsigned)OSTicksToMicroseconds(OSGetSystemTime()-tv_submit);
         if (reset_output) clear_output(pad_renderer);
-        draws += gpu_notch_started ? composite_notch(pad_renderer,pad_texture,pad_previous,start) :
+        draws += gpu_notch_started ? composite_notch(pad_renderer,pad_texture,pad_previous,notch_present) :
             gpu_dock_tab_started ? composite_dock_tab(pad_renderer,pad_texture,pad_previous,start):
                               copy_scene(pad_renderer,pad_texture,pad_previous,start) + draw_motions(pad_renderer,start);
-        draws += dock_exit_layer(pad_renderer,pad_texture,pad_previous,start);
-        if(!view->alerts_modal && !(compact_drawer&&view->workspace_nav))draws += draw_lan_motion(pad_renderer,start) + draw_photo_output(pad_renderer,view,start);
+        draws += dock_exit_layer(pad_renderer,pad_texture,pad_previous,gpu_notch_started?notch_present:start);
+        if(!view->alerts_modal && !(compact_drawer&&view->workspace_nav)){
+            if(!gpu_notch_started)draws+=draw_lan_motion(pad_renderer,start);
+            draws+=draw_photo_output(pad_renderer,view,start);
+        }
         const unsigned pad_clip=draw_gpu_clip(pad_renderer);
         visible_clip|=pad_clip;
         draws += pad_clip + draw_gpu_clip_progress(pad_renderer,view,start);

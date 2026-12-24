@@ -229,9 +229,9 @@ assert(input_remote_has_button(PAD_LEFT) && input_remote_has_button(PAD_Y) && !i
     assert(disjoint(proto_nav_toggle,proto_nav_row(7)));
     assert(proto_nav_toggle.y+proto_nav_toggle.h<=HEIGHT);
     assert(UI_NAV_TOGGLE<UI_NAV0-7);
-    assert(notch_height_at(0,160,0)==0 && notch_height_at(0,160,232)==160);
-    assert(notch_height_at(416,0,0)==416 && notch_height_at(416,0,232)==0);
-    for(unsigned ms=1;ms<=232;++ms) {
+    assert(notch_height_at(0,160,0)==0 && notch_height_at(0,160,NOTCH_MOTION_MS)==160);
+    assert(notch_height_at(416,0,0)==416 && notch_height_at(416,0,NOTCH_MOTION_MS)==0);
+    for(unsigned ms=1;ms<=NOTCH_MOTION_MS;++ms) {
         assert(notch_height_at(0,160,ms)>=notch_height_at(0,160,ms-1));
         assert(notch_height_at(416,0,ms)<=notch_height_at(416,0,ms-1));
     }

@@ -18,6 +18,15 @@ static inline size_t drop_peer_index(const PeerDropPlan *p,const char *host){
     for(size_t i=0;i<p->peers_n;++i)if(!strcmp(p->peers[i].host,host))return i;
     return p->peers_n;
 }
+/* Sample identities are documentation-range addresses, never real LAN peers.
+   The mask describes precisely the devices reviewed in the confirmation. */
+static inline unsigned drop_demo_mask(const PeerDropPlan *p){
+    static const char *hosts[]={"192.0.2.1","192.0.2.2","192.0.2.3"};
+    unsigned mask=0;
+    for(size_t i=0;i<p->peers_n;++i)
+        for(unsigned j=0;j<3;++j)if(!strcmp(p->peers[i].host,hosts[j]))mask|=1u<<j;
+    return mask;
+}
 static inline DropOperation *drop_append(PeerDropPlan *p,unsigned peer,unsigned kind,uint64_t key,const char *name){
     if(p->count>=DROP_OPS||peer>=p->peers_n)return NULL;
     DropOperation *op=&p->ops[p->count++];*op=(DropOperation){.peer=peer,.kind=kind,.key=key,.percent=-1};
