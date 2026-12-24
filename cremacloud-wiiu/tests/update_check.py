@@ -92,7 +92,7 @@ static void mbedtls_sha256_free(mbedtls_sha256_context *c){EVP_MD_CTX_free(*c);}
 static atomic_bool canceled;
 """
 decl=cut("#define UPDATE_REPO","typedef struct { char *data")
-funcs=cut("static bool parse_version","static void fail(")+cut("static bool select_catalog(","static void check_release(")+cut("static int exclusive_file","static size_t download_cb")+cut("static bool verify_asset","static void install_release")
+funcs=cut("static bool parse_version","static void fail(")+cut("static bool select_catalog(","static void check_release(")+cut("static int exclusive_file","static size_t download_cb")+cut("static bool verify_asset",'#include "update_recovery_archive.inc"')
 selection_globals=r"""
 static UpdateCatalog release_catalog;
 static UpdateView view;
@@ -103,6 +103,77 @@ static char running_app[64]="sd/fake.wuhb",mount_path[16]="sd";
 static unsigned launches,loader_calls;
 static bool launch(bool installing){assert(installing);++launches;return true;}
 static bool loader_destination(void){++loader_calls;return false;}
+"""
+archive_fixture=r"""
+#include "update_transaction.h"
+#include "cream_paths.h"
+#ifdef _WIN32
+#include <direct.h>
+#define mkdir(p,m) _mkdir(p)
+#define fdopen _fdopen
+struct dirent {char d_name[MAX_PATH];};
+typedef struct {HANDLE h;WIN32_FIND_DATAA d;bool first;struct dirent item;} DIR;
+static DIR *opendir(const char *p){char pat[768];snprintf(pat,sizeof(pat),"%s/*",p);DIR *d=calloc(1,sizeof(DIR));assert(d);
+    d->h=FindFirstFileA(pat,&d->d);if(d->h==INVALID_HANDLE_VALUE){free(d);return NULL;}d->first=true;return d;}
+static struct dirent *readdir(DIR *d){if(d->first)d->first=false;else if(!FindNextFileA(d->h,&d->d))return NULL;
+    snprintf(d->item.d_name,sizeof(d->item.d_name),"%s",d->d.cFileName);return &d->item;}
+static void closedir(DIR *d){FindClose(d->h);free(d);}
+#define S_ISDIR(m) (((m)&_S_IFMT)==_S_IFDIR)
+#define S_ISREG(m) (((m)&_S_IFMT)==_S_IFREG)
+#else
+#include <dirent.h>
+#endif
+static char migration_sibling[448],migration_target[352];
+static int probe_path(const char *p,struct stat *st){return stat(p,st);}
+static bool apply_file(const char *p){struct stat st;return !probe_path(p,&st)&&S_ISREG(st.st_mode);}
+static bool apply_absent(const char *p){struct stat st;return probe_path(p,&st)!=0&&errno==ENOENT;}
+static bool flush_file(FILE *f){return fflush(f)==0;}
+static bool apply_verify(const char *p,void *expected){if(!apply_file(p))return false;FILE *f=fopen(p,"rb");if(!f)return false;
+    bool ok=verify_asset(f,NULL,(UpdateOffer*)expected);fclose(f);return ok;}
+#include "update_recovery_archive.inc"
+static void test_payload(const char *p,const unsigned char *bytes,size_t n){FILE *f=fopen(p,"wb");assert(f&&fwrite(bytes,1,n,f)==n);assert(!fclose(f));}
+static void archive_checks(const unsigned char *payload,const UpdateOffer *identity){
+    #define OLD "sd/" CC_UPDATE_LEGACY_DIR "/"
+    #define NEW "sd/" CC_UPDATE_ARCHIVE_DIR "/"
+    mkdir("sd",0777);mkdir("sd/wiiu",0777);mkdir("sd/wiiu/apps",0777);mkdir("sd/" CC_UPDATE_LEGACY_DIR,0777);
+    mkdir("sd/wiiu/apps/active",0777);
+    char dir[352];assert(recovery_directory(dir));
+    test_payload(OLD "Previous-1.wuhb",payload,128);assert(recovery_write_receipt(OLD "Previous-1.wuhb.meta",identity));
+    test_payload(OLD "Previous-2.wuhb",payload,128); /* Catalog only, no receipt */
+    test_payload(OLD "Previous-3.wuhb",(unsigned char*)"unknown",7);
+    assert(recovery_write_receipt(OLD "Previous-3.wuhb.meta",identity)); /* forged/stale digest */
+    test_payload(OLD "Previous-4.wuhb",payload,128);assert(recovery_write_receipt(OLD "Previous-4.wuhb.meta",identity));
+    test_payload(NEW "Previous-4.bak",(unsigned char*)"collision",9);
+    test_payload(OLD "Previous-5.wuhb",payload,128);assert(recovery_write_receipt(OLD "Previous-5.wuhb.meta",identity));
+    test_payload(NEW "Previous-5.bak",payload,128); /* redundant but verified */
+    test_payload(NEW "Previous-6.bak",payload,128);assert(recovery_write_receipt(OLD "Previous-6.wuhb.meta",identity)); /* interrupted */
+    test_payload(OLD "manual.wuhb",payload,128);
+    test_payload("sd/wiiu/apps/active/CreamCloud-Recovery-7.wuhb",payload,128);assert(recovery_write_receipt("sd/wiiu/apps/active/CreamCloud-Recovery-7.wuhb.meta",identity));
+    test_payload("sd/wiiu/apps/active/Cream_Cloud.wuhb",payload,128);
+    /* Without proven healthy boot journal, same-folder recovery is deliberately untouched. */
+    UpdateOffer recorded;assert(recovery_receipt(OLD "Previous-1.wuhb.meta",&recorded));
+    assert(apply_verify(OLD "Previous-1.wuhb",&recorded));
+    migrate_archive(CC_UPDATE_LEGACY_DIR "/Previous-1.wuhb",CC_UPDATE_ARCHIVE_DIR "/Previous-1.bak",NULL);
+    assert(apply_absent(OLD "Previous-1.wuhb")&&apply_verify(NEW "Previous-1.bak",(void*)identity));
+    migrate_recovery(NULL);
+    assert(apply_absent(OLD "Previous-1.wuhb")&&apply_verify(NEW "Previous-1.bak",(void*)identity));
+    assert(apply_file(NEW "Previous-1.bak.meta")&&apply_file(OLD "Previous-2.wuhb"));
+    assert(apply_file(OLD "Previous-3.wuhb")&&apply_absent(NEW "Previous-3.bak"));
+    assert(apply_file(OLD "Previous-4.wuhb")&&!apply_verify(NEW "Previous-4.bak",(void*)identity));
+    assert(apply_absent(OLD "Previous-5.wuhb")&&apply_verify(NEW "Previous-5.bak",(void*)identity));
+    assert(apply_file(NEW "Previous-6.bak.meta")&&apply_absent(OLD "Previous-6.wuhb.meta"));
+    assert(apply_file(OLD "manual.wuhb")&&apply_file("sd/wiiu/apps/active/CreamCloud-Recovery-7.wuhb"));
+    snprintf(migration_target,sizeof(migration_target),"wiiu/apps/active/Cream_Cloud.wuhb");
+    snprintf(migration_sibling,sizeof(migration_sibling),"wiiu/apps/active/CreamCloud-Recovery-7.wuhb");
+    atomic_store(&canceled,true);migrate_recovery(&release_catalog);assert(apply_file(OLD "Previous-2.wuhb"));
+    atomic_store(&canceled,false);migrate_recovery(&release_catalog);
+    assert(apply_absent(OLD "Previous-2.wuhb")&&apply_verify(NEW "Previous-2.bak",(void*)identity));
+    assert(apply_file(NEW "Previous-2.bak.meta")&&apply_file("sd/wiiu/apps/active/Cream_Cloud.wuhb"));
+    assert(apply_absent("sd/wiiu/apps/active/CreamCloud-Recovery-7.wuhb")&&apply_verify(NEW "Previous-7.bak",(void*)identity));
+    /* Directly attempting to migrate any manual bundle cannot affect it. */
+    migrate_archive("wiiu/apps/active/Cream_Cloud.wuhb",CC_UPDATE_ARCHIVE_DIR "/Previous-8.bak",&release_catalog);
+    assert(apply_file("sd/wiiu/apps/active/Cream_Cloud.wuhb")&&apply_absent(NEW "Previous-8.bak"));
+}
 """
 selection=cut("bool update_release_step(","bool update_recovery_available(")
 checks=r"""
@@ -179,6 +250,7 @@ int main(void){
     assert(exclusive_file("already.wuhb")==-1 && errno==EEXIST);
     f=fopen("already.wuhb","rb");char keep[9]={0};
     assert(f && fread(keep,1,8,f)==8 && !strcmp(keep,"previous"));fclose(f);
+    archive_checks(payload,&update);
     return 0;
 }
 """
@@ -199,7 +271,7 @@ defines["CATALOG_RELEASES"]=quote_json([release(older,body="Older exact notes"),
     release("0.0.2"),fix_a_doc,bad_digest,release(current),release("0.0.2"),release(future(11),prerelease=True)])
 with tempfile.TemporaryDirectory() as d:
     tmp=Path(d)
-    code=common+decl+funcs+selection_globals+selection+"\n".join(f"#define {k} {val}\n" for k,val in defines.items())+checks
+    code=common+decl+funcs+selection_globals+archive_fixture+selection+"\n".join(f"#define {k} {val}\n" for k,val in defines.items())+checks
     (tmp/"check.c").write_text(spanish_c(code),encoding="utf8")
     if shutil.which("cl"):
         name="check.exe"
@@ -210,4 +282,4 @@ with tempfile.TemporaryDirectory() as d:
         cmd=["cc","-std=c11",f"-I{root}","check.c",str(root/"third_party/cJSON.c"),"-lcrypto","-o",name]
     subprocess.run(cmd,cwd=tmp,check=True)
     subprocess.run([str(tmp/name)],cwd=tmp,check=True)
-print("Updater: ordered independently selectable fixes, exact tag/notes/SHA, explicit downgrade gate, stable secure origin and exclusive destination passed.")
+print("Updater: ordered independently selectable fixes, exact tag/notes/SHA, explicit downgrade gate, stable secure origin, exclusive destination, verified hidden archive migration and collisions passed.")

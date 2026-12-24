@@ -62,7 +62,9 @@ static bool apply_absent(const char *p){struct stat st;return stat(p,&st)!=0 && 
 static int probe_path(const char *p,struct stat *st){return stat(p,st);}
 static void put(const char *p,const char *text){FILE *f=fopen(p,"wb");assert(f);fputs(text,f);assert(fclose(f)==0);}
 """
-impl=cut("static bool parse_version(","static const char *json_text(")+cut("static int hex_digit(","static bool parse_digest(")+cut("static bool save_policy(","bool update_release_step(")+cut("void update_init(","void update_shutdown(")+cut("const char *update_backup_name(","static int apply_staged_update(")
+archive=(r/'update_recovery_archive.inc').read_text('utf-8')
+directory=archive[:archive.index('static bool recovery_receipt')]
+impl=directory+cut("static bool parse_version(","static const char *json_text(")+cut("static int hex_digit(","static bool parse_digest(")+cut("static bool save_policy(","bool update_release_step(")+cut("static void resolve_boot_backup(void)\n{","void update_shutdown(")+cut("const char *update_backup_name(","static int apply_staged_update(")
 checks=r"""
 int main(void){
  mkdir("sd",0777);mkdir("sd/wiiu",0777);mkdir("sd/wiiu/apps",0777);mkdir("sd/wiiu/apps/Cream_Cloud",0777);mkdir("sd/wiiu/apps/Cream_Cloud/confi",0777);
@@ -91,6 +93,12 @@ int main(void){
  strcpy(loader_path,"sd/wiiu/apps/elsewhere/Cream_Cloud.wuhb");update_mark_foreground_ready();assert(!update_boot_verified()&&apply_absent(boot_marker_path));
  update_init("sd");strcpy(loader_path,"sd/wiiu/apps/Cream_Cloud/Cream_Cloud.wuhb");update_mark_foreground_ready();
  assert(update_boot_verified()&&apply_file(boot_marker_path));assert(!strcmp(update_backup_name(),"wiiu/apps/CreamCloud-Recovery/Previous-ab.wuhb"));
+ /* Simulate power loss immediately after migrating the payload, with the old
+    journal untouched. A restart finds the hidden archive instead. */
+ char archive_dir[352];assert(recovery_directory(archive_dir));
+ assert(rename("sd/wiiu/apps/CreamCloud-Recovery/Previous-ab.wuhb","sd/CreamCloud SD/Recovery/Previous-ab.bak")==0);
+ update_init("sd");update_mark_foreground_ready();
+ assert(update_boot_verified()&&!strcmp(update_backup_name(),"CreamCloud SD/Recovery/Previous-ab.bak"));
  put(trial_path,"99.3.0\nwiiu/apps/Cream_Cloud/Cream_Cloud.wuhb\nwiiu/apps/CreamCloud-Recovery/Previous-ab.wuhb\nEND\n");
  update_init("sd");assert(!boot_target[0]&&!boot_marked);
  /* A legacy receipt alone cannot establish a known backup. Offer only a
@@ -103,8 +111,8 @@ int main(void){
  assert(apply_file("sd/wiiu/apps/Cream_Cloud/.CreamCloud-previous-1122.bak"));
  remove("sd/wiiu/apps/Cream_Cloud/.CreamCloud-previous-1234.bak");update_find_legacy_backup();
  put("sd/wiiu/apps/CreamCloud-Recovery/Previous-1122.wuhb","do not overwrite");assert(!update_enable_legacy_backup());remove("sd/wiiu/apps/CreamCloud-Recovery/Previous-1122.wuhb");
- update_find_legacy_backup();assert(update_enable_legacy_backup());assert(boot_marked&&apply_file("sd/wiiu/apps/CreamCloud-Recovery/Previous-1122.wuhb"));
- update_init("sd");update_mark_foreground_ready();assert(boot_marked);assert(!strcmp(boot_backup,"wiiu/apps/CreamCloud-Recovery/Previous-1122.wuhb"));
+ update_find_legacy_backup();assert(update_enable_legacy_backup());assert(boot_marked&&apply_file("sd/CreamCloud SD/Recovery/Previous-1122.bak"));
+ update_init("sd");update_mark_foreground_ready();assert(boot_marked);assert(!strcmp(boot_backup,"CreamCloud SD/Recovery/Previous-1122.bak"));
  char other[448];assert(cc_update_recovery_sibling(boot_target,boot_backup,other,sizeof(other)));
  assert(!strcmp(other,"wiiu/apps/Cream_Cloud/CreamCloud-Recovery-1122.wuhb"));
  assert(!cc_update_recovery_sibling("wiiu/apps/../X",boot_backup,other,sizeof(other)));

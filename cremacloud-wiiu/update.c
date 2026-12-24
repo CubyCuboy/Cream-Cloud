@@ -57,6 +57,7 @@ static UpdateCatalog release_catalog,worker_catalog;
 static bool recovery_job,recovery_authorized;
 static atomic_bool recovery_ready;
 static char recovery_candidate[768];
+static char migration_sibling[448],migration_target[352];
 static char mount_path[256];
 static char running_app[352],staged_app[448],result_path[448];
 static CcUpdatePolicy policy;
@@ -413,6 +414,9 @@ static size_t metadata_cb(char *bytes,size_t size,size_t count,void *userdata)
 
 static bool apply_verify(const char *,void *);
 static bool apply_file(const char *);
+static bool apply_absent(const char *);
+static void migrate_recovery(const UpdateCatalog *);
+static void resolve_boot_backup(void);
 /* Publish one coherent entry to the UI and its exact candidate to the job.
    Only this routine changes browsed metadata; a worker gets its own copy
    once installation is explicitly confirmed. */
@@ -443,6 +447,9 @@ static bool select_catalog(UpdateView *target,UpdateOffer *asset,const UpdateCat
 }
 static void check_release(void)
 {
+    /* Verify local receipts even if the subsequent HTTP check fails. */
+    if(!recovery_job)migrate_recovery(NULL);
+    if(atomic_load(&canceled))return;
     Metadata input={0};
     CURL *curl=update_connection(UPDATE_API,false);
     if(!curl){fail(cc_text(CC_TX_COULD_NOT_CONFIGURE_A_SECURE_CONNECTIO_0664));return;}
@@ -506,6 +513,7 @@ static void check_release(void)
         fail(cc_text(CC_TX_WII_U_RELEASE_LACKS_A_PACKAGE_WITH_PUB_0554));
         return;
     }
+    if(!atomic_load(&canceled))migrate_recovery(&worker_catalog);
     if(result==OFFER_CURRENT)
         snprintf(worker_view.status,sizeof(worker_view.status),"%s",cc_text(CC_TX_NO_NEWER_STABLE_VERSION_0642));
 }
@@ -611,6 +619,8 @@ static bool verify_asset(FILE *source,FILE *destination,const UpdateOffer *updat
     mbedtls_sha256_free(&ctx);
     return ok;
 }
+
+#include "update_recovery_archive.inc"
 
 static void install_release(void)
 {
@@ -718,6 +728,14 @@ static bool launch(bool installing)
 {
     if(active)return false;
     install_job=installing;
+    migration_sibling[0]=migration_target[0]=0;
+    if(!installing&&!recovery_job&&boot_marked&&boot_target[0]&&boot_backup[0]){
+        char hidden[128];
+        if(cc_update_sibling_archive(boot_target,boot_backup,hidden,sizeof(hidden))){
+            snprintf(migration_sibling,sizeof(migration_sibling),"%s",boot_backup);
+            snprintf(migration_target,sizeof(migration_target),"%s",boot_target);
+        }
+    }
     atomic_store(&committing,false);atomic_store(&finished,false);atomic_store(&canceled,false);
     atomic_store(&worker_progress,0);atomic_store(&worker_received,0);
     download_start_ms=OSTicksToMilliseconds(OSGetSystemTime());
@@ -833,15 +851,9 @@ bool update_recovery_prepare(void)
     if(active||view.phase==UPDATE_READY||!update_recovery_available()||
        (!running_app[0]&&!loader_destination()))return false;
     if(strcmp(running_app+strlen(mount_path)+1,boot_target))return false;
-    char sibling[448];bool valid=cc_update_backup_path(boot_backup);
-    if(!valid){
-        const char *name=strrchr(boot_backup,'/');
-        if(!name||strncmp(name,"/CreamCloud-Recovery-",21))return false;
-        char relative[120];
-        snprintf(relative,sizeof(relative),"wiiu/apps/CreamCloud-Recovery/Previous-%s",name+21);
-        valid=cc_update_recovery_sibling(boot_target,relative,sibling,sizeof(sibling))&&!strcmp(sibling,boot_backup);
-    }
-    if(!valid)return false;
+    resolve_boot_backup();
+    char hidden[128];
+    if(!cc_update_backup_path(boot_backup)&&!cc_update_sibling_archive(boot_target,boot_backup,hidden,sizeof(hidden)))return false;
     int n=snprintf(recovery_candidate,sizeof(recovery_candidate),"%s/%s",mount_path,boot_backup);
     if(n<=0||n>=(int)sizeof(staged_app)||!apply_file(recovery_candidate))return false;
     recovery_job=true;recovery_ready=false;recovery_authorized=false;
@@ -868,6 +880,7 @@ bool update_tick(void)
     if(atomic_load(&finished)) {
         pthread_join(thread,NULL);
         active=false;view=worker_view;offer=worker_offer;
+        if(!recovery_job)resolve_boot_backup();
         if(!install_job&&!recovery_job&&!atomic_load(&canceled)&&view.release_count==worker_catalog.count){
             release_catalog=worker_catalog;
             snprintf(installed_notes,sizeof(installed_notes),"%s",worker_installed_notes);
@@ -896,6 +909,19 @@ bool update_tick(void)
     return changed;
 }
 
+/* Deterministic archive mapping is valid even after losing power between
+   moving the verified payload and moving its receipt. */
+static void resolve_boot_backup(void)
+{
+    char hidden[128],old[768],next[768];
+    if(!boot_backup[0]||!mount_path[0])return;
+    if(!cc_update_archive_path(boot_backup,hidden,sizeof(hidden))&&
+       !cc_update_sibling_archive(boot_target,boot_backup,hidden,sizeof(hidden)))return;
+    if(!strcmp(boot_backup,hidden))return;
+    int a=snprintf(old,sizeof(old),"%s/%s",mount_path,boot_backup),b=snprintf(next,sizeof(next),"%s/%s",mount_path,hidden);
+    if(a>0&&a<(int)sizeof(old)&&b>0&&b<(int)sizeof(next)&&apply_absent(old)&&apply_file(next))
+        snprintf(boot_backup,sizeof(boot_backup),"%s",hidden);
+}
 void update_init(const char *mount)
 {
     if(active)return;
@@ -962,6 +988,7 @@ void update_init(const char *mount)
             fclose(f);
         }
     }
+    resolve_boot_backup();
 }
 
 void update_shutdown(void)
@@ -997,6 +1024,7 @@ void update_mark_foreground_ready(void){
     /* Called once after a healthy foreground frame. Exact running path + version
        prevents marking a backup or manually opened unrelated copy as installed. */
     foreground_seen=true;
+    if(!active)resolve_boot_backup();
     if(boot_marked||!boot_target[0]||!boot_backup[0]||!boot_marker_path[0])return;
     if(!running_app[0]&&!loader_destination())return;
     size_t root=strlen(mount_path);
@@ -1039,16 +1067,15 @@ void update_find_legacy_backup(void){
 }
 const char *update_legacy_backup_name(void){return legacy_name;}
 bool update_enable_legacy_backup(void){
-    char selected[72],folder[352],nonce[17],dir[352],src[448],dst[512],relative[120];
+    char selected[72],folder[352],nonce[17],dir[352],src[448],dst[512],relative[120],old[512];
     snprintf(selected,sizeof(selected),"%s",legacy_name);
     update_find_legacy_backup();
     if(!selected[0]||strcmp(selected,legacy_name)||!legacy_basename(selected,nonce)||!legacy_folder(folder))return false;
-    snprintf(relative,sizeof(relative),"wiiu/apps/CreamCloud-Recovery/Previous-%s.wuhb",nonce);
+    snprintf(relative,sizeof(relative),CC_UPDATE_ARCHIVE_DIR "/Previous-%s.bak",nonce);
     if(!cc_update_backup_path(relative))return false;
     snprintf(src,sizeof(src),"%s/%s",folder,selected);snprintf(dst,sizeof(dst),"%s/%s",mount_path,relative);
-    snprintf(dir,sizeof(dir),"%s/wiiu/apps/CreamCloud-Recovery",mount_path);
-    if(mkdir(dir,0777)!=0&&errno!=EEXIST)return false;
-    struct stat st;if(probe_path(dir,&st)!=0||!S_ISDIR(st.st_mode)||!apply_absent(dst)||rename(src,dst)!=0)return false;
+    snprintf(old,sizeof(old),"%s/" CC_UPDATE_LEGACY_DIR "/Previous-%s.wuhb",mount_path,nonce);
+    if(!recovery_directory(dir)||!apply_absent(old)||!apply_absent(dst)||rename(src,dst)!=0)return false;
     snprintf(boot_backup,sizeof(boot_backup),"%s",relative);
     snprintf(boot_target,sizeof(boot_target),"%s",running_app+strlen(mount_path)+1);legacy_name[0]=0;
     update_mark_foreground_ready();return true;
@@ -1076,34 +1103,29 @@ static int apply_staged_update(void)
     /* Keep the original launchable even if the new package never starts.
        Use a new filename; never overwrite the previous known-good backup. */
     char relative[128],backup_dir[352];
-    snprintf(relative,sizeof(relative),"wiiu/apps/CreamCloud-Recovery/Previous-%llx.wuhb",nonce);
-    int d=snprintf(backup_dir,sizeof(backup_dir),"%s/wiiu/apps/CreamCloud-Recovery",mount_path);
+    snprintf(relative,sizeof(relative),CC_UPDATE_ARCHIVE_DIR "/Previous-%llx.bak",nonce);
     int b=snprintf(backup,sizeof(backup),"%s/%s",mount_path,relative);
-    if(d<=0||d>=(int)sizeof(backup_dir)||!cc_update_backup_path(relative))return CC_UPDATE_APPLY_BAD_STAGE;
-    if(mkdir(backup_dir,0777)!=0&&errno!=EEXIST)return CC_UPDATE_APPLY_BAD_STAGE;
-    struct stat dir_st;if(probe_path(backup_dir,&dir_st)!=0||!S_ISDIR(dir_st.st_mode))return CC_UPDATE_APPLY_BAD_STAGE;
+    if(!cc_update_backup_path(relative)||!recovery_directory(backup_dir))return CC_UPDATE_APPLY_BAD_STAGE;
+    char legacy[512],receipt_check[520];
+    snprintf(legacy,sizeof(legacy),"%s/" CC_UPDATE_LEGACY_DIR "/Previous-%llx.wuhb",mount_path,nonce);
+    snprintf(receipt_check,sizeof(receipt_check),"%s.meta",backup);
+    /* Do not replace the outstanding trial receipt on a known nonce collision. */
+    if(r<=0||r>=(int)sizeof(recovery)||b<=0||b>=(int)sizeof(backup)||
+       !apply_absent(recovery)||!apply_absent(backup)||!apply_absent(legacy)||!apply_absent(receipt_check))
+        return CC_UPDATE_APPLY_BAD_STAGE;
     if(!trial_path[0])return CC_UPDATE_APPLY_BAD_STAGE;
     const char *target=running_app+strlen(mount_path)+1;
     FILE *journal=fopen(trial_path,"wb");if(!journal)return CC_UPDATE_APPLY_BAD_STAGE;
     bool journal_ok=fprintf(journal,"%s\n%s\n%s\nEND\n",offer.version,target,relative)>0&&flush_file(journal);
     if(fclose(journal)!=0)journal_ok=false;
     if(!journal_ok)return CC_UPDATE_APPLY_BAD_STAGE;
-    if(r<=0||r>=(int)sizeof(recovery)||b<=0||b>=(int)sizeof(backup))return CC_UPDATE_APPLY_BAD_STAGE;
     const CcUpdateFs fs={apply_file,apply_absent,apply_verify,rename};
     int result=cc_update_swap(&fs,running_app,staged_app,recovery,backup,&offer);
     if(verified_current&&(result==CC_UPDATE_APPLY_OK||result==CC_UPDATE_APPLY_RECOVERY_VISIBLE)){
         const char *preserved=result==CC_UPDATE_APPLY_OK?backup:recovery;
         char receipt[520];int n=snprintf(receipt,sizeof(receipt),"%s.meta",preserved);
         if(n>0&&n<(int)sizeof(receipt)){
-            int fd=exclusive_file(receipt);
-            if(fd>=0){
-                FILE *record=fdopen(fd,"wb");
-                if(record){
-                    fprintf(record,"CCRECOVERY1\n%s\n%llu\n",recovery_current.version,(unsigned long long)recovery_current.bytes);
-                    for(unsigned i=0;i<32;i++)fprintf(record,"%02x",recovery_current.sha[i]);
-                    fprintf(record,"\nEND\n");flush_file(record);fclose(record);
-                }else close(fd);
-            }
+            recovery_write_receipt(receipt,&recovery_current);
         }
     }
     return result;

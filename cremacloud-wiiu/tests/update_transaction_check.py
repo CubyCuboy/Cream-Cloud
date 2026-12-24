@@ -14,10 +14,11 @@ c=r"""
 #include <errno.h>
 #include <sys/stat.h>
 #include "update_transaction.h"
-static int calls,fail_at,fail_second;
+static int calls,fail_at,fail_second,verifies,fail_verify_at;
 static bool file(const char *p){struct stat s;return stat(p,&s)==0;}
 static bool absent(const char *p){errno=0;struct stat s;return stat(p,&s)!=0 && errno==ENOENT;}
 static bool verify(const char *p,void *unused){
+    if(++verifies==fail_verify_at)return false;
     FILE *f=fopen(p,"rb");if(!f)return false;
     char x[4]={0};size_t n=fread(x,1,3,f);fclose(f);
     return n==3 && !strcmp(x,unused?(const char *)unused:"new");
@@ -25,7 +26,7 @@ static bool verify(const char *p,void *unused){
 static int move(const char *a,const char *b){ ++calls;if(calls==fail_at||calls==fail_second)return -1;return rename(a,b); }
 static const CcUpdateFs fs={file,absent,verify,move};
 static void put(const char *p,const char *s){FILE *f=fopen(p,"wb");assert(f);assert(fwrite(s,1,strlen(s),f)==strlen(s));assert(!fclose(f));}
-static void reset(void){remove("current");remove("stage");remove("recovery.wuhb");remove("backup");put("current","old");put("stage","new");calls=fail_at=fail_second=0;}
+static void reset(void){remove("current");remove("stage");remove("recovery.wuhb");remove("backup");put("current","old");put("stage","new");calls=fail_at=fail_second=verifies=fail_verify_at=0;}
 static void old_at(const char *p){char x[4]={0};FILE *f=fopen(p,"rb");assert(f);assert(fread(x,1,3,f)==3);fclose(f);assert(!strcmp(x,"old"));}
 int main(void){
  char p[352];
@@ -36,8 +37,25 @@ int main(void){
  assert(!cc_update_app_path("wiiu/apps/../../Cream_Cloud.wuhb",p,sizeof(p)));
  assert(!cc_update_app_path("wiiu/apps/other.wuhb",p,sizeof(p)));
  assert(!cc_update_app_path("wiiu/apps/foo/other.rpx",p,sizeof(p)));
+ assert(cc_update_backup_path("wiiu/apps/CreamCloud-Recovery/Previous-ab.wuhb"));
+ assert(cc_update_archive_path("wiiu/apps/CreamCloud-Recovery/Previous-ab.wuhb",p,sizeof(p)));
+ assert(!strcmp(p,"CreamCloud SD/Recovery/Previous-ab.bak"));
+ assert(cc_update_backup_path(p));
+ assert(!cc_update_backup_path("CreamCloud SD/Recovery/Previous-ab.wuhb"));
+ assert(!cc_update_backup_path("CreamCloud SD/Recovery/Previous-../ab.bak"));
+ assert(cc_update_recovery_sibling("wiiu/apps/Cream_Cloud/Cream_Cloud.wuhb",p,p,sizeof(p)));
+ assert(!strcmp(p,"wiiu/apps/Cream_Cloud/CreamCloud-Recovery-ab.wuhb"));
+ assert(!cc_update_sibling_archive("wiiu/apps/elsewhere/Cream_Cloud.wuhb",p,p,sizeof(p)));
+ assert(cc_update_sibling_archive("wiiu/apps/Cream_Cloud/Cream_Cloud.wuhb",p,p,sizeof(p)));
+ assert(!strcmp(p,"CreamCloud SD/Recovery/Previous-ab.bak"));
  assert(!cc_update_app_path("wiiu/apps/anything\\Cream_Cloud.wuhb",p,sizeof(p)));
  reset();assert(cc_update_swap(&fs,"current","stage","recovery.wuhb","backup",0)==CC_UPDATE_APPLY_OK);assert(verify("current",0)&&absent("stage")&&absent("recovery.wuhb"));old_at("backup");
+ reset();assert(cc_update_hide_backup(&fs,"current","backup",(void*)"old"));old_at("backup");assert(absent("current"));
+ reset();put("backup","other");assert(!cc_update_hide_backup(&fs,"current","backup",(void*)"old"));old_at("current");
+ reset();fail_at=1;assert(!cc_update_hide_backup(&fs,"current","backup",(void*)"old"));old_at("current");
+ reset();assert(!cc_update_hide_backup(&fs,"current","backup",(void*)"not old"));old_at("current");
+ reset();fail_verify_at=2;assert(!cc_update_hide_backup(&fs,"current","backup",(void*)"old"));old_at("current");assert(absent("backup"));
+ reset();fail_verify_at=2;fail_at=2;assert(!cc_update_hide_backup(&fs,"current","backup",(void*)"old"));old_at("backup");assert(absent("current"));
  reset();put("stage","bad");assert(cc_update_swap(&fs,"current","stage","recovery.wuhb","backup",0)==CC_UPDATE_APPLY_BAD_STAGE);old_at("current");assert(calls==0);
  reset();put("backup","other");assert(cc_update_swap(&fs,"current","stage","recovery.wuhb","backup",0)==CC_UPDATE_APPLY_BAD_STAGE);old_at("current");assert(calls==0);
  reset();fail_at=1;assert(cc_update_swap(&fs,"current","stage","recovery.wuhb","backup",0)==CC_UPDATE_APPLY_MOVE_OLD_FAILED);old_at("current");assert(verify("stage",0));
