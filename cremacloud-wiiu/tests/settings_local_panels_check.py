@@ -58,8 +58,8 @@ int main(void){
  assert(disjoint(cache_cancel,cache_confirm)&&disjoint(cache_confirm,proto_settings_back));
  assert(touch(&v,proto_settings_back.x+1,proto_settings_back.y+1)==UI_BACK);
  v.cache_page=4;assert(touch(&v,cache_confirm.x+1,cache_confirm.y+1)==UI_NONE);
- assert(online_settings_info.y>=141+SECTION_H);
- assert(online_settings_status.y>=315+SECTION_H);
+ assert(online_settings_info.y==140+SECTION_H+8);
+ assert(online_settings_status.y==325+SECTION_H+8);
  Rect online[]={online_settings_info,online_settings_export,online_settings_cache,online_settings_status};
  for(unsigned i=0;i<4;++i){
   assert(contains(online_settings_panel,online[i].x,online[i].y));

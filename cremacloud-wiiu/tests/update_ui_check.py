@@ -80,7 +80,7 @@ void update_recovery_authorize(void){}
 """
 constants=cut(header,"enum { UI_UPDATE_PAGE","int ui_update_primary")
 rects="\n".join(s for s in ui.splitlines() if s.startswith("static const Rect update_"))
-helpers=cut(ui,"int ui_update_primary(const UiView *view)\n{","static Rect notch_setting_row")
+helpers=cut(ui,"int ui_update_primary(const UiView *view)\n{","enum { NOTCH_DOC_TOP=")
 measure=cut(ui,"static size_t cloud_line(char line[192],const char *text,int width,int size)\n{",
     "static int cloud_wrap(int x,int y,int width,int size,uint32_t color,const char *text,int max_lines)\n{")
 notes=cut(ui,"enum { UPDATE_NOTES_WIDTH","static const char *update_phase_title")

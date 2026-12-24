@@ -1947,15 +1947,15 @@ static bool contains(Rect rect, int x, int y)
 
 /* Sound is a continuous, scrollable document in the same pane as Language.
    Keep actual button indices stable for audio.c/main.c and D-pad actions. */
-static const Rect sound_viewport={168,145,654,280},player_card={180,185,630,120},player_art={192,198,82,94},sound_back={168,442,101,32};
+static const Rect sound_viewport={168,145,654,280},player_card={180,201,630,120},player_art={192,214,82,94},sound_back={168,442,101,32};
 static const Rect player_controls[] = {
-    {282,251,126,44},{414,251,126,44},{546,251,126,44},
-    {180,313,630,48},{180,579,630,48},{180,803,630,48},
-    {180,371,311,50},{499,371,311,50},{678,251,131,44},
-    {180,637,630,52},{180,739,630,52},{180,469,630,60}
+    {282,267,126,44},{414,267,126,44},{546,267,126,44},
+    {180,331,630,48},{180,609,630,48},{180,833,630,48},
+    {180,387,311,50},{499,387,311,50},{678,267,131,44},
+    {180,665,630,52},{180,773,630,52},{180,493,630,60}
 };
-enum { SOUND_DOC_END=861, SOUND_DOC_RANGE=SOUND_DOC_END-425 };
-static const int sound_heading_tops[]={145,432,542,702};
+enum { SOUND_DOC_END=891, SOUND_DOC_RANGE=SOUND_DOC_END-425 };
+static const int sound_heading_tops[]={155,447,563,727};
 static int sound_pos;
 static size_t sound_last=(size_t)-1;
 static const unsigned sound_order[]={0,1,2,8,3,6,7,11,4,9,10,5};
@@ -1967,15 +1967,15 @@ static Rect theme_card(unsigned i)
     return app_palette_card(i);
 }
 static int appearance_pos;static size_t appearance_last=(size_t)-1;
-static const Rect appearance_resolution={180,697,210,85},appearance_style={396,457,210,68},appearance_aero={180,457,210,68},appearance_enamel={612,457,210,68};
-static const Rect appearance_save_grid={396,697,210,85};
-static const Rect appearance_menu={180,847,642,55};
-static const Rect appearance_clock={612,697,210,85};
+static const Rect appearance_resolution={180,APP_DISPLAY_TOP,210,APP_DISPLAY_H},appearance_style={399,APP_MATERIAL_TOP,210,APP_MATERIAL_H},appearance_aero={180,APP_MATERIAL_TOP,210,APP_MATERIAL_H},appearance_enamel={618,APP_MATERIAL_TOP,210,APP_MATERIAL_H};
+static const Rect appearance_save_grid={399,APP_DISPLAY_TOP,210,APP_DISPLAY_H};
+static const Rect appearance_menu={180,APP_NAV_TOP,648,APP_NAV_H};
+static const Rect appearance_clock={618,APP_DISPLAY_TOP,210,APP_DISPLAY_H};
 static const Rect saved_layout_carousel={283,440,155,34},saved_layout_grid={445,440,155,34};
 static const Rect saved_layout_frame={168,139,672,253};
 static const Rect saved_layout_prev={169,402,43,31},saved_layout_next={796,402,43,31};
 static const Rect saved_layout_apply={613,440,226,34};
-static const Rect appearance_light={180,578,317,61},appearance_dark={505,578,317,61};
+static const Rect appearance_light={180,APP_MODE_TOP,320,APP_MODE_H},appearance_dark={508,APP_MODE_TOP,320,APP_MODE_H};
 static Rect app_choice(size_t id){
     if(id>=1&&id<=THEME_COUNT)return theme_card((unsigned)id-1);
     if(id>=APPEARANCE_WALLPAPER_FIRST&&id<APPEARANCE_END)return app_wallpaper_card((unsigned)(id-APPEARANCE_WALLPAPER_FIRST));
@@ -1992,8 +1992,8 @@ static const Rect about_qr={683,187,143,143},about_link={182,370,486,40};
 static const Rect credit_prev={182,342,156,38},credit_next={348,342,156,38},credit_qr={685,174,138,138};
 
 #include "setup_layout.h"
-enum { CACHE_DOC_H=224,CACHE_DOC_TOP=174,CACHE_ROW_H=60,CACHE_ROW_PITCH=64,
-       CACHE_DOC_RANGE=4*CACHE_ROW_PITCH+CACHE_ROW_H-CACHE_DOC_H, CONNECTION_DOC_H=215,CONNECTION_DOC_RANGE=376-CONNECTION_DOC_H };
+enum { CACHE_DOC_H=204,CACHE_DOC_TOP=186,CACHE_ROW_H=60,CACHE_ROW_PITCH=68,
+       CACHE_DOC_RANGE=4*CACHE_ROW_PITCH+CACHE_ROW_H-CACHE_DOC_H, CONNECTION_DOC_TOP=221,CONNECTION_DOC_H=200,CONNECTION_DOC_RANGE=406-CONNECTION_DOC_H };
 static Rect cache_list_card(unsigned row){return (Rect){180,CACHE_DOC_TOP+(int)row*CACHE_ROW_PITCH,634,CACHE_ROW_H};}
 static int input_doc_pos,cache_doc_pos,connection_doc_pos;
 static size_t input_doc_last=(size_t)-1;
@@ -2025,30 +2025,30 @@ static const Rect update_diag_entry={586,20,244,44};
 static const Rect internet_run={583,442,256,32};
 static const Rect internet_ip={672,168,150,31};
 enum { CONNECTION_OPTIONS=5, PRIVACY_ROWS=4 };
-static const Rect connection_status={168,137,671,66},privacy_policy={168,137,671,60};
-static const Rect connection_ip={794,176,36,24};
+static const Rect connection_status={180,145,646,66},privacy_policy={168,137,671,60};
+static const Rect connection_ip={794,184,32,24};
 static const Rect privacy_ip={609,442,230,32};
 /* IDs are stable: receive, IP, live status, speed test, saved devices.
  * The two section headings are document content, never hit targets. */
-static const int connection_headings[]={214,430};
+static const int connection_headings[]={221,461};
 static const Rect connection_options[CONNECTION_OPTIONS]={
-    {180,252,642,56}, {180,310,642,56}, {180,368,642,56}, {180,468,642,56}, {180,526,642,56}
+    {180,267,642,56}, {180,331,642,56}, {180,395,642,56}, {180,507,642,56}, {180,571,642,56}
 };
-static Rect privacy_row(unsigned slot){return (Rect){180,205+(int)slot*46,640,42};}
-static Rect internet_metric(unsigned slot){return (Rect){180+(int)slot*216,248,206,98};}
+static Rect privacy_row(unsigned slot){return (Rect){180,215+(int)slot*46,640,42};}
+static Rect internet_metric(unsigned slot){return (Rect){180+(int)slot*218,267,210,85};}
 static bool connection_speed_testing(void)
 {
     const SpeedStage stage=speed_view()->stage;
     return stage>=SPEED_LATENCY && stage<=SPEED_UPLOAD;
 }
-enum { SETTINGS_DOC_TOP=142, SETTINGS_DOC_H=281, SETTINGS_GROUP_HEAD=36, SETTINGS_ROW_H=59, SETTINGS_GROUP_H=160, SETTINGS_DOC_END=488, SETTINGS_DOC_RANGE=SETTINGS_DOC_END-SETTINGS_DOC_H };
+enum { SETTINGS_DOC_TOP=142, SETTINGS_DOC_H=281, SETTINGS_GROUP_HEAD=36, SETTINGS_ROW_H=59, SETTINGS_GROUP_H=SETTINGS_GROUP_HEAD+2*SETTINGS_PAD+2*SETTINGS_ROW_H+SETTINGS_ROW_GAP, SETTINGS_DOC_END=SETTINGS_PAD+3*SETTINGS_GROUP_H, SETTINGS_DOC_RANGE=SETTINGS_DOC_END-SETTINGS_DOC_H };
 static Rect settings_root_viewport(void){
     return (Rect){compact_drawer?48:167,SETTINGS_DOC_TOP,compact_drawer?792:673,SETTINGS_DOC_H};
 }
 static Rect proto_settings_tile(unsigned slot){
     Rect panel=settings_root_viewport();
     const int gap=8,w=(panel.w-24-gap)/2;
-    const int y=SETTINGS_DOC_TOP+8+(int)(slot/4)*SETTINGS_GROUP_H+SETTINGS_GROUP_HEAD+(int)((slot%4)/2)*SETTINGS_ROW_H;
+    const int y=SETTINGS_DOC_TOP+SETTINGS_PAD+(int)(slot/4)*SETTINGS_GROUP_H+SETTINGS_GROUP_HEAD+SETTINGS_PAD+(int)((slot%4)/2)*(SETTINGS_ROW_H+SETTINGS_ROW_GAP);
     return (Rect){panel.x+12+(int)(slot%2)*(w+gap),y,w,SETTINGS_ROW_H};
 }
 int ui_update_primary(const UiView *view)
@@ -2114,8 +2114,15 @@ unsigned ui_update_sheet(const UiView *v){
     return v->settings_open&&v->settings_page==UI_UPDATE_PAGE&&!v->cache_page?
         (v->update_notes_full?1u:v->update_confirm?2u:3u):0u;
 }
-static Rect notch_setting_row(unsigned index){return index==UI_NOTCH_PREVIEW_OPTION?(Rect){180,387,642,42}:
-    (Rect){180+(int)(index%2)*325,index<6?168+(int)(index/2)*44:340,317,43};}
+enum { NOTCH_DOC_TOP=132,NOTCH_DOC_H=300,NOTCH_HEAD_A=NOTCH_DOC_TOP+SETTINGS_PAD,
+       NOTCH_ROWS_A=NOTCH_HEAD_A+SETTINGS_SECTION_H+SETTINGS_PAD,NOTCH_ROW_H=44,NOTCH_ROW_STEP=NOTCH_ROW_H+SETTINGS_ROW_GAP,
+       NOTCH_HEAD_B=NOTCH_ROWS_A+2*NOTCH_ROW_STEP+NOTCH_ROW_H+SETTINGS_PAD,NOTCH_ROWS_B=NOTCH_HEAD_B+SETTINGS_SECTION_H+SETTINGS_PAD,
+       NOTCH_SIM_TOP=NOTCH_ROWS_B+NOTCH_ROW_STEP,NOTCH_DOC_END=NOTCH_SIM_TOP+NOTCH_ROW_H+SETTINGS_PAD,
+       NOTCH_DOC_RANGE=NOTCH_DOC_END-NOTCH_DOC_TOP-NOTCH_DOC_H };
+static const Rect notch_doc_viewport={168,NOTCH_DOC_TOP,654,NOTCH_DOC_H};
+static int notch_doc_pos;static size_t notch_doc_last=(size_t)-1;
+static Rect notch_setting_row(unsigned index){return index==UI_NOTCH_PREVIEW_OPTION?(Rect){180,NOTCH_SIM_TOP,630,NOTCH_ROW_H}:
+    (Rect){180+(int)(index%2)*319,index<6?NOTCH_ROWS_A+(int)(index/2)*NOTCH_ROW_STEP:NOTCH_ROWS_B,311,NOTCH_ROW_H};}
 static Rect demo_option(unsigned i){return (Rect){180+(int)(i%2)*325,208+(int)(i/2)*43,317,42};}
 static const Rect demo_prev={168,385,104,39},demo_next={735,385,104,39};
 static const Rect demo_play={280,385,447,39},demo_back={168,439,115,34};
@@ -2177,7 +2184,7 @@ static int settings_root_hit(int x,int y,unsigned pos)
 }
 static Rect controller_tile(unsigned style){return control_document_box(style,168,145,654);}
 static int movement_touch(const UiView *view,int x,int y);
-static Rect language_choice(unsigned row){return (Rect){180,203+(int)row*63,646,60};}
+static Rect language_choice(unsigned row){return (Rect){180,216+(int)row*60,646,54};}
 static int debug_hit(const UiView *v,int x,int y);
 static int setup_hit(const UiView *v,int x,int y);
 static int language_touch(int x,int y)
@@ -2340,7 +2347,7 @@ static int connection_settings_touch(const UiView *view,int x,int y)
     if(view->settings_page==5) {
         if(!view->lan_private_ips && contains(connection_ip,x,y))return UI_LAN_SHOW_IP;
         for(unsigned i=0;i<CONNECTION_OPTIONS;++i)
-            if(y>=212 && y<212+CONNECTION_DOC_H && contains(settings_document_row(connection_options[i],connection_doc_pos),x,y))return (int)i;
+            if(y>=CONNECTION_DOC_TOP && y<CONNECTION_DOC_TOP+CONNECTION_DOC_H && contains(settings_document_row(connection_options[i],connection_doc_pos),x,y))return (int)i;
     } else if(view->settings_page==12) {
         if(!view->lan_private_ips && speed_has_network() && contains(internet_ip,x,y))return UI_LAN_SHOW_IP;
         if(contains(internet_run,x,y))return 0;
@@ -2436,7 +2443,11 @@ static Rect saved_library_card(unsigned slot,bool grid)
 static Rect saved_display(Rect r){return pane_rect(compact_drawer,r);}
 static const Rect proto_save_search={390,87,141,38},proto_save_favs={541,87,151,38};
 static const Rect proto_save_prev={169,402,43,31},proto_save_next={796,402,43,31};
-static const Rect proto_save_location={224,402,321,31};
+static const Rect proto_save_location={224,402,300,31};
+/* Reserve 18 logical pixels between the counter and adjacent controls. Soft
+ * control shadows reach six pixels sideways; this leaves twelve pixels of
+ * clean padding even in the narrower classic layout. The shelf is untouched. */
+static Rect saved_count_box(void){return saved_display((Rect){542,409,236,22});}
 static const Rect proto_save_accounts={702,87,137,38};
 static const Rect proto_account_net={310,442,212,31},proto_account_favorite={535,442,304,31};
 static size_t proto_save_first(size_t cursor,size_t count)
@@ -3119,7 +3130,7 @@ static int ui_touch_at(int x,int y,const UiView *view);
 static bool workspace_body_hit_blocked(int x,int y);
 static Rect up_action_rect(unsigned layer,unsigned i){
     if(layer==UPDATE_LAYER_OFFER)return i==4?(Rect){75,226,704,72}:(Rect){75+(int)(i%2)*357,350+(int)(i/2)*48,347,43};
-    return (Rect){48+(int)(i%2)*384,layer==UPDATE_LAYER_DIAGNOSTICS?337+(int)(i/2)*45:332+(int)(i/2)*48,374,43};
+    return (Rect){48+(int)(i%2)*384,layer==UPDATE_LAYER_DIAGNOSTICS?366+(int)(i/2)*45:332+(int)(i/2)*48,374,layer==UPDATE_LAYER_DIAGNOSTICS?40:43};
 }
 static int up_layer_hit(unsigned layer,int x,int y){
     unsigned count=layer==UPDATE_LAYER_OFFER?(update_view()->notes[0]?5:4):layer==UPDATE_LAYER_RECOVERY?4:(update_recovery_available()||update_legacy_backup_name()[0])?4:3;
@@ -3614,9 +3625,9 @@ static int ui_touch_at(int x,int y,const UiView *view)
             if(view->settings_page==7&&(contains(about_qr,x,y)||contains(about_link,x,y)))return 0;
             return UI_NONE;
         }
-        if (contains(saved_button,x,y))return UI_BACK;
         if (!view->cache_page && view->settings_page==11) {
-            for(unsigned i=0;i<=UI_NOTCH_PREVIEW_OPTION;++i)if(contains(notch_setting_row(i),x,y))return (int)i;
+            if(!contains(notch_doc_viewport,x,y))return UI_NONE;
+            for(unsigned i=0;i<=UI_NOTCH_PREVIEW_OPTION;++i)if(contains(settings_document_row(notch_setting_row(i),notch_doc_pos),x,y))return (int)i;
             return UI_NONE;
         }
         if (!view->cache_page && view->settings_page==1) {
@@ -3636,6 +3647,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
                 if(contains(app_wallpaper_card(i),x,y))return APPEARANCE_WALLPAPER_FIRST+(int)i;
             return contains(appearance_resolution,x,y) ? 0 : UI_NONE;
         }
+        if (contains(saved_button,x,y))return UI_BACK;
         size_t first = sc_index(visible_start(view->settings_selected));
         size_t count = view->cache_page == 1 ? 5 : view->cache_page == 2 ? 1 :
                        view->cache_page == 3 ? 1 : ui_settings_count(view);
@@ -5277,13 +5289,13 @@ static void draw_cache_settings(const UiView *v)
     }
     if(busy){
         card((Rect){168,165,670,211},border,cream);
-        settings_panel_heading(pane_x(pane_wide,182),172,pane_x(pane_wide,823)-pane_x(pane_wide,182),p,
+        settings_panel_heading(pane_x(pane_wide,182),175,pane_x(pane_wide,823)-pane_x(pane_wide,182),p,
             cc_text(v->cache_page==4?CC_TX_CACHE_CLEANING:CC_TX_CACHE_MEASURE));
-        pill((Rect){191,214,35,35},9,beige);action_icon(197,221,3,ICON_SAVE,accent);
+        pill((Rect){191,221,35,35},9,beige);action_icon(197,228,3,ICON_SAVE,accent);
         if(v->cache_page==4){
             format_cache_size(size,sizeof(size),v->cache_reclaimed);
             snprintf(detail,sizeof(detail),cc_text(CC_TX_CACHE_FILE_PROGRESS),(unsigned)v->cache_processed,(unsigned)v->cache_expected,size);
-            fit_label(256,219,551,1,muted,detail);
+            fit_label(256,226,551,1,muted,detail);
             pill((Rect){191,269,623,10},5,beige);
             unsigned n=v->cache_expected?(unsigned)(623.0*(double)v->cache_processed/v->cache_expected):0;
             if(n>623)n=623;
@@ -5299,9 +5311,9 @@ static void draw_cache_settings(const UiView *v)
         const Rect viewport={180,CACHE_DOC_TOP,634,CACHE_DOC_H};
         if(!sc_partial_rows){
         card((Rect){168,130,670,270},border,cream); /* one panel for all cache categories */
-        settings_panel_heading(pane_x(pane_wide,180),132,pane_x(pane_wide,823)-pane_x(pane_wide,180),p,cc_text(CC_TX_CACHE_OVERVIEW));
+        settings_panel_heading(pane_x(pane_wide,180),140,pane_x(pane_wide,814)-pane_x(pane_wide,180),p,cc_text(CC_TX_CACHE_OVERVIEW));
         snprintf(detail,sizeof(detail),"%s: %s",cc_text(CC_TX_TOTAL_1218),size);
-        fit_label(654,146,165,1,accent,detail);
+        fit_label(654,154,151,1,accent,detail);
         }
         if(cache_doc_last!=v->settings_selected){
             cache_doc_pos=settings_document_reveal(cache_doc_pos,cache_list_card(v->settings_selected<5?v->settings_selected:0),CACHE_DOC_TOP,CACHE_DOC_H,CACHE_DOC_RANGE);
@@ -5330,7 +5342,7 @@ static void draw_cache_settings(const UiView *v)
         } else cloud_wrap(172,404,659,1,muted,cc_text(v->cache.ready?help[v->settings_selected<5?v->settings_selected:0]:CC_TX_COULD_NOT_READ_THE_ENTIRE_CACHE_CHECK_0692),2);
     } else {
         card((Rect){168,147,670,272},ask?theme_warning():border,cream);
-        settings_panel_heading(pane_x(pane_wide,182),154,pane_x(pane_wide,823)-pane_x(pane_wide,182),p,
+        settings_panel_heading(pane_x(pane_wide,182),157,pane_x(pane_wide,823)-pane_x(pane_wide,182),p,
             cc_text(ask?CC_TX_CONFIRM_CLEANUP_0307:names[g]));
         if(ask){
             fit_label(186,205,626,1,muted,cc_text(CC_TX_CACHE_SCOPE));
@@ -5481,19 +5493,19 @@ static void draw_connections_settings(const UiView *view)
     const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
     /* Network summary and all grouped options share one continuous panel. */
     if(!sc_partial_rows){
-    card((Rect){connection_status.x,135,connection_status.w,296},border,cream);
+    card((Rect){168,135,671,296},border,cream);
     settings_panel_row(pane_rect(pane_wide,connection_status),p,false,true);
-    pill((Rect){181,150,39,39},10,beige);
-    action_icon(188,157,3,ICON_NETWORK,accent);
-    fit_label(232,145,341,2,ink,info);
+    pill((Rect){181,158,39,39},10,beige);
+    action_icon(188,165,3,ICON_NETWORK,accent);
+    fit_label(232,153,341,2,ink,info);
     snprintf(info,sizeof(info),cc_text(CC_TX_TYPE_S_1024),lan_network_transport(net->kind));
-    fit_label(232,174,341,1,muted,info);
-    pill((Rect){586,151,8,8},4,network_tone);
-    fit_label(606,142,217,2,ink,peers);
-    fit_label(606,164,217,1,muted,server?cc_text(CC_TX_LAN_SERVER_0927):linked?cc_text(CC_TX_LAN_CLIENT_0283):cc_text(CC_TX_NO_LAN_SESSION_0974));
+    fit_label(232,182,341,1,muted,info);
+    pill((Rect){586,159,8,8},4,network_tone);
+    fit_label(606,150,217,2,ink,peers);
+    fit_label(606,172,217,1,muted,server?cc_text(CC_TX_LAN_SERVER_0927):linked?cc_text(CC_TX_LAN_CLIENT_0283):cc_text(CC_TX_NO_LAN_SESSION_0974));
     char ip[48];
     snprintf(ip,sizeof(ip),cc_text(CC_TX_LOCAL_IP_S_0499),shown?view->own_ip:cc_text(CC_TX_HIDDEN_1178));
-    fit_label(606,182,186,1,muted,ip);
+    fit_label(606,190,186,1,muted,ip);
     if(!view->lan_private_ips) {
         pill(connection_ip,8,beige);
         action_icon(connection_ip.x+10,connection_ip.y+4,2,shown?ICON_EYE_OFF:ICON_EYE,accent);
@@ -5506,10 +5518,10 @@ static void draw_connections_settings(const UiView *view)
         cc_text(CC_TX_LATENCY_DOWNLOAD_AND_UPLOAD_0565),permissions};
     const Icon icons[]={ICON_TRAY,view->lan_private_ips?ICON_EYE_OFF:ICON_EYE,ICON_MOTION,ICON_NETWORK,ICON_LAN};
     if(connection_doc_last!=view->settings_selected){
-        connection_doc_pos=settings_document_reveal(connection_doc_pos,connection_options[view->settings_selected<CONNECTION_OPTIONS?view->settings_selected:0],212,CONNECTION_DOC_H,CONNECTION_DOC_RANGE);
+        connection_doc_pos=settings_document_reveal(connection_doc_pos,connection_options[view->settings_selected<CONNECTION_OPTIONS?view->settings_selected:0],CONNECTION_DOC_TOP,CONNECTION_DOC_H,CONNECTION_DOC_RANGE);
         connection_doc_last=view->settings_selected;
     }
-    Rect viewport={168,212,654,CONNECTION_DOC_H};
+    Rect viewport={168,CONNECTION_DOC_TOP,654,CONNECTION_DOC_H};
     connection_doc_pos=(int)sc_open(SC_CONNECTION_SETTINGS,viewport,1,1,CONNECTION_DOC_H,0,CONNECTION_DOC_H+CONNECTION_DOC_RANGE,(size_t)connection_doc_pos);
     if(!sc_paint)sc_clip=pane_rect(pane_wide,viewport);
     const CcTextId sections[]={CC_TX_LAN_CONNECTION_0298,CC_TX_CONNECTION_DIAGNOSTIC_GROUP};
@@ -5520,7 +5532,7 @@ static void draw_connections_settings(const UiView *view)
     }
     for(unsigned i=0;i<CONNECTION_OPTIONS;++i){
         Rect r=settings_document_row(connection_options[i],connection_doc_pos);
-        if(!settings_document_visible(r,212,CONNECTION_DOC_H))continue;
+        if(!settings_document_visible(r,CONNECTION_DOC_TOP,CONNECTION_DOC_H))continue;
         settings_panel_tile(pane_rect(pane_wide,r),p,view->settings_selected==i&&!view->workspace_nav,icons[i],titles[i],values[i]);
     }
     sc_close();
@@ -5549,12 +5561,12 @@ static void draw_privacy_settings(const UiView *view)
         cc_text(CC_TX_THE_DEVICE_RULE_APPLIES_IF_NONE_EXISTS_0916);
     const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
     if(!sc_partial_rows){
-    card((Rect){privacy_policy.x,privacy_policy.y,privacy_policy.w,251},border,cream);
+    card((Rect){privacy_policy.x,privacy_policy.y,privacy_policy.w,268},border,cream);
     char info[96];snprintf(info,sizeof(info),cc_text(CC_TX_RECEPTION_S_0846),connection_global_rule(rule));
-    settings_panel_heading(pane_x(pane_wide,180),140,pane_x(pane_wide,824)-pane_x(pane_wide,180),p,info);
-    fit_label(184,180,635,1,muted,subtitle);
+    settings_panel_heading(pane_x(pane_wide,180),147,pane_x(pane_wide,820)-pane_x(pane_wide,180),p,info);
+    fit_label(184,193,635,1,muted,subtitle);
     }
-    const size_t count=privacy_count(view),first=sc_open(SC_PRIVACY,(Rect){180,205,640,180},46,1,4,0,count,privacy_first(view->settings_selected,count));
+    const size_t count=privacy_count(view),first=sc_open(SC_PRIVACY,(Rect){180,215,640,180},46,1,4,0,count,privacy_first(view->settings_selected,count));
     for(unsigned i=0;i<(PRIVACY_ROWS+sc_extra) && first+i<count;++i) {
         const size_t index=first+i;
         const size_t addresses=detail?1:lan_permission_group_size(index);
@@ -5590,9 +5602,9 @@ static void draw_privacy_settings(const UiView *view)
         fit_label(233,235,569,2,ink,cc_text(CC_TX_NO_SAVED_PERMISSIONS_0637));
         fit_label(233,264,560,1,muted,cc_text(CC_TX_THEY_APPEAR_WHEN_YOU_REMEMBER_A_LAN_RE_0169));
     }
-    fit_label(169,395,663,1,muted,detail?cc_text(CC_TX_HIDING_AN_IP_HERE_DOES_NOT_HIDE_IT_FRO_0722):
+    fit_label(180,410,642,1,muted,detail?cc_text(CC_TX_HIDING_AN_IP_HERE_DOES_NOT_HIDE_IT_FRO_0722):
         cc_text(CC_TX_DUPLICATE_NAMES_ARE_GROUPED_EACH_ADDRE_0584));
-    fit_label(169,416,668,1,muted,view->settings_notice[0]?view->settings_notice:
+    fit_label(180,424,642,1,muted,view->settings_notice[0]?view->settings_notice:
         (detail?cc_text(CC_TX_PRESS_A_OR_TAP_AN_ADDRESS_TO_CHANGE_IT_0807):cc_text(CC_TX_PRESS_A_OR_TAP_A_ROW_TO_OPEN_OR_CHANGE_0808)));
     shortcut_id(proto_settings_back,CC_TX_B_BACK_0208);
     if(count && !view->lan_private_ips)shortcut_id(privacy_ip,show_ip?CC_TX_Y_HIDE_IP_1136:CC_TX_Y_SHOW_IP_1135);
@@ -5613,7 +5625,7 @@ static void draw_speed_settings(const UiView *view)
     label(169,103,624,3,ink,cc_text(CC_TX_INTERNET_SPEED_1045));
     const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
     card((Rect){168,135,671,296},border,cream);
-    settings_panel_row(pane_rect(pane_wide,(Rect){180,139,646,66}),p,false,true);
+    settings_panel_row(pane_rect(pane_wide,(Rect){180,145,646,66}),p,false,true);
     char buf[160];
     const LanNetworkInfo *net=&view->lan_network;
     const char *name=!speed_has_network()?cc_text(CC_TX_OFFLINE_0940):
@@ -5632,7 +5644,7 @@ static void draw_speed_settings(const UiView *view)
         if(!view->lan_private_ips && speed_has_network())shortcut_id(internet_ip,view->lan_show_ip?CC_TX_Y_HIDE_IP_1146:CC_TX_Y_SHOW_IP_1145);
         else if(view->lan_private_ips)fit_label(581,176,242,1,muted,cc_text(CC_TX_PRIVACY_ENABLED_0787));
     } else fit_label(581,145,242,1,muted,cc_text(CC_TX_LAST_AVAILABLE_SAMPLE_1203));
-    settings_panel_heading(pane_x(pane_wide,180),210,pane_x(pane_wide,826)-pane_x(pane_wide,180),p,cc_text(CC_TX_CONNECTION_MEASUREMENTS));
+    settings_panel_heading(pane_x(pane_wide,180),221,pane_x(pane_wide,826)-pane_x(pane_wide,180),p,cc_text(CC_TX_CONNECTION_MEASUREMENTS));
     const char *names[]={cc_text(CC_TX_HTTP_LATENCY_0564),cc_text(CC_TX_DOWNLOAD_0349),cc_text(CC_TX_UPLOAD_0996)};
     const int values[]={show_saved?saved->latency_ms:speed->latency_ms,
         show_saved?saved->download_kbps:speed->download_kbps,show_saved?saved->upload_kbps:speed->upload_kbps};
@@ -5650,13 +5662,13 @@ static void draw_speed_settings(const UiView *view)
         fit_label(block.x+14,block.y+33,block.w-26,3,ink,buf);
         if(active) {
             const int progress=speed->progress<0?0:speed->progress>100?100:speed->progress;
-            const Rect meter={block.x+14,block.y+78,block.w-26,6};
+            const Rect meter={block.x+14,block.y+72,block.w-26,6};
             if(i)progress_bar(meter,progress,accent);
             else if(!(notch_options&NOTCH_REDUCE_MOTION))activity_line(meter.x,meter.y,meter.w);
             else fit_label(meter.x,meter.y-4,meter.w,1,muted,cc_text(CC_TX_MEASURING_RESPONSE_0602));
         } else if(values[i]>=0 && (show_saved || speed->stage!=SPEED_IDLE)) {
-            action_icon(block.x+15,block.y+72,2,ICON_CHECK,green);
-            fit_label(block.x+41,block.y+71,block.w-47,1,muted,show_saved?cc_text(CC_TX_RESULT_SAVED_0903):cc_text(CC_TX_MEASUREMENT_COMPLETE_0596));
+            action_icon(block.x+15,block.y+67,2,ICON_CHECK,green);
+            fit_label(block.x+41,block.y+66,block.w-47,1,muted,show_saved?cc_text(CC_TX_RESULT_SAVED_0903):cc_text(CC_TX_MEASUREMENT_COMPLETE_0596));
         }
     }
     if(testing) {
@@ -5671,15 +5683,15 @@ static void draw_speed_settings(const UiView *view)
     else snprintf(buf,sizeof(buf),cc_text(CC_TX_ONLY_MEASURES_WHEN_YOU_PRESS_START_YOU_0990));
 
     const uint32_t error_tone=dark_mode?0xFFAB9EFF:0x982F27FF;
-    horizontal(pane_x(pane_wide,180),351,pane_x(pane_wide,826)-pane_x(pane_wide,180),p->outline);
-    action_icon(181,363,2,testing?ICON_MOTION:ICON_INFO,speed->stage==SPEED_ERROR?error_tone:accent);
-    cloud_wrap(208,358,611,1,speed->stage==SPEED_ERROR?error_tone:ink,view->settings_notice[0]?view->settings_notice:buf,2);
+    horizontal(pane_x(pane_wide,180),362,pane_x(pane_wide,826)-pane_x(pane_wide,180),p->outline);
+    action_icon(181,374,2,testing?ICON_MOTION:ICON_INFO,speed->stage==SPEED_ERROR?error_tone:accent);
+    cloud_wrap(208,369,611,1,speed->stage==SPEED_ERROR?error_tone:ink,view->settings_notice[0]?view->settings_notice:buf,2);
     if(show_saved && !testing) {
         char when[32];
         if(cache_date(when,saved->date))
             snprintf(buf,sizeof(buf),"%s: %s",offline_sample?cc_text(CC_TX_LAST_OFFLINE_SAMPLE_1204):cc_text(CC_TX_LAST_MEASUREMENT_ON_THIS_NETWORK_1200),when);
         else snprintf(buf,sizeof(buf),cc_text(CC_TX_LAST_SAVED_MEASUREMENT_1201));
-        fit_label(169,408,664,2,ink,buf);
+        fit_label(180,408,646,2,ink,buf);
     }
     shortcut_id(proto_settings_back,CC_TX_B_BACK_0208);
     shortcut_state_id(internet_run,testing?CC_TX_A_CANCEL_0094:CC_TX_A_START_TEST_0096,true);
@@ -5861,8 +5873,8 @@ static void draw_language_settings(const UiView *view)
     snprintf(system,sizeof(system),cc_text(cc_system_language_supported()?CC_TX_LANGUAGE_CONSOLE:CC_TX_LANGUAGE_SYSTEM_FALLBACK),
              cc_source(cc_system_language()==CC_LANG_ENGLISH?CC_TX_ENGLISH_1226:CC_TX_ESPANOL_1227));
     const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
-    card((Rect){168,160,671,239},border,cream);
-    settings_panel_heading(pane_x(pane_wide,180),163,pane_x(pane_wide,826)-pane_x(pane_wide,180),p,cc_text(CC_TX_SETUP_02));
+    card((Rect){168,160,671,240},border,cream);
+    settings_panel_heading(pane_x(pane_wide,180),170,pane_x(pane_wide,826)-pane_x(pane_wide,180),p,cc_text(CC_TX_SETUP_02));
     for(unsigned i=0;i<3;++i){
         Rect r=pane_rect(pane_wide,language_choice(i));
         shared_language_tile(r,p,view->settings_selected==i,
@@ -5944,10 +5956,10 @@ static void draw_sound_settings(const UiView *view){
     if(sound_visible(pc)){
         /* Transport belongs to the document, not another elevated panel. */
         draw_music_identity(pane_rect(pane_wide,sound_display(player_art,sy)));
-        fit_label(282,193-sy,334,1,muted,cc_text(CC_TX_CURRENT_TRACK_0738));
+        fit_label(282,209-sy,334,1,muted,cc_text(CC_TX_CURRENT_TRACK_0738));
         const char *track=audio_current();
-        fit_label(282,219-sy,525,2,ink,*track?track:has_music?cc_text(CC_TX_CHOOSE_A_TRACK_0399):cc_text(CC_TX_NO_MUSIC_0956));
-        Rect badge={644,190-sy,163,24};
+        fit_label(282,235-sy,525,2,ink,*track?track:has_music?cc_text(CC_TX_CHOOSE_A_TRACK_0399):cc_text(CC_TX_NO_MUSIC_0956));
+        Rect badge={644,206-sy,163,24};
         pill(badge,8,beige);
         fit_label(badge.x+9,badge.y+5,badge.w-18,1,ink,!output?cc_text(CC_TX_AUDIO_UNAVAILABLE_0192):!has_music?cc_text(CC_TX_LIBRARY_EMPTY_0213):
              audio_paused_music()?cc_text(CC_TX_PAUSED_0408):audio_music_read_waiting()?cc_text(CC_TX_RETRYING_SD_0870):audio_music_buffering()?cc_text(CC_TX_LOADING_AUDIO_0264):cc_text(CC_TX_PLAYING_0885));
@@ -6059,8 +6071,8 @@ static void draw_saved_layout(const UiView *view)
         (UI_SAVE_LAYOUT_EXAMPLES+slots-1)/slots,(unsigned)cursor+1,UI_SAVE_LAYOUT_EXAMPLES);
     else snprintf(marker,sizeof(marker),cc_text(CC_TX_U_U_GAMES_0019),(unsigned)cursor+1,UI_SAVE_LAYOUT_EXAMPLES);
     draw_saved_shelf_filters(view,true);
-    Rect status=saved_display((Rect){552,407,240,23});
-    fit_label(status.x,status.y+4,status.w,1,muted,marker);
+    Rect status=saved_count_box();
+    setup_copy(status,1,muted,marker,true);
     const Rect options[]={saved_layout_carousel,saved_layout_grid};
     const CcTextId modes[]={CC_TX_CAROUSEL_0276,CC_TX_GRID_0330};
     const CcTextId amounts[]={CC_TX_4_GAMES_ONE_ROW_0048,CC_TX_12_GAMES_2_ROWS_OF_6_0045};
@@ -6447,7 +6459,7 @@ static void draw_movements(const UiView *v){
 static void appearance_heading(int y,CcTextId caption)
 {
     if(y>=APP_DOC_TOP&&y+SETTINGS_SECTION_H<=APP_DOC_TOP+APP_DOC_HEIGHT)
-        settings_panel_heading(pane_x(pane_wide,180),y,pane_x(pane_wide,822)-pane_x(pane_wide,180),
+        settings_panel_heading(pane_x(pane_wide,180),y,pane_x(pane_wide,828)-pane_x(pane_wide,180),
             appearance_material_palette(current_theme,dark_mode,solid_style),cc_text(caption));
 }
 static void notch_option_panel_row(Rect logical,const Palette *p,bool focus,unsigned i,const char *name){
@@ -6466,6 +6478,7 @@ static void draw_settings(const UiView *view)
     settings_axis_software=false;
     if (view->cache_page) { draw_cache_settings(view); return; }
     unsigned page=view->settings_page;
+    if(page!=11){notch_doc_last=(size_t)-1;notch_doc_pos=0;}
     if(page==UI_NOTCH_PREVIEW_PAGE){draw_notch_preview(view);return;}
     if(page==5){draw_connections_settings(view);return;}
     if(page==6){draw_online_settings(view);return;}
@@ -6500,7 +6513,7 @@ static void draw_settings(const UiView *view)
             if(!sc_paint)sc_clip=panel;
             const CcTextId headings[]={CC_TX_ROOT_EXPERIENCE,CC_TX_ROOT_NETWORK_DATA,CC_TX_SYSTEM_0980};
             for(unsigned h=0;h<3;h++){
-                const int y=SETTINGS_DOC_TOP+8+(int)h*SETTINGS_GROUP_H-offset;
+                const int y=SETTINGS_DOC_TOP+SETTINGS_PAD+(int)h*SETTINGS_GROUP_H-offset;
                 if(y>=panel.y&&y+SETTINGS_GROUP_HEAD<=panel.y+panel.h)
                     settings_panel_heading(panel.x+12,y,panel.w-24,p,cc_text(headings[h]));
             }
@@ -6524,7 +6537,7 @@ static void draw_settings(const UiView *view)
             if(!sc_partial_rows)card(viewport,border,cream); /* one scrolling appearance document */
             appearance_pos=(int)sc_open(SC_APPEARANCE,viewport,1,1,APP_DOC_HEIGHT,0,APP_DOC_HEIGHT+APP_DOC_RANGE,(size_t)appearance_pos);
             if(!sc_paint)sc_clip=pane_rect(pane_wide,viewport);
-            appearance_heading(132-appearance_pos,CC_TX_STYLE_COLORS);
+            appearance_heading(APP_COLOR_HEADING-appearance_pos,CC_TX_STYLE_COLORS);
             for(unsigned i=0;i<THEME_COUNT;i++){
                 Rect r=app_display(theme_card(i),appearance_pos);const Palette *p=appearance_material_palette(i,dark_mode,solid_style);
                 if(r.y+r.h<=APP_DOC_TOP||r.y>=APP_DOC_TOP+APP_DOC_HEIGHT)continue;
@@ -6545,7 +6558,7 @@ static void draw_settings(const UiView *view)
                 fit_label(sample.x+119,sample.y+13,sample.w-130,1,p->secondary,cc_text(CC_TX_PREVIEW_1083));
                 fit_label(sample.x+119,sample.y+37,sample.w-130,2,p->text,cc_text(p->name));
             }
-            appearance_heading(420-appearance_pos,CC_TX_STYLE_MATERIAL);
+            appearance_heading(APP_MATERIAL_HEADING-appearance_pos,CC_TX_STYLE_MATERIAL);
             const Rect materials[]={appearance_aero,appearance_style,appearance_enamel};
             const size_t material_ids[]={APPEARANCE_AERO,APPEARANCE_SOLID,APPEARANCE_ENAMEL};
                   for(unsigned i=0;i<MATERIAL_COUNT;i++){
@@ -6558,7 +6571,7 @@ static void draw_settings(const UiView *view)
                 solid_style=saved;
                 if(selected)action_icon(r.x+r.w-26,r.y+8,2,ICON_CHECK,accent);
             }
-            appearance_heading(541-appearance_pos,CC_TX_STYLE_COLOR_MODE);
+            appearance_heading(APP_MODE_HEADING-appearance_pos,CC_TX_STYLE_COLOR_MODE);
             for(unsigned mode=0;mode<2;mode++){
                 bool dark=mode!=0;Rect r=app_display(dark?appearance_dark:appearance_light,appearance_pos);
                 if(!settings_document_visible(r,APP_DOC_TOP,APP_DOC_HEIGHT))continue;
@@ -6567,7 +6580,7 @@ static void draw_settings(const UiView *view)
                 shared_appearance_choice(pane_rect(pane_wide,r),p,view->settings_selected==(dark?APPEARANCE_DARK:APPEARANCE_LIGHT),0,&staged,cc_language_mode());
                 if(dark==dark_mode)action_icon(r.x+r.w-24,r.y+8,2,ICON_CHECK,p->success);
             }
-            appearance_heading(660-appearance_pos,CC_TX_STYLE_DISPLAY);
+            appearance_heading(APP_DISPLAY_HEADING-appearance_pos,CC_TX_STYLE_DISPLAY);
             const unsigned options[]={0,APPEARANCE_SAVE_GRID,APPEARANCE_CLOCK};
             SetupOptions display=ui_setup_current(false,false);
             for(unsigned i=0;i<3;i++){
@@ -6575,7 +6588,7 @@ static void draw_settings(const UiView *view)
                 if(!settings_document_visible(opt,APP_DOC_TOP,APP_DOC_HEIGHT))continue;
                 shared_appearance_display(pane_rect(pane_wide,opt),appearance_material_palette(current_theme,dark_mode,solid_style),view->settings_selected==options[i],i,&display,cc_language_mode());
             }
-            appearance_heading(810-appearance_pos,CC_TX_NAVIGATION_0625);
+            appearance_heading(APP_NAV_HEADING-appearance_pos,CC_TX_NAVIGATION_0625);
             const Rect r=app_display(appearance_menu,appearance_pos);
             SetupOptions staged=ui_setup_current(false,false);
             if(settings_document_visible(r,APP_DOC_TOP,APP_DOC_HEIGHT))
@@ -6594,14 +6607,32 @@ static void draw_settings(const UiView *view)
             const char *labels[]={cc_text(CC_TX_SHOW_NOTCH_0611),cc_text(CC_TX_ALLOW_EXPANSION_0764),cc_text(CC_TX_HIGHLIGHT_ALERTS_0891),cc_text(CC_TX_SHOW_DEVICES_0610),
                 cc_text(CC_TX_COUNT_UPLOADS_AND_DOWNLOADS_0313),cc_text(CC_TX_SHOW_PINNED_TRANSFER_0612),cc_text(CC_TX_REDUCE_MOTION_0866),cc_text(CC_TX_RESET_NOTCH_0900)};
             const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
-            card((Rect){168,132,672,303},border,cream);
-            settings_panel_heading(pane_x(pane_wide,180),132,pane_x(pane_wide,822)-pane_x(pane_wide,180),p,cc_text(CC_TX_STAGES_INDICATORS_AND_DEVICES_0453));
-            settings_panel_heading(pane_x(pane_wide,180),303,pane_x(pane_wide,822)-pane_x(pane_wide,180),p,cc_text(CC_TX_CONTROLS_GENERAL));
-            for(unsigned i=0;i<8;++i)notch_option_panel_row(notch_setting_row(i),p,view->settings_selected==i,i,labels[i]);
-            Rect sim=notch_setting_row(UI_NOTCH_PREVIEW_OPTION);
-            settings_panel_choice(pane_rect(pane_wide,sim),p,view->settings_selected==UI_NOTCH_PREVIEW_OPTION,false,true);
-            action_icon(sim.x+12,sim.y+12,2,ICON_PLAY,accent);
-            fit_label(sim.x+39,sim.y+12,sim.w-54,2,ink,cc_text(CC_TX_A_TRY_NOTCH_SIMULATION_0078));
+            if(notch_doc_last!=view->settings_selected){
+                notch_doc_pos=settings_document_reveal(notch_doc_pos,notch_setting_row(view->settings_selected<=UI_NOTCH_PREVIEW_OPTION?view->settings_selected:0),NOTCH_DOC_TOP,NOTCH_DOC_H,NOTCH_DOC_RANGE);
+                notch_doc_last=view->settings_selected;
+            }
+            if(!sc_partial_rows)card(notch_doc_viewport,border,cream);
+            notch_doc_pos=(int)sc_open(SC_SETTINGS_OTHER,notch_doc_viewport,1,1,NOTCH_DOC_H,0,NOTCH_DOC_H+NOTCH_DOC_RANGE,(size_t)notch_doc_pos);
+            if(!sc_paint)sc_clip=pane_rect(pane_wide,notch_doc_viewport);
+            const int heads[]={NOTCH_HEAD_A,NOTCH_HEAD_B};
+            const CcTextId captions[]={CC_TX_STAGES_INDICATORS_AND_DEVICES_0453,CC_TX_CONTROLS_GENERAL};
+            for(unsigned h=0;h<2;h++){
+                int y=heads[h]-notch_doc_pos;
+                if(y>=NOTCH_DOC_TOP&&y+SETTINGS_SECTION_H<=NOTCH_DOC_TOP+NOTCH_DOC_H)
+                    settings_panel_heading(pane_x(pane_wide,180),y,pane_x(pane_wide,810)-pane_x(pane_wide,180),p,cc_text(captions[h]));
+            }
+            for(unsigned i=0;i<8;++i){
+                Rect r=settings_document_row(notch_setting_row(i),notch_doc_pos);
+                if(settings_document_visible(r,NOTCH_DOC_TOP,NOTCH_DOC_H))notch_option_panel_row(r,p,view->settings_selected==i,i,labels[i]);
+            }
+            Rect sim=settings_document_row(notch_setting_row(UI_NOTCH_PREVIEW_OPTION),notch_doc_pos);
+            if(settings_document_visible(sim,NOTCH_DOC_TOP,NOTCH_DOC_H)){
+                settings_panel_choice(pane_rect(pane_wide,sim),p,view->settings_selected==UI_NOTCH_PREVIEW_OPTION,false,true);
+                action_icon(sim.x+12,sim.y+12,2,ICON_PLAY,accent);
+                fit_label(sim.x+39,sim.y+12,sim.w-54,2,ink,cc_text(CC_TX_A_TRY_NOTCH_SIMULATION_0078));
+            }
+            sc_close();
+            if(sc_partial_rows)return;
         }
         shortcut_id(!page?saved_display(proto_settings_back):proto_settings_back,CC_TX_B_BACK_0208);
         if(page)fit_label(284,453,page==1?220:550,1,muted,cc_tr(view->settings_notice));
@@ -7021,7 +7052,7 @@ static void draw_proto_saves(const UiView *view)
     } else if(count)snprintf(position,sizeof(position),cc_text(CC_TX_U_U_GAMES_0019),(unsigned)view->game_selected+1,(unsigned)count);
     else snprintf(position,sizeof(position),"%s",busy?cc_text(CC_TX_LOADING_SAVES_0271):cc_text(CC_TX_NO_GAMES_0952));
     draw_saved_shelf_filters(view,false);
-    Rect pos=saved_display((Rect){552,410,240,20});fit_label(pos.x,pos.y,pos.w,1,muted,position);
+    setup_copy(saved_count_box(),1,muted,position,true);
     if(view->save_panel) {
         save_context_backdrop();
         draw_game_context(view);
@@ -13295,19 +13326,19 @@ static void draw_up_layer(const UiView *v){
         const CcTextId heads[]={CC_TX_UP_INSTALLED,CC_TX_UP_CHECKED,CC_TX_UP_SKIPPED,CC_TX_UP_LAST_ERROR};
         settings_panel_heading(48,96,758,theme,cc_text(CC_TX_UP_STATE_GROUP));
         for(unsigned i=0;i<4;i++){
-            Rect r={48+(int)(i%2)*384,133+(int)(i/2)*42,374,42};
+            Rect r={48+(int)(i%2)*384,140+(int)(i/2)*40,374,40};
             settings_panel_row(r,theme,false,true); /* telemetry, never a target */
-            setup_copy((Rect){r.x+12,r.y+1,r.w-24,19},1,muted,cc_text(heads[i]),false);
-            setup_copy((Rect){r.x+12,r.y+21,r.w-24,20},2,ink,items[i],false);
+            setup_copy((Rect){r.x+12,r.y,r.w-24,19},1,muted,cc_text(heads[i]),false);
+            setup_copy((Rect){r.x+12,r.y+20,r.w-24,20},2,ink,items[i],false);
         }
         const char *backup=update_backup_name(),*legacy=update_legacy_backup_name();
-        settings_panel_heading(48,219,758,theme,cc_text(CC_TX_UP_RECOVERY_GROUP));
-        const Rect meta={48,255,758,43};
+        settings_panel_heading(48,228,758,theme,cc_text(CC_TX_UP_RECOVERY_GROUP));
+        const Rect meta={48,272,758,42};
         settings_panel_row(meta,theme,false,false);
-        setup_copy((Rect){meta.x+12,meta.y+1,meta.w-24,21},2,ink,backup[0]?backup:legacy[0]?legacy:cc_text(CC_TX_RECOVERY_UNVERIFIED),false);
+        setup_copy((Rect){meta.x+12,meta.y+1,meta.w-24,20},2,ink,backup[0]?backup:legacy[0]?legacy:cc_text(CC_TX_RECOVERY_UNVERIFIED),false);
         if(backup[0])setup_copy((Rect){meta.x+12,meta.y+22,meta.w-24,20},1,muted,cc_text(update_boot_verified()?CC_TX_UP_BOOT_OK:CC_TX_UP_BOOT_WAIT),false);
         else if(legacy[0])setup_copy((Rect){meta.x+12,meta.y+22,meta.w-24,20},1,muted,cc_text(CC_TX_UP_LEGACY_HELP),false);
-        settings_panel_heading(48,300,758,theme,cc_text(CC_TX_UP_OPTIONS_GROUP));
+        settings_panel_heading(48,322,758,theme,cc_text(CC_TX_UP_OPTIONS_GROUP));
         const bool recover=update_recovery_available();
         const CcTextId ids[]={p->automatic?CC_TX_UP_AUTO_ON:CC_TX_UP_AUTO_OFF,CC_TX_UP_CHECK_NOW,CC_TX_UP_CLOSE,
                              recover?CC_TX_RECOVERY_ACTION:CC_TX_UP_ENABLE_BACKUP};
@@ -15731,7 +15762,7 @@ static int sc_scope(const UiView *v){
    case 1:return SC_APPEARANCE;case 5:return SC_CONNECTION_SETTINGS;
    case UI_INPUT_SETTINGS_PAGE:return SC_INPUT_SETTINGS;
    case UI_DEBUG_PAGE:return !v->debug.detail&&!v->debug.state?SC_DEBUG:SC_NONE;
-   case 2:return SC_SETTINGS_OTHER;case 7:case 8:case 9:case 10:case 11:case 12:case UI_SAVE_LAYOUT_PAGE:return SC_NONE;
+   case 2:case 11:return SC_SETTINGS_OTHER;case 7:case 8:case 9:case 10:case 12:case UI_SAVE_LAYOUT_PAGE:return SC_NONE;
    default:return SC_SETTINGS_OTHER;
   }
  }
@@ -15806,7 +15837,7 @@ bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
          case SC_INPUT_SETTINGS:input_doc_pos=target;break;
          case SC_CONNECTION_SETTINGS:connection_doc_pos=target;break;
          case SC_CACHE_SETTINGS:cache_doc_pos=target;break;
-         case SC_SETTINGS_OTHER:if(v->settings_page==2)sound_pos=target;break;
+         case SC_SETTINGS_OTHER:if(v->settings_page==2)sound_pos=target;else if(v->settings_page==11)notch_doc_pos=target;break;
          default:break;
         }
         sc_reset();
@@ -15845,8 +15876,8 @@ bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
      }
      case SC_CONNECTION_SETTINGS:{
          connection_doc_pos=sc_pos();
-         if(v->settings_selected>=CONNECTION_OPTIONS || !settings_document_fully_visible(connection_options[v->settings_selected],212,CONNECTION_DOC_H,connection_doc_pos))
-             for(unsigned i=0;i<CONNECTION_OPTIONS;++i)if(settings_document_fully_visible(connection_options[i],212,CONNECTION_DOC_H,connection_doc_pos)){v->settings_selected=i;break;}
+         if(v->settings_selected>=CONNECTION_OPTIONS || !settings_document_fully_visible(connection_options[v->settings_selected],CONNECTION_DOC_TOP,CONNECTION_DOC_H,connection_doc_pos))
+             for(unsigned i=0;i<CONNECTION_OPTIONS;++i)if(settings_document_fully_visible(connection_options[i],CONNECTION_DOC_TOP,CONNECTION_DOC_H,connection_doc_pos)){v->settings_selected=i;break;}
          connection_doc_last=v->settings_selected;break;
      }
      case SC_CACHE_SETTINGS:{
@@ -15873,6 +15904,12 @@ bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
             for(unsigned j=0;j<12;++j){unsigned i=sound_order[j];if(sound_control_enabled(i)&&
                 settings_document_fully_visible(player_controls[i],sound_viewport.y,sound_viewport.h,sound_pos)){v->settings_selected=i;break;}}
         sound_last=v->settings_selected;
+    }else if(v->settings_page==11){
+        notch_doc_pos=sc_pos();
+        if(v->settings_selected>UI_NOTCH_PREVIEW_OPTION ||
+           !settings_document_fully_visible(notch_setting_row(v->settings_selected),NOTCH_DOC_TOP,NOTCH_DOC_H,notch_doc_pos))
+            for(unsigned i=0;i<=UI_NOTCH_PREVIEW_OPTION;++i)if(settings_document_fully_visible(notch_setting_row(i),NOTCH_DOC_TOP,NOTCH_DOC_H,notch_doc_pos)){v->settings_selected=i;break;}
+        notch_doc_last=v->settings_selected;
     }else SC_SYNC(v->settings_selected);break;
     case SC_MUSIC_PICK:case SC_MUSIC_LIB:case SC_PRIVACY:SC_SYNC(v->settings_selected);break;
     case SC_FILES:SC_SYNC(v->files_selected);break;case SC_HISTORY:SC_SYNC(v->activity_cursor);break;

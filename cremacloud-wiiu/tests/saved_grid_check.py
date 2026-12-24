@@ -77,6 +77,14 @@ int main(void) {
         assert(actual.save_grid==desired.save_grid && actual.solid && actual.dark && actual.theme==2 && actual.notch==14);
     }
     assert(SAVE_GRID_SLOTS==12 && SAVE_GRID_COLUMNS==6 && SAVE_GRID_ROWS==2);
+    for(unsigned layout=0;layout<2;++layout){
+        compact_drawer=layout!=0;
+        Rect count=saved_count_box(),loc=saved_display(proto_save_location),next=saved_display(proto_save_next);
+        assert(count.x-loc.x-loc.w>=18&&next.x-count.x-count.w>=18);
+        assert(count.y>=399+10);
+        for(unsigned i=0;i<SAVE_GRID_SLOTS;++i)assert(clear(count,saved_library_card(i,true)));
+    }
+    compact_drawer=false;
     for(unsigned i=0;i<SAVE_GRID_SLOTS;++i){
         Rect card=save_grid_card(i);
         assert(card.x>=169 && card.x+card.w<=839 && card.y>=140 && card.y+card.h<402);

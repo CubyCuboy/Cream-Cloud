@@ -27,6 +27,7 @@ stub=r"""
 #include <stdio.h>
 #include <assert.h>
 #include "update.h"
+#include "settings_spacing.h"
 typedef struct{int x,y,w,h;} Rect;
 typedef struct{unsigned settings_top;size_t settings_selected;}UiView;
 static bool compact_drawer=false;
@@ -56,7 +57,7 @@ int main(void){
         found|=1u<<expected[i];
         for(unsigned j=0;j<i;j++)assert(!overlap(r,proto_settings_tile(j)));
         for(unsigned h=0;h<3;h++){
-            Rect title={p.x+12,SETTINGS_DOC_TOP+8+(int)h*SETTINGS_GROUP_H,p.w-24,SETTINGS_GROUP_HEAD};
+            Rect title={p.x+12,SETTINGS_DOC_TOP+SETTINGS_PAD+(int)h*SETTINGS_GROUP_H,p.w-24,SETTINGS_GROUP_HEAD};
             assert(!overlap(r,title));
         }
         UiView v={.settings_selected=expected[i],.settings_top=0};
@@ -77,7 +78,7 @@ int main(void){
             assert(settings_root_hit(r.x+r.w/2,r.y+r.h/2,pos)==(int)v.settings_selected);
         }
         for(unsigned h=0;h<3;h++){
-            int y=SETTINGS_DOC_TOP+8+(int)h*SETTINGS_GROUP_H-(int)pos+SETTINGS_GROUP_HEAD/2;
+            int y=SETTINGS_DOC_TOP+SETTINGS_PAD+(int)h*SETTINGS_GROUP_H-(int)pos+SETTINGS_GROUP_HEAD/2;
             if(y>=p.y&&y<p.y+p.h)assert(settings_root_hit(p.x+50,y,pos)==UI_NONE);
         }
     }
@@ -87,7 +88,7 @@ int main(void){
     recover=r;legacy=l;
     for(unsigned i=0;i<4;i++){
         Rect b=up_action_rect(UPDATE_LAYER_DIAGNOSTICS,i);
-        assert(b.y>=337&&b.y+b.h<=430&&b.w>=300&&b.h>=40);
+        assert(b.y>=366&&b.y+b.h<=451&&b.w>=300&&b.h>=40);
         assert(up_layer_hit(UPDATE_LAYER_DIAGNOSTICS,b.x+b.w/2,b.y+b.h/2)==(i<3||r||l?UI_UP_ACTION0-(int)i:UI_NONE));
         for(unsigned j=0;j<i;j++)assert(!overlap(b,up_action_rect(UPDATE_LAYER_DIAGNOSTICS,j)));
     }

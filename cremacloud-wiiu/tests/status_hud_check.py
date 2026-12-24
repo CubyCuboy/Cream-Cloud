@@ -11,6 +11,7 @@ source=r"""
 #include <assert.h>
 #include <string.h>
 typedef struct {int x,y,w,h;} Rect;
+#include "appearance_document.h"
 enum {WIDTH=854,HEIGHT=480};
 """+ "\n".join(line(prefix) for prefix in [
     "static const Rect rest_lcd_button","static const Rect rest_battery_badge",

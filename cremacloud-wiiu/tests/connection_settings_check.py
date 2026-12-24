@@ -54,9 +54,9 @@ int main(void){
     UiView view={.settings_page=5};
     view_area(connection_status);
     for(unsigned i=0;i<CONNECTION_OPTIONS;++i){
-        connection_doc_pos=settings_document_reveal(connection_doc_pos,connection_options[i],212,CONNECTION_DOC_H,CONNECTION_DOC_RANGE);
+        connection_doc_pos=settings_document_reveal(connection_doc_pos,connection_options[i],CONNECTION_DOC_TOP,CONNECTION_DOC_H,CONNECTION_DOC_RANGE);
         Rect visible=settings_document_row(connection_options[i],connection_doc_pos);
-        view_area(visible);assert(visible.y>=212&&visible.y+visible.h<=212+CONNECTION_DOC_H);
+        view_area(visible);assert(visible.y>=CONNECTION_DOC_TOP&&visible.y+visible.h<=CONNECTION_DOC_TOP+CONNECTION_DOC_H);
         assert(tap(&view,visible)==(int)i);
         Rect wide=pane_rect(true,visible);
         assert(connection_settings_touch(&view,pane_unx(true,wide.x+wide.w/2),wide.y+wide.h/2)==(int)i);
@@ -70,7 +70,7 @@ int main(void){
     for(connection_doc_pos=0;connection_doc_pos<=CONNECTION_DOC_RANGE;++connection_doc_pos)
         for(unsigned h=0;h<2;++h){
             int y=connection_headings[h]+7-connection_doc_pos;
-            if(y>=212 && y<212+CONNECTION_DOC_H)
+            if(y>=CONNECTION_DOC_TOP && y<CONNECTION_DOC_TOP+CONNECTION_DOC_H)
                 assert(connection_settings_touch(&view,240,y)==UI_NONE);
         }
     assert(ui_settings_move(5,0,1,0)==0 && ui_settings_move(5,2,-1,0)==2);

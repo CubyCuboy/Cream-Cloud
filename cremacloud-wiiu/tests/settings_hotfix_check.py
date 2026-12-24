@@ -71,7 +71,7 @@ assert 'settings_panel_heading(pane_x(pane_wide,180)' in sound
 assert 'setting_switch((Rect)' in setup and 'shared_control_tile(r,p,focus,control_document_order[i]' in setup
 assert 'if(i<7)setting_switch((Rect){r.x+r.w-65' in s and 'contains(sound_display(player_controls[i],sound_pos),x,y)' in s
 appearance=part(s,'/* Scroll only the document. Fixed heading','    const char *titles[]={cc_text(CC_TX_SETTINGS_0301)')
-assert appearance.count('card(viewport,border,cream)')==1 and 'appearance_heading(132-appearance_pos,CC_TX_STYLE_COLORS)' in appearance
-assert 'card((Rect){168,132,672,303},border,cream)' in appearance and 'notch_option_panel_row(notch_setting_row(i)' in appearance
+assert appearance.count('card(viewport,border,cream)')==1 and 'appearance_heading(APP_COLOR_HEADING-appearance_pos,CC_TX_STYLE_COLORS)' in appearance
+assert 'card(notch_doc_viewport,border,cream)' in appearance and 'notch_option_panel_row(r,p' in appearance and 'sc_open(SC_SETTINGS_OTHER,notch_doc_viewport' in appearance
 assert 'setup_outline((Rect){27,111,780,SETUP_APPEARANCE_H}' in setup and 'setup_appearance_headings[i]' in setup
 print('Settings Fix: real switch positions in all fourteen palettes, exact enabled audio controls, full-width accessible rows and scroll bounds.')
