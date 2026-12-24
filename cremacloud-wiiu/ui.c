@@ -1878,14 +1878,15 @@ static bool contains(Rect rect, int x, int y)
 
 /* Sound is a continuous, scrollable document in the same pane as Language.
    Keep actual button indices stable for audio.c/main.c and D-pad actions. */
-static const Rect sound_viewport={168,145,654,280},player_card={180,169,630,120},player_art={192,182,82,94},sound_back={168,442,101,32};
+static const Rect sound_viewport={168,145,654,280},player_card={180,185,630,120},player_art={192,198,82,94},sound_back={168,442,101,32};
 static const Rect player_controls[] = {
-    {282,235,126,44},{414,235,126,44},{546,235,126,44},
-    {180,301,630,48},{180,556,630,48},{180,778,630,48},
-    {180,361,311,50},{499,361,311,50},{678,235,131,44},
-    {180,616,630,52},{180,714,630,52},{180,456,630,60}
+    {282,251,126,44},{414,251,126,44},{546,251,126,44},
+    {180,313,630,48},{180,579,630,48},{180,803,630,48},
+    {180,371,311,50},{499,371,311,50},{678,251,131,44},
+    {180,637,630,52},{180,739,630,52},{180,469,630,60}
 };
-enum { SOUND_DOC_END=834, SOUND_DOC_RANGE=SOUND_DOC_END-425 };
+enum { SOUND_DOC_END=861, SOUND_DOC_RANGE=SOUND_DOC_END-425 };
+static const int sound_heading_tops[]={145,432,542,702};
 static int sound_pos;
 static size_t sound_last=(size_t)-1;
 static const unsigned sound_order[]={0,1,2,8,3,6,7,11,4,9,10,5};
@@ -5516,25 +5517,21 @@ static void draw_sound_settings(const UiView *view){
     if(!sc_paint)sc_clip=pane_rect(pane_wide,sound_viewport);
     const int sy=sound_pos;
     const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
-    const struct {int y;CcTextId label;} heads[]={
-        {149,CC_TX_SOUND_PLAYBACK},{432,CC_TX_JUKEBOX_0907},{532,CC_TX_EFFECTS_0383},{690,CC_TX_SOUND_SECTION_OUTPUT}
-    };
+    const CcTextId heads[]={CC_TX_SOUND_PLAYBACK,CC_TX_JUKEBOX_0907,CC_TX_EFFECTS_0383,CC_TX_SOUND_SECTION_OUTPUT};
     for(unsigned h=0;h<sizeof(heads)/sizeof(heads[0]);++h){
-        int y=heads[h].y-sy;
-        if(y>=sound_viewport.y&&y+20<=sound_viewport.y+sound_viewport.h){
-            fit_label(180,y+2,630,1,accent,cc_text(heads[h].label));
-            horizontal(pane_x(pane_wide,180),y+19,pane_x(pane_wide,810)-pane_x(pane_wide,180),p->outline);
-        }
+        int y=sound_heading_tops[h]-sy;
+        if(y>=sound_viewport.y&&y+SETTINGS_SECTION_H<=sound_viewport.y+sound_viewport.h)
+            settings_panel_heading(pane_x(pane_wide,180),y,pane_x(pane_wide,810)-pane_x(pane_wide,180),p,cc_text(heads[h]));
     }
     const bool output=audio_music_output_available(),has_music=audio_has_tracks()&&output;
     Rect pc=sound_display(player_card,sy);
     if(sound_visible(pc)){
         /* Transport belongs to the document, not another elevated panel. */
         draw_music_identity(pane_rect(pane_wide,sound_display(player_art,sy)));
-        fit_label(282,177-sy,334,1,muted,cc_text(CC_TX_CURRENT_TRACK_0738));
+        fit_label(282,193-sy,334,1,muted,cc_text(CC_TX_CURRENT_TRACK_0738));
         const char *track=audio_current();
-        fit_label(282,203-sy,525,2,ink,*track?track:has_music?cc_text(CC_TX_CHOOSE_A_TRACK_0399):cc_text(CC_TX_NO_MUSIC_0956));
-        Rect badge={644,174-sy,163,24};
+        fit_label(282,219-sy,525,2,ink,*track?track:has_music?cc_text(CC_TX_CHOOSE_A_TRACK_0399):cc_text(CC_TX_NO_MUSIC_0956));
+        Rect badge={644,190-sy,163,24};
         pill(badge,8,beige);
         fit_label(badge.x+9,badge.y+5,badge.w-18,1,ink,!output?cc_text(CC_TX_AUDIO_UNAVAILABLE_0192):!has_music?cc_text(CC_TX_LIBRARY_EMPTY_0213):
              audio_paused_music()?cc_text(CC_TX_PAUSED_0408):audio_music_read_waiting()?cc_text(CC_TX_RETRYING_SD_0870):audio_music_buffering()?cc_text(CC_TX_LOADING_AUDIO_0264):cc_text(CC_TX_PLAYING_0885));

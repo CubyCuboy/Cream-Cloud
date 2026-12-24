@@ -32,6 +32,13 @@ int main(void){
  }
  for(unsigned h=0;h<2;++h)for(unsigned o=0;o<2;++o){has=h;output=o;
   for(unsigned i=0;i<12;++i)assert(sound_control_enabled(i)==((i>=4&&i!=8)||(h&&o)));}
+ assert(SETTINGS_SECTION_H>=35);
+ for(unsigned g=0;g<4;++g){
+    const unsigned first[]={CONTROL_WIIU,CONTROL_TOUCH_OPTION,CONTROL_TOUCH_TRAIL,CONTROL_POINTER_SIZE};
+    assert(control_document_top(first[g])>=control_document_headings[g]+SETTINGS_SECTION_H);
+    const unsigned first_sound[]={0,11,4,10};
+    assert(player_controls[first_sound[g]].y>=sound_heading_tops[g]+SETTINGS_SECTION_H);
+ }
  for(unsigned i=0;i<CONTROL_OPTION_COUNT;++i){Rect r=control_document_box(i,168,145,654);
   assert(r.x>=168&&r.x+r.w<=822&&r.h>=44);
   if(i==CONTROL_TOUCH_OPTION||i==CONTROL_REDUCE_MOTION)assert(r.x==168+CONTROL_DOC_INSET&&r.w==654-2*CONTROL_DOC_INSET);
@@ -56,6 +63,9 @@ assert 'card(pc,border,cream)' not in sound and 'settings_panel_row(' in sound a
 shared=part(setup,'static void shared_control_tile(','static void shared_controls_headings(')
 assert 'setup_outline(' not in shared and 'settings_panel_choice(' in shared and 'settings_panel_row(' in shared
 assert 'setup_outline((Rect){27,111,780,CONTROL_DOC_H}' in setup
+heading=part(setup,'static void settings_panel_heading(','static void shared_controls_headings(')
+assert ',3,p->text,title,false)' in heading and 'SETTINGS_SECTION_H-2' in heading
+assert 'settings_panel_heading(pane_x(pane_wide,180)' in sound
 assert 'setting_switch((Rect)' in setup and 'shared_control_tile(r,p,focus,control_document_order[i]' in setup
 assert 'setting_switch(pane_rect(pane_wide' in s and 'contains(sound_display(player_controls[i],sound_pos),x,y)' in s
 print('Settings Fix: real switch positions in all fourteen palettes, exact enabled audio controls, full-width accessible rows and scroll bounds.')

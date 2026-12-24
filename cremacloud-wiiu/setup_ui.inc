@@ -203,12 +203,20 @@ static void shared_control_tile(Rect r,const Palette *p,bool focus,unsigned opti
     setup_copy((Rect){r.x+53,r.y+30,r.w-118,22},1,p->primary,cc_text_in(value,locale),false);
     draw_input_sample(sample,option,v);
 }
+/* Internal section names use the 24pt title face, not the 16pt row face.
+   The marker and divider use palette accents while the heading uses full
+   text contrast, leaving the actual option labels quieter but readable. */
+static void settings_panel_heading(int x,int y,int width,const Palette *p,const char *title){
+    pill((Rect){x+1,y+7,4,23},2,p->primary);
+    setup_copy((Rect){x+14,y+2,width-20,31},3,p->text,title,false);
+    horizontal(x,y+SETTINGS_SECTION_H-2,width,p->outline);
+}
 static void shared_controls_headings(int x,int y,int width,const Palette *p,CcLanguageMode locale,int min_y,int max_y){
-    const int ys[]={0,108,280,450};
     const CcTextId labels[]={CC_TX_SETUP_BUTTON_SCHEME,CC_TX_CONTROL_ACCESSIBILITY,CC_TX_CONTROLS_STYLUS,CC_TX_CONTROLS_REMOTE};
-    for(unsigned i=0;i<4;i++)if(y+ys[i]>=min_y&&y+ys[i]+20<=max_y){
-        setup_copy((Rect){x+3,y+ys[i]+2,width-6,17},1,p->primary,cc_text_in(labels[i],locale),false);
-        horizontal(x,y+ys[i]+20,width,p->outline);
+    for(unsigned i=0;i<4;i++){
+        int top=y+control_document_headings[i];
+        if(top>=min_y&&top+SETTINGS_SECTION_H<=max_y)
+            settings_panel_heading(x,top,width,p,cc_text_in(labels[i],locale));
     }
 }
 static void setup_footer(const SetupWizard *w,const Palette *p){
