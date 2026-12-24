@@ -3723,6 +3723,14 @@ static int ui_touch_at(int x,int y,const UiView *view)
         if (contains(delete_accept,x,y)) return UI_DRIVE_REMOVE;
         return UI_NONE;
     }
+    if(view->transfer.page==TRANSFER_LAN_REVIEW&&!view->queue_open&&!view->resting){
+        if(contains(saved_button,x,y))return UI_BACK;
+        if(view->transfer.lan_slot_ready&&view->transfer.lan_slot_painted&&contains(scope_confirm,x,y))return UI_SCOPE_CONFIRM;
+        unsigned total=0;for(size_t i=0;i<view->transfer.count;i++)total+=!!(view->transfer.checked&(1u<<i));
+        if(view->transfer.lan_slot_first&&contains((Rect){36,342,48,44},x,y))return UI_PREVIOUS;
+        if(view->transfer.lan_slot_first+4<total&&contains((Rect){260,342,48,44},x,y))return UI_NEXT;
+        return UI_NONE;
+    }
     if(view->resting && !view->queue_open) {
         if(view->rest_order_phase){
             if(view->rest_order_phase!=1)return UI_NONE;
@@ -8504,7 +8512,7 @@ static void draw_transfer(const UiView *view)
     const UiTransfer *t = &view->transfer;
     const SaveItem *game = saves_game(view->game_selected);
     const SaveItem *profile = saves_profile(view->profile_selected);
-    label(36, 96, 782, 3, ink, t->multimedia ? cc_text(CC_TX_SEND_FILE_0416) : t->received ? cc_text(CC_TX_SEND_RECEIVED_BACKUP_0417) :
+    label(36, 96, 782, 3, ink, t->page==TRANSFER_LAN_REVIEW?cc_text(CC_TX_LAN_SLOT_REVIEW):t->multimedia ? cc_text(CC_TX_SEND_FILE_0416) : t->received ? cc_text(CC_TX_SEND_RECEIVED_BACKUP_0417) :
           t->account ? cc_text(CC_TX_BACK_UP_ACCOUNT_0893) :
           t->page == TRANSFER_SCOPE ? cc_text(CC_TX_CHOOSE_PROFILES_0397) : cc_text(CC_TX_SAVE_ACTIONS_0125));
     if (t->multimedia) label(36, 132, 782, 2, muted, t->media_many ? cc_text(CC_TX_MARKED_FILES_0188) : t->media_name);
@@ -8551,6 +8559,29 @@ static void draw_transfer(const UiView *view)
             centered_notch_label(WIDTH/2,52,802,407,1,muted,cc_text(CC_TX_SCOPE_PICK_HINT));
             if(t->scope_choice)draw_pad_hint_id(241,438,210,CC_TX_A_CONTINUE_0066,false);
         }
+    } else if(t->page==TRANSFER_LAN_REVIEW){
+        card((Rect){36,164,782,169},border,cream);
+        unsigned row=0,seen=0,total=0;for(size_t i=0;i<t->count;i++)if(t->checked&(1u<<i))++total;
+        for(size_t i=0;i<t->count&&row<4;i++)if(t->checked&(1u<<i)){
+            if(seen++<t->lan_slot_first)continue;
+            Rect r={50,173+(int)row*38,754,36};
+            fit_label(r.x+6,r.y+9,290,2,ink,t->devices[i].name);
+            char status[124];
+            unsigned state=t->lan_slot_state[i],matches=t->lan_slot_matches[i];
+            if(state==CC_SLOT_MATCH||state==CC_SLOT_PARTIAL)
+                snprintf(status,sizeof status,cc_text(state==CC_SLOT_MATCH?CC_TX_LAN_SLOT_MATCHES:CC_TX_LAN_SLOT_PARTIAL),matches);
+            else snprintf(status,sizeof status,"%s",cc_text(state==CC_SLOT_PENDING?CC_TX_LAN_SLOT_CHECKING:state==CC_SLOT_NONE?CC_TX_LAN_SLOT_NO_MATCH:CC_TX_LAN_SLOT_UNKNOWN));
+            fit_label(r.x+300,r.y+9,448,2,state==CC_SLOT_MATCH?green:muted,status);++row;
+        }
+        if(total>4){
+            if(t->lan_slot_first)direction_button((Rect){36,342,48,44},false);
+            if(t->lan_slot_first+4<total)direction_button((Rect){260,342,48,44},true);
+            char count[40];snprintf(count,sizeof count,"%u/%u",t->lan_slot_first+1,total);
+            centered_notch_label(171,89,255,353,2,muted,count);
+        }
+        fit_label(36,391,782,1,muted,cc_text(CC_TX_LAN_SLOT_PRESERVE));
+        if(t->lan_slot_ready)shortcut_id(scope_confirm,CC_TX_LAN_SLOT_SEND_NEW);
+        else {card(scope_confirm,border,cream);centered_notch_label(644,480,808,356,2,muted,cc_text(CC_TX_LAN_SLOT_CHECKING));}
     } else if(t->page==TRANSFER_CONFIRM){
         card((Rect){36,172,782,154},border,cream);
         const char *destination=t->action==0?cc_text(CC_TX_COPY_TO_SD_0321):t->action==1?cc_text(CC_TX_SEND_VIA_LAN_0415):cc_text(CC_TX_UPLOAD_TO_CLOUD_1004);

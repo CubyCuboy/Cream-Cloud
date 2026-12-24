@@ -6,6 +6,7 @@ enum { PROBE_LEG_MS = 850, PROBE_HOLD_MS = 650, PROBE_TAIL_MS = 120 };
 #include <stddef.h>
 #include <stdio.h>
 #include <stdint.h>
+#include "lan_slot_scope.h"
 
 enum { LAN_DEFAULT_PORT = 8765, LAN_MAX_SERVERS = 8 };
 
@@ -57,6 +58,8 @@ int lan_offer_result(const char *id);
 /* Main-loop only: withdraw exactly one unpublished/download-id offer. */
 bool lan_withdraw_offer(const char *id);
 bool lan_send_file(const LanServer *server, const void *data, size_t size);
+bool lan_slot_scope_hash(const CcSlotScope *scope,char hash[65]);
+CcSlotLookup lan_slot_query(const LanServer *server,const CcSlotScope *scope,bool (*running)(void));
 
 bool lan_host_start(void);
 void lan_host_poll(void);

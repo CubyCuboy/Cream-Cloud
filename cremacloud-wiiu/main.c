@@ -1548,6 +1548,8 @@ static void save_parent_cloud_section(int section)
     }
 }
 
+#include "lan_slot_review.inc"
+
 static void enqueue_save(bool sd, bool local)
 {
     UiTransfer *t = &view.transfer;
@@ -1557,6 +1559,10 @@ static void enqueue_save(bool sd, bool local)
         snprintf(t->message,sizeof(t->message),"%s",cc_text(CC_TX_SCOPE_REQUIRED));
         t->page=TRANSFER_RESULT;
         return;
+    }
+    if(!local&&!t->multimedia&&!t->lan_slot_approved){
+        if(!t->checked||t->count>QUEUE_MAX_TARGETS){t->page=TRANSFER_TARGETS;return;}
+        if(begin_lan_slot_review(t))audio_play(SOUND_OPEN);else {t->page=TRANSFER_RESULT;snprintf(t->message,sizeof t->message,"%s",cc_text(CC_TX_LAN_SLOT_RETRY));audio_play(SOUND_ERROR);}return;
     }
     if (t->multimedia) {
         if (t->media_many) {
@@ -6502,6 +6508,25 @@ concentration_dispatch:
                     }
                 }
                 if (back || accept || hit != UI_NONE || previous || next) dirty = true;
+            } else if(t->page==TRANSFER_LAN_REVIEW){
+                dirty|=slot_review_poll(t);
+                unsigned total=0;for(size_t i=0;i<t->count;i++)total+=!!(t->checked&(1u<<i));
+                if((previous||hit==UI_PREVIOUS) && t->lan_slot_first)t->lan_slot_first--,dirty=true;
+                if((next||hit==UI_NEXT) && t->lan_slot_first+4<total)t->lan_slot_first++,dirty=true;
+                if(back){
+                    atomic_store(&slot_review.stop,true);
+                    t->lan_slot_approved=t->lan_slot_ready=t->lan_slot_painted=false;
+                    t->page=t->account?TRANSFER_ACCOUNT_ONLINE:t->received?TRANSFER_TARGETS:TRANSFER_CONFIRM;
+                    audio_play(SOUND_BACK);dirty=true;
+                }else if(t->lan_slot_ready&&t->lan_slot_painted&&(accept||hit==UI_SCOPE_CONFIRM)){
+                    if(!slot_review_unchanged(t)){
+                        t->lan_slot_approved=false;t->page=TRANSFER_TARGETS;collect_receivers(nearby,nearby_count);
+                        audio_play(SOUND_ERROR);
+                    }else{
+                        t->lan_slot_approved=true;enqueue_save(sd,false);
+                    }
+                    dirty=true;
+                }
             } else if(t->page==TRANSFER_CONFIRM) {
                 if(back){
                     t->page=t->action==1?TRANSFER_TARGETS:t->fixed_action?TRANSFER_SCOPE:TRANSFER_ACTIONS;
@@ -7422,6 +7447,7 @@ concentration_dispatch:
         if (graphics && (dirty || scroll_redraw) && ui_ready()) {
             const uint64_t drawn_ms=OSTicksToMilliseconds(OSGetSystemTime());
             if(dirty)ui_draw(&view);else ui_draw_scroll(&view);
+            if(view.transfer.page==TRANSFER_LAN_REVIEW && view.transfer.lan_slot_ready && !view.queue_open && !view.alerts_modal && !view.offer_open && !view.workspace_nav && !view.now_playing && !view.concentration.target.kind && !view.update_layer && !view.resting) view.transfer.lan_slot_painted=true;
             update_first_draw=true;
             if(update_entry_pending && view.settings_open && view.settings_page==UI_UPDATE_PAGE){
                 cc_runtime_event(CC_LOG_UPDATE,201);update_entry_pending=false;
@@ -7486,6 +7512,7 @@ concentration_dispatch:
     cc_cache_sweep_close(&maintenance);
     online_export_shutdown();
     update_shutdown();
+    slot_review_stop();
     send_queue_shutdown();
     speed_shutdown();
     drive_shutdown();

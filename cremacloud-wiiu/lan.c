@@ -7,6 +7,8 @@
 #include "media.h"
 #include "third_party/cJSON.h"
 #include <pthread.h>
+#include <dirent.h>
+#include <sys/stat.h>
 #include <time.h>
 
 #include <arpa/inet.h>
@@ -762,6 +764,38 @@ void lan_clear_verified(const LanServer *server)
 bool lan_recovery_peer_matches(const LanServer *s,bool (*running)(void)){
     LanResponse response;char name[80],type[24];
     return s && *s->name && *s->type && !lan_peer_excluded(s) && request_with_pump(s,"/api/v1/ping",NULL,0,200,&response,false,running,false) && compatible(response.text) && json_string(response.text,"device_name",name,sizeof(name)) && json_string(response.text,"device_type",type,sizeof(type)) && !strcmp(name,s->name) && !strcmp(type,s->type) && verified(s,running,false);
+}
+bool lan_slot_scope_hash(const CcSlotScope *scope,char hash[65]){
+    char text[CC_SLOT_TEXT_CAP];unsigned char digest[32];
+    if(!hash||!cc_slot_text(scope,text))return false;
+    if(mbedtls_sha256_ret((const unsigned char*)text,strlen(text),digest,0))return false;
+    for(unsigned i=0;i<32;i++)snprintf(hash+i*2,3,"%02x",digest[i]);
+    return true;
+}
+
+CcSlotLookup lan_slot_query(const LanServer *server,const CcSlotScope *scope,bool (*running)(void)){
+    CcSlotLookup unknown={CC_SLOT_UNAVAILABLE,0};char hash[65],request_body[140];
+    if(!server||server->client_only||!running||!running()||!lan_slot_scope_hash(scope,hash)||
+        !lan_recovery_peer_matches(server,running))return unknown;
+    snprintf(request_body,sizeof request_body,"{\"schema\":1,\"scope\":\"%s\"}",hash);
+    OSTime start=OSGetSystemTime();
+    while(running()&&OSGetSystemTime()-start<OSSecondsToTicks(9)){
+        LanResponse response;
+        if(!request_with_pump(server,"/api/v1/backup-slots/query",request_body,strlen(request_body),200,&response,false,running,false))return unknown;
+        cJSON *json=cJSON_Parse(response.text);const cJSON *schema=cJSON_GetObjectItemCaseSensitive(json,"schema"),
+            *key=cJSON_GetObjectItemCaseSensitive(json,"scope"),*status=cJSON_GetObjectItemCaseSensitive(json,"status"),
+            *matches=cJSON_GetObjectItemCaseSensitive(json,"matches");
+        bool valid=cJSON_IsNumber(schema)&&schema->valuedouble==1&&cJSON_IsString(key)&&!strcmp(key->valuestring,hash)&&
+            cJSON_IsString(status)&&cJSON_IsNumber(matches)&&matches->valuedouble>=0&&matches->valuedouble<=CC_SLOT_SCAN_CAP&&
+            matches->valuedouble==(unsigned)matches->valuedouble;
+        unsigned n=valid?(unsigned)matches->valuedouble:0;const char *state=valid?status->valuestring:"";
+        CcSlotStatus result=!strcmp(state,"complete")?(n?CC_SLOT_MATCH:CC_SLOT_NONE):
+            !strcmp(state,"partial")?CC_SLOT_PARTIAL:!strcmp(state,"pending")?CC_SLOT_PENDING:CC_SLOT_UNAVAILABLE;
+        cJSON_Delete(json);
+        if(result!=CC_SLOT_PENDING)return (CcSlotLookup){result,n};
+        OSSleepTicks(OSMillisecondsToTicks(250));
+    }
+    return unknown;
 }
 bool lan_is_verified_background(const LanServer *server, bool (*running)(void))
 {
@@ -1921,6 +1955,7 @@ static void host_outbox_block(const char *id,bool ack)
     host_client=-1;pthread_mutex_unlock(&outbox_lock);
 }
 static void append_resume_recent(cJSON *status,uint32_t address,const LanServer *identity);
+static void handle_slot_lookup(const char *body);
 static void handle_host_request(const char *body)
 {
     char method[8], path[96];
@@ -1949,6 +1984,8 @@ static void handle_host_request(const char *body)
         }
         http_reply(200, "OK", "{\"app\":\"" LAN_PROTOCOL_APP "\",\"protocol_version\":1,"
                    "\"device_name\":\"Wii U\",\"device_type\":\"wiiu_app\",\"status\":\"ok\"}");
+    } else if (!strcmp(method,"POST") && !strcmp(path,"/api/v1/backup-slots/query")) {
+        handle_slot_lookup(body);
     } else if (!strcmp(method, "POST") && !strcmp(path, "/api/v1/test-packet")) {
         handle_host_packet(body);
     } else if (!strcmp(method, "GET") && !strcmp(path, "/api/v1/verify-status")) {
@@ -2263,6 +2300,7 @@ static bool allow_sender(void)
     return false;
 }
 
+#include "lan_slot_scan.inc"
 static unsigned consent_sequence;
 const LanOffer *lan_pending_offer(void) { return awaiting_permission ? &pending_offer : NULL; }
 
@@ -3024,6 +3062,7 @@ bool lan_host_start(void)
 
 void lan_host_stop(void)
 {
+    slot_host_shutdown();
     close_host_client();
     clear_client(0);close_consent_ack();
     close_upload();

@@ -53,7 +53,7 @@ internal object HttpWire {
         }
 
         val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
-        val maxBodyBytes = if (method == "POST" && path == WIIU_TEST_PATH) WIIU_TEST_MAX_BYTES else MAX_BODY_BYTES
+        val maxBodyBytes = if(method=="POST"&&path=="/api/v1/backup-slots/query") 256 else if (method == "POST" && path == WIIU_TEST_PATH) WIIU_TEST_MAX_BYTES else MAX_BODY_BYTES
         if (contentLength < 0 || contentLength > maxBodyBytes) {
             throw HttpParseException(413, "Content-Length out of bounds: $contentLength")
         }

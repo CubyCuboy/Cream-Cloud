@@ -333,7 +333,7 @@ class EmbeddedLocalServer internal constructor(
         // deliberate close. Discovery and the reconnect handshake stay visible.
         if (closedPeers.containsKey(remoteIp) &&
             (req.path == WIIU_TEST_PATH || req.path.startsWith("/api/v1/test-files") ||
-             req.path.startsWith("/api/v1/storage/"))) {
+             req.path.startsWith("/api/v1/storage/") || req.path=="/api/v1/backup-slots/query")) {
             HttpWire.writeJson(output, 403, "Forbidden", "{\"closed_by_server\":true}")
             return
         }
@@ -405,6 +405,24 @@ class EmbeddedLocalServer internal constructor(
                     }
                 }
                 HttpWire.writeJson(output, 200, "OK", JsonCodec.stringify(jsonObjectOf("closed" to true)))
+            }
+
+            req.method == "POST" && req.path == "/api/v1/backup-slots/query" -> {
+                val verified=_verifiedPeers.value.firstOrNull { it.peerIp==remoteIp && it.isReady }
+                    ?: throw HttpParseException(403,"Verify LAN before checking backup slots")
+                if(closedPeers.containsKey(remoteIp)||req.body.size !in 1..256)
+                    throw HttpParseException(403,"Backup slot query denied")
+                val request=runCatching{JsonCodec.parseObject(String(req.body,StandardCharsets.UTF_8))}.getOrNull()
+                    ?: throw HttpParseException(400,"Invalid slot check")
+                val scope=request.stringOrNull("scope")?.takeIf{Regex("[0-9a-f]{64}").matches(it)}
+                    ?: throw HttpParseException(400,"Invalid slot check")
+                if(request.int("schema")!=1)throw HttpParseException(400,"Unsupported slot check")
+                val result=testTransferStore.lookupBackupSlots(verified.peerName,remoteIp,verified.peerDeviceType.wireValue,scope)
+                // A disconnect during disk inspection invalidates the result.
+                if(closedPeers.containsKey(remoteIp)||_verifiedPeers.value.none{it.peerIp==remoteIp&&it.isReady&&it.peerName==verified.peerName&&it.peerDeviceType==verified.peerDeviceType})
+                    throw HttpParseException(403,"Connection closed")
+                HttpWire.writeJson(output,200,"OK",JsonCodec.stringify(jsonObjectOf(
+                    "schema" to 1,"scope" to scope,"status" to if(result.partial)"partial" else "complete","matches" to result.matches)))
             }
 
             req.method == "POST" && req.path == "/api/v1/test-packet" -> {

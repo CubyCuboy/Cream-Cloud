@@ -69,6 +69,11 @@ internal class TestTransferServerStore(
         return (resumed + delivered).take(6)
     }
 
+    internal fun lookupBackupSlots(sender:String,ip:String,type:String,scope:String):SlotReceiverLookup.Outcome {
+        val root=backupReceiptsRoot?:File(getClientDownloadsDirectory(),"CreamCloud-Recibidos")
+        return SlotReceiverLookup.query(root,_receivedFiles.value+TransferHistory.records.value,sender,ip,type,scope)
+    }
+
     fun configureStorageRoot(storageRoot: String) {
         val dir = File(storageRoot, "test_transfers")
         dir.resolve("received").mkdirs()

@@ -42,11 +42,13 @@ enum { DOCK_PEER_TEST, DOCK_PEER_IP, DOCK_PEER_DROP, DOCK_SESSION_IP,
 enum { CLOUD_FOCUS_LOCATIONS, CLOUD_FOCUS_FILES, CLOUD_FOCUS_DETAILS, CLOUD_FOCUS_PROFILE };
 enum { SAVE_CONTEXT_LAYERS=3 };
 unsigned ui_save_actions(unsigned layer,const int **actions);
-typedef enum { TRANSFER_NONE, TRANSFER_SCOPE, TRANSFER_ACTIONS, TRANSFER_TARGETS, TRANSFER_RESULT, TRANSFER_CONFIRM, TRANSFER_ACCOUNT_ONLINE } TransferPage;
+typedef enum { TRANSFER_NONE, TRANSFER_SCOPE, TRANSFER_ACTIONS, TRANSFER_TARGETS, TRANSFER_RESULT, TRANSFER_CONFIRM, TRANSFER_ACCOUNT_ONLINE, TRANSFER_LAN_REVIEW } TransferPage;
 typedef struct {
     TransferPage page;
     bool all, profile_backup, account, selection, received, multimedia, media_many;
     bool fixed_action, scope_required, scope_confirmed, scope_favorite_pending;
+    bool lan_slot_ready,lan_slot_approved,lan_slot_painted;unsigned lan_slot_first;
+    unsigned lan_slot_state[QUEUE_MAX_TARGETS],lan_slot_matches[QUEUE_MAX_TARGETS];
     AccountOnlineChoice account_online;
     uint32_t account_scope_ids[12];
     size_t account_scope_count, account_scope_selection;
