@@ -45,6 +45,30 @@ static inline const Palette *appearance_palette(unsigned index,bool dark)
     return dark?&themes_dark[index]:&themes[index];
 }
 
+/* Solid is flat and architectural: quiet neutral background, crisp card
+ * surface and restrained borders. Accent, status and lettering retain the
+ * palette choice. Aero keeps the more chromatic original family. */
+static const Palette themes_solid[]={
+    {CC_TX_COFFEE_0243,0xEFECE8FF,0x30231DFF,0x6F5A50FF,0x805436FF,0xFEFBF7FF,0xEDE3DBFF,0xCCBFB3FF,0x326B4AFF},
+    {CC_TX_GREEN_1054,0xEAEEEAFF,0x243427FF,0x4F6454FF,0x38684EFF,0xFAFEF8FF,0xE2EBE3FF,0xB6C5BCFF,0x376E29FF},
+    {CC_TX_BLUE_0198,0xEAEDF0FF,0x243440FF,0x506878FF,0x386582FF,0xFAFCFEFF,0xE3EBF1FF,0xB9C6CFFF,0x08716FFF},
+    {CC_TX_NEON_0627,0xECEBF1FF,0x312745FF,0x685D78FF,0x64468AFF,0xFEFCFEFF,0xEAE5F2FF,0xC3BBD0FF,0x286A5FFF},
+    {CC_TX_PASTEL_1289,0xF0EBEEFF,0x402934FF,0x765B68FF,0x83526AFF,0xFEFAFCFF,0xEFE5EBFF,0xCEBDC6FF,0x35674CFF},
+    {CC_TX_AMBER_1266,0xF0ECE9FF,0x362314FF,0x695241FF,0x93501EFF,0xFEFAF3FF,0xF2E7D9FF,0xC8B7A4FF,0x3E6E4AFF},
+    {CC_TX_SLATE_1267,0xEAECEEFF,0x262E36FF,0x50616CFF,0x426073FF,0xFAFCFCFF,0xE3E8EBFF,0xAFBBC4FF,0x2E674EFF}
+};
+static const Palette themes_solid_dark[]={
+    {CC_TX_COFFEE_0243,0x151517FF,0xF7EDE2FF,0xD0B7A8FF,0xE2A779FF,0x232021FF,0x302A29FF,0x83756EFF,0xA0D3ACFF},
+    {CC_TX_GREEN_1054,0x131718FF,0xECF5EAFF,0xB2CCB6FF,0x98C6A2FF,0x1D2523FF,0x293230FF,0x6F827BFF,0xA4D394FF},
+    {CC_TX_BLUE_0198,0x12171CFF,0xEAF5FCFF,0xB2CAD9FF,0x9BC9EAFF,0x1C252DFF,0x28333DFF,0x728291FF,0x8DD9CCFF},
+    {CC_TX_NEON_0627,0x16151FFF,0xF3EBFAFF,0xCCBCDAFF,0xD1AFE9FF,0x24222FFF,0x312C3FFF,0x7E7891FF,0x9ED9C3FF},
+    {CC_TX_PASTEL_1289,0x19161CFF,0xFAEDF2FF,0xDFC0CFFF,0xE5ACC8FF,0x29232AFF,0x352E36FF,0x887989FF,0x9CDBB3FF},
+    {CC_TX_AMBER_1266,0x181616FF,0xFFF1DEFF,0xDEC3A6FF,0xF4B778FF,0x282320FF,0x362F29FF,0x8C7D6FFF,0xB0DAA8FF},
+    {CC_TX_SLATE_1267,0x14171CFF,0xECF3F8FF,0xBBC8D2FF,0xA3BFD0FF,0x21282EFF,0x2D363DFF,0x72808EFF,0xA1D3B7FF}
+};
+_Static_assert(sizeof(themes_solid)==sizeof(themes),"Solid retains every palette");
+_Static_assert(sizeof(themes_solid_dark)==sizeof(themes),"Solid retains dark palettes");
+
 /* Retro is a material, not another hue: muted ivory/graphite base, raised
  * matte plastic surfaces and recessed panels. Preserve each palette's hue
  * and semantic accent/success families. Light foreground shades are adjusted
@@ -74,6 +98,7 @@ static inline const Palette *appearance_material_palette(unsigned index,bool dar
 {
     if(index>=THEME_COUNT)index=0;
     if(material==MATERIAL_ENAMEL)return dark?&themes_retro_dark[index]:&themes_retro[index];
+    if(material==MATERIAL_SOLID)return dark?&themes_solid_dark[index]:&themes_solid[index];
     return appearance_palette(index,dark);
 }
 

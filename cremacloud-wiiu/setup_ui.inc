@@ -53,13 +53,9 @@ static void setup_copy(Rect r,int size,uint32_t color,const char *value,bool cen
 }
 static void setup_outline(Rect r,const Palette *p,bool focus,unsigned material){
     const bool dark=(p->base>>24)<128;
-    uint32_t surface=material==MATERIAL_AERO?icon_mix(p->surface,p->panel,42):p->surface;
     const uint32_t edge=focus?p->primary:p->outline;
     surface_shadow_material(r,material,background,dark_mode);
-    pill(r,14,edge);
-    int d=focus?3:1;
-    pill((Rect){r.x+d,r.y+d,r.w-2*d,r.h-2*d},14-d,surface);
-    if(material==MATERIAL_ENAMEL)retro_lip(r,surface,edge,dark,focus);
+    material_face(r,edge,p->surface,p->panel,material,dark,false,focus);
 }
 /* These two components use exact physical rectangles, so the Settings
    pane and first-run wizard present identical cards without scaling glyphs. */
@@ -132,20 +128,15 @@ static void shared_appearance_display(Rect r,const Palette *p,bool focus,unsigne
    Choices and transport buttons remain clearly actionable, never raised cards. */
 static void settings_panel_row(Rect r,const Palette *p,bool focus,bool separator){
     if(focus){
-        pill(r,9,icon_mix(p->surface,p->panel,160));
+        pill(r,material_radius(r,solid_style,true),icon_mix(p->surface,p->panel,160));
         pill((Rect){r.x+3,r.y+6,3,r.h-12},1,p->primary);
     }
     if(separator)horizontal(r.x+8,r.y+r.h-1,r.w-16,icon_mix(p->surface,p->outline,190));
 }
 static void settings_panel_choice(Rect r,const Palette *p,bool focus,bool selected,bool available){
-    if(!available){pill(r,8,icon_mix(p->surface,p->panel,64));return;}
-    if(focus||selected){
-        pill(r,9,p->primary);
-        pill((Rect){r.x+2,r.y+2,r.w-4,r.h-4},7,p->panel);
-    }else{
-        pill(r,9,p->outline);
-        pill((Rect){r.x+1,r.y+1,r.w-2,r.h-2},8,p->surface);
-    }
+    if(!available){pill(r,material_radius(r,solid_style,true),icon_mix(p->surface,p->panel,64));return;}
+    const bool marked=focus||selected;
+    material_control(r,marked?p->primary:p->outline,marked?p->panel:p->surface,p->panel,solid_style,(p->base>>24)<128,marked);
 }
 static void settings_panel_tile_contents(Rect r,const Palette *p,Icon icon,const char *title,const char *value){
     const int side=34;
@@ -160,6 +151,7 @@ static void settings_panel_tile(Rect r,const Palette *p,bool focus,Icon icon,con
 }
 static void setting_switch(Rect r,const Palette *p,bool on,bool allowed){
     uint32_t edge=allowed?(on?p->primary:p->outline):p->outline;
+    if(allowed)surface_shadow_profile(r,r.h/2,false,(p->base>>24)<128);
     pill(r,r.h/2,edge);
     pill((Rect){r.x+2,r.y+2,r.w-4,r.h-4},(r.h-4)/2,on&&allowed?p->primary:p->panel);
     int knob=r.h-8;
@@ -237,9 +229,7 @@ static void setup_footer(const SetupWizard *w,const Palette *p){
         unsigned id=primary?(w->step==SETUP_REVIEW?2033:2019):prev?2020:2032;
         Rect r=setup_box(w,i);
         if(primary){
-            surface_shadow_material(r,w->prefs.solid,p->base,(p->base>>24)<128);
-            pill(r,16,focus?p->text:p->primary);
-            if(focus)pill((Rect){r.x+4,r.y+4,r.w-8,r.h-8},12,p->primary);
+            material_control(r,focus?p->text:p->primary,p->primary,p->primary,w->prefs.solid,(p->base>>24)<128,focus);
             draw_pad_button_as(r.x+12,r.y+18,w->step==SETUP_REVIEW?PAD_A:PAD_RIGHT,(PadColors){p->panel,p->surface,p->text},render_wiimote?CONTROL_WIIU:(ControllerStyle)w->prefs.button_style);
             setup_copy((Rect){r.x+45,r.y+4,r.w-57,r.h-8},2,p->base,setup_text(w,id),true);
         }else{

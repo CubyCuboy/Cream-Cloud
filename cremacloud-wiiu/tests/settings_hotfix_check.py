@@ -19,6 +19,8 @@ typedef struct{int x,y,w,h;}Rect;
 #include "setup_layout.h"
 static Rect painted[3];static uint32_t tint[3];static unsigned calls;
 static void pill(Rect r,int radius,uint32_t color){assert(calls<3);painted[calls]=r;tint[calls++]=color;}
+static unsigned casts;
+static void surface_shadow_profile(Rect r,int radius,bool firm,bool dark){assert(radius==r.h/2&&!firm);++casts;}
 static bool has,output;
 static bool audio_has_tracks(void){return has;}
 static bool audio_music_output_available(void){return output;}
@@ -26,9 +28,9 @@ static bool audio_music_output_available(void){return output;}
 int main(void){
  for(unsigned dark=0;dark<2;++dark)for(unsigned theme=0;theme<THEME_COUNT;++theme){
   const Palette*p=appearance_palette(theme,dark);Rect r={100,80,52,28};
-  calls=0;setting_switch(r,p,false,true);assert(calls==3&&painted[2].x==104&&painted[2].w==20&&tint[2]==p->text);
-  calls=0;setting_switch(r,p,true,true);assert(calls==3&&painted[2].x==128&&tint[2]==p->base);
-  calls=0;setting_switch(r,p,true,false);assert(calls==3&&painted[2].x==128&&tint[2]==p->secondary);
+  calls=casts=0;setting_switch(r,p,false,true);assert(casts==1&&calls==3&&painted[2].x==104&&painted[2].w==20&&tint[2]==p->text);
+  calls=casts=0;setting_switch(r,p,true,true);assert(casts==1&&calls==3&&painted[2].x==128&&tint[2]==p->base);
+  calls=casts=0;setting_switch(r,p,true,false);assert(casts==0&&calls==3&&painted[2].x==128&&tint[2]==p->secondary);
  }
  for(unsigned h=0;h<2;++h)for(unsigned o=0;o<2;++o){has=h;output=o;
   for(unsigned i=0;i<12;++i)assert(sound_control_enabled(i)==((i>=4&&i!=8)||(h&&o)));}

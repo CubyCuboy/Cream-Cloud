@@ -309,7 +309,7 @@ enum { NOTCH_HIDE=1u, NOTCH_COLLAPSED=2u, NOTCH_QUIET_BELL=4u, NOTCH_NO_DEVICES=
     NOTCH_NO_COUNTS=16u, NOTCH_NO_PIN=32u, NOTCH_REDUCE_MOTION=64u };
 static unsigned current_theme,notch_options,appearance_rev,clock_mode=CLOCK_24H;
 static unsigned solid_style;
-static bool dark_mode,save_grid_mode;
+static bool dark_mode,save_grid_mode,material_shadow_skip;
 static InputPrefs control_prefs=INPUT_PREFS_DEFAULT;
 static uint32_t background, ink, muted, accent, cream, beige, border, green;
 enum { REST_ART_COLS=6,REST_ART_ROWS=3,REST_ART_SIDE=160,REST_ART_FRAME_MS=37,REST_HINT_MS=12000 };
@@ -636,26 +636,29 @@ static int sc_card_slot(Rect b,size_t idx){
 }
 static void card(Rect rect,uint32_t edge,uint32_t fill);
 static void surface_shadow(Rect r,uint32_t fill);
+static int material_radius(Rect r,unsigned material,bool control);
+static int rounded_opaque_inset(int radius,int edge);
 static bool sc_card_copy(Rect b,size_t idx,uint32_t outline,uint32_t fill){
     int i=sc_card_slot(b,idx);if(i<0 || sc_cards[i].epoch!=sc_card_epoch ||
         sc_cards[i].kind!=sc_paint || sc_cards[i].idx!=idx || sc_cards[i].w!=b.w || sc_cards[i].h!=b.h)return false;
     /* Cached opaque interiors include the outline and horizontal highlights.
        Only four antialiased corners depend on the wallpaper. Do not fill a
        whole large card twice and immediately overwrite both fills with memcpy. */
-    surface_shadow(b,fill); /* cached interiors do not contain the external foot */
+    surface_shadow(b,fill); /* the cached face never contains the external cast */
     const Rect old=sc_clip;
+    const int radius=material_radius(b,solid_style,false);
+    const bool old_skip=material_shadow_skip;material_shadow_skip=true;
     for(int row=0;row<2;++row)for(int col=0;col<2;++col){
-        int x=b.x+(col?b.w-12:0),y=b.y+(row?b.h-12:0),rr=x+12,bb=y+12;
+        int x=b.x+(col?b.w-radius:0),y=b.y+(row?b.h-radius:0),rr=x+radius,bb=y+radius;
         if(x<old.x)x=old.x;if(y<old.y)y=old.y;
         if(rr>old.x+old.w)rr=old.x+old.w;if(bb>old.y+old.h)bb=old.y+old.h;
         if(rr>x && bb>y){sc_clip=(Rect){x,y,rr-x,bb-y};card(b,outline,fill);}
     }
-    sc_clip=old;
+    sc_clip=old;material_shadow_skip=old_skip;
     int y0=b.y>sc_clip.y?b.y:sc_clip.y,y1=b.y+b.h<sc_clip.y+sc_clip.h?b.y+b.h:sc_clip.y+sc_clip.h;
-    /* Per-row inset for the fully opaque part of the standard 12px rounded card.
-       Only the thin outer edge needs to be drawn on its actual background. */
-    static const unsigned char safe[12]={12,9,7,6,5,4,3,3,2,2,2,1};
-    for(int y=y0;y<y1;++y){int yy=y-b.y,edge=yy<b.h-1-yy?yy:b.h-1-yy,inset=edge<12?safe[edge]:0;
+    /* The radius differs by material (glass, flat solid, molded Retro).
+       Copy only fully opaque pixels; recompose the real AA corners above. */
+    for(int y=y0;y<y1;++y){int yy=y-b.y,edge=yy<b.h-1-yy?yy:b.h-1-yy,inset=rounded_opaque_inset(radius,edge);
         int a=b.x+inset,c=b.x+b.w-inset;
         if(a<sc_clip.x)a=sc_clip.x;if(c>sc_clip.x+sc_clip.w)c=sc_clip.x+sc_clip.w;
         if(c>a)memcpy(canvas+y*WIDTH+a,sc_cards[i].pixels+yy*b.w+(a-b.x),(size_t)(c-a)*4);
@@ -1624,7 +1627,14 @@ static unsigned pill_coverage(int radius,int x,int y)
     return cover;
 }
 
-static void pill(Rect rect, int radius, uint32_t color)
+static void pill_span_except(int x,int y,int width,uint32_t color,int skip_lo,int skip_hi)
+{
+    if(skip_lo>=skip_hi){horizontal(x,y,width,color);return;}
+    int end=x+width;
+    if(x<skip_lo)horizontal(x,y,(end<skip_lo?end:skip_lo)-x,color);
+    if(end>skip_hi){int first=x>skip_hi?x:skip_hi;horizontal(first,y,end-first,color);}
+}
+static void pill_shaded_mask(Rect rect,int radius,uint32_t top,uint32_t middle,uint32_t bottom,Rect skip,int inner)
 {
     if(rect.w<=0 || rect.h<=0 || rect.x>=sc_clip.x+sc_clip.w || rect.x+rect.w<=sc_clip.x)return;
     const int lo=rect.y<sc_clip.y?sc_clip.y-rect.y:0;
@@ -1635,21 +1645,34 @@ static void pill(Rect rect, int radius, uint32_t color)
 #ifdef CC_HOVER_SHAPES
     if(!capture)hc_record(&hover_surfaces,rect,radius);
 #endif
+    const bool shaded=top!=middle || middle!=bottom;
     for (int row = lo; row < hi; ++row) {
+        uint32_t color=middle;
+        if(shaded && rect.h>1){
+            unsigned t=(unsigned)row*510u/(unsigned)(rect.h-1);
+            color=t<=255?icon_mix(top,middle,t):icon_mix(middle,bottom,t-255);
+        }
         const int edge=row<radius?row:rect.h-1-row;
         const int y=rect.y+row;
-        if(edge>=radius) {horizontal(rect.x,y,rect.w,color);continue;}
+        int skip_lo=0,skip_hi=0;
+        if(skip.w>0 && y>=skip.y && y<skip.y+skip.h){
+            int k=y-skip.y,inner_edge=k<skip.h-1-k?k:skip.h-1-k;
+            int inset=rounded_opaque_inset(inner,inner_edge);
+            skip_lo=skip.x+inset;skip_hi=skip.x+skip.w-inset;
+        }
+        if(edge>=radius) {pill_span_except(rect.x,y,rect.w,color,skip_lo,skip_hi);continue;}
         const int rr=radius*8,r2=rr*rr;
         int inset=0,cy=rr-8*edge-4;
         while(inset<radius && (rr-8*inset-4)*(rr-8*inset-4)+cy*cy>r2)++inset;
         int start=inset>2?inset-2:0;
         int end=inset+2<radius?inset+2:radius;
-        horizontal(rect.x+end,y,rect.w-2*end,color);
+        pill_span_except(rect.x+end,y,rect.w-2*end,color,skip_lo,skip_hi);
         for(int p=start;p<end;++p) {
             unsigned cover=pill_coverage(radius,p,edge);
             if(!cover)continue;
             int xx[]={rect.x+p,rect.x+rect.w-1-p};
             for(unsigned i=0;i<2;++i)if(xx[i]>=0 && xx[i]<WIDTH && y>=0 && y<HEIGHT) {
+                if(xx[i]>=skip_lo && xx[i]<skip_hi)continue;
                 if(canvas && !capture && cover<16)
                     horizontal(xx[i],y,1,icon_mix(canvas[y*WIDTH+xx[i]],color,cover*255/16));
                 else if(cover>=8) horizontal(xx[i],y,1,color);
@@ -1657,6 +1680,11 @@ static void pill(Rect rect, int radius, uint32_t color)
         }
     }
 }
+
+static void pill_shaded(Rect rect,int radius,uint32_t top,uint32_t middle,uint32_t bottom){
+    pill_shaded_mask(rect,radius,top,middle,bottom,(Rect){0},0);
+}
+static void pill(Rect rect,int radius,uint32_t color){pill_shaded(rect,radius,color,color,color);}
 
 static const uint8_t glyphs[95][7] = {
     ['>' - 32] = { 16, 8, 4, 2, 4, 8, 16 },
@@ -3832,71 +3860,165 @@ static int ui_touch_at(int x,int y,const UiView *view)
     return UI_NONE;
 }
 
-/* Opaque, palette-relative contact shadow: only 4 exposed rows in Aero/Solid
- * and a six-pixel raised foot in Retro. No extra filled-card pass, alpha
- * texture, per-pixel blur or new hit geometry. The existing clip is respected
- * when list rows move or a modal is shown. */
-static void surface_shadow_material(Rect r,unsigned material,uint32_t backdrop,bool dark)
+/* Three physically distinct materials. The geometry also determines which
+ * pixels the cached list face can reuse. */
+static int material_radius(Rect r,unsigned material,bool control)
 {
-    if(r.w<=24 || r.h<=12)return;
-    static const unsigned inset[]={3,4,5,6,8,12};
-    static const unsigned day[]={126,126,114,102,80,46};
-    static const unsigned night[]={226,226,216,192,156,108};
-    const int depth=material==MATERIAL_ENAMEL?6:4;
-    const unsigned *tones=dark?night:day;
-    const uint32_t cast=dark?0x020405FF:0x514C41FF;
-    for(int i=0;i<depth;++i){
-        unsigned t=material==MATERIAL_ENAMEL?tones[i]:tones[2+i];
-        int side=(int)inset[6-depth+i];
-        horizontal(r.x+side,r.y+r.h+i,r.w-2*side,icon_mix(backdrop,cast,t));
+    int radius=material==MATERIAL_AERO?(control?16:20):material==MATERIAL_SOLID?5:(control?8:10);
+    if(radius>r.w/2)radius=r.w/2;if(radius>r.h/2)radius=r.h/2;
+    return radius<0?0:radius;
+}
+static int rounded_opaque_inset(int radius,int edge)
+{
+    if(edge<0 || edge>=radius)return 0;
+    for(int i=0;i<radius;++i)if(pill_coverage(radius,i,edge)==16)return i;
+    return radius;
+}
+/* Discrete rounded-rectangle distance profiles give a real soft cast without
+ * a framebuffer blur. Each pixel is composited at most once, using <=5
+ * feather rings on the exterior. The opaque face is skipped entirely. */
+static bool shadow_bounds(Rect box,int radius,int y,int *lo,int *hi)
+{
+    if(y<box.y||y>=box.y+box.h||box.w<=0||box.h<=0)return false;
+    if(radius>box.w/2)radius=box.w/2;if(radius>box.h/2)radius=box.h/2;
+    const int row=y-box.y,edge=row<box.h-1-row?row:box.h-1-row;
+    int inset=0;
+    if(edge<radius){
+        const int rr=radius*2,cy=rr-2*edge-1,limit=rr*rr-cy*cy;
+        while(inset<radius && (rr-2*inset-1)*(rr-2*inset-1)>limit)++inset;
+    }
+    *lo=box.x+inset;*hi=box.x+box.w-inset;
+    return *hi>*lo;
+}
+static uint32_t shadow_over(uint32_t dst,uint32_t cast,unsigned a)
+{
+    unsigned inv=256-a;
+    unsigned r=((dst>>24)*inv+(cast>>24)*a+128)>>8;
+    unsigned g=((dst>>16&255)*inv+(cast>>16&255)*a+128)>>8;
+    unsigned b=((dst>>8&255)*inv+(cast>>8&255)*a+128)>>8;
+    return (r<<24)|(g<<16)|(b<<8)|255;
+}
+static void shadow_blend_span(int lo,int hi,int y,uint32_t cast,unsigned alpha)
+{
+    if(y<sc_clip.y || y>=sc_clip.y+sc_clip.h || y<0 || y>=HEIGHT)return;
+    if(lo<sc_clip.x)lo=sc_clip.x;if(hi>sc_clip.x+sc_clip.w)hi=sc_clip.x+sc_clip.w;
+    if(lo<0)lo=0;if(hi>WIDTH)hi=WIDTH;if(hi<=lo)return;
+    if(capture){
+        uint8_t *q=capture+(HEIGHT-1-y)*CAPTURE_STRIDE+lo*3;
+        for(int x=lo;x<hi;++x,q+=3){
+            uint32_t c=shadow_over(((uint32_t)q[2]<<24)|((uint32_t)q[1]<<16)|((uint32_t)q[0]<<8)|255,cast,alpha);
+            q[0]=(uint8_t)(c>>8);q[1]=(uint8_t)(c>>16);q[2]=(uint8_t)(c>>24);
+        }
+    }else{
+        uint32_t *q=canvas+y*WIDTH+lo;
+        for(int x=lo;x<hi;++x,++q)*q=shadow_over(*q,cast,alpha);
     }
 }
-static void surface_shadow(Rect r, uint32_t fill)
+static void shadow_outside(int lo,int hi,int y,int opaque_lo,int opaque_hi,uint32_t cast,unsigned alpha)
 {
-    (void)fill;
-    surface_shadow_material(r,solid_style,background,dark_mode);
+    if(opaque_lo>=opaque_hi){shadow_blend_span(lo,hi,y,cast,alpha);return;}
+    if(lo<opaque_lo)shadow_blend_span(lo,hi<opaque_lo?hi:opaque_lo,y,cast,alpha);
+    if(hi>opaque_hi)shadow_blend_span(lo>opaque_hi?lo:opaque_hi,hi,y,cast,alpha);
 }
-/* Two thin moulded edges, plus a precise LED-like border for selected cards.
- * Leave typography/icons untouched; the accent marks the outer shell only. */
-static void retro_lip(Rect r,uint32_t fill,uint32_t edge,bool dark,bool selected)
+static void surface_shadow_profile(Rect rect,int radius,bool firm,bool dark)
 {
-    if(r.w<=28 || r.h<=12)return;
-    const uint32_t glint=icon_mix(fill,0xFFFFFFFF,dark?58:210);
-    const uint32_t foot=icon_mix(fill,0x000000FF,dark?116:74);
-    horizontal(r.x+13,r.y+2,r.w-26,selected?icon_mix(glint,edge,dark?80:55):glint);
-    horizontal(r.x+12,r.y+r.h-3,r.w-24,foot);
-    horizontal(r.x+15,r.y+r.h-2,r.w-30,icon_mix(foot,edge,78));
+    if(material_shadow_skip||rect.w<16||rect.h<12)return;
+    static const unsigned soft_day[]={10,23,44,69,100,128},soft_night[]={13,29,59,89,132,176};
+    static const unsigned hard_day[]={14,55,128,188},hard_night[]={19,77,156,220};
+    const unsigned *alpha=firm?(dark?hard_night:hard_day):(dark?soft_night:soft_day);
+    const int feather=firm?3:5,offset=firm?5:2;
+    const uint32_t cast=dark?0x010204FF:0x392B24FF;
+    Rect shifted={rect.x,rect.y+offset,rect.w,rect.h};
+    int first=shifted.y-feather,last=shifted.y+shifted.h+feather;
+    if(first<sc_clip.y)first=sc_clip.y;if(last>sc_clip.y+sc_clip.h)last=sc_clip.y+sc_clip.h;
+    for(int y=first;y<last;++y){
+        int opaque_lo=0,opaque_hi=0;
+        if(y>=rect.y && y<rect.y+rect.h){
+            const int row=y-rect.y,edge=row<rect.h-1-row?row:rect.h-1-row;
+            const int inset=rounded_opaque_inset(radius,edge);
+            opaque_lo=rect.x+inset;opaque_hi=rect.x+rect.w-inset;
+        }
+        int lo,hi;
+        Rect outer={shifted.x-feather,shifted.y-feather,shifted.w+2*feather,shifted.h+2*feather};
+        if(!shadow_bounds(outer,radius+feather,y,&lo,&hi))continue;
+        for(int spread=feather;spread>=0;--spread){
+            unsigned a=alpha[feather-spread];
+            int next_lo,next_hi;
+            if(spread>0){
+                const int next=spread-1;
+                Rect inner={shifted.x-next,shifted.y-next,shifted.w+2*next,shifted.h+2*next};
+                if(shadow_bounds(inner,radius+next,y,&next_lo,&next_hi)){
+                    shadow_outside(lo,next_lo,y,opaque_lo,opaque_hi,cast,a);
+                    shadow_outside(next_hi,hi,y,opaque_lo,opaque_hi,cast,a);
+                    lo=next_lo;hi=next_hi;continue;
+                }
+            }
+            shadow_outside(lo,hi,y,opaque_lo,opaque_hi,cast,a);break;
+        }
+    }
+}
+static bool large_surface(Rect r){return r.h>=82 && r.w>=145;}
+static void surface_shadow_material(Rect r,unsigned material,uint32_t backdrop,bool dark)
+{
+    (void)backdrop; /* shadow is composited over the actual canvas/underlay */
+    surface_shadow_profile(r,material_radius(r,material,false),large_surface(r),dark);
+}
+static void surface_shadow(Rect r,uint32_t fill)
+{
+    (void)fill;surface_shadow_material(r,solid_style,background,dark_mode);
+}
+/* Real glass, flat solid, and hard molded bezel. Only the actual face gets
+ * these variants; grouped preference rows keep their single parent. */
+static void material_face(Rect rect,uint32_t edge,uint32_t fill,uint32_t shine,unsigned material,bool dark,bool control,bool focused)
+{
+    const int radius=material_radius(rect,material,control);
+    const int rim=(material==MATERIAL_AERO?2:material==MATERIAL_ENAMEL?3:1)+(focused?1:0);
+    if(rect.w<=2*rim||rect.h<=2*rim){pill(rect,radius,fill);return;}
+    uint32_t shell=edge;
+    if(material==MATERIAL_ENAMEL&&!focused)shell=icon_mix(edge,0x141817FF,dark?36:56);
+    Rect body={rect.x+rim,rect.y+rim,rect.w-2*rim,rect.h-2*rim};
+    const int inner=radius>rim?radius-rim:0;
+    /* Never paint a frame pixel that the guaranteed opaque inner face will
+     * overwrite. Preserve outer and inner AA samples exactly and keep the
+     * one-pass frame cheap even for the larger Aero radius. */
+    if(sc_frame_only && !capture)pill_shaded_mask(rect,radius,shell,shell,shell,body,inner);
+    else pill(rect,radius,shell);
+    if(material==MATERIAL_AERO){
+        /* Rounded luminous glass: a continuous face gradient, strong upper
+         * catchlight and gentle colored lower edge. No extra body repaint. */
+        const bool inverse=!dark && (fill>>24)+(fill>>16&255)+(fill>>8&255)<450;
+        const uint32_t top=icon_mix(fill,0xFFFFFFFF,dark||inverse?16:196);
+        const uint32_t bottom=inverse?icon_mix(fill,0x000000FF,16):icon_mix(fill,shine,dark?25:112);
+        pill_shaded(body,inner,top,fill,bottom);
+        if(rect.w>2*radius+6 && rect.h>14){
+            horizontal(rect.x+radius,rect.y+rim+1,rect.w-2*radius,icon_mix(top,0xFFFFFFFF,dark?24:218));
+            if(control)horizontal(rect.x+radius+2,rect.y+rim+2,rect.w-2*radius-4,icon_mix(top,fill,32));
+        }
+    }else{
+        pill(body,inner,fill);
+        if(material==MATERIAL_ENAMEL && rect.w>2*radius+8 && rect.h>14){
+            const uint32_t highlight=icon_mix(fill,0xFFFFFFFF,dark?72:200),foot=icon_mix(fill,0x000000FF,dark?140:86);
+            horizontal(rect.x+radius,rect.y+1,rect.w-2*radius,focused?icon_mix(edge,highlight,76):highlight);
+            horizontal(rect.x+radius,rect.y+rim,rect.w-2*radius,highlight);
+            horizontal(rect.x+radius,rect.y+rect.h-rim-1,rect.w-2*radius,foot);
+            horizontal(rect.x+radius+1,rect.y+rect.h-2,rect.w-2*radius-2,icon_mix(shell,foot,168));
+        }
+    }
+}
+static void material_control(Rect rect,uint32_t edge,uint32_t fill,uint32_t shine,unsigned material,bool dark,bool focused)
+{
+    surface_shadow_profile(rect,material_radius(rect,material,true),false,dark);
+    material_face(rect,edge,fill,shine,material,dark,true,focused);
 }
 static void card(Rect rect, uint32_t edge, uint32_t fill)
 {
     surface_shadow(rect,fill);
-    if(solid_style==MATERIAL_ENAMEL && rect.w>28 && rect.h>12){
-        if(edge==border)edge=icon_mix(edge,0x000000FF,dark_mode?12:24);
-    }
-    /* A scrolled card's straight body is opaque. Only the outer pixel at
-       each side survives the interior fill; retain both complete rounded
-       caps so AA is bit-identical over patterned backgrounds. */
-    if(sc_frame_only && !capture && rect.w>=26 && rect.h>=26){
-        const Rect old=sc_clip;
-        int top=old.y>rect.y?old.y:rect.y;
-        int end=old.y+old.h<rect.y+rect.h?old.y+old.h:rect.y+rect.h;
-        int cap=rect.y+12,lower=rect.y+rect.h-12;
-        if(top<end && top<cap){int hi=end<cap?end:cap;sc_clip=(Rect){old.x,top,old.w,hi-top};pill(rect,12,edge);}
-        if(top<end && end>lower){int lo=top>lower?top:lower;sc_clip=(Rect){old.x,lo,old.w,end-lo};pill(rect,12,edge);}
-        sc_clip=old;
-        for(int y=top>cap?top:cap;y<(end<lower?end:lower);++y){
-            horizontal(rect.x,y,1,edge);horizontal(rect.x+rect.w-1,y,1,edge);
-        }
-    }else pill(rect, 12, edge);
-    pill((Rect){rect.x + 1, rect.y + 1, rect.w - 2, rect.h - 2}, 11, fill);
-    if(solid_style==MATERIAL_AERO && rect.w>28)
-        horizontal(rect.x+14,rect.y+2,rect.w-28,dark_mode?icon_mix(fill,accent,58):0xFFFFFFB0);
-    if(solid_style==MATERIAL_ENAMEL)retro_lip(rect,fill,edge,dark_mode,edge==accent);
+    material_face(rect,edge,fill,beige,solid_style,dark_mode,false,edge==accent);
 }
 
 static void focus_line(Rect rect)
 {
-    const int radius = 12;
+    const int radius = material_radius(rect,solid_style,false);
     for (int row = 0; row < rect.h; ++row) {
         int dy = row < radius ? radius-row : row >= rect.h-radius ? row-(rect.h-radius-1) : 0;
         int inset = dy ? radius-(int)sqrtf((float)(radius*radius-dy*dy)) : 0;
@@ -4327,14 +4449,7 @@ static Icon shortcut_icon(const char *text)
 
 static void glossy_button_fill(Rect rect,uint32_t edge,uint32_t fill,uint32_t shine)
 {
-    surface_shadow(rect,fill);
-    pill(rect,13,edge);
-    pill((Rect){rect.x+2,rect.y+2,rect.w-4,rect.h-4},11,fill);
-    if(solid_style==MATERIAL_SOLID)return;
-    if(solid_style==MATERIAL_AERO){
-        pill((Rect){rect.x+3,rect.y+3,rect.w-6,rect.h/2+3},10,shine);
-        if(rect.w>24)horizontal(rect.x+12,rect.y+4,rect.w-24,0xFFFCF8FF);
-    }else if(solid_style==MATERIAL_ENAMEL)retro_lip(rect,fill,edge,dark_mode,edge==accent);
+    material_control(rect,edge,fill,shine,solid_style,dark_mode,edge==accent);
 }
 static void glossy_button_state(Rect rect, bool focused)
 {
@@ -10898,8 +11013,12 @@ static void draw_page(const UiView *view)
     static unsigned last_material;
     if(!wallpaper)wallpaper=malloc(sizeof(canvas));
     if(!wallpaper || last_base!=background || last_accent!=accent || last_material!=solid_style) {
-        for(int y=0;y<HEIGHT;++y)horizontal(0,y,WIDTH,background);
-        if(solid_style!=MATERIAL_ENAMEL)paint_theme_mask(MASK(pattern_app),0,0,background,accent,true);
+        if(solid_style==MATERIAL_AERO){
+            const uint32_t sky=icon_mix(background,0xFFFFFFFF,dark_mode?10:112);
+            const uint32_t ground=icon_mix(background,accent,dark_mode?9:12);
+            for(int y=0;y<HEIGHT;++y)horizontal(0,y,WIDTH,icon_mix(sky,ground,(unsigned)y*255/(HEIGHT-1)));
+            paint_theme_mask(MASK(pattern_app),0,0,background,accent,true);
+        }else for(int y=0;y<HEIGHT;++y)horizontal(0,y,WIDTH,background);
         if(wallpaper){memcpy(wallpaper,canvas,sizeof(canvas));last_base=background;last_accent=accent;last_material=solid_style;}
     } else memcpy(canvas,wallpaper,sizeof(canvas));
     /* Direct route: the updater owns its header/notch. Avoid painting the

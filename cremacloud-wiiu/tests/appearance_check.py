@@ -51,7 +51,12 @@ int main(void)
                     assert(contrast(tones[i],fills[j])>=4.5);
             assert(contrast(p->surface,p->primary)>=4.5);
             assert(appearance_material_palette(theme,mode!=0,MATERIAL_AERO)==p);
-            assert(appearance_material_palette(theme,mode!=0,MATERIAL_SOLID)==p);
+            const Palette *solid=appearance_material_palette(theme,mode!=0,MATERIAL_SOLID);
+            assert(solid->name==p->name && solid->text==p->text && solid->primary==p->primary);
+            assert(solid->base!=p->base && solid->surface!=p->surface && solid->panel!=p->panel);
+            const uint32_t sfills[]={solid->base,solid->surface,solid->panel};
+            for(unsigned i=0;i<4;++i)for(unsigned j=0;j<3;++j)
+                assert(contrast(tones[i],sfills[j])>=4.5);
             const Palette *retro=appearance_material_palette(theme,mode!=0,MATERIAL_ENAMEL);
             assert(retro->name==p->name && retro->text==p->text);
             /* A material affects actual large surfaces, not only outline pixels. */
@@ -94,7 +99,7 @@ int main(void)
     assert(!invalid.theme && invalid.solid && !invalid.notch && !invalid.dark);
     const AppearancePrefs malformed=parse("");
     assert(!malformed.theme && !malformed.solid && !malformed.notch && !malformed.dark);
-    puts("All normal and Retro palette/mode pairs meet 4.5:1 on text tones, all 42 appearance combinations round-trip, and legacy preferences load.");
+    puts("All Aero, Solid and Retro palette/mode pairs meet 4.5:1 on text tones, all 42 appearance combinations round-trip, and legacy preferences load.");
     return 0;
 }
 """

@@ -17,7 +17,7 @@ source=r'''
 typedef struct {int x,y,w,h;} Rect;
 #include "workspace_width.h"
 #include "appearance_theme.h"
-static bool pane_wide,dark_mode,solid_style;static unsigned current_theme;
+static bool pane_wide,dark_mode;static unsigned solid_style,current_theme;
 typedef struct {size_t settings_selected,music_count;unsigned settings_page;char settings_notice[120];} UiView;
 enum {UI_NONE=-4,UI_BACK=-8,UI_LANGUAGE_PAGE=18,UI_LANGUAGE_SETTINGS_TILE=9,
       SOUND_OPEN,SOUND_ACCEPT,SOUND_KEY,ICON_GAMEPAD,ICON_LANGUAGE,ICON_CHECK,PAD_UP,PAD_DOWN};
@@ -57,6 +57,7 @@ static size_t audio_picker_count(void){return 0;}
 source+=cut(ui,'size_t ui_settings_count(', '\n}\n')+'\n}\n'
 source+=line(ui,'static const Rect proto_settings_back')+'\n'+cut(ui,'static Rect language_choice(', 'static Rect touch_pref_card')
 setup=(root/'setup_ui.inc').read_text('utf8')
+source+=cut(ui,'static int material_radius(Rect r,unsigned material,bool control)\n{','static int rounded_opaque_inset(int radius,int edge)\n{')
 source+=cut(setup,'static void settings_panel_row(', 'static void settings_panel_choice(')
 source+=cut(setup,'static void settings_panel_heading(', 'static void shared_controls_headings(')
 source+=cut(setup,'static void shared_language_tile(', '/* Common, translated settings cards.')
