@@ -123,6 +123,13 @@ static inline bool wiimote_pointer_sample(WiiPointerTrack *track,uint64_t now,bo
 }
 
 
+/* Explicit non-pointing navigation releases old IR ownership. This is
+ * also used for a Nunchuk stick edge; mere IR loss or a simultaneous A
+ * cannot reinterpret a pointer tap as focused confirmation. */
+static inline bool wiimote_focus_navigation(WiiPointerTrack *track,bool nav,bool a_trigger,bool blocked){
+    if(track->cursor.visible||!nav||a_trigger||blocked)return false;
+    track->seen=false;return true;
+}
 static inline bool wiimote_pointer_read(WiiPointerTrack *track,uint64_t now,bool valid,
     float x,float y,bool trigger,bool held){
     return wiimote_pointer_sample(track,now,valid,x,y,trigger,held,false);

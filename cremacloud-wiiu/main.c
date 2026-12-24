@@ -2,6 +2,7 @@
 #include "home_menu.h"
 #include "archive.h"
 #include "file_browser.h"
+#include "system_inventory.h"
 #include <coreinit/systeminfo.h>
 #include "cream_paths.h"
 #include "lan.h"
@@ -632,7 +633,34 @@ static CcBattery gamepad_battery,external_battery[4];
 static uint64_t gamepad_seen,external_seen[4],external_battery_poll[4];
 static uint32_t external_note_held[4],gamepad_note_held,external_slider_held[4],gamepad_slider_held;
 static uint32_t concentration_external_confirm[4];
-static bool external_lcd_latch[4],external_lcd_request;
+static uint32_t gamepad_visual_held,external_visual_held[4],external_visual_stick[4];
+static uint32_t cc_visual_gamepad(uint32_t held){
+    uint32_t out=0;
+#define V(key,button) if(held&VPAD_BUTTON_##button)out|=CC_PAD_BIT(PAD_##key)
+    V(A,A);V(B,B);V(X,X);V(Y,Y);V(L,L);V(R,R);V(ZL,ZL);V(ZR,ZR);V(L3,STICK_L);V(R3,STICK_R);
+    V(PLUS,PLUS);V(MINUS,MINUS);V(LEFT,LEFT);V(RIGHT,RIGHT);V(UP,UP);V(DOWN,DOWN);V(HOME,HOME);
+#undef V
+    return out;
+}
+static uint32_t cc_visual_pro(uint32_t held,bool pro){
+    uint32_t out=0;
+#define V(key,button) if(held&WPAD_PRO_BUTTON_##button)out|=CC_PAD_BIT(PAD_##key)
+    V(A,A);V(B,B);V(X,X);V(Y,Y);V(L,L);V(R,R);V(ZL,ZL);V(ZR,ZR);
+    V(PLUS,PLUS);V(MINUS,MINUS);V(LEFT,LEFT);V(RIGHT,RIGHT);V(UP,UP);V(DOWN,DOWN);V(HOME,HOME);
+    if(pro){V(L3,STICK_L);V(R3,STICK_R);}
+#undef V
+    return out;
+}
+static uint32_t cc_visual_remote(uint32_t held,uint32_t extension,bool nunchuk){
+    uint32_t out=0;
+#define V(key,button) if(held&WPAD_BUTTON_##button)out|=CC_PAD_BIT(PAD_##key)
+    V(A,A);V(B,B);V(X,1);V(Y,2);V(PLUS,PLUS);V(MINUS,MINUS);V(LEFT,LEFT);V(RIGHT,RIGHT);V(UP,UP);V(DOWN,DOWN);V(HOME,HOME);
+#undef V
+    if(nunchuk){if(extension&WPAD_NUNCHUK_BUTTON_C)out|=CC_PAD_BIT(PAD_ZR);if(extension&WPAD_NUNCHUK_BUTTON_Z)out|=CC_PAD_BIT(PAD_ZL);}
+    return out;
+}
+
+static bool external_lcd_latch[4],external_lcd_request,external_nunchuk_notch;
 static bool nunchuk_present[4],nunchuk_ready[4],remote_rest_combined[4];
 static WiiRestChord nunchuk_chords[4];
 static bool gamepad_notes_hold_fenced;
@@ -682,7 +710,7 @@ static bool audio_slider_contact(UiView *v,unsigned source,bool began,bool held,
     if(!d->active && began && !cancel && !v->audio_slider_active){
         int l=0,r=0,kind=ui_audio_slider_hit(v,x,y,&l,&r);if(kind<0||r<=l)return false;
         *d=(AudioSliderDrag){true,(unsigned)kind,101u,l,r,0};v->audio_slider_active=(unsigned)kind+1;
-        if(!v->resting&&v->settings_open)v->settings_selected=v->settings_page==UI_EFFECTS_PAGE?0:kind==3?10:3+kind;
+        if(!v->resting&&v->settings_open)v->settings_selected=(unsigned)kind>=UI_MUSIC_SLIDER_FIRST?(unsigned)kind-UI_MUSIC_SLIDER_FIRST:v->settings_page==UI_EFFECTS_PAGE?0:kind==3?10:3+kind;
         *dirty=true;
     }
     if(!d->active)return false;
@@ -691,7 +719,8 @@ static bool audio_slider_contact(UiView *v,unsigned source,bool began,bool held,
         int percent=(x-d->left)*100/(d->right-d->left);if(percent<0)percent=0;if(percent>100)percent=100;
         if(d->value!=(unsigned)percent){
             d->value=(unsigned)percent;
-            if(d->kind==3){audio_remote_preview_hold(true);audio_set_remote_speaker_level(d->value,false);}
+            if(d->kind>=UI_MUSIC_SLIDER_FIRST)ui_music_custom_slider(v,d->kind,d->value);
+            else if(d->kind==3){audio_remote_preview_hold(true);audio_set_remote_speaker_level(d->value,false);}
             else if(d->kind==4)v->rest_seek_preview=d->value;
             else {
                 audio_set_level(d->kind,(int)d->value,false);
@@ -702,7 +731,8 @@ static bool audio_slider_contact(UiView *v,unsigned source,bool began,bool held,
     }
     if(!held||cancel||!valid){
         if(d->value<=100){
-            if(d->kind==3){audio_set_remote_speaker_level(d->value,true);audio_remote_preview_hold(false);}
+            if(d->kind>=UI_MUSIC_SLIDER_FIRST){ /* live draft, saved only by Guardar */ }
+            else if(d->kind==3){audio_set_remote_speaker_level(d->value,true);audio_remote_preview_hold(false);}
             else if(d->kind==4){uint32_t duration;if(!cancel&&valid&&audio_music_timeline(NULL,&duration))audio_music_seek((uint32_t)((uint64_t)duration*d->value/100u));}
             else {audio_set_level(d->kind,(int)d->value,true);if(d->kind==1&&!cancel)audio_preview_cue(SOUND_ACCEPT);}
         }
@@ -757,6 +787,7 @@ static void rest_disconnect_controller(unsigned channel,bool gamepad)
     if(rumble_channel==(int)channel)controller_rumble_stop();
     if(active_controller_channel==(int)channel)controller_select(gamepad?CC_PAD_GAMEPAD:CC_PAD_UNKNOWN,-1);
     audio_remote_preview_channel(-1);
+    external_visual_held[channel]=external_visual_stick[channel]=0;
     if(external_seen[channel]){external_seen[channel]=0;external_battery[channel].valid=false;external_battery_poll[channel]=0;}
     WPADDisconnect((WPADChan)channel);
 }
@@ -807,7 +838,7 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
     *pointer=(WiiPointerCursor){0};
     remote_drawer=(WiiDrawerContact){0};
     wiimote_plus_pressed=wiimote_plus_released=wiimote_button_activity=false;
-    external_action_channel=external_pointer_channel=-1;external_lcd_request=false;
+    external_action_channel=external_pointer_channel=-1;external_lcd_request=external_nunchuk_notch=false;
     static uint32_t previous_stick[4];
     static WiiPointerTrack tracking[4];
     static WiiDrawerChord drawer_chords[4];
@@ -835,7 +866,7 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
         }
         last_read[channel]=now;
         if(pad.error!=WPAD_ERROR_NONE) {
-            external_note_held[channel]=external_slider_held[channel]=0;external_nav_repeat[channel]=(NavRepeat){0};
+            external_note_held[channel]=external_slider_held[channel]=0;external_visual_held[channel]=external_visual_stick[channel]=0;external_nav_repeat[channel]=(NavRepeat){0};
             (void)wiimote_pointer_read(track,now,false,0,0,false,false);
             if(pad.error==WPAD_ERROR_NO_CONTROLLER) {
                 external_lcd_latch[channel]=false;nunchuk_present[channel]=nunchuk_ready[channel]=remote_rest_combined[channel]=false;nunchuk_chords[channel]=(WiiRestChord){0};
@@ -849,8 +880,9 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
             }else if(owner.channel==channel)remote_drawer=wii_drawer_contact(drawer);
             continue;
         }
-        external_note_held[channel]=external_slider_held[channel]=0; /* unknown extensions cannot retain an old D-pad hold */
+        external_visual_held[channel]=external_visual_stick[channel]=0;external_note_held[channel]=external_slider_held[channel]=0; /* unknown extensions cannot retain an old D-pad hold */
         concentration_external_confirm[channel]=0;
+        bool near_1=false,near_2=false;uint32_t nunchuk_nav=0;
         const bool remote=pad.extensionType==WPAD_EXT_CORE || pad.extensionType==WPAD_EXT_NUNCHUK ||
             pad.extensionType==WPAD_EXT_MPLUS || pad.extensionType==WPAD_EXT_MPLUS_NUNCHUK;
         if(remote) {
@@ -863,15 +895,16 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
                 external_note_held[channel]=0;continue;
             }
             controller_external_battery(channel,CC_PAD_REMOTE,false,now);
-            const uint32_t held=pad.hold&~pad.release;
+            const uint32_t held=(pad.hold|pad.trigger)&~pad.release;
             concentration_external_confirm[channel]=(held&WPAD_BUTTON_A?VPAD_BUTTON_A:0)|(held&WPAD_BUTTON_B?VPAD_BUTTON_B:0);
             external_note_held[channel]=(held&WPAD_BUTTON_UP?VPAD_BUTTON_UP:0)|(held&WPAD_BUTTON_DOWN?VPAD_BUTTON_DOWN:0);
             external_slider_held[channel]=(held&WPAD_BUTTON_LEFT?VPAD_BUTTON_LEFT:0)|(held&WPAD_BUTTON_RIGHT?VPAD_BUTTON_RIGHT:0);
             const WiiRestKeys cup=wii_rest_keys(&track->rest,(held&WPAD_BUTTON_PLUS)!=0,(held&WPAD_BUTTON_MINUS)!=0);
             const bool extended=pad.extensionType==WPAD_EXT_NUNCHUK||pad.extensionType==WPAD_EXT_MPLUS_NUNCHUK;
             WiiRestKeys nunchuk={0};
+            const uint32_t nh=extended?(pad.nunchuk.hold|pad.nunchuk.trigger)&~pad.nunchuk.release:0;
+            external_visual_held[channel]=cc_visual_remote(held,nh,extended);
             if(extended){
-                const uint32_t nh=(pad.nunchuk.hold|pad.nunchuk.trigger)&~pad.nunchuk.release;
                 const bool c=(nh&WPAD_NUNCHUK_BUTTON_C)!=0,z=(nh&WPAD_NUNCHUK_BUTTON_Z)!=0;
                 if(!nunchuk_present[channel]){nunchuk_ready[channel]=!c&&!z;nunchuk_chords[channel]=(WiiRestChord){0};}
                 if(held&(WPAD_BUTTON_A|WPAD_BUTTON_B)){
@@ -879,11 +912,24 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
                     nunchuk_ready[channel]=false;nunchuk_chords[channel]=(WiiRestChord){0};
                 }else if(!c&&!z)nunchuk_ready[channel]=true;
                 if(nunchuk_ready[channel])nunchuk=wii_rest_keys(&nunchuk_chords[channel],c,z);
-                if(!cup.held&&!nunchuk.held&&!(held&(WPAD_BUTTON_A|WPAD_BUTTON_B))){
-                    if(nunchuk.plus_tap)buttons|=VPAD_BUTTON_ZR; /* C: detail / repeat */
-                    if(nunchuk.minus_tap)buttons|=VPAD_BUTTON_ZL; /* Z: menu / playback order */
-                    uint32_t stick=stick_navigation(pad.nunchuk.stick.x,pad.nunchuk.stick.y,&previous_stick[channel]);
-                    buttons|=stick;if(stick)external_action_channel=channel;
+                const CcNunchukAction mapped=cc_nunchuk_shortcut(cup.plus_tap,cup.minus_tap,cup.held,cup.released,
+                    nunchuk.plus_tap,nunchuk.minus_tap,nunchuk.held,nunchuk.released,track->grab.blocked||drawer->blocked,
+                    cc_nunchuk_c_alias(layout->resting||layout->now_playing,layout->queue_open,layout->notch_preview_level));
+                switch(mapped){
+                    case CC_NC_NOTCH:external_nunchuk_notch=true;buttons|=VPAD_BUTTON_MINUS;break;
+                    case CC_NC_ALT1:near_1=true;break;
+                    case CC_NC_ALT2:near_2=true;break; /* C uses the same context-aware action as physical 2. */
+                    case CC_NC_DETAIL:buttons|=VPAD_BUTTON_ZR;break;
+                    case CC_NC_RAIL:buttons|=VPAD_BUTTON_ZL;break;
+                    default:break;
+                }
+                if(!cup.held&&!nunchuk.held&&!track->grab.blocked&&!drawer->blocked){
+                    const uint32_t stick=stick_navigation(pad.nunchuk.stick.x,pad.nunchuk.stick.y,&previous_stick[channel]);
+                    external_visual_stick[channel]=cc_visual_gamepad(previous_stick[channel]);
+                    if(!(held&(WPAD_BUTTON_UP|WPAD_BUTTON_DOWN|WPAD_BUTTON_LEFT|WPAD_BUTTON_RIGHT))){
+                        nunchuk_nav=stick;
+                        if(stick)external_action_channel=channel;
+                    }
                 }else previous_stick[channel]=0;
             }else{
                 if(nunchuk_present[channel]&&remote_rest_combined[channel]&&!cup.held)external_plus_lost(channel);
@@ -893,8 +939,10 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
             const bool combined=cup.held||nunchuk.held,previous=remote_rest_combined[channel];
             remote_rest_combined[channel]=combined;
             external_plus_poll(channel,CC_PAD_REMOTE,combined&&!previous,combined,!combined&&previous,now);
-            if(cup.plus_tap && ui_workspace_section(layout)>=0)buttons|=VPAD_BUTTON_ZL;
-            if(cup.minus_tap)buttons|=VPAD_BUTTON_MINUS;
+            if(!extended){
+                if(cup.plus_tap && ui_workspace_section(layout)>=0)buttons|=VPAD_BUTTON_ZL;
+                if(cup.minus_tap)buttons|=VPAD_BUTTON_MINUS;
+            }
             wiimote_button_activity=pad.trigger!=0 || cup.released || cup.plus_tap || cup.minus_tap||nunchuk.pressed||nunchuk.released||nunchuk.plus_tap||nunchuk.minus_tap;
             if(wiimote_button_activity)external_action_channel=channel;
         } else {
@@ -913,8 +961,8 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
             pad.pos.x,pad.pos.y,(pad.trigger&WPAD_BUTTON_A)!=0,(pad.hold&WPAD_BUTTON_A)!=0,remote_a_released);
         const uint32_t arrows=WPAD_BUTTON_LEFT|WPAD_BUTTON_RIGHT|WPAD_BUTTON_UP|WPAD_BUTTON_DOWN;
         if(!remote)*track=(WiiPointerTrack){0};
-        else if(!track->cursor.visible && (pad.trigger&arrows) && !(pad.trigger&WPAD_BUTTON_A)) {
-            track->seen=false;
+        else if(wiimote_focus_navigation(track,(pad.trigger&arrows)||nunchuk_nav,
+                    (pad.trigger&WPAD_BUTTON_A)!=0,track->grab.blocked||remote_drawer.consumed)) {
             pointer_a=false;
         }
         bool back=false;
@@ -934,6 +982,7 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
                 track->cursor.clicked=track->cursor.held=false;pointer_a=true;
             }else{
                 bool zone=point && (pad.trigger&(WPAD_BUTTON_A|WPAD_BUTTON_B)) &&
+                    !layout->now_playing&&!ui_now_playing_toast_at(layout,track->cursor.x,track->cursor.y)&&
                     (tab||ui_scroll_at(layout,track->cursor.x,track->cursor.y));
                 back=wiimote_scroll_chord(&track->grab,point,zone,
                     !remote_a_released&&a,!remote_b_released&&b,
@@ -945,7 +994,7 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
         if(track->cursor.visible && (!pointer->visible || (track->cursor.clicked && !pointer->clicked))) {
             *pointer=track->cursor;external_pointer_channel=channel;
         }
-        if (pad.extensionType == WPAD_EXT_PRO_CONTROLLER || pad.extensionType == WPAD_EXT_CLASSIC) {
+        if (pad.extensionType == WPAD_EXT_PRO_CONTROLLER || pad.extensionType == WPAD_EXT_CLASSIC || pad.extensionType == WPAD_EXT_MPLUS_CLASSIC) {
             // KPAD Pro and Classic share the same button bit assignments.
             const bool pro=pad.extensionType==WPAD_EXT_PRO_CONTROLLER;
             const unsigned kind=pro?CC_PAD_PRO:CC_PAD_CLASSIC;
@@ -955,6 +1004,7 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
             const uint32_t held=pro?pad.pro.hold:pad.classic.hold;
             const uint32_t released=pro?pad.pro.release:pad.classic.release;
             const uint32_t lcdkeys=(held|in)&~released;
+            external_visual_held[channel]=cc_visual_pro(lcdkeys,pro);
             if(pro&&layout->resting&&rest_lcd_chord_edge(true,!!(lcdkeys&WPAD_PRO_BUTTON_STICK_L),!!(lcdkeys&WPAD_PRO_BUTTON_STICK_R),&external_lcd_latch[channel]))
                 external_lcd_request=true;
             if(!pro||!layout->resting)external_lcd_latch[channel]=false;
@@ -1000,9 +1050,16 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
             const uint32_t remoteedge=(in&WPAD_BUTTON_UP?VPAD_BUTTON_UP:0)|(in&WPAD_BUTTON_DOWN?VPAD_BUTTON_DOWN:0)|
                 (in&WPAD_BUTTON_LEFT?VPAD_BUTTON_LEFT:0)|(in&WPAD_BUTTON_RIGHT?VPAD_BUTTON_RIGHT:0);
             const uint32_t repeat_mask=layout->setup.active?(VPAD_BUTTON_UP|VPAD_BUTTON_DOWN):UINT32_MAX;
-            const uint32_t repeat=nav_repeat(&external_nav_repeat[channel],remoteheld&repeat_mask,remoteedge,now,
-                nav_repeat_allowed(layout)&&!track->grab.blocked&&!remote_drawer.consumed);
-            buttons|=repeat;if(repeat)external_action_channel=channel;
+            const uint32_t navheld=remoteheld?remoteheld:nunchuk_present[channel]?previous_stick[channel]:0;
+            const uint32_t navedge=remoteedge?remoteedge:nunchuk_nav;
+            const uint32_t repeat=nav_repeat(&external_nav_repeat[channel],navheld&repeat_mask,navedge,now,
+                nav_repeat_allowed(layout)&&!track->grab.blocked&&!remote_drawer.consumed&&!(physical&WPAD_BUTTON_A));
+            if(!track->grab.blocked&&!remote_drawer.consumed)buttons|=nunchuk_nav|repeat;
+            if(repeat||nunchuk_nav)external_action_channel=channel;
+            if(nunchuk_present[channel]){
+                external_note_held[channel]=navheld&(VPAD_BUTTON_UP|VPAD_BUTTON_DOWN);
+                external_slider_held[channel]=navheld&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT);
+            }
 
             if (in & WPAD_BUTTON_LEFT) buttons |= layout->setup.active?VPAD_BUTTON_L:VPAD_BUTTON_LEFT;
             if (in & WPAD_BUTTON_RIGHT) buttons |= layout->setup.active?VPAD_BUTTON_R:VPAD_BUTTON_RIGHT;
@@ -1021,16 +1078,18 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
              * phantom space or Y action can leak into discovery. */
             const bool account_keys=layout->saved&&layout->save_accounts&&!layout->account_panel&&!layout->queue_open&&
                 !layout->settings_open&&!layout->offer_open&&!layout->alerts_modal&&!layout->drop_plan&&layout->transfer.page==TRANSFER_NONE;
-            if (in & WPAD_BUTTON_1) buttons |= (layout->lan_ip_open||account_keys)?VPAD_BUTTON_Y:(update_keys||gallery_keys)?VPAD_BUTTON_L:VPAD_BUTTON_X;
+            if ((in & WPAD_BUTTON_1)||near_1) buttons |= (layout->lan_ip_open||account_keys)?VPAD_BUTTON_Y:(update_keys||gallery_keys)?VPAD_BUTTON_L:VPAD_BUTTON_X;
             const bool archive_key=layout->history&&!layout->movement_open&&!layout->queue_open&&
                 !layout->settings_open&&!layout->offer_open&&!layout->alerts_modal&&!layout->drop_plan;
-            if (in & WPAD_BUTTON_2) buttons |= account_keys?VPAD_BUTTON_X:(layout->lan_ip_open||archive_key)?VPAD_BUTTON_PLUS:
+            if ((in & WPAD_BUTTON_2)||near_2) buttons |= account_keys?VPAD_BUTTON_X:(layout->lan_ip_open||archive_key)?VPAD_BUTTON_PLUS:
                 (gallery_keys||(update_keys&&(layout->update_notes_full||update_has_selected_notes(update_view())))||
                 layout->update_layer==UPDATE_LAYER_OFFER)?VPAD_BUTTON_R:VPAD_BUTTON_Y;
             /* Plus and minus were resolved together before pointer dispatch. */
         }
     }
-    return buttons;
+    /* A physical Nunchuk minus edge owns this external input frame, including
+     * simultaneous stale 1/2 edges. It cannot become a second action. */
+    return external_nunchuk_notch?VPAD_BUTTON_MINUS:buttons;
 }
 
 /* WHB can process RELEASE and ACQUIRE while the owner is inside a single
@@ -1634,6 +1693,7 @@ static MediaItem resume_clip;
 
 static void open_section(int section)
 {
+    drive_leave_game_history();view.game_backup_review_painted=false;view.game_backup_account_count=0;view.game_backup_recovery_first=0;
     /* Any independent navigation abandons a contextual return. Only explicit
        child-section and parent-return helpers carry the identity across it. */
     save_parent=(SaveParent){0};
@@ -1670,6 +1730,8 @@ static void open_section(int section)
                         section == UI_SENT || section == UI_RECEIVED_INCIDENTS;
     view.files_origin = file_section && (view.files_open || view.files_origin);
     if (view.files_open && section != UI_FILES) file_browser_close();
+    system_inventory_close();
+    view.system_entry=0;view.update_from_system_storage=false;
     view.files_open = section == UI_FILES;
     view.file_delete = view.file_preview = view.file_storage = view.file_storage_focus = false;
     view.storage_action=2;
@@ -3194,9 +3256,22 @@ int main(int argc, char **argv)
         const uint64_t scroll_now=OSTicksToMilliseconds(OSGetSystemTime());
         const bool pad_sample=VPADRead(VPAD_CHAN_0, &pad, 1, &error)>0 && error==VPAD_READ_SUCCESS;
         if(ui_update_sheet(&view)!=1)ui_update_notes_reset();
-        if(pad_sample){gamepad_note_held=(pad.hold&~pad.release)&(VPAD_BUTTON_UP|VPAD_BUTTON_DOWN);
+        if(pad_sample){gamepad_seen=scroll_now;gamepad_battery=cc_gamepad_battery(pad.battery);
+            gamepad_visual_held=cc_visual_gamepad((pad.hold|pad.trigger)&~pad.release);
+            gamepad_note_held=(pad.hold&~pad.release)&(VPAD_BUTTON_UP|VPAD_BUTTON_DOWN);
             gamepad_slider_held=(pad.hold&~pad.release)&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT);}
-        else if(!gamepad_seen||scroll_now-gamepad_seen>=REST_INPUT_STALE_MS)gamepad_note_held=gamepad_slider_held=0;
+        else if(!gamepad_seen||scroll_now-gamepad_seen>=REST_INPUT_STALE_MS)gamepad_note_held=gamepad_slider_held=gamepad_visual_held=0;
+        /* Wizard and terminal updater intercept the normal controller-selection
+           block; still update physical display source before they can return. */
+        if(view.setup.active||update_view()->phase==UPDATE_READY||view.update_layer){
+            if(pad_sample&&(pad.trigger||pad.tpNormal.touched))controller_select(CC_PAD_GAMEPAD,-1);
+            else if(ir.clicked&&external_pointer_channel>=0)controller_select(CC_PAD_REMOTE,external_pointer_channel);
+            else if(external_action_channel>=0)controller_select(external_battery[external_action_channel].kind,external_action_channel);
+            const bool remote=active_controller_kind==CC_PAD_REMOTE;
+            const bool extended=remote&&active_controller_channel>=0&&active_controller_channel<4&&nunchuk_present[active_controller_channel];
+            if(view.wiimote_control!=remote||view.nunchuk_control!=extended||view.gamepad_control!=(active_controller_kind==CC_PAD_GAMEPAD))dirty=true;
+            view.wiimote_control=remote;view.nunchuk_control=extended;view.gamepad_control=active_controller_kind==CC_PAD_GAMEPAD;
+        }
         if(!gamepad_note_held)gamepad_notes_hold_fenced=false;
         else if(view.update_notes_full)gamepad_notes_hold_fenced=true;
 #include "setup_input.inc"
@@ -3331,6 +3406,20 @@ int main(int argc, char **argv)
                 VPADGetTPCalibratedPointEx(VPAD_CHAN_0, VPAD_TP_854X480, &touch, &pad.tpNormal);
             const bool touch_active=touch_fx_poll(&view.touch_fx,touch_enabled,raw_touch,touch.x,touch.y,
                                                 OSTicksToMilliseconds(input_now));
+            /* The visible toast and player own DOWN through UP before a
+             * Settings slider, Cloud scroll or drawer may claim this tap. */
+            static NpContact np_pad_contact;
+            bool np_pad_activate=false;
+            const bool np_pad_owns=np_contact(&np_pad_contact,touch_active&&!touched,raw_touch,
+                touch_active&&(view.now_playing||ui_now_playing_toast_at(&view,touch.x,touch.y)),&np_pad_activate);
+            if(np_pad_owns){
+                if(touch_active){last_touch_x=touch.x;last_touch_y=touch.y;}
+                hit=np_pad_activate?ui_touch(touch.x,touch.y,&view):UI_NONE;
+                fresh_touch=np_pad_activate;touched=touch_active;touch_started_in_saves=false;touch_rest_held=false;long_touch=true;
+                concentration_touch=(CcFocusHold){0};focus_touch_click=(CcFocusClick){0};
+                ui_scroll_abort(1);(void)ui_drawer_pointer(&view,1,false,false,true,0,0,scroll_now);
+                buttons&=~VPAD_BUTTON_A;
+            }else{
             const bool slider_touch=audio_slider_contact(&view,0,touch_active&&!touched,touch_active,
                 !touch_enabled||(raw_touch&&!touch_active),touch.x,touch.y,OSTicksToMilliseconds(input_now),&dirty);
             const bool drawer_contact=!slider_touch&&ui_drawer_pointer(&view,1,touch_active&&!touched,touch_active,
@@ -3537,6 +3626,7 @@ int main(int argc, char **argv)
             if(!touch_active)scroll_touch=false;
             touched=touch_active;
             }
+            } /* non-overlay touch */
         } else if(OSGetSystemTime()-last_vpad_read>=OSMillisecondsToTicks(REST_INPUT_STALE_MS)) {
             concentration_pad=(CcFocusHold){0};concentration_touch=(CcFocusHold){0};focus_touch_click=(CcFocusClick){0};
             gallery_a_pending=gallery_a_long=false;
@@ -3627,6 +3717,22 @@ int main(int argc, char **argv)
         static int ir_gallery_x,ir_gallery_y;
         static bool ir_scroll,ir_defer,ir_grip,ir_rail_grip;
         static int ir_start_x,ir_start_y,ir_start_target;static uint64_t ir_notice_id;static bool ir_notice;
+        static NpContact np_remote_contact;
+        bool np_remote_activate=false;
+        const bool np_remote_owns=np_contact(&np_remote_contact,!gamepad_action&&ir.visible&&ir.clicked,
+            ir.held||ir.grab_block||ir.grabbing,view.now_playing||ui_now_playing_toast_at(&view,ir.x,ir.y),&np_remote_activate);
+        bool ir_drawer_grip=false;
+        if(np_remote_owns){
+            /* Latch the actual rendered tile before the pre-existing scroll,
+             * drawer, or account/setting touch paths. Release never retargets
+             * if the toast moved or the compact modal closed meanwhile. */
+            if(!gamepad_action){hit=np_remote_activate?ui_touch(ir.x,ir.y,&view):UI_NONE;buttons&=~VPAD_BUTTON_A;}
+            ir.clicked=np_remote_activate&&!gamepad_action; /* modal seek/volume need this edge */
+            ir.grabbing=false;ir_hold_target=UI_NONE;ir_issue_serial=0;ir_gallery.path[0]=0;
+            ir_scroll=ir_defer=ir_grip=ir_rail_grip=false;
+            concentration_ir=(CcFocusHold){0};focus_ir_click=(CcFocusClick){0};
+            ui_scroll_abort(2);(void)ui_drawer_pointer(&view,2,false,false,true,0,0,controller_now);
+        }else{
         /* Capture from the first physical contact, not from the later
          * A+B packet (the pointer may already have moved past the tab).
          * An intermittent IR loss freezes at the last confirmed point; an
@@ -3639,7 +3745,7 @@ int main(int argc, char **argv)
             gamepad_action||remote_drawer.cancelled||(!remote_drawer.down&&!remote_drawer.released),
             remote_drawer.x,remote_drawer.y,controller_now);
         const bool ir_drawer=drawer_owned||remote_drawer.consumed;
-        const bool ir_drawer_grip=drawer_owned&&remote_drawer.down&&ir.visible&&!gamepad_action;
+        ir_drawer_grip=drawer_owned&&remote_drawer.down&&ir.visible&&!gamepad_action;
         const bool slider_ir=audio_slider_contact(&view,1,ir.clicked&&!ir_drawer&&!gamepad_action,
             ir.held||ir.grabbing,!ir.visible||ir_drawer||gamepad_action,ir.x,ir.y,controller_now,&dirty);
         if(slider_ir){buttons&=~VPAD_BUTTON_A;ir.clicked=false;ir.grabbing=false;ir_defer=false;
@@ -3779,7 +3885,8 @@ int main(int argc, char **argv)
                 if(click!=UI_NONE)buttons&=~VPAD_BUTTON_A;
             }
         }
-        if(concentration_external.active||(!gamepad_action&&!ir.visible&&active_controller_channel>=0&&(external_buttons&VPAD_BUTTON_A))){
+        } /* non-overlay IR */
+        if(!np_remote_owns&&(concentration_external.active||(!gamepad_action&&!ir.visible&&active_controller_channel>=0&&(external_buttons&VPAD_BUTTON_A)))){
             if(!concentration_external.active)concentration_external_channel=active_controller_channel;
             const int channel=concentration_external_channel;
             const bool valid=channel>=0&&channel<4&&external_seen[channel]&&controller_now-external_seen[channel]<REST_INPUT_STALE_MS;
@@ -3793,6 +3900,9 @@ int main(int argc, char **argv)
         if(gamepad_action)ir=(WiiPointerCursor){0};
         ir.grabbing=ir_drawer_grip || ir_rail_grip || (ir_scroll && ir.grabbing && !gamepad_action);
         view.controller_pointer=ir;
+        /* The notch shortcut is exclusive for this Remote; a coincident
+         * retained pointer click cannot activate a hidden cloud action. */
+        if(external_nunchuk_notch&&!gamepad_action){buttons=VPAD_BUTTON_MINUS;hit=UI_NONE;}
         if(view.alerts_motion_closing||view.alerts_motion_drain){
             const bool ext_held=active_controller_channel>=0&&active_controller_channel<4&&external_seen[active_controller_channel]&&
                 controller_now-external_seen[active_controller_channel]<REST_INPUT_STALE_MS&&
@@ -3843,42 +3953,106 @@ int main(int argc, char **argv)
         }
 concentration_dispatch:
         if(view.rest_controller_menu){
-            if(!view.settings_open||view.settings_page!=UI_INPUT_SETTINGS_PAGE){view.rest_controller_menu=false;view.rest_disconnect_target=0;dirty=true;}
-            else {
+            if(!view.settings_open||view.settings_page!=UI_INPUT_SETTINGS_PAGE){
+                view.rest_controller_menu=false;view.rest_disconnect_target=view.rest_power_stage=0;dirty=true;
+            }else {
                 rest_abort_hold(&rest_hold);rest_abort_hold(&remote_rest_hold);audio_rest_fill(false);
                 if(view.rest_progress||view.rest_arc_progress){view.rest_progress=view.rest_arc_progress=0;dirty=true;}
                 if(hit!=UI_NONE||buttons)dirty=true;
                 static uint64_t last_controller_poll;
                 if(controller_now-last_controller_poll>=300u){
-                    unsigned old=view.rest_controller_mask;last_controller_poll=controller_now;rest_probe_controllers(&view);dirty|=old!=view.rest_controller_mask;
+                    unsigned old=rest_controller_signature(view.rest_controller_mask,view.rest_nunchuk_mask,view.rest_controller_kinds);
+                    last_controller_poll=controller_now;rest_probe_controllers(&view);
+                    dirty|=old!=rest_controller_signature(view.rest_controller_mask,view.rest_nunchuk_mask,view.rest_controller_kinds);
                 }
-                if(view.rest_disconnect_target){
-                    unsigned target=view.rest_disconnect_target-1;
-                    if(hit==UI_REST_DISCONNECT_CANCEL || (buttons&VPAD_BUTTON_B))view.rest_disconnect_target=0;
-                    else if(hit==UI_REST_DISCONNECT_ACCEPT || (buttons&VPAD_BUTTON_A)){
+                if(view.rest_gamepad_live!=gamepad_live){view.rest_gamepad_live=gamepad_live;dirty=true;}
+                const uint32_t signature=rest_controller_signature(view.rest_controller_mask,view.rest_nunchuk_mask,view.rest_controller_kinds);
+                if(view.rest_disconnect_target&&signature!=view.rest_power_signature){
+                    view.rest_disconnect_target=view.rest_power_stage=0;
+                    snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(CC_TX_POWER_CHANGED));audio_play(SOUND_ERROR);dirty=true;
+                }else if(view.rest_power_stage==1){
+                    /* Keep one specific compatible external. A second deliberate
+                       confirmation is required before any disconnection. */
+                    if(hit==UI_REST_DISCONNECT_CANCEL||(buttons&VPAD_BUTTON_B)){
+                        view.rest_power_stage=view.rest_disconnect_target=0;
+                    }else{
+                        if(hit<=UI_POWER_KEEP0&&hit>=UI_POWER_KEEP0-3)view.rest_power_keep=(unsigned)(UI_POWER_KEEP0-hit);
+                        if(buttons&(VPAD_BUTTON_UP|VPAD_BUTTON_LEFT|VPAD_BUTTON_DOWN|VPAD_BUTTON_RIGHT)){
+                            for(unsigned i=0;i<4;++i){view.rest_power_keep=(view.rest_power_keep+((buttons&(VPAD_BUTTON_UP|VPAD_BUTTON_LEFT))?3:1))%4;
+                                if(view.rest_controller_mask&(1u<<view.rest_power_keep))break;}
+                        }
+                        if((buttons&VPAD_BUTTON_A)||(hit<=UI_POWER_KEEP0&&hit>=UI_POWER_KEEP0-3)){
+                            unsigned drop=0;
+                            if(rest_controller_plan(REST_POWER_KEEP,view.rest_controller_mask,(int)view.rest_power_keep,gamepad_live,true,&drop)){
+                                view.rest_power_stage=2;audio_play(SOUND_OPEN);
+                            }else audio_play(SOUND_ERROR);
+                        }
+                    }
+                }else if(view.rest_disconnect_target){
+                    if(hit==UI_REST_DISCONNECT_CANCEL || (buttons&VPAD_BUTTON_B)){
+                        view.rest_disconnect_target=view.rest_power_stage=0;
+                    }else if(hit==UI_REST_DISCONNECT_ACCEPT || (buttons&VPAD_BUTTON_A)){
+                        unsigned action=view.rest_disconnect_target,drop=0;
                         unsigned mask=rest_probe_controllers(&view);
-                        if(rest_controller_single_allowed(mask,target,gamepad_live,!view.resting&&view.rest_display.phase==REST_DISPLAY_LIVE)){
-                            rest_disconnect_controller(target,gamepad_live);view.settings_notice[0]=0;audio_play(SOUND_ACCEPT);
-                        }else{audio_play(SOUND_ERROR);snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(CC_TX_REST_KEEP_CONTROLLER));}
-                        view.rest_disconnect_target=0;view.rest_controller_cursor=0;
+                        bool unchanged=view.rest_power_signature==rest_controller_signature(mask,view.rest_nunchuk_mask,view.rest_controller_kinds);
+                        bool allowed=unchanged&&rest_controller_plan(action,mask,(int)view.rest_power_keep,gamepad_live,
+                            !view.resting&&view.rest_display.phase==REST_DISPLAY_LIVE,&drop);
+                        if(allowed&&action==REST_POWER_LCD){
+                            /* Only the existing Rest LCD ownership/wake path is
+                               used. The console and all external controllers remain live. */
+                            VPADLcdMode mode;
+                            allowed=!view.queue_open&&!view.offer_open&&view.transfer.page==TRANSFER_NONE&&VPADGetLcdMode(VPAD_CHAN_0,&mode)==0&&mode==VPAD_LCD_ON;
+                            if(allowed){
+                                view.rest_controller_menu=false;view.workspace_nav=false;view.resting=true;
+                                view.rest_started=OSGetSystemTime();view.rest_sleep_disconnect=false;view.rest_display_error=false;
+                                view.rest_seek_open=view.rest_volume_open=view.rest_rockola=false;view.rest_order_phase=0;
+                                audio_rest_mode(true);rest_display_close(&view.rest_display,controller_now);
+                            }
+                        }else if(allowed){
+                            for(unsigned ch=0;ch<4;++ch)if(drop&(1u<<ch))rest_disconnect_controller(ch,gamepad_live);
+                            snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(CC_TX_POWER_REQUESTED));
+                            last_controller_poll=0; /* poll actual new connection states next frame */
+                        }
+                        if(!allowed)snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(unchanged?CC_TX_REST_KEEP_CONTROLLER:CC_TX_POWER_CHANGED));
+                        audio_play(allowed?SOUND_ACCEPT:SOUND_ERROR);
+                        view.rest_disconnect_target=view.rest_power_stage=0;view.rest_controller_cursor=0;
                     }
                 }else if(hit==UI_REST_CONTROLLER_CLOSE || (buttons&VPAD_BUTTON_B)){
                     view.rest_controller_menu=false;audio_play(SOUND_BACK);
                 }else{
                     if(hit<=UI_REST_CONTROLLER_0&&hit>UI_REST_CONTROLLER_0-5)view.rest_controller_cursor=(unsigned)(UI_REST_CONTROLLER_0-hit);
+                    if(hit==UI_POWER_ALL)view.rest_controller_cursor=REST_POWER_ALL;
+                    if(hit==UI_POWER_KEEP)view.rest_controller_cursor=REST_POWER_KEEP;
+                    if(hit==UI_POWER_LCD)view.rest_controller_cursor=REST_POWER_LCD;
+                    if(buttons&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT))
+                        view.rest_controller_cursor=(buttons&VPAD_BUTTON_RIGHT)?(gamepad_live&&view.rest_controller_mask?REST_POWER_ALL:(view.rest_controller_mask&(view.rest_controller_mask-1u))?REST_POWER_KEEP:gamepad_live?REST_POWER_LCD:0):0;
                     if(buttons&(VPAD_BUTTON_UP|VPAD_BUTTON_DOWN)){
-                        for(unsigned i=0;i<5;++i){
-                            view.rest_controller_cursor=(view.rest_controller_cursor+5+((buttons&VPAD_BUTTON_UP)?-1:1))%5;
-                            if(!view.rest_controller_cursor||(view.rest_controller_mask&(1u<<(view.rest_controller_cursor-1))))break;
+                        for(unsigned i=0;i<8;++i){
+                            view.rest_controller_cursor=(view.rest_controller_cursor+((buttons&VPAD_BUTTON_UP)?7:1))%8;
+                            const unsigned cursor=view.rest_controller_cursor;
+                            if(!cursor||(cursor<=4&&(view.rest_controller_mask&(1u<<(cursor-1))))||
+                               (cursor==REST_POWER_ALL&&gamepad_live&&view.rest_controller_mask)||
+                               (cursor==REST_POWER_KEEP&&(view.rest_controller_mask&(view.rest_controller_mask-1u)))||
+                               (cursor==REST_POWER_LCD&&gamepad_live))break;
                         }
                     }
-                    if((buttons&VPAD_BUTTON_A)||(hit<=UI_REST_CONTROLLER_0&&hit>UI_REST_CONTROLLER_0-5)){
-                        if(!view.rest_controller_cursor){
+                    const bool direct=(hit<=UI_REST_CONTROLLER_0&&hit>UI_REST_CONTROLLER_0-5)||hit==UI_POWER_ALL||hit==UI_POWER_KEEP||hit==UI_POWER_LCD;
+                    if((buttons&VPAD_BUTTON_A)||direct){
+                        unsigned cursor=view.rest_controller_cursor;
+                        if(!cursor){
                             view.rest_disconnect_on_sleep=!view.rest_disconnect_on_sleep;
                             bool ok=rest_save_disconnect_preference(sd?WHBGetSdCardMountPath():NULL,view.rest_disconnect_on_sleep);
                             snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",ok?"":cc_text(CC_TX_COULD_NOT_SAVE_PREFERENCE_0677));
                             audio_play(ok?SOUND_TAB:SOUND_KEY);
-                        }else if(view.rest_controller_mask&(1u<<(view.rest_controller_cursor-1)))view.rest_disconnect_target=view.rest_controller_cursor;
+                        }else{
+                            unsigned mask=rest_probe_controllers(&view),drop=0;
+                            view.rest_power_keep=0;while(view.rest_power_keep<4&&!(mask&(1u<<view.rest_power_keep)))view.rest_power_keep++;
+                            if(rest_controller_plan(cursor,mask,(int)view.rest_power_keep,gamepad_live,true,&drop)){
+                                view.rest_disconnect_target=cursor;view.rest_power_stage=cursor==REST_POWER_KEEP?1:2;
+                                view.rest_power_signature=rest_controller_signature(mask,view.rest_nunchuk_mask,view.rest_controller_kinds);
+                                view.settings_notice[0]=0;audio_play(SOUND_OPEN);
+                            }else{snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(CC_TX_REST_KEEP_CONTROLLER));audio_play(SOUND_ERROR);}
+                        }
                     }
                 }
                 hit=UI_NONE;buttons=0;goto update_input_finished;
@@ -3933,29 +4107,70 @@ concentration_dispatch:
         }
         const uint32_t now_shortcut=VPAD_BUTTON_L|VPAD_BUTTON_R;
         const bool now_chord=pad_sample&&(pad.hold&now_shortcut)==now_shortcut&&(pad.trigger&now_shortcut)!=0;
-        const bool now_allowed=!view.alerts_motion_closing&&!view.alerts_motion_drain&&!view.rest_sleep_prompt&&view.transfer.page==TRANSFER_NONE&&!drive_view()->slot_chooser;
+        const bool now_allowed=ui_now_playing_allowed(&view);
         const bool now_manual=now_chord&&!view.resting&&!view.setup.active&&!view.queue_open&&!view.offer_open&&!view.alerts_modal&&!view.concentration.target.kind&&!view.workspace_nav&&!view.update_layer&&!view.delete_dialog&&!view.cloud_progress&&
             (view.home||(view.settings_open&&!view.cache_page&&view.settings_page==2))&&*audio_current();
-        if(now_allowed&&(now_manual||((hit==UI_NOW_OPEN||now_chord)&&audio_now_playing_enabled()&&np_visible(&view.now_music,controller_now)))&&!view.now_playing){
+        if(now_allowed&&(now_manual||(audio_now_playing_enabled()&&(hit==UI_NOW_OPEN||(now_chord&&np_visible(&view.now_music,controller_now)))))&&!view.now_playing){
             np_open(&view.now_music,controller_now,ui_notice_reduced_motion());view.now_playing=true;
             view.now_music.last_level_paint=0;a_pending=gallery_a_pending=false;ir_hold_target=UI_NONE;ir_defer=false;ui_scroll_abort(1);ui_scroll_abort(2);dirty=true;hit=UI_NONE;buttons=0;goto update_input_finished;
         }
+        /* A physical Nunchuk minus owns only the notch. Leave this non-
+           destructive player when the notch can be opened, preserving the
+           exact minus edge for the existing queue dispatcher below. */
+        if(view.now_playing&&external_nunchuk_notch&&(buttons&VPAD_BUTTON_MINUS)&&
+           !view.now_music.drag&&ui_dock_allows_expansion()&&ui_dock_has_content(&view)){
+            np_close(&view.now_music);view.now_playing=false;dirty=true;
+            hit=UI_NONE;buttons=VPAD_BUTTON_MINUS;
+        }
         if(view.now_playing){
             NowPlayingState *n=&view.now_music;
-            const bool ready=np_open_progress(n,controller_now,ui_notice_reduced_motion())==1000;
+            const bool reduced=ui_notice_reduced_motion(),ready=np_open_progress(n,controller_now,reduced)==1000;
             const bool pointer_touch=touched&&pad_sample;
             const bool pointer_ir=ir.visible&&ir.held&&!ir.grabbing&&!ir.grab_block&&!gamepad_action;
             int px=pointer_touch?last_touch_x:ir.x,py=pointer_touch?last_touch_y:ir.y;
             const bool pointer=pointer_touch||pointer_ir;
             uint32_t pos=0,dur=0;bool timeline=audio_music_timeline(&pos,&dur)&&dur;
+            /* Mirror Rest's actual order selector and shoulder mappings.
+             * While open it exclusively owns all navigation/presses. */
+            const bool order_key=rest_order_key(view.wiimote_control,view.nunchuk_control,false,n->order_phase,
+                (buttons&VPAD_BUTTON_ZL)!=0,(buttons&VPAD_BUTTON_Y)!=0);
+            const bool order_toggle=ready&&!n->drag&&(hit==UI_NOW_ORDER||order_key||
+                 (!n->order_phase&&n->focus==NP_ORDER&&(buttons&VPAD_BUTTON_A)));
+            if(order_toggle){
+                unsigned before=n->order_phase;
+                if(!before){n->order_selected=audio_music_order();n->order_since=controller_now;}
+                else n->order_since=rest_order_reverse_since(n->order_since,controller_now);
+                n->order_phase=before==1?(reduced?0:2):1;n->focus=NP_ORDER;
+                audio_play(before==1?SOUND_BACK:SOUND_OPEN);dirty=true;hit=UI_NONE;buttons=0;goto update_input_finished;
+            }
+            if(n->order_phase){
+                if(n->order_phase==2){
+                    if(reduced||rest_order_age(n->order_since,controller_now)>=REST_ORDER_MOTION_MS){n->order_phase=0;dirty=true;}
+                }else if(buttons&VPAD_BUTTON_B){
+                    n->order_phase=reduced?0:2;n->order_since=rest_order_reverse_since(n->order_since,controller_now);
+                    audio_play(SOUND_BACK);dirty=true;
+                }else{
+                    if(buttons&(VPAD_BUTTON_LEFT|VPAD_BUTTON_UP)){n->order_selected=(n->order_selected+MUSIC_ORDER_COUNT-1)%MUSIC_ORDER_COUNT;dirty=true;}
+                    else if(buttons&(VPAD_BUTTON_RIGHT|VPAD_BUTTON_DOWN)){n->order_selected=(n->order_selected+1)%MUSIC_ORDER_COUNT;dirty=true;}
+                    bool row=hit<=UI_NOW_ORDER_ROW0&&hit>UI_NOW_ORDER_ROW0-MUSIC_ORDER_COUNT;
+                    if(row)n->order_selected=(unsigned)(UI_NOW_ORDER_ROW0-hit);
+                    if(row||(buttons&VPAD_BUTTON_A)){
+                        bool saved=audio_set_music_order((MusicOrder)n->order_selected);
+                        audio_play(saved?SOUND_TAB:SOUND_ERROR);dirty=true;
+                    }
+                }
+                hit=UI_NONE;buttons=0;goto update_input_finished;
+            }
             if(ready&&pointer&&!n->drag&&(fresh_touch||ir.clicked)){
-                if(np_contains(np_control(3),px,py)){n->drag=1;n->focus=3;n->drag_source=pointer_touch?1:2;}
-                else if(timeline&&np_contains(np_control(4),px,py)){n->drag=2;n->focus=4;n->preview_position=pos;n->drag_source=pointer_touch?1:2;}
+                unsigned target=np_hit_control(px,py,timeline);
+                if(target==NP_VOLUME){n->drag=1;n->focus=NP_VOLUME;n->drag_source=pointer_touch?1:2;}
+                else if(target==NP_SEEK){n->drag=2;n->focus=NP_SEEK;n->preview_position=pos;n->drag_source=pointer_touch?1:2;}
             }
             if(n->drag){
                 const bool owns=n->drag_source==1?pointer_touch:pointer_ir;
                 if(owns){
-                    unsigned pct=np_percent(px,NP_SLIDER_X,NP_SLIDER_W);
+                    NpBox track=np_slider_track(n->drag==1?NP_VOLUME:NP_SEEK);
+                    unsigned pct=np_percent(px,track.x,track.w);
                     if(n->drag==1){if((int)pct!=audio_level(0)){audio_set_level(0,(int)pct,false);dirty=true;}}
                     else if(timeline){uint32_t next=(uint32_t)((uint64_t)dur*pct/100);if(n->preview_position!=next){n->preview_position=next;dirty=true;}}
                 }else if(n->drag_source==1?pad_sample:(!ir.held||!ir.visible)){
@@ -3969,20 +4184,27 @@ concentration_dispatch:
                 np_close(n);view.now_playing=false;dirty=true;
             }else if(ready){
                 unsigned f=n->focus;
-                if(buttons&VPAD_BUTTON_UP)f=f>=3?(f==4?3:1):f;
-                if(buttons&VPAD_BUTTON_DOWN)f=f<3?3:f==3&&timeline?4:f;
+                if(f==NP_SEEK&&!timeline)f=NP_VOLUME;
+                if(buttons&VPAD_BUTTON_UP)f=np_vertical(f,-1,timeline);
+                if(buttons&VPAD_BUTTON_DOWN)f=np_vertical(f,1,timeline);
+                if(!view.wiimote_control&&(buttons&VPAD_BUTTON_Y)&&timeline)f=NP_SEEK;
                 int delta=buttons&VPAD_BUTTON_RIGHT?1:buttons&VPAD_BUTTON_LEFT?-1:0;
                 if(delta){
-                    if(f<3)f=(unsigned)((int)f+delta+3)%3;
-                    else if(f==3){int value=audio_level(0)+delta*5;if(value<0)value=0;if(value>100)value=100;audio_set_level(0,value,true);dirty=true;}
-                    else if(timeline){int64_t next=(int64_t)pos+delta*5000;if(next<0)next=0;if(next>dur)next=dur;audio_music_seek((uint32_t)next);dirty=true;}
+                    if(np_transport(f))f=np_transport_step(f,delta);
+                    else if(f==NP_MUTE){if(delta>0)f=NP_VOLUME;}
+                    else if(f==NP_VOLUME){int value=audio_level(0)+delta*5;if(value<0)value=0;if(value>100)value=100;audio_set_level(0,value,true);dirty=true;}
+                    else if(f==NP_SEEK&&timeline){int64_t next=(int64_t)pos+delta*5000;if(next<0)next=0;if(next>=dur)next=dur-1;audio_music_seek((uint32_t)next);dirty=true;}
                 }
+                const bool select=(buttons&VPAD_BUTTON_A)!=0&&hit==UI_NONE;
+                const unsigned skip=buttons&(VPAD_BUTTON_L|VPAD_BUTTON_R);
+                if(hit==UI_NOW_PREVIOUS||(f==NP_PREV&&select)||skip==VPAD_BUTTON_L){audio_skip_track(-1);f=NP_PREV;dirty=true;}
+                else if(hit==UI_NOW_PAUSE||(f==NP_PLAY&&select)||(buttons&VPAD_BUTTON_X)){audio_toggle_music();f=NP_PLAY;dirty=true;}
+                else if(hit==UI_NOW_NEXT||(f==NP_NEXT&&select)||skip==VPAD_BUTTON_R){audio_skip_track(1);f=NP_NEXT;dirty=true;}
+                else if(hit==UI_NOW_MUTE||(f==NP_MUTE&&select)){audio_toggle_music_silence();f=NP_MUTE;dirty=true;}
+                else if(hit==UI_NOW_REPEAT||(f==NP_REPEAT&&select)||(buttons&VPAD_BUTTON_ZR)){audio_toggle_music_loop();f=NP_REPEAT;dirty=true;}
+                else if(hit==UI_NOW_VOLUME)f=NP_VOLUME;
+                else if(hit==UI_NOW_SEEK&&timeline)f=NP_SEEK;
                 if(f!=n->focus){n->focus=f;dirty=true;}
-                if(hit==UI_NOW_PREVIOUS||(f==0&&(buttons&VPAD_BUTTON_A))){audio_skip_track(-1);dirty=true;}
-                if(hit==UI_NOW_PAUSE||(f==1&&(buttons&VPAD_BUTTON_A))){audio_toggle_music();dirty=true;}
-                if(hit==UI_NOW_NEXT||(f==2&&(buttons&VPAD_BUTTON_A))){audio_skip_track(1);dirty=true;}
-                if(hit==UI_NOW_VOLUME){n->focus=3;dirty=true;}
-                if(hit==UI_NOW_SEEK&&timeline){n->focus=4;dirty=true;}
             }
             hit=UI_NONE;buttons=0;goto update_input_finished;
         }
@@ -3999,6 +4221,95 @@ concentration_dispatch:
                 /* Keep the last terminal receipt on the Online Files settings
                    page until a new attempt, with no implicit retry or cancel. */
                 view.online_exporting=false;dirty=true;
+            }
+            hit=UI_NONE;buttons=0;goto update_input_finished;
+        }
+        if(view.transfer.page==TRANSFER_LOCAL_COPY){
+            rest_abort_hold(&rest_hold);rest_abort_hold(&remote_rest_hold);audio_rest_fill(false);
+            const LocalCopyView *copy=drive_local_copy_view();
+            if(hit==UI_BACK||(buttons&VPAD_BUTTON_B)){
+                view.transfer.local_copy_painted=false;view.transfer.message[0]=0;
+                if(drive_local_copy_back())save_parent_finish_transfer();
+                audio_play(SOUND_BACK);dirty=true;
+            }else if(copy->phase==LOCAL_COPY_SOURCE||copy->phase==LOCAL_COPY_TARGET){
+                if(buttons&(VPAD_BUTTON_UP|VPAD_BUTTON_DOWN)){
+                    drive_local_copy_move(buttons&VPAD_BUTTON_UP?-1:1);audio_play(SOUND_MOVE);dirty=true;
+                }else if(hit==UI_LOCAL_COPY_PREV||hit==UI_LOCAL_COPY_NEXT||(buttons&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT))){
+                    drive_local_copy_page(hit==UI_LOCAL_COPY_PREV||(buttons&VPAD_BUTTON_LEFT)?-1:1);dirty=true;
+                }else if((buttons&VPAD_BUTTON_A)||(hit<=UI_LOCAL_COPY_ACCOUNT0&&hit>UI_LOCAL_COPY_ACCOUNT0-LOCAL_COPY_ACCOUNTS)){
+                    size_t row=hit<=UI_LOCAL_COPY_ACCOUNT0&&hit>UI_LOCAL_COPY_ACCOUNT0-LOCAL_COPY_ACCOUNTS?
+                        (size_t)(UI_LOCAL_COPY_ACCOUNT0-hit):copy->focus;
+                    if(drive_local_copy_choose(row)){view.transfer.local_copy_painted=false;view.transfer.message[0]=0;audio_play(SOUND_OPEN);dirty=true;}
+                }
+            }else if(copy->phase==LOCAL_COPY_REVIEW&&view.transfer.local_copy_painted&&
+                     (hit==UI_LOCAL_COPY_CONFIRM||(buttons&VPAD_BUTTON_A))){
+                SaveExport current={0};
+                bool same=save_parent.kind==SAVE_PARENT_TRANSFER&&saves_export_info(view.game_selected,&current)&&
+                    current.title_id==copy->game.title_id&&current.usb==copy->game.usb&&
+                    save_parent.title==copy->game.title_id&&save_parent.usb==copy->game.usb;
+                if(!same||!sd||send_queue_busy()||lan_transfer_active()||saves_background_busy()||!drive_local_copy_confirm()){
+                    snprintf(view.transfer.message,sizeof(view.transfer.message),"%s",cc_text(same?CC_TX_LOCAL_COPY_BUSY:CC_TX_LOCAL_COPY_CHANGED));audio_play(SOUND_ERROR);
+                }else{view.transfer.local_copy_painted=false;transfer_feedback(SOUND_START);}
+                dirty=true;
+            }
+            hit=UI_NONE;buttons=0;goto update_input_finished;
+        }
+        if(view.cloud&&drive_history_scoped()&&!ui_update_sheet(&view)){
+            const DriveView *d=drive_view();
+            rest_abort_hold(&rest_hold);rest_abort_hold(&remote_rest_hold);audio_rest_fill(false);
+            bool back=hit==UI_BACK||hit==UI_DRIVE_BACK||(buttons&VPAD_BUTTON_B);
+            bool accept=(buttons&VPAD_BUTTON_A)!=0;
+            if(d->restoring){
+                if(back)drive_back();
+            }else if(d->restore_finished){
+                if(back||accept){drive_dismiss_restore();drive_back();view.game_backup_review_painted=false;dirty=true;}
+            }else if(d->busy){
+                if(back){drive_back();view.game_backup_review_painted=false;}
+            }else if(d->history_recovery_review){
+                if(back){drive_back();view.game_backup_review_painted=false;dirty=true;}
+                else if(hit==UI_PREVIOUS||(buttons&(VPAD_BUTTON_UP|VPAD_BUTTON_LEFT))){
+                    if(view.game_backup_recovery_first>=4)view.game_backup_recovery_first-=4;view.game_backup_review_painted=false;dirty=true;
+                }else if(hit==UI_NEXT||(buttons&(VPAD_BUTTON_DOWN|VPAD_BUTTON_RIGHT))){
+                    if(view.game_backup_recovery_first+4<d->history_recovery.count)view.game_backup_recovery_first+=4;view.game_backup_review_painted=false;dirty=true;
+                }else if(view.game_backup_review_painted&&(accept||hit==UI_GAME_BACKUP_RECOVERY)){
+                    drive_history_recovery();view.game_backup_review_painted=false;dirty=true;
+                }
+            }else if(view.received_picker){
+                uint32_t ids[12];char names[12][64];size_t count=saves_accounts(ids,names);
+                if(back||count!=view.game_backup_account_count||memcmp(ids,view.game_backup_accounts,count*sizeof(*ids))){
+                    view.received_picker=false;view.game_backup_review_painted=false;dirty=true;
+                }else if(count){
+                    if(hit==UI_PREVIOUS||(buttons&VPAD_BUTTON_LEFT))view.received_user=(view.received_user+count-1)%count,dirty=true;
+                    if(hit==UI_NEXT||(buttons&VPAD_BUTTON_RIGHT))view.received_user=(view.received_user+1)%count,dirty=true;
+                    if(view.game_backup_review_painted&&(accept||hit==UI_RECEIVED_APPLY)&&
+                       drive_set_target(ids[view.received_user],names[view.received_user])){
+                        view.received_picker=false;view.game_backup_review_painted=false;drive_prepare_restore();dirty=true;
+                    }
+                }
+            }else if(d->detail){
+                if(back){drive_back();view.game_backup_review_painted=false;dirty=true;}
+                else if(d->review){
+                    if(view.game_backup_review_painted&&(accept||hit==UI_DRIVE)){drive_action();view.game_backup_review_painted=false;dirty=true;}
+                }else if(accept||hit==UI_RECEIVED_ACTIONS){
+                    if(d->profile<d->backup.count){
+                        if(!d->backup.profiles[d->profile].id){if(drive_history_select_common())drive_prepare_restore();}
+                        else{char names[12][64];view.game_backup_account_count=saves_accounts(view.game_backup_accounts,names);
+                            view.received_user=0;view.received_picker=view.game_backup_account_count>0;}
+                        view.game_backup_review_painted=false;dirty=true;
+                    }
+                }
+                if(hit>=0){drive_choose((size_t)hit);dirty=true;}
+                if(buttons&VPAD_BUTTON_UP){drive_select(-1);dirty=true;}
+                if(buttons&VPAD_BUTTON_DOWN){drive_select(1);dirty=true;}
+            }else{
+                if(back){view.game_backup_review_painted=false;save_parent_return();audio_play(SOUND_BACK);dirty=true;}
+                else if(d->history_recovery_ready&&(hit==UI_GAME_BACKUP_RECOVERY||(buttons&VPAD_BUTTON_Y))){
+                    drive_history_recovery();view.game_backup_review_painted=false;view.game_backup_recovery_first=0;dirty=true;
+                }else if(hit==UI_DRIVE_REFRESH||(buttons&VPAD_BUTTON_X)){drive_refresh();dirty=true;}
+                else if(accept||hit==UI_DRIVE){drive_action();view.game_backup_review_painted=false;dirty=true;}
+                else if(hit>=0){bool same=d->selected==(size_t)hit;drive_choose((size_t)hit);if(same)drive_action();dirty=true;}
+                else if(buttons&VPAD_BUTTON_UP){drive_select(-1);dirty=true;}
+                else if(buttons&VPAD_BUTTON_DOWN){drive_select(1);dirty=true;}
             }
             hit=UI_NONE;buttons=0;goto update_input_finished;
         }
@@ -4303,6 +4614,18 @@ concentration_dispatch:
             hit=UI_NONE;buttons=0;
         }
         if(view.alerts_modal && !view.offer_open){
+            if(external_nunchuk_notch&&(buttons&VPAD_BUTTON_MINUS)){
+                /* Notifications are a sibling modal, not a target for minus.
+                 * Close an already-open notch beneath it, leaving the inbox
+                 * open and preserving its own selection/confirmation. */
+                if(sim_alerts&&view.notch_preview_level){view.notch_preview_level=0;view.notch_preview_changed=OSGetSystemTime();dirty=true;}
+                else if(!sim_alerts&&view.queue_open){
+                    view.queue_open=view.dock_details=view.queue_detail=false;
+                    view.dock_close_confirm=view.dock_stop_confirm=view.dock_show_ip=false;
+                    view.dock_focus=view.dock_link_focus=view.dock_transfer_focus=-1;dirty=true;
+                }
+                hit=UI_NONE;buttons=0;
+            }
             if(hit!=UI_NONE||buttons) {
                 inbox_input(hit,buttons,sim_alerts,outbound,nearby,nearby_count,closing,&closing_count);
                 dirty=true;
@@ -4498,7 +4821,8 @@ concentration_dispatch:
             hit=UI_NONE;buttons=0;
         }
 
-        if (!view.resting && !view.music_remove && !(view.settings_open && view.settings_page==UI_UPDATE_PAGE) &&
+        if (!view.resting && !view.music_remove && !(view.settings_open && (view.settings_page==UI_UPDATE_PAGE||
+            (view.settings_page==UI_HELP_PAGE&&view.help.keyboard))) &&
             !(view.cloud_workspace && drive_view()->linked) && (buttons & VPAD_BUTTON_PLUS) && !action_plus && !view.queue_open && !view.lan_ip_open && !(view.gallery&&view.media_detail) && !view.save_search && !view.drive_rename_open && !view.history) {
             view.offer_open = view.queue_open = view.settings_open = false;
             view.target = NULL;
@@ -4512,6 +4836,7 @@ concentration_dispatch:
         if ((buttons & VPAD_BUTTON_MINUS) && !view.offer_open && !view.update_confirm && !view.update_notes_full && !view.music_remove) {
             hit = UI_QUEUE;
             buttons &= ~VPAD_BUTTON_MINUS;
+            if(external_nunchuk_notch)buttons=0;
         }
 
         if(!view.offer_open && !view.delete_dialog &&
@@ -4563,11 +4888,24 @@ concentration_dispatch:
                     view.rest_volume_open=!view.rest_volume_open;view.rest_seek_open=false;audio_play(SOUND_OPEN);dirty=true;
                 }
             }
-            if(view.rest_order_phase==2){
-                if(rest_now-view.rest_order_since>=160u){view.rest_order_phase=0;dirty=true;}
+            const bool order_toggle=hit==UI_REST_ORDER_OPEN||rest_order_key(view.wiimote_control,view.nunchuk_control,
+                view.rest_rockola,view.rest_order_phase,(buttons&VPAD_BUTTON_ZL)!=0,(buttons&VPAD_BUTTON_Y)!=0);
+            if(order_toggle&&(view.rest_order_phase||(audio_has_tracks()&&audio_music_output_available()&&!audio_picker_busy()))){
+                unsigned before=view.rest_order_phase;
+                if(!before){view.rest_order_selected=audio_music_order();view.rest_order_since=rest_now;}
+                else view.rest_order_since=rest_order_reverse_since(view.rest_order_since,rest_now);
+                view.rest_order_phase=before==1?2:1;
+                if(ui_notice_reduced_motion()&&view.rest_order_phase==2)view.rest_order_phase=0;
+                view.rest_volume_open=false;view.rest_seek_open=false;view.rest_volume_tap=0;
+                audio_play(before==1?SOUND_BACK:SOUND_OPEN);dirty=true;
+            }else if(view.rest_order_phase==2){
+                if(rest_order_age(view.rest_order_since,rest_now)>=REST_ORDER_MOTION_MS||ui_notice_reduced_motion()){
+                    view.rest_order_phase=0;dirty=true;
+                }
             }else if(view.rest_order_phase==1){
-                if(hit==UI_REST_ORDER_CLOSE || (buttons&VPAD_BUTTON_B)){
-                    view.rest_order_phase=2;view.rest_order_since=rest_now;audio_play(SOUND_BACK);
+                if(buttons&VPAD_BUTTON_B){
+                    view.rest_order_phase=ui_notice_reduced_motion()?0:2;
+                    view.rest_order_since=rest_order_reverse_since(view.rest_order_since,rest_now);audio_play(SOUND_BACK);
                 }else{
                     if(buttons&(VPAD_BUTTON_UP|VPAD_BUTTON_LEFT))view.rest_order_selected=(view.rest_order_selected+MUSIC_ORDER_COUNT-1)%MUSIC_ORDER_COUNT;
                     else if(buttons&(VPAD_BUTTON_DOWN|VPAD_BUTTON_RIGHT))view.rest_order_selected=(view.rest_order_selected+1)%MUSIC_ORDER_COUNT;
@@ -4576,7 +4914,8 @@ concentration_dispatch:
                         bool saved=audio_set_music_order((MusicOrder)view.rest_order_selected);
                         if(!saved)snprintf(view.rest_music_notice,sizeof(view.rest_music_notice),"%s",cc_text(CC_TX_COULD_NOT_SAVE_PREFERENCE_0677));
                         else view.rest_music_notice[0]=0;
-                        view.rest_order_phase=2;view.rest_order_since=rest_now;audio_play(SOUND_TAB);
+                        /* A changes the selection, never toggles the drawer. */
+                        audio_play(saved?SOUND_TAB:SOUND_ERROR);
                     }
                 }
             }else if(!view.rest_rockola && !audio_loop_music() && audio_music_timeline(NULL,NULL) &&
@@ -4587,10 +4926,6 @@ concentration_dispatch:
                 else {uint32_t pos,duration;if(audio_music_timeline(&pos,&duration)){
                     int64_t target=(int64_t)pos+((buttons&VPAD_BUTTON_LEFT)?-5000:5000);
                     if(target<0)target=0;if(target>=duration)target=duration-1;audio_music_seek((uint32_t)target);}}
-            }else if(audio_has_tracks() && audio_music_output_available() && !audio_picker_busy() &&
-                     (hit==UI_REST_ORDER_OPEN || (!view.rest_rockola&&((buttons&VPAD_BUTTON_ZL) || (view.wiimote_control&&(buttons&VPAD_BUTTON_Y)))))){
-                view.rest_order_phase=1;view.rest_order_since=rest_now;view.rest_order_selected=audio_music_order();
-                view.rest_volume_open=false;view.rest_seek_open=false;view.rest_volume_tap=0;audio_play(SOUND_OPEN);
             }else if(view.rest_rockola) {
                 const size_t count=audio_rockola_count();
                 if(audio_picker_busy()) {
@@ -4986,17 +5321,61 @@ concentration_dispatch:
                 bool back = hit == UI_BACK || (buttons & VPAD_BUTTON_B);
                 bool confirm = hit == UI_FILES_OPEN || (buttons & VPAD_BUTTON_A);
                 bool redraw_files = hit != UI_NONE || buttons;
-                if (view.file_storage) {
-                    if(buttons&VPAD_BUTTON_UP)view.storage_action=view.storage_action==3?0:4;
-                    else if(buttons&VPAD_BUTTON_DOWN) { if(!view.storage_action || view.storage_action==4)view.storage_action=2; }
-                    else if(buttons&VPAD_BUTTON_LEFT) view.storage_action=view.storage_action==0?4:view.storage_action==4?4:view.storage_action<=1?1:view.storage_action-1;
-                    else if(buttons&VPAD_BUTTON_RIGHT) view.storage_action=view.storage_action==4?0:view.storage_action==0?0:view.storage_action>=3?3:view.storage_action+1;
-                    const int actions[]={UI_GALLERY,UI_BACK,UI_FILES_REFRESH,UI_FILES_STORAGE,UI_STORAGE_CACHE};
+                const SystemInventory *sys=system_inventory_view();
+                if(view.file_storage && sys->pane!=SYS_PANE_CLOSED) {
+                    unsigned selected=view.system_entry<sys->count?view.system_entry:sys->count?sys->count-1:0;
+                    const bool tap_row=hit<=UI_STORAGE_INVENTORY_ROW0 && hit>UI_STORAGE_INVENTORY_ROW0-SYS_LIST_ROWS;
+                    if(back){
+                        if(!system_inventory_up()){
+                            view.storage_action=sys->pane==SYS_PANE_NAND?6:5;system_inventory_close();
+                        }
+                        view.system_entry=0;audio_play(SOUND_BACK);
+                    }else if(sys->pane==SYS_PANE_BACKUPS && (hit==UI_STORAGE_APP_UPDATES || (buttons&VPAD_BUTTON_Y))){
+                        /* Only navigate. The updater owns its own explicit verification/confirmation path. */
+                        view.settings_open=true;view.settings_page=UI_UPDATE_PAGE;view.cache_page=0;
+                        view.settings_selected=0;view.settings_notice[0]=0;view.update_scroll=0;
+                        view.update_notes_full=view.update_confirm=false;view.update_from_system_storage=true;
+                        audio_play(SOUND_OPEN);
+                    }else if(hit==UI_STORAGE_INVENTORY_RELOAD || (buttons&VPAD_BUTTON_R)){
+                        if(system_inventory_reload())view.system_entry=0;
+                    }else if(sys->state==SYS_READY&&sys->count){
+                        bool activate=confirm;
+                        if(tap_row){
+                            unsigned row=selected/SYS_LIST_ROWS*SYS_LIST_ROWS+(unsigned)(UI_STORAGE_INVENTORY_ROW0-hit);
+                            if(row<sys->count){selected=row;activate=true;}
+                        }else if(hit==UI_STORAGE_INVENTORY_PREV||(buttons&VPAD_BUTTON_LEFT)){
+                            if(selected>=SYS_LIST_ROWS)selected=(selected/SYS_LIST_ROWS-1)*SYS_LIST_ROWS;
+                        }else if(hit==UI_STORAGE_INVENTORY_NEXT||(buttons&VPAD_BUTTON_RIGHT)){
+                            unsigned next=(selected/SYS_LIST_ROWS+1)*SYS_LIST_ROWS;
+                            if(next<sys->count)selected=next;
+                        }else if((buttons&VPAD_BUTTON_UP)&&selected)selected--;
+                        else if((buttons&VPAD_BUTTON_DOWN)&&selected+1<sys->count)selected++;
+                        view.system_entry=selected;
+                        if(activate&&system_inventory_enter(selected)){
+                            view.system_entry=0;audio_play(SOUND_OPEN);
+                        }
+                    }
+                } else if (view.file_storage) {
+                    /* Rows: header shortcuts, system copies, then footer. Every target
+                       stays reachable with the D-pad even when touch is disabled. */
+                    static const unsigned left[]={4,1,6,2,4,5,1},right[]={0,6,3,3,0,5,2};
+                    static const unsigned up[]={0,5,5,5,4,4,5},down[]={5,1,2,3,5,3,6};
+                    if(view.storage_action>6)view.storage_action=2;
+                    if(buttons&VPAD_BUTTON_UP)view.storage_action=up[view.storage_action];
+                    else if(buttons&VPAD_BUTTON_DOWN)view.storage_action=down[view.storage_action];
+                    else if(buttons&VPAD_BUTTON_LEFT)view.storage_action=left[view.storage_action];
+                    else if(buttons&VPAD_BUTTON_RIGHT)view.storage_action=right[view.storage_action];
+                    const int actions[]={UI_GALLERY,UI_BACK,UI_FILES_REFRESH,UI_FILES_STORAGE,UI_STORAGE_CACHE,
+                        UI_STORAGE_BACKUPS,UI_STORAGE_NAND};
                     const int storage_hit=back?UI_BACK:(buttons&VPAD_BUTTON_Y)?UI_FILES_REFRESH:
                         (buttons&VPAD_BUTTON_R)?UI_FILES_STORAGE:(buttons&VPAD_BUTTON_X)?UI_STORAGE_CACHE:confirm?actions[view.storage_action]:hit;
                     if(storage_hit==UI_BACK)open_section(UI_HOME);
                     else if(storage_hit==UI_GALLERY)section=UI_GALLERY;
-                    else if(storage_hit==UI_STORAGE_CACHE){
+                    else if(storage_hit==UI_STORAGE_BACKUPS || storage_hit==UI_STORAGE_NAND){
+                        system_inventory_open(storage_hit==UI_STORAGE_BACKUPS?SYS_PANE_BACKUPS:SYS_PANE_NAND,
+                            WHBGetSdCardMountPath());
+                        view.system_entry=0;audio_play(SOUND_OPEN);
+                    } else if(storage_hit==UI_STORAGE_CACHE){
                         view.settings_open=true;view.settings_page=0;view.cache_from_storage=true;
                         cache_begin(false);audio_play(SOUND_OPEN);
                         hit=UI_NONE;buttons=0;
@@ -5559,6 +5938,9 @@ concentration_dispatch:
             const bool busy=drive_view()->busy || lan_transfer_active() || send_queue_busy() ||
                 file_browser_view()->loading || saves_background_busy() || audio_picker_busy();
             dirty|=update_input(hit,buttons,&network,&ac,busy);
+            if(view.update_from_system_storage && view.settings_page!=UI_UPDATE_PAGE){
+                view.update_from_system_storage=false;view.settings_open=false;
+            }
             buttons=0;hit=UI_NONE;
         }
         if(view.settings_open && view.settings_page==4 && !view.cache_page && !view.queue_open &&
@@ -5612,9 +5994,18 @@ concentration_dispatch:
             buttons=0;hit=UI_NONE;
         }
 #include "debug_input.inc"
+        if(view.settings_open&&view.settings_page==UI_MUSIC_CUSTOM_PAGE&&!view.cache_page&&!view.queue_open&&!view.offer_open&&!view.workspace_nav){
+            const unsigned custom=(buttons&VPAD_BUTTON_UP?UI_MC_UP:0)|(buttons&VPAD_BUTTON_DOWN?UI_MC_DOWN:0)|(buttons&VPAD_BUTTON_LEFT?UI_MC_LEFT:0)|(buttons&VPAD_BUTTON_RIGHT?UI_MC_RIGHT:0)|
+                (buttons&VPAD_BUTTON_A?UI_MC_A:0)|(buttons&VPAD_BUTTON_B?UI_MC_B:0)|(buttons&VPAD_BUTTON_L?UI_MC_L:0)|(buttons&VPAD_BUTTON_R?UI_MC_R:0)|
+                (buttons&VPAD_BUTTON_X?UI_MC_RESET:0)|(buttons&VPAD_BUTTON_Y?UI_MC_SAVE:0);
+            dirty|=ui_music_custom_input(&view,sd?WHBGetSdCardMountPath():NULL,hit,custom);
+            buttons=0;hit=UI_NONE;
+        }
+        if(!view.settings_open||view.settings_page!=UI_MUSIC_CUSTOM_PAGE)ui_music_custom_cancel();
+#include "help_input.inc"
         if (view.settings_open && view.settings_page!=UI_DEBUG_PAGE && view.settings_page!=UI_SAVE_LAYOUT_PAGE && view.settings_page!=UI_UPDATE_PAGE &&
-            view.settings_page!=UI_NOTCH_PREVIEW_PAGE &&
-            view.settings_page!=4 &&
+            view.settings_page!=UI_NOTCH_PREVIEW_PAGE && view.settings_page!=UI_MUSIC_CUSTOM_PAGE &&
+            view.settings_page!=4 && view.settings_page!=UI_HELP_PAGE && view.settings_page!=UI_SUPPORT_PAGE &&
             !view.queue_open && hit != UI_QUEUE && !(buttons & VPAD_BUTTON_ZR)) {
             if(!view.cache_page && !view.lan_private_ips &&
                 (view.settings_page==5 || (view.settings_page==12 && speed_has_network())) &&
@@ -5826,7 +6217,7 @@ concentration_dispatch:
                     }
                 } else if(view.settings_page==UI_INPUT_SETTINGS_PAGE) {
                     if(index==CONTROL_POWER_SETTINGS){
-                        view.rest_controller_menu=true;view.rest_controller_cursor=0;view.rest_disconnect_target=0;
+                        view.rest_controller_menu=true;view.rest_controller_cursor=0;view.rest_disconnect_target=view.rest_power_stage=0;view.rest_gamepad_live=gamepad_live;
                         view.settings_notice[0]=0;rest_probe_controllers(&view);audio_play(SOUND_OPEN);
                     }else if(index==CONTROL_SENSOR_BAR){
                         view.sensor_bar_auto=!view.sensor_bar_auto;sensor_poll_at=0;sensor_auto.attempted=false;
@@ -5871,9 +6262,12 @@ concentration_dispatch:
                         view.notch_preview_changed=0;audio_play(SOUND_OPEN);
                     } else {
                     bool ok=ui_toggle_notch_setting(sd?WHBGetSdCardMountPath():NULL,(unsigned)index);
+                    if(index==UI_NOTCH_MUSIC_OPTION&&!audio_now_playing_enabled())view.now_music.since=0;
                     snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",ok?cc_text(CC_TX_PREFERENCE_SAVED_0775):cc_text(CC_TX_APPLIED_FOR_THIS_SESSION_ONLY_0171));
                     audio_play(ok?SOUND_ACCEPT:SOUND_KEY);
                     }
+                } else if(view.settings_page==1 && index==APPEARANCE_MUSIC_CUSTOM){
+                    if(ui_music_custom_open(&view)){audio_play(SOUND_OPEN);dirty=true;}
                 } else if(view.settings_page==1 && index==APPEARANCE_SAVE_GRID) {
                     view.settings_page=UI_SAVE_LAYOUT_PAGE;
                     view.saved_preview_grid=ui_saved_grid_preference();
@@ -5897,11 +6291,6 @@ concentration_dispatch:
                         static const uint8_t vibration_sample[]={0xff};
                         controller_rumble_pulse(vibration_sample,8,(unsigned)audio_level(2));
                     } else if(adjust)audio_play(SOUND_KEY);
-                } else if(view.settings_page==2 && index==13) {
-                    bool ok=audio_set_now_playing_enabled(!audio_now_playing_enabled());
-                    if(!audio_now_playing_enabled()){view.now_music.since=0;}
-                    snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",ok?"":cc_text(CC_TX_COULD_NOT_SAVE_PREFERENCE_0677));
-                    audio_play(SOUND_TAB);dirty=true;
                 } else if(view.settings_page==2 && index==11) {
                     audio_toggle_shared_playback();
                     view.settings_notice[0]=0;audio_play(SOUND_TAB);dirty=true;
@@ -6247,6 +6636,7 @@ concentration_dispatch:
             }
             if(hit==UI_SAVE_LAYER || hit==UI_SAVE_LAYER_PREVIOUS || (buttons&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT))) {
                 bool back=hit==UI_SAVE_LAYER_PREVIOUS || (buttons&VPAD_BUTTON_LEFT);
+                view.save_panel_backward=back;
                 view.save_panel_layer=(view.save_panel_layer+(back?SAVE_CONTEXT_LAYERS-1:1))%SAVE_CONTEXT_LAYERS;
                 view.save_panel_choice=0;
                 view.save_panel_start=OSGetSystemTime();
@@ -6254,49 +6644,53 @@ concentration_dispatch:
             }
             const int *actions;
             unsigned choices=ui_save_actions(view.save_panel_layer,&actions);
-            if (buttons & VPAD_BUTTON_UP) view.save_panel_choice = (view.save_panel_choice + choices - 1) % choices;
-            if (buttons & VPAD_BUTTON_DOWN) view.save_panel_choice = (view.save_panel_choice + 1) % choices;
+            if(buttons&(VPAD_BUTTON_UP|VPAD_BUTTON_DOWN)){
+                const unsigned step=(buttons&VPAD_BUTTON_UP)?choices-1:1;
+                for(unsigned i=0;i<choices;++i){
+                    view.save_panel_choice=(view.save_panel_choice+step)%choices;
+                    if(ui_save_action(view.game_selected,actions[view.save_panel_choice],view.account_games).enabled)break;
+                }
+            }
             int action = buttons & VPAD_BUTTON_B ? UI_BACK :
                 buttons & VPAD_BUTTON_A ? actions[view.save_panel_choice%choices] : hit;
             if (action == UI_BACK) {
                 save_parent=(SaveParent){0};
                 view.save_panel = false;
                 view.game_selected = saves_refresh_view_order(view.game_selected);
-            } else if (games && !saves_loading()) {
-                if (action == UI_SAVE_FAVORITE) {
+            } else if (games && ui_save_action(view.game_selected,action,view.account_games).enabled) {
+                if(action==UI_MARK){
+                    save_parent=(SaveParent){0};view.save_panel=false;start_multi(view.game_selected);
+                }else if (action == UI_SAVE_FAVORITE) {
                     bool favorite = toggle_saved_favorite();
                     if (favorite && saves_favorites_only()) {
                         view.game_selected = 0;
                         view.save_panel = false;
                     } else if (favorite) view.save_panel_start = OSGetSystemTime();
-                } else if(action==UI_SAVE_MANAGE || action==UI_COPY || action==UI_SEND_LAN || action==UI_DRIVE_UPLOAD) {
+                }else if(action==UI_SAVE_COPY_ACCOUNT){
+                    SaveParent origin;SaveExport game;
+                    if(save_parent_capture(&origin,action,SAVE_PARENT_TRANSFER)&&saves_export_info(view.game_selected,&game)){
+                        save_parent=origin;view.save_panel=false;
+                        if(sd&&!send_queue_busy()&&!lan_transfer_active()&&!saves_background_busy()&&drive_local_copy_begin(&game)){
+                            view.transfer=(UiTransfer){.page=TRANSFER_LOCAL_COPY};
+                            audio_play(SOUND_OPEN);
+                        }else{
+                            drive_local_copy_unavailable(&game);
+                            view.transfer=(UiTransfer){.page=TRANSFER_LOCAL_COPY};
+                        }
+                    }
+                } else if(action==UI_COPY || action==UI_SEND_LAN || action==UI_DRIVE_UPLOAD) {
                     const unsigned destination=action==UI_SEND_LAN?1:action==UI_DRIVE_UPLOAD?2:0;
                     SaveParent origin;
-                    if(save_parent_capture(&origin,action,SAVE_PARENT_TRANSFER)&&begin_save_scope(destination,action!=UI_SAVE_MANAGE)){
+                    if(save_parent_capture(&origin,action,SAVE_PARENT_TRANSFER)&&begin_save_scope(destination,true)){
                         save_parent=origin;view.save_panel=false;audio_play(SOUND_OPEN);
                     }else transfer_feedback(SOUND_ERROR);
-                } else if(action==UI_SAVE_VERSION_HISTORY) {
-                    SaveParent origin;
-                    if(!drive_view()->busy && save_parent_capture(&origin,action,SAVE_PARENT_CLOUD)) {
+                } else if(action==UI_SAVE_VERSION_HISTORY||action==UI_SAVE_REVIEW) {
+                    SaveParent origin;SaveExport game;
+                    if(!drive_view()->busy&&save_parent_capture(&origin,action,SAVE_PARENT_CLOUD)&&saves_export_info(view.game_selected,&game)){
                         save_parent=origin;save_parent_cloud_section(UI_SAVE_VERSION_HISTORY);
-                        drive_history_game(origin.title);
-                        view.save_panel=false;audio_play(SOUND_OPEN);
-                    }
-                } else if(action==UI_SAVE_REVIEW) {
-                    // Only open the received backups. Selection and restoration still require review.
-                    SaveParent origin;
-                    if(save_parent_capture(&origin,action,SAVE_PARENT_CLOUD)){
-                        save_parent=origin;save_parent_cloud_section(UI_RECEIVED);
-                        view.save_panel=false;audio_play(SOUND_OPEN);
-                    }
-                } else if (action == UI_SAVE_PANEL_PROFILES) {
-                    SaveParent origin;
-                    if (save_parent_capture(&origin,action,SAVE_PARENT_PROFILES)&&saves_select_game(view.game_selected)) {
-                        save_parent=origin;
-                        view.save_detail = true;
-                        view.profile_selected = 0;
-                        view.save_panel = false;
-                        audio_play(SOUND_PROFILE);
+                        if(drive_history_game(origin.title,origin.usb,action==UI_SAVE_REVIEW,game.game)){
+                            view.save_panel=false;view.received_picker=view.received_actions=false;audio_play(SOUND_OPEN);
+                        }else{save_parent_return();audio_play(SOUND_ERROR);}
                     }
                 }
             }
@@ -6849,7 +7243,7 @@ concentration_dispatch:
             audio_play(SOUND_MOVE);
             dirty = true;
         }
-        if (!view.settings_open && !view.saved && !view.cloud && active && (hit == UI_STOP || (buttons & VPAD_BUTTON_MINUS))) {
+        if (!view.settings_open && !view.saved && !view.cloud && active && (hit == UI_STOP || (!external_nunchuk_notch&&!view.nunchuk_control&&(buttons & VPAD_BUTTON_MINUS)))) {
             if(view.connection_count){
                 LanServer selected[CONNECTION_LIMIT];size_t n=0;
                 for(size_t i=0;i<view.connection_count&&n<CONNECTION_LIMIT;++i)selected[n++]=view.connections[i].device;
@@ -7128,7 +7522,8 @@ concentration_dispatch:
             }
             if (hit == UI_DRIVE_MATCH || (detail && (buttons & VPAD_BUTTON_L))) { drive_match_profiles(); dirty = true; }
             if (hit == UI_DRIVE_STORAGE || (detail && (buttons & VPAD_BUTTON_ZL))) { drive_storage(); dirty = true; }
-            if (hit == UI_DRIVE_UNLINK || hit == UI_DRIVE_REMOVE || (buttons & VPAD_BUTTON_MINUS) ||
+            if (hit == UI_DRIVE_UNLINK || hit == UI_DRIVE_REMOVE ||
+                (!external_nunchuk_notch&&!view.nunchuk_control&&(buttons & VPAD_BUTTON_MINUS)) ||
                 (incidents && (buttons & VPAD_BUTTON_Y))) {
                 if (detail) view.delete_dialog = 3;
                 else if (incidents) drive_incident_discard();
@@ -7174,6 +7569,22 @@ concentration_dispatch:
         }
         update_input_finished:
         {
+            static CcPadPressure press,stick;
+            const uint64_t ms=OSTicksToMilliseconds(OSGetSystemTime());
+            const int ch=active_controller_channel;
+            const bool gamepad=active_controller_kind==CC_PAD_GAMEPAD;
+            const bool remote=active_controller_kind==CC_PAD_REMOTE;
+            const bool ext=ch>=0&&ch<4;
+            const uint64_t sample=gamepad?gamepad_seen:ext?external_seen[ch]:0;
+            const bool fresh=sample&&ms>=sample&&ms-sample<REST_INPUT_STALE_MS;
+            const int source=fresh?(gamepad?0:ext?1+4*(int)active_controller_kind+ch+(remote&&nunchuk_present[ch]?24:0):-1):-1;
+            const uint32_t held=fresh?(gamepad?gamepad_visual_held:ext?external_visual_held[ch]:0):0;
+            const uint32_t direction=fresh&&ext&&remote&&nunchuk_present[ch]?external_visual_stick[ch]:0;
+            const bool reduce=view.setup.active?view.setup.prefs.reduce:ui_notice_reduced_motion();
+            dirty|=cc_pad_pressure(&press,source,held,ms,reduce,view.controller_press);
+            dirty|=cc_pad_pressure(&stick,source,direction,ms,reduce,view.controller_stick_press);
+        }
+        {
             static unsigned last_notch_sound;
             const bool preview=view.settings_open && view.settings_page==UI_NOTCH_PREVIEW_PAGE;
             const unsigned level=preview?view.notch_preview_level:view.queue_open?(view.dock_details?2:1):0;
@@ -7191,6 +7602,18 @@ concentration_dispatch:
         drive_cloud_measure_visible(view.cloud&&view.cloud_workspace&&!view.setup.active&&
             !view.settings_open&&!view.resting&&!view.cloud_progress&&!view.cloud_account_open);
         if (drive_tick()) dirty = true;
+        static LocalCopyPhase local_copy_heard=LOCAL_COPY_CLOSED;
+        static uint64_t local_copy_last_draw;
+        const LocalCopyView *copy_feedback=drive_local_copy_view();
+        if(view.transfer.page==TRANSFER_LOCAL_COPY){
+            if(copy_feedback->phase==LOCAL_COPY_RESULT&&local_copy_heard!=LOCAL_COPY_RESULT)
+                transfer_feedback(copy_feedback->success?SOUND_SUCCESS:SOUND_ERROR);
+            local_copy_heard=copy_feedback->phase;
+            uint64_t ms=OSTicksToMilliseconds(OSGetSystemTime());
+            if((copy_feedback->phase==LOCAL_COPY_SCAN||copy_feedback->phase==LOCAL_COPY_RUNNING)&&
+                ms-local_copy_last_draw>=64){local_copy_last_draw=ms;dirty=true;}
+        }else local_copy_heard=LOCAL_COPY_CLOSED;
+
         static unsigned heard_trash;
         const DriveView *trash_feedback=drive_view();
         if(cloud_trash_terminal(trash_feedback->trash_state)&&trash_feedback->trash_serial!=heard_trash){
@@ -7229,7 +7652,7 @@ concentration_dispatch:
             }
             const unsigned elapsed=(unsigned)OSTicksToMilliseconds(now-(OSTime)view.restore_feedback_at);
             if(elapsed<220)dirty=true;
-            if(!restore_feedback_view->restore_failed && elapsed>=950){
+            if(!drive_history_scoped()&&!restore_feedback_view->restore_failed && elapsed>=950){
                 restored_save_title=restore_feedback_view->restore_title_id;
                 restored_save_usb=restore_feedback_view->usb;
                 drive_dismiss_restore();
@@ -7379,21 +7802,21 @@ concentration_dispatch:
         const MediaItem *clip=view.gallery && view.media_detail ? media_item(media_selected()) : NULL;
         const bool has_clip=video_supported() && clip && media_playable(clip->name);
         const bool watching_video=has_clip && !view.media_info;
-        audio_update_preview_art(has_clip && !strncmp(media_mime(clip->name),"audio/",6)?clip->path:NULL);
+        const bool audio_clip=clip&&!strncmp(media_mime(clip->name),"audio/",6);
+        audio_update_preview_art_revision(audio_clip?clip->path:NULL,audio_clip?clip->bytes:0,audio_clip?clip->date:0);
         if(audio_music_tick())dirty=true;
         if(audio_cover_tick()){view.now_music.art_revision++;dirty=true;}
         {
             uint64_t np_now=OSTicksToMilliseconds(OSGetSystemTime());
-            const bool eligible=!view.concentration.target.kind&&!view.resting&&!view.setup.active&&!view.queue_open&&!view.alerts_modal&&!view.offer_open&&
-                !view.delete_dialog&&!view.gallery_full&&!watching_video&&!view.online_exporting&&!view.workspace_nav&&
-                !view.update_layer&&!ui_update_sheet(&view)&&view.transfer.page==TRANSFER_NONE&&!view.drive_rename_open&&
-                !view.drop_plan&&!view.online_plan_stage&&!view.rest_controller_menu&&!view.lan_ip_open&&!view.file_delete&&!view.music_remove&&!view.cloud_account_confirm&&
-                !view.cloud_progress&&!view.notch_demo&&!view.notch_preview_level&&!view.alerts_motion_closing&&!view.alerts_motion_drain&&!view.rest_sleep_prompt&&!drive_view()->slot_chooser&&
-                !(view.settings_open&&view.settings_page==UI_EFFECTS_PAGE);
-            if(np_observe(&view.now_music,&view.now_playing,audio_music_revision(),*audio_current()&&(view.now_playing||!audio_music_silenced()),eligible,np_now))dirty=true;
-            if(!audio_now_playing_enabled()&&view.now_music.since){view.now_music.since=0;dirty=true;}
+            const bool eligible=ui_now_playing_allowed(&view)&&!watching_video;
+            if(np_observe_art_ready(&view.now_music,&view.now_playing,audio_music_revision(),*audio_current()&&(view.now_playing||!audio_music_silenced()),eligible,audio_music_art_pending(),audio_music_art_available(),np_now))dirty=true;
+            if(!audio_now_playing_enabled()&&(view.now_music.since||view.now_music.art_wait_since||view.now_music.late_art_wait)){
+                view.now_music.since=view.now_music.art_wait_since=0;view.now_music.late_art_wait=false;dirty=true;
+            }
             if(view.now_playing){
-                unsigned wait=np_open_progress(&view.now_music,np_now,ui_notice_reduced_motion())<1000?32:500;
+                const NowPlayingState *player=&view.now_music;
+                const bool order_moving=player->order_phase&&!ui_notice_reduced_motion()&&rest_order_age(player->order_since,np_now)<REST_ORDER_MOTION_MS;
+                unsigned wait=np_open_progress(player,np_now,ui_notice_reduced_motion())<1000||order_moving?32:500;
                 if((wait==500&&view.now_music.last_level_paint<view.now_music.opened+NP_OPEN_MS)||np_elapsed(np_now,view.now_music.last_level_paint)>=wait){view.now_music.last_level_paint=np_now;dirty=true;}
             }
         }
@@ -7415,6 +7838,7 @@ concentration_dispatch:
            !view.offer_open && ui_video_needs_redraw(&view))dirty=true;
         if(file_browser_progress_tick() && view.files_open && view.file_storage && !view.resting &&
             !view.queue_open && !view.settings_open && !view.offer_open)dirty=true;
+        if(system_inventory_tick() && view.files_open && view.file_storage && !view.settings_open)dirty=true;
         if (file_browser_tick() && view.files_open) {
             const BrowserView *files=file_browser_view();
             if(!view.file_storage)++view.file_content_revision;
@@ -7448,6 +7872,17 @@ concentration_dispatch:
         if (graphics && (dirty || scroll_redraw) && ui_ready()) {
             const uint64_t drawn_ms=OSTicksToMilliseconds(OSGetSystemTime());
             if(dirty)ui_draw(&view);else ui_draw_scroll(&view);
+            if(view.concentration.wait_first_paint&&ui_concentration_first_painted(&view.concentration)){
+                view.concentration.visual_started=OSTicksToMilliseconds(OSGetSystemTime());
+                view.concentration.wait_first_paint=false;
+            }
+            if(view.cloud&&drive_history_scoped()&&!drive_view()->busy&&
+               (drive_view()->review||drive_view()->history_recovery_review||view.received_picker)&&
+               !view.queue_open&&!view.alerts_modal&&!view.offer_open&&!view.workspace_nav&&!view.update_layer&&
+               !view.now_playing&&!view.concentration.target.kind&&!ui_update_sheet(&view))view.game_backup_review_painted=true;
+            if(view.transfer.page==TRANSFER_LOCAL_COPY&&drive_local_copy_view()->phase==LOCAL_COPY_REVIEW&&
+               !view.queue_open&&!view.alerts_modal&&!view.offer_open&&!view.workspace_nav&&!view.now_playing&&
+               !view.concentration.target.kind&&!view.update_layer&&!view.resting)view.transfer.local_copy_painted=true;
             if(view.transfer.page==TRANSFER_LAN_REVIEW && view.transfer.lan_slot_ready && !view.queue_open && !view.alerts_modal && !view.offer_open && !view.workspace_nav && !view.now_playing && !view.concentration.target.kind && !view.update_layer && !view.resting) view.transfer.lan_slot_painted=true;
             update_first_draw=true;
             if(update_entry_pending && view.settings_open && view.settings_page==UI_UPDATE_PAGE){
@@ -7517,6 +7952,7 @@ concentration_dispatch:
     send_queue_shutdown();
     speed_shutdown();
     drive_shutdown();
+    system_inventory_shutdown();
     file_browser_shutdown();
     if(resume_clip.path[0] && !media_resume_pending() && !media_resume_busy())media_resume_store(&resume_clip,video_position(),video_duration());
     video_shutdown();

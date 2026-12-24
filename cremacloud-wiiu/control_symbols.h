@@ -45,8 +45,13 @@ static inline bool cc_pad_symbol_at(ControlSymbol symbol,int x,int y){
         return (back&&!front)||(front&&!hole);
     }
     case CONTROL_SHARE:
-        return cc_pad_line(x,y,-37,0,31,-38,7)||cc_pad_line(x,y,-37,0,31,38,7)||
-               cc_pad_circle(x,y,-37,0,17)||cc_pad_circle(x,y,31,-38,17)||cc_pad_circle(x,y,31,38,17);
+        /* Create/share: small angular bracket with outward arrow. */
+        return cc_pad_line(x,y,-46,38,-46,-36,7)||cc_pad_line(x,y,-46,-36,12,-36,7)||
+               cc_pad_line(x,y,-46,38,38,38,7)||cc_pad_line(x,y,38,38,38,-7,7)||
+               cc_pad_line(x,y,8,3,49,-44,8)||cc_pad_line(x,y,22,-44,49,-44,7)||cc_pad_line(x,y,49,-44,49,-17,7);
+    case CONTROL_GUIDE:
+        return (cc_pad_circle(x,y,0,0,54)&&!cc_pad_circle(x,y,0,0,44))||
+               cc_pad_line(x,y,-32,-32,32,32,8)||cc_pad_line(x,y,32,-32,-32,32,8);
     default:return false;
     }
 }

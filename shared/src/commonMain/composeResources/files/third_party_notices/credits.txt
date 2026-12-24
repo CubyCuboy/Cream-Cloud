@@ -25,6 +25,7 @@ Este índice también está disponible sin conexión en **Ajustes → Acerca de 
 | ComicHandArt · QuietPointer | Quiet Pointer contributors | MIT | [source](https://github.com/quietapps/QuietPointer/blob/main/QuietPointer/Cursor/HandCursorRenderer.swift) |
 | Wii Homebrew Cursors 1.1a · Player 1 point & grab | drmr | Public domain (2010-06-05) | [source](https://wiibrew.org/w/index.php?title=Wii_Homebrew_Cursors&oldid=85291) |
 | Wii U / Wii Remote / GamePad | Nintendo | Trademarks; no endorsement | [source](https://www.nintendo.com/) |
+| WiiU Controller Icon (design inspiration) | Cars0Anime | Reference only; original CreamCloud vector, no artwork copied | [source](https://www.deviantart.com/cars0anime/art/WiiU-Controller-Icon-263067429) |
 | Google Drive | Google | Brand guidelines | [source](https://developers.google.com/workspace/drive/api/guides/branding) |
 | GameTDB game covers | GameTDB / respective game publishers | Remote content; not a bundled art license | [source](https://www.gametdb.com/) |
 | System / SD fonts | Platform / selected font author | System fonts not redistributed by CreamCloud | [source](https://github.com/CubyCuboy/Cream-Cloud) |

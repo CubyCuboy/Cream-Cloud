@@ -13,6 +13,31 @@ static inline bool rest_controller_auto_allowed(bool enabled,bool lcd_off,bool g
 static inline bool rest_controller_single_allowed(unsigned mask,unsigned channel,bool gamepad_live,bool screen_live)
 {return screen_live&&channel<4&&(mask&(1u<<channel))&&
     (gamepad_live||(mask&~(1u<<channel))!=0);}
+enum { REST_POWER_ALL=5,REST_POWER_KEEP=6,REST_POWER_LCD=7 };
+/* A plan is bounded to the displayed compatible mask and retains a recoverable
+ * controller. Keeping an external never claims the GamePad itself is powered
+ * off: WPADDisconnect only detaches selected external channels. */
+static inline bool rest_controller_plan(unsigned action,unsigned mask,int keep,bool gamepad,bool screen_live,unsigned *drop){
+    if(!drop||!screen_live||(mask&~15u))return false;
+    *drop=0;
+    if(action>=1&&action<=4){
+        if(!rest_controller_single_allowed(mask,action-1,gamepad,screen_live))return false;
+        *drop=1u<<(action-1);return true;
+    }
+    if(action==REST_POWER_ALL){
+        if(!gamepad||!mask)return false;*drop=mask;return true;
+    }
+    if(action==REST_POWER_KEEP){
+        if(keep<0||keep>=4||!(mask&(1u<<(unsigned)keep)))return false;
+        *drop=mask&~(1u<<(unsigned)keep);return *drop!=0;
+    }
+    return action==REST_POWER_LCD&&gamepad;
+}
+static inline uint32_t rest_controller_signature(unsigned mask,unsigned nunchuk,const unsigned kinds[4]){
+    uint32_t s=(mask&15u)|((nunchuk&15u)<<4);
+    for(unsigned i=0;i<4;++i)s|=(kinds[i]&7u)<<(8+3*i);
+    return s;
+}
 static inline bool rest_read_power_bool(const char *mount,const char *filename)
 {
     if(!mount||!*mount)return false;

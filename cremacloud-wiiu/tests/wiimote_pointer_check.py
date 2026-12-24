@@ -13,7 +13,7 @@ assert "pad.posValid>0" in main and "pad.error!=WPAD_ERROR_NONE" in main
 assert "if(graphics && ir.clicked && !gamepad_action)" in main
 assert "if(click!=UI_REST_HOLD && click!=UI_REST_RESUME && click!=UI_REST_SLEEP" in main
 assert "click==CONTROL_TOUCH_OPTION" in main
-assert "track->seen=false" in main and "pad.trigger&arrows" in main
+assert "wiimote_focus_navigation(track,(pad.trigger&arrows)||nunchuk_nav" in main and "track->seen=false" in (root/"wiimote_pointer.h").read_text("utf8")
 remote_input=main[main.index("static bool ir_scroll,ir_defer,ir_grip,ir_rail_grip;"):main.index("view.controller_pointer=ir;",main.index("static bool ir_scroll,ir_defer,ir_grip,ir_rail_grip;"))]
 assert "ui_drawer_pointer(&view,2,true,true,false,remote_drawer.anchor_x,remote_drawer.anchor_y" in remote_input
 assert "ui_drawer_pointer(&view,2,false,remote_drawer.down" in remote_input
@@ -54,7 +54,7 @@ assert "if(rest.enter || remote_rest.enter)" in main
 assert "wiimote_plus_pressed,wiimote_plus_held,wiimote_plus_released,\n                false,false)" in main
 assert "ir.pressed_ms!=ir_hold_started" in main
 assert "start_multi((size_t)ir_hold_target)" in main
-assert 'button==PAD_X?"1":"2"' in ui
+assert 'physical==PAD_X?"1":"2"' in ui
 assert "view->wiimote_control?PAD_PLUS:PAD_ZL" in ui
 setup=(root/"setup_ui.inc").read_text("utf8")
 assert "w->step==SETUP_REVIEW?PAD_A:PAD_RIGHT" in setup and "prev?PAD_LEFT:PAD_B" in setup
@@ -174,4 +174,4 @@ with tempfile.TemporaryDirectory() as d:
     subprocess.run([str(folder/exe)],cwd=folder,check=True)
 
 assert "WPAD_NUNCHUK_BUTTON_C" in main and "WPAD_NUNCHUK_BUTTON_Z" in main and "pad.nunchuk.stick.x" in main
-assert "nunchuk.plus_tap)buttons|=VPAD_BUTTON_ZR" in main and "nunchuk.minus_tap)buttons|=VPAD_BUTTON_ZL" in main
+assert "case CC_NC_DETAIL:buttons|=VPAD_BUTTON_ZR" in main and "case CC_NC_RAIL:buttons|=VPAD_BUTTON_ZL" in main

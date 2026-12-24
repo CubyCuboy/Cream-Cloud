@@ -38,7 +38,7 @@ static void cloud_top_label(int x,int y,int w,int size,uint32_t c,const char *st
 #define pill(...) ((void)0)
 #define action_icon(...) ((void)0)
 #define horizontal(...) ((void)0)
-'''+cut(ui,'static int material_radius(Rect r,unsigned material,bool control)\n{','static int rounded_opaque_inset(int radius,int edge)\n{')+cut(ui,'static unsigned material_content_begin(Rect r,','static int rounded_opaque_inset(int radius,int edge);')+cut(ui,'static size_t cloud_line(char line[192],const char *text,int width,int size)\n{','static int cloud_wrap(')+cut(setup,'static void setup_copy(Rect r,','static void setup_outline(')+cut(setup,'static const CcTextId wallpaper_names','static void shared_language_tile(')+r'''
+'''+cut(ui,'static int material_radius(Rect r,unsigned material,bool control)\n{','static int rounded_opaque_inset(int radius,int edge)\n{')+cut(ui,'static unsigned material_content_begin(Rect r,','static int rounded_opaque_inset(int radius,int edge);')+cut(ui,'static size_t cloud_line(char line[192],const char *text,int width,int size)\n{','static int cloud_wrap(')+cut(setup,'static void setup_copy(Rect r,','static void setup_outline(')+cut(setup,'static const CcTextId wallpaper_names','static void shared_lock_frost(')+r'''
 static void verify_label(Rect r,unsigned id,unsigned style,CcLanguageMode locale,bool pattern,bool selected){
     expected_row=r;shown=0;text_out[0]=0;
     const Palette *p=appearance_material_palette(0,false,style);

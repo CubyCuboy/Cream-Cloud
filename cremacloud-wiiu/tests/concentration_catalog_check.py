@@ -2,7 +2,7 @@
 from pathlib import Path
 import tempfile,subprocess,shutil,os
 root=Path(__file__).resolve().parents[1]
-ui=(root/'ui.c').read_text('utf8');start=ui.index('unsigned ui_save_actions(');actions=ui[start:ui.index('\n}',start)+2]
+ui=(root/'ui.c').read_text('utf8');start=ui.index('unsigned ui_save_actions(');actions=ui[start:ui.index('static Rect save_panel_button(',start)]
 fixture=r'''
 #include <assert.h>
 #include <stdio.h>
@@ -14,7 +14,7 @@ fixture=r'''
 #include "file_browser.h"
 #include "update.h"
 static UpdateView up;static DriveView d;static BrowserView f;static BrowserEntry file;static MediaItem media;static SaveItem profile;
-static char cloud_id[64]="id_1";static size_t selected_media,selected_cloud;static unsigned chosen_bank,previews;static bool rename_ok=true,trash_ok=true;
+static char cloud_id[64]="id_1";static size_t selected_media,selected_cloud;static unsigned chosen_bank,previews;static bool rename_ok=true,trash_ok=true,game_favorite=false,game_loading=false,game_filter_busy=false;
 uint64_t OSGetSystemTime(void){return 12345;}
 const UpdateView *update_view(void){return &up;}
 const DriveView *drive_view(void){return &d;}
@@ -33,8 +33,8 @@ const char *drive_cloud_item_id(size_t i){return i==0?cloud_id:NULL;}
 bool drive_cloud_item_can_rename(size_t i){return i==0&&rename_ok;}
 bool drive_cloud_item_can_trash(size_t i){return i==0&&trash_ok;}
 void drive_choose(size_t i){selected_cloud=i;}
-bool saves_loading(void){return false;}
-bool saves_filter_busy(void){return false;}
+bool saves_loading(void){return game_loading;}
+bool saves_filter_busy(void){return game_filter_busy;}
 size_t saves_accounts(uint32_t ids[12],char names[12][64]){ids[0]=0x80000001;strcpy(names[0],"fixture");return 1;}
 uint32_t saves_favorite_account(void){return 0;}
 size_t saves_profile_count(void){return 1;}
@@ -42,7 +42,7 @@ bool saves_export_profile(size_t i,uint32_t *id,const char **name){*id=0x8000000
 const SaveItem *saves_profile(size_t i){return i==0?&profile:NULL;}
 bool saves_export_info(size_t i,SaveExport *s){s->title_id=0x5000012345678ull;s->usb=false;strcpy(s->game,"fixture");return i==0;}
 size_t saves_game_count(void){return 1;}
-bool saves_game_favorite(size_t i){(void)i;return false;}
+bool saves_game_favorite(size_t i){(void)i;return game_favorite;}
 unsigned ui_update_sheet(const UiView *v){(void)v;return 0;}
 bool ui_cloud_entrance_active(const UiView *v){(void)v;return false;}
 bool ui_concentration_rect(const UiView *v,int row,int x,int y,CcFocusRect *r){(void)v;(void)row;(void)x;(void)y;*r=(CcFocusRect){10,130,200,50};return true;}
@@ -76,8 +76,38 @@ int main(void){
  strcpy(cloud_id,"replacement");hit=UI_NONE;assert(!concentration_execute(&v,find(t,UI_DRIVE_TRASH),&hit)&&hit==UI_NONE);
  strcpy(cloud_id,"id_1");trash_ok=false;assert(!concentration_execute(&v,find(t,UI_DRIVE_TRASH),&hit));
  trash_ok=true;assert(concentration_execute(&v,find(t,UI_DRIVE_TRASH),&hit)&&hit==UI_DRIVE_TRASH&&selected_cloud==0);
- v=(UiView){.saved=true};t=open_target(CC_FOCUS_GAME);assert(t.count==9&&find(t,UI_SEND_LAN)>=0);
- assert(concentration_execute(&v,find(t,UI_SEND_LAN),&hit)&&hit==UI_SEND_LAN&&v.save_panel);
+ v=(UiView){.saved=true};t=open_target(CC_FOCUS_GAME);assert(t.count==8&&find(t,UI_SEND_LAN)>=0&&find(t,UI_SAVE_COPY_ACCOUNT)>=0&&find(t,UI_SAVE_MANAGE)<0&&find(t,UI_SAVE_PANEL_PROFILES)<0);
+ /* Actual canonical menu and actual concentration entrypoint agree for all
+    eight commands, labels, availability, favorite/busy model changes. */
+ unsigned n=0;bool glyphs[10]={0};
+ for(unsigned layer=0;layer<SAVE_CONTEXT_LAYERS;layer++){
+   const int *cmds;unsigned c=ui_save_actions(layer,&cmds);
+   for(unsigned j=0;j<c;j++,n++){
+     UiSaveAction a=ui_save_action(0,cmds[j],false);
+     assert(a.command==t.actions[n].command&&a.label==(unsigned)t.actions[n].label&&a.enabled==t.actions[n].enabled);
+     assert(a.glyph<10&&!glyphs[a.glyph]);glyphs[a.glyph]=true;
+   }
+ }
+ assert(n==8&&ui_save_action(0,UI_SAVE_REVIEW,false).glyph==SAVE_GLYPH_RESTORE&&
+        ui_save_action(0,UI_SAVE_VERSION_HISTORY,false).glyph==SAVE_GLYPH_HISTORY&&
+        ui_save_action(0,UI_SAVE_FAVORITE,false).glyph==SAVE_GLYPH_STAR&&
+        ui_save_action(0,UI_SAVE_COPY_ACCOUNT,false).glyph==SAVE_GLYPH_COPY_SEND);
+ d.busy=true;assert(!ui_save_action(0,UI_SAVE_VERSION_HISTORY,false).enabled&&!ui_save_action(0,UI_SAVE_COPY_ACCOUNT,false).enabled);
+ hit=UI_NONE;assert(!concentration_execute(&v,find(t,UI_SAVE_VERSION_HISTORY),&hit)&&hit==UI_NONE);
+ d.busy=false;d.restore.pending=true;assert(!ui_save_action(0,UI_SAVE_COPY_ACCOUNT,false).enabled);d.restore.pending=false;game_favorite=true;t=concentration_target(&v,0,false);
+ assert((unsigned)t.actions[find(t,UI_SAVE_FAVORITE)].label==ui_save_action(0,UI_SAVE_FAVORITE,false).label);
+ game_favorite=false;
+ assert(!ui_save_action(0,UI_MARK,true).enabled);
+ UiView filtered={.saved=true,.account_games=true};
+ CcFocusTarget account_games=concentration_target(&filtered,0,false);
+ assert(account_games.kind==CC_FOCUS_GAME&&account_games.count==8&&!account_games.actions[find(account_games,UI_MARK)].enabled);
+ assert(concentration_execute(&v,find(t,UI_SEND_LAN),&hit)&&hit==UI_SEND_LAN&&v.save_panel&&v.save_panel_layer==0&&v.save_panel_choice==1);
+ v=(UiView){.saved=true};t=open_target(CC_FOCUS_GAME);
+ assert(concentration_execute(&v,find(t,UI_SAVE_COPY_ACCOUNT),&hit)&&hit==UI_SAVE_COPY_ACCOUNT&&v.save_panel_layer==0&&v.save_panel_choice==3);
+ v=(UiView){.saved=true};t=open_target(CC_FOCUS_GAME);
+ assert(concentration_execute(&v,find(t,UI_SAVE_VERSION_HISTORY),&hit)&&hit==UI_SAVE_VERSION_HISTORY&&v.save_panel&&v.save_panel_layer==1&&v.save_panel_choice==1);
+ v=(UiView){.saved=true};t=open_target(CC_FOCUS_GAME);
+ assert(concentration_execute(&v,find(t,UI_MARK),&hit)&&hit==UI_MARK&&v.save_panel&&v.save_panel_layer==1&&v.save_panel_choice==3);
  v=(UiView){.saved=true,.save_detail=true};t=open_target(CC_FOCUS_PROFILE);assert(concentration_execute(&v,find(t,UI_MARK),&hit)&&hit==UI_MARK);
  v=(UiView){.saved=true,.save_accounts=true};t=open_target(CC_FOCUS_ACCOUNT);assert(concentration_execute(&v,find(t,UI_ACCOUNT_FAVORITE),&hit)&&hit==UI_ACCOUNT_FAVORITE);
  v=(UiView){.connections_open=true,.connection_count=1};strcpy(v.connections[0].device.host,"127.0.0.1");v.connections[0].device.port=8765;t=open_target(CC_FOCUS_PEER);

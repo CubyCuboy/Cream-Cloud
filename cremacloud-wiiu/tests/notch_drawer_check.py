@@ -18,10 +18,16 @@ assert 'draw_pad_button(cx-pad_width(PAD_MINUS)/2,cy-14,PAD_MINUS' in header
 assert 'PAD_ZR' not in header
 assert 'if(level==2 && contains(dock_link_button(DOCK_SESSION_CLOSE),x,y))' in u
 assert 'if(ui_dock_link_action(view,DOCK_SESSION_CLOSE)!=UI_NONE)shortcut_state_id' in u
-assert u.index('scroll_upload_us=(unsigned)OSTicksToMicroseconds(OSGetSystemTime()-upload_begin)')<u.index('if(notch_restart && gpu_notch_started)gpu_notch_started=notch_present')<u.index('unsigned draws = gpu_notch_started ? composite_notch')
+# Both outputs now route through the common material compositor; verify the
+# exact same post-upload visual timestamp is supplied to the actual drawer.
+assert u.index('scroll_upload_us=(unsigned)OSTicksToMicroseconds(OSGetSystemTime()-upload_begin)')<u.index('if(notch_restart && gpu_notch_started)gpu_notch_started=notch_present')<u.index('unsigned draws=music_scene_or_default(renderer,texture,previous_texture,view,scene_now,notch_present,start)')
 assert 'gpu_notch_pending_redraw|=redraw;redraw=false;' in u
-assert 'composite_notch(pad_renderer,pad_texture,pad_previous,notch_present)' in u
-assert 'composite_notch(renderer,texture,previous_texture,notch_present)' in u
+route=part('static unsigned music_scene_or_default(', 'static void gpu_frame(')
+assert 'gpu_notch_started?composite_notch(out,scene,prior,notch_now)' in route
+assert 'music_scene_or_default(pad_renderer,pad_texture,pad_previous,view,scene_now,notch_present,start)' in u
+assert 'music_scene_or_default(renderer,texture,previous_texture,view,scene_now,notch_present,start)' in u
+# Non-Music copies preserve the original SDL rectangle path under test.
+assert 'if(!s||!(s->model.background_pixels||s->model.panel_pixels))return SDL_RenderCopy(out,tex,from,to);' in (r/'music_visualizer_ui.inc').read_text('utf8')
 code=r"""
 #include <stdbool.h>
 #include <stdint.h>
@@ -73,6 +79,7 @@ static void SDL_RenderCopy(SDL_Renderer *r,SDL_Texture*t,const SDL_Rect*s,const 
       last_src=*s;last_dst=*d;
     }
 }
+static int music_scene_copy(SDL_Renderer *r,SDL_Texture*t,const SDL_Rect*s,const SDL_Rect*d){SDL_RenderCopy(r,t,s,d);return 0;}
 static void SDL_GetTextureBlendMode(SDL_Texture*t,SDL_BlendMode*b){*b=t->blend;}
 static void SDL_GetTextureAlphaMod(SDL_Texture*t,Uint8*a){*a=t->alpha;}
 static void SDL_SetTextureBlendMode(SDL_Texture*t,SDL_BlendMode b){t->blend=b;}

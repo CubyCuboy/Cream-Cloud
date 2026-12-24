@@ -104,8 +104,7 @@ static void drmp3_uninit(drmp3 *d){(void)d;}
 static bool drmp3_seek_to_pcm_frame(drmp3 *d,unsigned frame){return d && frame==0;}
 static void SDL_LockAudioDevice(int d){(void)d;}
 static void SDL_UnlockAudioDevice(int d){(void)d;}
-static void cover_set_path(int *cover,const char *path){(void)cover;(void)path;}
-static int track_cover;
+static void cover_select_track(const char *path){(void)path;}
 enum {SDL_INIT_AUDIO=0,AUDIO_S16SYS=0};
 typedef struct {int freq,format,channels,samples;void *callback;} SDL_AudioSpec;
 /* Sound preferences belong to the SFX subsystem; exercise its init boundary. */
@@ -213,9 +212,11 @@ int main(void) {
     assert(audio_cycle_music_order(1)&&audio_music_order()==MUSIC_ORDER_SHUFFLE);
     music_finished=true;assert(audio_music_tick()&&!music_finished&&!music_same_system(previous,selected_track));
     select_music(NULL,true,false);
-    assert(audio_now_playing_enabled());assert(audio_set_now_playing_enabled(false));
-    now_playing_enabled=true;now_playing_load();assert(!audio_now_playing_enabled());
-    assert(audio_set_now_playing_enabled(true));now_playing_enabled=false;now_playing_load();assert(audio_now_playing_enabled());
+    shared_playback=true;
+    assert(audio_now_playing_enabled());assert(audio_set_now_playing_enabled(false)&&shared_playback);
+    now_playing_enabled=true;now_playing_load();assert(!audio_now_playing_enabled()&&shared_playback);
+    shared_playback=false;
+    assert(audio_set_now_playing_enabled(true));now_playing_enabled=false;now_playing_load();assert(audio_now_playing_enabled()&&!shared_playback);
     return 0;
 }
 """

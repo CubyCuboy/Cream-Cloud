@@ -33,14 +33,14 @@ static const Palette themes_dark[]={
 enum { THEME_COUNT=sizeof(themes)/sizeof(themes[0]),
        APPEARANCE_SOLID=THEME_COUNT+1, APPEARANCE_AERO, APPEARANCE_LIGHT, APPEARANCE_DARK, APPEARANCE_SAVE_GRID, APPEARANCE_CLOCK, APPEARANCE_ENAMEL, APPEARANCE_DRAWER,
        APPEARANCE_WALLPAPER_FIRST, APPEARANCE_PATTERN_FIRST=APPEARANCE_WALLPAPER_FIRST+WALLPAPER_COUNT,
-       APPEARANCE_WALLPAPER_INTENSITY=APPEARANCE_PATTERN_FIRST+PANEL_PATTERN_COUNT, APPEARANCE_PATTERN_INTENSITY, APPEARANCE_END };
+       APPEARANCE_WALLPAPER_INTENSITY=APPEARANCE_PATTERN_FIRST+PANEL_PATTERN_COUNT, APPEARANCE_PATTERN_INTENSITY, APPEARANCE_GRAFITO, APPEARANCE_SERIGRAFIA, APPEARANCE_MUSICA, APPEARANCE_PACKAGE_SCROLL, APPEARANCE_MUSIC_CUSTOM, APPEARANCE_END };
 enum { CLOCK_24H, CLOCK_12H, CLOCK_HIDDEN, CLOCK_MODE_COUNT };
 _Static_assert(sizeof(themes_dark)==sizeof(themes),"both modes must carry the same palettes");
 
 /* Keep the existing on-disk style slot compatible: 0 Aero, 1 Solid; 2 is Retro (legacy Enamel slot).
  * Palette and light/dark remain independent. */
-enum { MATERIAL_AERO, MATERIAL_SOLID, MATERIAL_ENAMEL, MATERIAL_COUNT };
-typedef struct { unsigned theme, notch, solid; bool dark, save_grid; unsigned clock; bool drawer; unsigned wallpaper, pattern, wallpaper_intensity, pattern_intensity; } AppearancePrefs;
+enum { MATERIAL_AERO, MATERIAL_SOLID, MATERIAL_ENAMEL, MATERIAL_GRAFITO, MATERIAL_SERIGRAFIA, MATERIAL_MUSICA, MATERIAL_COUNT };
+typedef struct { unsigned theme, notch, solid; bool dark, save_grid; unsigned clock; bool drawer; unsigned wallpaper, pattern, wallpaper_intensity, pattern_intensity, music_theme; bool neutral_package_scroll; } AppearancePrefs;
 
 static inline const Palette *appearance_palette(unsigned index,bool dark)
 {
@@ -97,9 +97,104 @@ static const Palette themes_retro_dark[]={
 _Static_assert(sizeof(themes_retro)==sizeof(themes),"Retro retains every palette");
 _Static_assert(sizeof(themes_retro_dark)==sizeof(themes),"Retro retains dark palettes");
 
+/* Grafito brings the same seven accents onto matte tinted paper. The
+ * monochrome texture is a material, not a filter over text/media. */
+static const Palette themes_grafito[]={
+    {CC_TX_COFFEE_0243,0xF1E7D5FF,0x30251DFF,0x514239FF,0x603D29FF,0xFFF5E5FF,0xF0E1CBFF,0x978676FF,0x245037FF},
+    {CC_TX_GREEN_1054,0xE5E9DAFF,0x293327FF,0x3C4739FF,0x2B4F3AFF,0xF8F9EDFF,0xE4EAD8FF,0x929B89FF,0x2A521EFF},
+    {CC_TX_BLUE_0198,0xE3E8E8FF,0x293641FF,0x3C4B55FF,0x2A4E64FF,0xF7F9F6FF,0xE1E9E9FF,0x8E9BA3FF,0x075657FF},
+    {CC_TX_NEON_0627,0xE9E5E9FF,0x332C40FF,0x4A4258FF,0x4F3469FF,0xFBF8F6FF,0xE8E0ECFF,0x9B90A6FF,0x1E524AFF},
+    {CC_TX_PASTEL_1289,0xF1E6E4FF,0x3B2931FF,0x54404BFF,0x62394EFF,0xFFF7F2FF,0xF0E1DFFF,0xA68D97FF,0x295139FF},
+    {CC_TX_AMBER_1266,0xF1E7D6FF,0x34261BFF,0x544237FF,0x6E3B14FF,0xFFF7E6FF,0xF2E4CCFF,0xA08C75FF,0x2E4E38FF},
+    {CC_TX_SLATE_1267,0xE5E6E2FF,0x292F33FF,0x3C4750FF,0x314959FF,0xF8F8F2FF,0xE2E6E3FF,0x929BA0FF,0x23503DFF}
+};
+static const Palette themes_grafito_dark[]={
+    {CC_TX_COFFEE_0243,0x201C18FF,0xFCF0E2FF,0xDCC2ABFF,0xE8AD82FF,0x2B2620FF,0x362D25FF,0xA19584FF,0xA5D7AAFF},
+    {CC_TX_GREEN_1054,0x1B201AFF,0xF0F5E9FF,0xBDD2B8FF,0xA3CEA4FF,0x262D24FF,0x30382CFF,0x94A08BFF,0xACDA98FF},
+    {CC_TX_BLUE_0198,0x1A2022FF,0xF0F6F9FF,0xBCD1DBFF,0xA2CEE9FF,0x242C30FF,0x2D373CFF,0x909FA8FF,0x97DFD2FF},
+    {CC_TX_NEON_0627,0x201C24FF,0xF5EEF9FF,0xD1C1DEFF,0xD5B5E9FF,0x2C2732FF,0x37303EFF,0xA396AEFF,0xA8DBC6FF},
+    {CC_TX_PASTEL_1289,0x241F20FF,0xFBEEF1FF,0xE2C4CFFF,0xEBB3CEFF,0x30282AFF,0x3C3035FF,0xAC95A0FF,0xA4DFB7FF},
+    {CC_TX_AMBER_1266,0x211D17FF,0xFFF2DEFF,0xE1C7A7FF,0xF7BE82FF,0x2D271EFF,0x392F24FF,0xAD9C80FF,0xB4DBADFF},
+    {CC_TX_SLATE_1267,0x1E2120FF,0xF0F3F2FF,0xC5CFD4FF,0xABC9D9FF,0x282E2EFF,0x323939FF,0x97A1A1FF,0xA8D6B8FF}
+};
+_Static_assert(sizeof(themes_grafito)==sizeof(themes),"Grafito keeps palette choices");
+_Static_assert(sizeof(themes_grafito_dark)==sizeof(themes),"Grafito keeps dark palette choices");
+
+/* Serigraphy: two chromatic spot inks on warm uncoated stock, with a
+ * strong neutral keyline. Each hue changes the inks, not the user's assets. */
+static const Palette themes_serigrafia[]={
+ {CC_TX_COFFEE_0243,0xF3E0BCFF,0x2D1D15FF,0x1D6258FF,0x963619FF,0xFFF1D3FF,0xF3DBACFF,0x563B28FF,0x275E38FF},
+ {CC_TX_GREEN_1054,0xE9E5C1FF,0x263126FF,0x8D351FFF,0x255D46FF,0xFFF2D7FF,0xE3DFB0FF,0x4A5135FF,0x315B28FF},
+ {CC_TX_BLUE_0198,0xE9E1CAFF,0x26303BFF,0x8A3D18FF,0x295771FF,0xFFF3D8FF,0xE4DFC1FF,0x43505AFF,0x1F624DFF},
+ {CC_TX_NEON_0627,0xEEE0CBFF,0x312539FF,0x885116FF,0x654079FF,0xFFF2D8FF,0xEADABBFF,0x58415CFF,0x26604FFF},
+ {CC_TX_PASTEL_1289,0xF2DFCAFF,0x37252DFF,0x226359FF,0x833B52FF,0xFFF1D7FF,0xF0DBBDFF,0x63414AFF,0x2D613FFF},
+ {CC_TX_AMBER_1266,0xF4DDB2FF,0x352518FF,0x235F54FF,0x894312FF,0xFFF0CCFF,0xF2D5A0FF,0x644829FF,0x305B39FF},
+ {CC_TX_SLATE_1267,0xEAE2CFFF,0x29313AFF,0x8B3E23FF,0x3D5868FF,0xFFF2DBFF,0xE7DEC1FF,0x48535AFF,0x306147FF}
+};
+static const Palette themes_serigrafia_dark[]={
+ {CC_TX_COFFEE_0243,0x21160FFF,0xFFF0D3FF,0xA7DDC8FF,0xF1A06BFF,0x35241AFF,0x423020FF,0xD1B480FF,0xA9D6A3FF},
+ {CC_TX_GREEN_1054,0x1B2118FF,0xFFF0D8FF,0xF1AF86FF,0xA9D5A3FF,0x282D21FF,0x34392AFF,0xBEBF8CFF,0xBCE097FF},
+ {CC_TX_BLUE_0198,0x1C2426FF,0xFFF1DBFF,0xF5B57DFF,0xAAD3E6FF,0x29343AFF,0x333F43FF,0xC5C2A2FF,0x9ED8B8FF},
+ {CC_TX_NEON_0627,0x251D29FF,0xFFF1DAFF,0xF2BD82FF,0xDEC4E8FF,0x352A3AFF,0x443344FF,0xD3BBABFF,0xA9D9BCFF},
+ {CC_TX_PASTEL_1289,0x271B20FF,0xFFF1D8FF,0xAEDCCEFF,0xF1AFC3FF,0x39272DFF,0x473135FF,0xD3B5A1FF,0xB4DCACFF},
+ {CC_TX_AMBER_1266,0x261B10FF,0xFFF0C9FF,0xAEDBC1FF,0xF4B260FF,0x3A2A18FF,0x4A351EFF,0xD4B67EFF,0xB7D9A4FF},
+ {CC_TX_SLATE_1267,0x22282AFF,0xFFF0DAFF,0xEAB193FF,0xBCD5E2FF,0x30393BFF,0x3B4444FF,0xC8C2AAFF,0xA8D8B5FF}
+};
+_Static_assert(sizeof(themes_serigrafia)==sizeof(themes),"Serigraphy keeps every hue");
+_Static_assert(sizeof(themes_serigrafia_dark)==sizeof(themes),"Serigraphy keeps dark hues");
+/* Music is an independent package, not another writable color-mode flag.
+ * Its black surface roles are identical for every accent; all foreground
+ * roles remain readable. The normal palette preference is stored separately. */
+static const Palette themes_musica[]={
+ {CC_TX_COFFEE_0243,0x000000FF,0xF9F6F1FF,0xCDB5A3FF,0xF1A56CFF,0x000000FF,0x000000FF,0xB97846FF,0x92DDB0FF},
+ {CC_TX_GREEN_1054,0x000000FF,0xF1FAF3FF,0xAAD2B3FF,0x67E69CFF,0x000000FF,0x000000FF,0x459960FF,0xB5EF99FF},
+ {CC_TX_BLUE_0198,0x000000FF,0xF0F7FFFF,0xA8CADFFF,0x68D4FFFF,0x000000FF,0x000000FF,0x399BC4FF,0x8EE2C7FF},
+ {CC_TX_NEON_0627,0x000000FF,0xF8F1FFFF,0xD0BAE5FF,0xD59AFFFF,0x000000FF,0x000000FF,0x9564CDFF,0x8BE6C7FF},
+ {CC_TX_PASTEL_1289,0x000000FF,0xFFF2F7FF,0xDDBBCFFF,0xFF99CEFF,0x000000FF,0x000000FF,0xB76D95FF,0x9FE6B3FF},
+ {CC_TX_AMBER_1266,0x000000FF,0xFFF7EBFF,0xE2C89FFF,0xFFC96BFF,0x000000FF,0x000000FF,0xB68D43FF,0xB9E7A5FF},
+ {CC_TX_SLATE_1267,0x000000FF,0xF2F6FAFF,0xBCCDD8FF,0xADDAEFFF,0x000000FF,0x000000FF,0x749BACFF,0xA7DFB9FF}
+};
+_Static_assert(sizeof(themes_musica)==sizeof(themes),"Music keeps every accent palette");
+static inline bool appearance_music(unsigned material){return material==MATERIAL_MUSICA;}
+static inline bool appearance_patterns_locked(unsigned material){return material==MATERIAL_SERIGRAFIA||appearance_music(material);}
+static inline bool appearance_wallpaper_locked(unsigned material){return appearance_music(material);}
+typedef enum {PACKAGE_DECOR_EXTERNAL,PACKAGE_DECOR_PRINT_FOOT,PACKAGE_DECOR_MUSIC_WALL,PACKAGE_DECOR_MUSIC_FOOT} PackageDecoration;
+enum {PACKAGE_DECOR_ACTIVE_H=116};
+static inline PackageDecoration appearance_package_decoration(unsigned material,bool pattern){
+    if(appearance_music(material))return pattern?PACKAGE_DECOR_MUSIC_FOOT:PACKAGE_DECOR_MUSIC_WALL;
+    if(pattern&&material==MATERIAL_SERIGRAFIA)return PACKAGE_DECOR_PRINT_FOOT;
+    return PACKAGE_DECOR_EXTERNAL;
+}
+/* The current package decoration is a selected display-only option, not a
+ * raw wallpaper/pattern preference. No incompatible choice becomes enabled. */
+static inline int appearance_package_decor_delta(unsigned material,bool pattern,int normal){
+    return appearance_package_decoration(material,pattern)!=PACKAGE_DECOR_EXTERNAL?PACKAGE_DECOR_ACTIVE_H-normal:0;
+}
+static inline unsigned appearance_effective_wallpaper(unsigned material,unsigned preferred){return appearance_wallpaper_locked(material)?WALLPAPER_ORIGINAL:preferred;}
+static inline unsigned appearance_effective_pattern(unsigned material,unsigned preferred){return appearance_patterns_locked(material)?PANEL_PATTERN_NONE:preferred;}
+static inline bool appearance_effective_dark(unsigned material,bool preferred){return appearance_music(material)||preferred;}
+/* music_theme is one-based: zero means inherit the normal palette initially. */
+static inline unsigned appearance_effective_theme(unsigned material,unsigned theme,unsigned music_theme){
+    if(appearance_music(material)&&music_theme>0&&music_theme<=THEME_COUNT)return music_theme-1;
+    return theme<THEME_COUNT?theme:0;
+}
+static inline bool appearance_choice_enabled(unsigned material,size_t id){
+    if(id==APPEARANCE_MUSIC_CUSTOM)return appearance_music(material);
+    if(id==APPEARANCE_LIGHT&&appearance_music(material))return false;
+    if(appearance_wallpaper_locked(material)&&(id==APPEARANCE_WALLPAPER_INTENSITY||(id>=APPEARANCE_WALLPAPER_FIRST&&id<APPEARANCE_PATTERN_FIRST)))return false;
+    if(appearance_patterns_locked(material)&&(id==APPEARANCE_PATTERN_INTENSITY||(id>=APPEARANCE_PATTERN_FIRST&&id<APPEARANCE_WALLPAPER_INTENSITY)))return false;
+    return id<APPEARANCE_END;
+}
+static inline CcTextId appearance_material_name(unsigned material){
+    static const CcTextId ids[]={CC_TX_FRUTIGER_AERO_1240,CC_TX_SOLID_1008,CC_TX_STYLE_ENAMEL,CC_TX_STYLE_GRAFITO,CC_TX_STYLE_SERIGRAFIA,CC_TX_MUSIC_0621};
+    return ids[material<MATERIAL_COUNT?material:MATERIAL_AERO];
+}
 static inline const Palette *appearance_material_palette(unsigned index,bool dark,unsigned material)
 {
     if(index>=THEME_COUNT)index=0;
+    if(material==MATERIAL_MUSICA)return &themes_musica[index];
+    if(material==MATERIAL_SERIGRAFIA)return dark?&themes_serigrafia_dark[index]:&themes_serigrafia[index];
+    if(material==MATERIAL_GRAFITO)return dark?&themes_grafito_dark[index]:&themes_grafito[index];
     if(material==MATERIAL_ENAMEL)return dark?&themes_retro_dark[index]:&themes_retro[index];
     if(material==MATERIAL_SOLID)return dark?&themes_solid_dark[index]:&themes_solid[index];
     return appearance_palette(index,dark);
@@ -134,6 +229,7 @@ static inline uint32_t appearance_mix_tone(uint32_t a,uint32_t b,unsigned amount
  * stays lighter. This is a flat internal fill, not another raised card. */
 static inline uint32_t appearance_section_fill(const Palette *p,uint32_t body)
 {
+    if(p->base==0x000000FF&&p->surface==0x000000FF)return 0x000000FF;
     const bool dark=(p->base>>24)<128;
     return appearance_mix_tone(body,dark?appearance_shadow_cast(p->primary,true):p->primary,dark?76:35);
 }
@@ -146,8 +242,8 @@ static inline AppearancePrefs appearance_read(FILE *file)
     char line[128];
     if(!fgets(line,sizeof(line),file))return prefs;
     char *pos=line;
-    unsigned long value[11]={0};
-    for(unsigned i=0;i<11;++i) {
+    unsigned long value[13]={0};
+    for(unsigned i=0;i<13;++i) {
         while(isspace((unsigned char)*pos))++pos;
         if(!isdigit((unsigned char)*pos))break;
         char *end;
@@ -167,17 +263,21 @@ static inline AppearancePrefs appearance_read(FILE *file)
     prefs.pattern=value[8]<PANEL_PATTERN_COUNT?(unsigned)value[8]:PANEL_PATTERN_NONE;
     prefs.wallpaper_intensity=value[9]<DECOR_INTENSITY_COUNT?(unsigned)value[9]:DECOR_NORMAL;
     prefs.pattern_intensity=value[10]<DECOR_INTENSITY_COUNT?(unsigned)value[10]:DECOR_NORMAL;
+    prefs.music_theme=value[11]<=THEME_COUNT?(unsigned)value[11]:0;
     prefs.clock=value[5]<CLOCK_MODE_COUNT?(unsigned)value[5]:CLOCK_24H;
+    /* Missing/invalid opt-out fields leave package scrollbar style enabled. */
+    prefs.neutral_package_scroll=value[12]==1;
     return prefs;
 }
 static inline bool appearance_write(FILE *file,AppearancePrefs prefs)
 {
-    return file && fprintf(file,"%u %u %u %u %u %u %u %u %u %u %u\n",prefs.theme,prefs.solid<MATERIAL_COUNT?prefs.solid:MATERIAL_AERO,
+    return file && fprintf(file,"%u %u %u %u %u %u %u %u %u %u %u %u %u\n",prefs.theme,prefs.solid<MATERIAL_COUNT?prefs.solid:MATERIAL_AERO,
         prefs.notch&127u,(unsigned)prefs.dark,(unsigned)prefs.save_grid,
         prefs.clock<CLOCK_MODE_COUNT?prefs.clock:CLOCK_24H,(unsigned)prefs.drawer,prefs.wallpaper<WALLPAPER_COUNT?prefs.wallpaper:WALLPAPER_ORIGINAL,
         prefs.pattern<PANEL_PATTERN_COUNT?prefs.pattern:PANEL_PATTERN_NONE,
         prefs.wallpaper_intensity<DECOR_INTENSITY_COUNT?prefs.wallpaper_intensity:DECOR_NORMAL,
-        prefs.pattern_intensity<DECOR_INTENSITY_COUNT?prefs.pattern_intensity:DECOR_NORMAL)>0;
+        prefs.pattern_intensity<DECOR_INTENSITY_COUNT?prefs.pattern_intensity:DECOR_NORMAL,prefs.music_theme<=THEME_COUNT?prefs.music_theme:0,
+        (unsigned)prefs.neutral_package_scroll)>0;
 }
 
 /* Palette-relative placeholder tint, used by both the software canvas and

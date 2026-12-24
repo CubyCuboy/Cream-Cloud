@@ -58,13 +58,13 @@ static UpdateCatalog release_catalog,worker_catalog;
 static bool recovery_job,recovery_authorized;
 static atomic_bool recovery_ready;
 static char recovery_candidate[768];
-static char migration_sibling[448],migration_target[352];
+static char migration_sibling[448],migration_target[352],retention_anchor[128];
 static char mount_path[256];
 static char running_app[352],staged_app[448],result_path[448];
 static CcUpdatePolicy policy;
 static CcUpdateSession boot_session;
 static bool auto_job,boot_marked,legacy_result,foreground_seen;
-static bool maintenance_done,worker_maintenance;
+static bool worker_maintenance,retention_discover;
 static uint64_t worker_retry_ms;
 static int64_t policy_last_flush;
 static Metadata metadata_cache;
@@ -154,8 +154,25 @@ static bool parse_version(const char *text,Version *v)
         revision=revision*10u+(unsigned)(*text++-'0');
     }
     if(*text||!revision)return false;
+#ifdef CREAM_INTERNAL_BUILD
+    /* Stable public revisions occupy even ranks; an internal snapshot
+       of its exact public base occupies the intervening odd rank. */
+    v->part[3]=revision*2u;
+#else
     v->part[3]=revision;
+#endif
     return true;
+}
+
+static bool parse_installed_version(Version *v)
+{
+#ifdef CREAM_INTERNAL_BUILD
+    if(!parse_version(CREAM_UPDATE_PUBLIC_BASE,v))return false;
+    v->part[3]++;
+    return true;
+#else
+    return parse_version(CREAM_UPDATE_VERSION,v);
+#endif
 }
 
 static int compare_version(Version a,Version b)
@@ -293,7 +310,7 @@ static bool release_asset(const cJSON *release,UpdateOffer *out)
 static OfferResult read_offer(const cJSON *list,UpdateOffer *out,char *notes,size_t notes_capacity)
 {
     Version current,best;
-    if(!cJSON_IsArray(list) || !parse_version(CREAM_UPDATE_VERSION,&current))return OFFER_BAD;
+    if(!cJSON_IsArray(list) || !parse_installed_version(&current))return OFFER_BAD;
     best=current;
     const cJSON *release,*selected=NULL;
     cJSON_ArrayForEach(release,list) {
@@ -334,7 +351,7 @@ static bool read_catalog(const cJSON *list,UpdateCatalog *catalog)
 {
     catalog->count=0;
     Version installed;
-    if(!cJSON_IsArray(list)||!parse_version(CREAM_UPDATE_VERSION,&installed))return false;
+    if(!cJSON_IsArray(list)||!parse_installed_version(&installed))return false;
     UpdateOffer current={0};
     snprintf(current.version,sizeof(current.version),"%s",CREAM_UPDATE_VERSION);
     /* Installed package is always a navigable entry, never a download. */
@@ -424,6 +441,7 @@ static bool apply_verify(const char *,void *);
 static bool apply_file(const char *);
 static bool apply_absent(const char *);
 static void migrate_recovery(const UpdateCatalog *);
+static void retain_recovery(const UpdateCatalog *,const char *,const char *,const char *);
 static void resolve_boot_backup(void);
 /* Publish one coherent entry to the UI and its exact candidate to the job.
    Only this routine changes browsed metadata; a worker gets its own copy
@@ -432,7 +450,7 @@ static bool select_catalog(UpdateView *target,UpdateOffer *asset,const UpdateCat
 {
     const CatalogRelease *chosen=catalog_at(catalog,index);
     Version current;
-    if(!chosen||!parse_version(CREAM_UPDATE_VERSION,&current))return false;
+    if(!chosen||!parse_installed_version(&current))return false;
     const int relation=compare_version(chosen->parsed,current);
     if(relation&&!chosen->asset.bytes)return false;
     memset(target,0,sizeof(*target));
@@ -477,8 +495,9 @@ static size_t update_header_cb(char *bytes,size_t size,size_t count,void *userda
 
 static void check_release(void)
 {
-    /* Do not rescan recovery files every thirty seconds. Keep one
-       automatic maintenance pass and the explicit manual/recovery path. */
+    /* Discovery is latency-sensitive. Archive migration can hash large
+       bundles, so it belongs only to explicit foreground checks. Exact
+       journal/sibling recovery remains available without migration. */
     if(!recovery_job&&worker_maintenance)migrate_recovery(NULL);
     if(atomic_load(&canceled))return;
     Metadata input={0};
@@ -569,7 +588,11 @@ static void check_release(void)
             metadata_cache=input;snprintf(metadata_etag,sizeof(metadata_etag),"%s",http.etag);
         }else free(input.data);
     }
-    if(!atomic_load(&canceled)&&worker_maintenance)migrate_recovery(&worker_catalog);
+    if(!atomic_load(&canceled)&&worker_maintenance){
+        migrate_recovery(&worker_catalog);
+        /* Never add archive hashing to the quiet periodic probe. */
+        if(retention_anchor[0]||retention_discover)retain_recovery(&worker_catalog,retention_anchor[0]?retention_anchor:NULL,NULL,CREAM_UPDATE_VERSION);
+    }
     if(result==OFFER_CURRENT)
         snprintf(worker_view.status,sizeof(worker_view.status),"%s",cc_text(CC_TX_NO_NEWER_STABLE_VERSION_0642));
 }
@@ -677,6 +700,7 @@ static bool verify_asset(FILE *source,FILE *destination,const UpdateOffer *updat
 }
 
 #include "update_recovery_archive.inc"
+#include "update_retention.inc"
 
 static void install_release(void)
 {
@@ -784,15 +808,24 @@ static bool launch(bool installing)
 {
     if(active)return false;
     install_job=installing;
-    worker_retry_ms=0;worker_maintenance=!auto_job||!maintenance_done;
-    migration_sibling[0]=migration_target[0]=0;
+    worker_retry_ms=0;worker_maintenance=!auto_job;
+    migration_sibling[0]=migration_target[0]=retention_anchor[0]=0;retention_discover=false;
     if(!installing&&!recovery_job&&boot_marked&&boot_target[0]&&boot_backup[0]){
         char hidden[128];
         if(cc_update_sibling_archive(boot_target,boot_backup,hidden,sizeof(hidden))){
             snprintf(migration_sibling,sizeof(migration_sibling),"%s",boot_backup);
             snprintf(migration_target,sizeof(migration_target),"%s",boot_target);
         }
+        if(!auto_job&&(cc_update_archive_path(boot_backup,hidden,sizeof(hidden))||
+            cc_update_sibling_archive(boot_target,boot_backup,hidden,sizeof(hidden))))
+            snprintf(retention_anchor,sizeof(retention_anchor),"%s",hidden);
     }
+    /* A manual FTP/sideload may have no updater boot journal at all. Only a
+     * known healthy foreground and the loader-identified real executable may
+     * authorize discovering a verified public recovery anchor. An unresolved
+     * journal is not a journal-free install; leave that rollback untouched. */
+    if(!installing&&!recovery_job&&!auto_job&&foreground_seen&&!boot_target[0]&&!boot_backup[0]&&
+       mount_path[0]&&(running_app[0]||loader_destination())&&apply_file(running_app))retention_discover=true;
     atomic_store(&committing,false);atomic_store(&finished,false);atomic_store(&canceled,false);
     atomic_store(&worker_progress,0);atomic_store(&worker_received,0);
     download_start_ms=OSTicksToMilliseconds(OSGetSystemTime());
@@ -848,7 +881,7 @@ bool update_set_notification_popups(bool enabled){
 }
 bool update_notice_visible(const CcUpdateNotice *notice){
     Version installed,parsed;return notice&&!(notice->flags&CC_UPDATE_NOTICE_DISMISSED)&&strcmp(policy.skipped,notice->version)&&
-        parse_version(CREAM_UPDATE_VERSION,&installed)&&parse_version(notice->version,&parsed)&&compare_version(parsed,installed)>0;
+        parse_installed_version(&installed)&&parse_version(notice->version,&parsed)&&compare_version(parsed,installed)>0;
 }
 bool update_notice_flag(const char *version,unsigned flag,bool enabled){
     int index=cc_policy_notice_index(&policy,version);if(index<0||!(flag==CC_UPDATE_NOTICE_READ||flag==CC_UPDATE_NOTICE_DISMISSED))return false;
@@ -868,14 +901,14 @@ bool update_notice_later(const char *version){
     return true;
 }
 bool update_notice_select(const char *version){
-    Version installed,parsed;if(active||recovery_ready||view.phase==UPDATE_READY||!parse_version(CREAM_UPDATE_VERSION,&installed)||
+    Version installed,parsed;if(active||recovery_ready||view.phase==UPDATE_READY||!parse_installed_version(&installed)||
         !parse_version(version,&parsed)||compare_version(parsed,installed)<=0)return false;
     const unsigned index=catalog_find(&release_catalog,version);if(index>=release_catalog.count||!select_catalog(&view,&offer,&release_catalog,index))return false;
     cc_policy_observe(&boot_session,version);cc_policy_clear_offer(&boot_session);return true;
 }
 bool update_metadata_active(void){return active&&!install_job&&!recovery_job;}
 bool update_select_previous(void){
-    Version installed;if(active||recovery_ready||view.phase==UPDATE_READY||!parse_version(CREAM_UPDATE_VERSION,&installed))return false;
+    Version installed;if(active||recovery_ready||view.phase==UPDATE_READY||!parse_installed_version(&installed))return false;
     for(unsigned i=0;i<release_catalog.count;i++){const CatalogRelease *r=catalog_at(&release_catalog,i);
         if(r&&compare_version(r->parsed,installed)<0){if(!select_catalog(&view,&offer,&release_catalog,i))return false;
             cc_policy_clear_offer(&boot_session);return true;}}
@@ -967,7 +1000,7 @@ static bool install_selected(bool older_confirmed)
        view.release_count!=release_catalog.count)return false;
     const CatalogRelease *selected=catalog_at(&release_catalog,view.release_index);
     Version current;
-    if(!selected||!parse_version(CREAM_UPDATE_VERSION,&current)||strcmp(view.version,offer.version)||
+    if(!selected||!parse_installed_version(&current)||strcmp(view.version,offer.version)||
        strcmp(selected->asset.version,offer.version)||selected->asset.bytes!=offer.bytes||
        memcmp(selected->asset.sha,offer.sha,sizeof(offer.sha))||
        strcmp(selected->asset.name,offer.name)||strcmp(selected->asset.url,offer.url))return false;
@@ -1037,7 +1070,6 @@ bool update_tick(void)
         if(check){
             cc_policy_finished(&boot_session,update_ms(),was_cancelled?CC_UPDATE_CHECK_CANCELLED:
                 check_ok?CC_UPDATE_CHECK_OK:CC_UPDATE_CHECK_FAILED,worker_retry_ms);
-            if(check_ok)maintenance_done=true;
             if(background&&check_ok){
                 if(policy.popups&&view.phase==UPDATE_AVAILABLE&&!view.downgrade)
                     cc_policy_queue_offer(&boot_session,&policy,view.version,update_now());
@@ -1097,7 +1129,7 @@ void update_init(const char *mount)
 {
     if(active)return;
     recovery_job=recovery_ready=recovery_authorized=false;recovery_candidate[0]=0;
-    clear_metadata_cache();maintenance_done=false;worker_retry_ms=0;policy_last_flush=0;
+    clear_metadata_cache();worker_maintenance=retention_discover=false;worker_retry_ms=0;policy_last_flush=0;
     installed_notes[0]=worker_installed_notes[0]=0;
     view=(UpdateView){0};offer=(UpdateOffer){0};mount_path[0]=0;running_app[0]=staged_app[0]=0;
     release_catalog.count=worker_catalog.count=0;
@@ -1151,7 +1183,7 @@ void update_init(const char *mount)
                 }
             }
             if(fields==2 && result<0 &&
-               parse_version(version,&previous)&&parse_version(CREAM_UPDATE_VERSION,&current)&&
+               parse_version(version,&previous)&&parse_installed_version(&current)&&
                compare_version(previous,current)>0) {
                 view.failed_phase=UPDATE_INSTALLING;view.phase=UPDATE_ERROR;
                 snprintf(view.status,sizeof(view.status),"%s",cc_text(result==CC_UPDATE_APPLY_RECOVERY_REQUIRED?
@@ -1255,6 +1287,7 @@ bool update_enable_legacy_backup(void){
 }
 static int apply_staged_update(void)
 {
+    retention_anchor[0]=0;
     if(view.phase!=UPDATE_READY||!staged_app[0]||!running_app[0]||(recovery_ready&&!recovery_authorized))
         return CC_UPDATE_APPLY_NOT_STAGED;
     /* The content bundle is held open by Aroma, not just by our own FILEs.
@@ -1298,7 +1331,8 @@ static int apply_staged_update(void)
         const char *preserved=result==CC_UPDATE_APPLY_OK?backup:recovery;
         char receipt[520];int n=snprintf(receipt,sizeof(receipt),"%s.meta",preserved);
         if(n>0&&n<(int)sizeof(receipt)){
-            recovery_write_receipt(receipt,&recovery_current);
+            if(recovery_write_receipt(receipt,&recovery_current)&&result==CC_UPDATE_APPLY_OK)
+                snprintf(retention_anchor,sizeof(retention_anchor),"%s",relative);
         }
     }
     return result;
@@ -1307,12 +1341,22 @@ static int apply_staged_update(void)
 int update_apply_on_exit(void)
 {
     const int result=apply_staged_update();
+    bool recorded=false;
     if(result_path[0]&&result!=CC_UPDATE_APPLY_NOT_STAGED) {
         FILE *f=fopen(result_path,"wb");
         if(f) {
-            fprintf(f,"%d %s\n",result,offer.version);
-            flush_file(f);fclose(f);
+            recorded=fprintf(f,"%d %s\n",result,offer.version)>0&&flush_file(f);
+            if(fclose(f)!=0)recorded=false;
         }
+    }
+    if(recorded&&result==CC_UPDATE_APPLY_OK&&retention_anchor[0]){
+        /* The published replacement, old archive and transaction receipt are
+         * complete. Preserve the new rollback and previous boot journal.
+         * Power loss before this point never starts cleanup. */
+        char prior[128]={0};
+        if(!cc_update_archive_path(boot_backup,prior,sizeof(prior))&&
+           !cc_update_sibling_archive(boot_target,boot_backup,prior,sizeof(prior)))prior[0]=0;
+        retain_recovery(&release_catalog,retention_anchor,prior,offer.version);
     }
     return result;
 }

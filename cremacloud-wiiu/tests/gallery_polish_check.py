@@ -10,7 +10,7 @@ assert 'scan_sources(MEDIA_SOURCE_ALL);\n        media_counter_finish(&scan_inve
 assert 'media_counter_add(&scan_inventory,received,type,&item,prefix);' in media
 assert 'inventory=scan_inventory.counts;inventory_ready=true;' in media
 assert 'media_menu_count(source,filter,&n)' in ui
-assert 'gallery_filter_button(proto_media_filter(MEDIA_FILTER_COUNT+1)' in ui
+assert 'gallery_filter_button(proto_media_filter(MEDIA_FILTER_COUNT+1),cc_text(CC_TX_SCREENSHOTS_0262),ICON_CAMERA' in ui
 assert 'contains(proto_media_filter(MEDIA_FILTER_COUNT+1),x,y)' in ui
 assert 'gallery_pair_tag((Rect)' in ui
 assert 'file_browser_size(size,sizeof(size),item->bytes)' in ui

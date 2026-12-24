@@ -14,7 +14,7 @@ static uint64_t sc_deadline30; /* shared phase, period is measured 30/60Hz */
 static CcScrollPacing sc_pacing;
 static CcScrollFollow sc_follow;static bool sc_follow_owned;
 static CcNotesHold sc_notes_hold;static bool sc_notes_running;
-static struct {int kind,key;ScZone zone;float from;uint64_t ms;bool active;} sc_nav;
+static struct {int kind,key;ScZone zone;float from,velocity;uint64_t ms;bool active;} sc_nav;
 static uint64_t sc_sound_at;static bool sc_sound_played;
 static size_t sc_hit_first,sc_mapped_base;
 static bool sc_dock_target,sc_rail;static unsigned sc_revoked; /* bit per physical source */
@@ -113,7 +113,7 @@ static void sc_nav_capture(const UiView *v,uint64_t ms,float from){
  if(!sc_scrollable(k)||!sc_follow_kind(k))return;
  const ScZone *z=&sc_z[k];
  sc_nav.kind=k;sc_nav.key=sc_context(v);sc_nav.zone=*z;sc_nav.ms=ms;
- sc_nav.from=from<0?(float)(z->base/z->per)*z->pitch:from;sc_nav.active=true;
+ sc_nav.from=from<0?(float)(z->base/z->per)*z->pitch:from;sc_nav.velocity=0.f;sc_nav.active=true;
 }
 static void sc_nav_validate(const UiView *v,uint64_t ms){
  if(sc_nav.active&&(sc_nav.kind!=sc_scope(v)||sc_nav.key!=sc_context(v)||ms<sc_nav.ms||ms-sc_nav.ms>180u))sc_nav.active=false;
@@ -155,7 +155,7 @@ static size_t sc_open(int kind,Rect viewport,int pitch,int per,int visible,int h
    /* A jump between distant pages is a real jump, not a long scrolling show. */
    if(distance>=2.f&&distance<=(float)(horiz?viewport.w:viewport.h)*1.5f){
     sc_owner=kind;sc_key=sc_nav.key;sc_follow_owned=true;sc_follow=(CcScrollFollow){0};
-    cc_scroll_follow_begin(&sc_follow,from,target,sc_nav.ms);
+    cc_scroll_follow_retarget(&sc_follow,from,target,sc_nav.ms,sc_nav.velocity);
     sc_pan=(KineticScroll){.p=from,.limit=limit};sc_output_px=sc_pos();sc_deadline30=0;
    }
   }
@@ -173,6 +173,14 @@ static size_t sc_open(int kind,Rect viewport,int pitch,int per,int visible,int h
  return (size_t)(px/pitch)*per;
 }
 static Rect sc_box(Rect r){if(sc_paint){if(sc_z[sc_paint].horiz)r.x-=sc_diff;else r.y-=sc_diff;}return r;}
+/* Include directional shadow extent. In a retained flat strip only exposed
+ * rows need text measurement, icon raster and card compositing. */
+static bool sc_row_visible(Rect r){
+    if(!sc_paint)return true;
+    const int bleed=12;
+    return r.x-bleed<sc_clip.x+sc_clip.w&&r.x+r.w+bleed>sc_clip.x&&
+           r.y-bleed<sc_clip.y+sc_clip.h&&r.y+r.h+bleed>sc_clip.y;
+}
 static void sc_close(void){
 #ifdef CC_SCROLL_PLANES
  if(sc_paint)sc_cached_end();

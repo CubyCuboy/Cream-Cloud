@@ -13,6 +13,7 @@ internal val creamCredits = listOf(
     Credit("art", "ComicHandArt · QuietPointer", "Quiet Pointer contributors", "MIT", "https://github.com/quietapps/QuietPointer/blob/main/QuietPointer/Cursor/HandCursorRenderer.swift"),
     Credit("art", "Wii Homebrew Cursors 1.1a · Player 1 point & grab", "drmr", "Public domain (2010-06-05)", "https://wiibrew.org/w/index.php?title=Wii_Homebrew_Cursors&oldid=85291"),
     Credit("art", "Wii U / Wii Remote / GamePad", "Nintendo", "Trademarks; no endorsement", "https://www.nintendo.com/"),
+    Credit("art", "WiiU Controller Icon (design inspiration)", "Cars0Anime", "Reference only; original CreamCloud vector, no artwork copied", "https://www.deviantart.com/cars0anime/art/WiiU-Controller-Icon-263067429"),
     Credit("art", "Google Drive", "Google", "Brand guidelines", "https://developers.google.com/workspace/drive/api/guides/branding"),
     Credit("art", "GameTDB game covers", "GameTDB / respective game publishers", "Remote content; not a bundled art license", "https://www.gametdb.com/"),
     Credit("font", "System / SD fonts", "Platform / selected font author", "System fonts not redistributed by CreamCloud", "https://github.com/CubyCuboy/Cream-Cloud"),

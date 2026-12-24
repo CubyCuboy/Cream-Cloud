@@ -8,6 +8,7 @@
 #include <coreinit/time.h>
 #include <nn/acp/title.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <stdatomic.h>
 #include <string.h>
@@ -44,7 +45,7 @@ typedef struct {
 } Context;
 
 static atomic_bool stop_restore;
-static atomic_uint progress;
+static atomic_uint progress,local_copy_stage;
 
 unsigned restore_progress(void) { return atomic_load(&progress); }
 
@@ -62,6 +63,7 @@ void restore_request_cancel(void) { atomic_store(&stop_restore, true); }
 void restore_clear_cancel(void)
 {
     atomic_store(&progress, 0);
+    atomic_store(&local_copy_stage,0);
     atomic_store(&stop_restore, false);
 }
 static bool running(void) { return !atomic_load(&stop_restore); }
@@ -752,13 +754,36 @@ void restore_inspect(const char *mount, RestoreIncident *incident)
     inspect_restore(mount,incident,&plan);
 }
 
-bool restore_recover(const char *mount, RestoreIncident *incident)
+static bool recovery_matches(const RestorePlan *plan,const RestoreRecoveryReview *review,bool pending){
+    if(!review)return true; /* global recovery retains existing behavior */
+    if(plan->title!=review->title||plan->usb!=review->usb||review->pending!=pending||
+       plan->count!=review->count||crc32(0,(const Bytef *)plan,sizeof(*plan))!=review->checksum)return false;
+    for(size_t i=0;i<plan->count;i++)if(plan->profiles[i].map.source!=review->maps[i].source||
+       plan->profiles[i].map.target!=review->maps[i].target)return false;
+    return true;
+}
+bool restore_recovery_review(const char *mount,uint64_t title,bool usb,RestoreRecoveryReview *review){
+    if(!review||!title)return false;
+    *review=(RestoreRecoveryReview){0};RestoreIncident incident={0};RestorePlan plan;
+    bool pending=inspect_restore(mount,&incident,&plan);
+    if(!pending){
+        if(incident.pending||!incident.can_retry)return false;
+        char retry[420];if(!disk_path(retry,sizeof(retry),mount,"creamcloud-restauracion.reintento")||!read_plan(retry,&plan))return false;
+    }
+    if(plan.title!=title||plan.usb!=usb)return false;
+    review->title=plan.title;review->usb=plan.usb;review->pending=pending;
+    review->checksum=crc32(0,(const Bytef *)&plan,sizeof(plan));review->count=plan.count;
+    for(size_t i=0;i<plan.count;i++)review->maps[i]=plan.profiles[i].map;
+    return true;
+}
+static bool restore_recover_checked(const char *mount, RestoreIncident *incident,const RestoreRecoveryReview *review)
 {
     RestorePlan plan;
     char journal[420], committed[420];
     if (!inspect_restore(mount,incident,&plan) ||
         !disk_path(journal,sizeof(journal),mount,"creamcloud-restauracion.pendiente") ||
         !disk_path(committed,sizeof(committed),mount,"creamcloud-restauracion.confirmada")) return false;
+    if(!recovery_matches(&plan,review,true)){incident_text(incident,"Cambió el registro de recuperación. Revísalo otra vez.");return false;}
     Context *ctx = open_context(&plan);
     if (!ctx) { incident->pending = true; incident_text(incident, "No se pudo abrir el almacenamiento para recuperar."); return false; }
     bool applied = committed_job(committed, plan.job);
@@ -767,6 +792,8 @@ bool restore_recover(const char *mount, RestoreIncident *incident)
     if (ok) incident_text(incident, applied ? "Restauración confirmada; limpieza completada." : "Se recuperó el estado anterior.");
     return ok;
 }
+
+bool restore_recover(const char *mount,RestoreIncident *incident){return restore_recover_checked(mount,incident,NULL);}
 
 // Index one live tree at a time. Match exact, case-sensitive relative names,
 // including empty directories, and allow ZIPs which omit parent directories.
@@ -1386,12 +1413,13 @@ bool restore_apply(const char *mount, const char *zip, uint64_t title, bool usb,
     return ok && finished;
 }
 
-bool restore_retry(const char *mount, RestoreIncident *incident)
+static bool restore_retry_checked(const char *mount, RestoreIncident *incident,const RestoreRecoveryReview *review)
 {
     char retry[420];
     RestorePlan plan;
     if (incident->pending || !disk_path(retry,sizeof(retry),mount,"creamcloud-restauracion.reintento") ||
         !read_plan(retry,&plan)) return false;
+    if(!recovery_matches(&plan,review,false)){incident_text(incident,"Cambió el registro de recuperación. Revísalo otra vez.");return false;}
     describe_incident(incident,&plan);
     Context *ctx = open_context(&plan);
     if (!ctx) return false;
@@ -1418,6 +1446,12 @@ bool restore_retry(const char *mount, RestoreIncident *incident)
     return restore_apply(mount, plan.zip, plan.title, plan.usb, maps, plan.count, incident);
 }
 
+bool restore_retry(const char *mount,RestoreIncident *incident){return restore_retry_checked(mount,incident,NULL);}
+bool restore_recovery_apply(const char *mount,const RestoreRecoveryReview *review,RestoreIncident *incident){
+    if(!review||!review->title||!review->count||review->count>BACKUP_PROFILES||!incident)return false;
+    return review->pending?restore_recover_checked(mount,incident,review):restore_retry_checked(mount,incident,review);
+}
+
 bool restore_discard(const char *mount, RestoreIncident *incident)
 {
     if (incident->pending) return false;
@@ -1440,4 +1474,97 @@ bool restore_log(const char *mount, const RestoreIncident *incident)
     if (!log) return false;
     bool ok = fwrite(text,1,(size_t)n,log) == (size_t)n;
     return fclose(log) == 0 && ok;
+}
+
+/* Probe one exact registered local account on the selected physical volume.
+ * No fallback to the other volume and no ACP directory registration. */
+bool restore_local_account(const SaveExport *game,LocalCopyAccount *account){
+    if(!game||!account)return false;
+    account->ready=false;account->bytes=account->root_entry=account->root_modified=account->root_created=account->last_modified=0;
+    if(!account->id||(uint32_t)(game->title_id>>32)!=0x00050000||!running())return false;
+    RestorePlan plan={.title=game->title_id,.usb=game->usb,.count=1};
+    plan.profiles[0].map.target=account->id;
+    Context *ctx=open_context(&plan);if(!ctx)return false;
+    char root[180];destination(ctx,account->id,root,sizeof(root));
+    FSStat st;FSTime latest=0;unsigned remaining=8192;uint64_t bytes=0;
+    const ACPDeviceType device=game->usb?ACP_DEVICE_TYPE_USB:ACP_DEVICE_TYPE_MLC;
+    bool ok=directory(ctx,ctx->base)==1&&published_profiles(ctx)&&
+        (ACPGetTitleSaveMetaXml(game->title_id,&ctx->meta,device)==ACP_RESULT_SUCCESS||
+         ACPGetTitleMetaXml(game->title_id,&ctx->meta)==ACP_RESULT_SUCCESS)&&ctx->meta.account_save_size&&
+        FSGetStat(&ctx->fs,&ctx->cmd,root,&st,FS_ERROR_FLAG_ALL)==FS_STATUS_OK&&
+        preview_target_tree(ctx,root,0,&remaining,&bytes,&latest)&&bytes>0&&running();
+    if(ok){
+        account->bytes=bytes;account->root_entry=st.entryId;account->root_created=st.created;
+        account->root_modified=st.modified;account->last_modified=latest;account->ready=true;
+    }
+    close_context(ctx);return ok;
+}
+
+unsigned restore_local_copy_stage(void){return atomic_load(&local_copy_stage);}
+static bool local_copy_current(const LocalCopyPlan *plan){
+    LocalCopyAccount source=plan->source,target=plan->target;
+    return restore_local_account(&plan->game,&source)&&restore_local_account(&plan->game,&target)&&
+        local_copy_same_account(&plan->source,&source)&&local_copy_same_account(&plan->target,&target);
+}
+bool restore_local_copy(const char *mount,const LocalCopyPlan *plan,RestoreIncident *incident){
+    if(!incident)return false;
+    *incident=(RestoreIncident){0};atomic_store(&local_copy_stage,1);
+    if(!mount||!*mount||!local_copy_valid_plan(plan)){
+        incident_text(incident,"Elige dos cuentas distintas con partida registrada.");return false;
+    }
+    incident->title_id=plan->game.title_id;incident->usb=plan->game.usb;
+    /* Never supersede another restoration or its retry. */
+    RestoreIncident prior={0};restore_inspect(mount,&prior);
+    char pending[420],retry[420];struct stat previous;
+    if(prior.pending||prior.can_retry||
+       !disk_path(pending,sizeof(pending),mount,"creamcloud-restauracion.pendiente")||
+       !disk_path(retry,sizeof(retry),mount,"creamcloud-restauracion.reintento")||
+       stat(pending,&previous)==0||errno!=ENOENT||stat(retry,&previous)==0||errno!=ENOENT){
+        *incident=prior;incident->pending=true;
+        incident_text(incident,"Completa la recuperación pendiente antes de copiar.");return false;}
+    if(!local_copy_current(plan)){
+        incident_text(incident,"Las partidas o cuentas cambiaron. Vuelve a elegir los destinos.");return false;
+    }
+    /* Unique, exclusive SD staging file. This file contains ONLY the source
+       account; the journal owns it if rollback/retry is needed. */
+    char path[420],name[150];
+    snprintf(name,sizeof(name),".creamcloud-copia-local-%016llx-%08x-%08x-%llx.zip",
+        (unsigned long long)plan->game.title_id,(unsigned)plan->source.id,(unsigned)plan->target.id,(unsigned long long)OSGetTime());
+    if(!disk_path(path,sizeof(path),mount,name)){
+        incident_text(incident,"No se pudo preparar el archivo temporal de la SD.");return false;}
+    int fd=open(path,O_CREAT|O_EXCL|O_WRONLY,0600);
+    if(fd<0){incident_text(incident,"No se pudo crear el archivo temporal de la SD.");return false;}
+    FILE *file=fdopen(fd,"wb");
+    if(!file){close(fd);remove(path);incident_text(incident,"No se pudo abrir el archivo temporal de la SD.");return false;}
+    ArchiveProfile profile={.id=plan->source.id};
+    snprintf(profile.name,sizeof(profile.name),"%s",plan->source.name);
+    const char *error=NULL;char detail[180];
+    bool ok=archive_save(file,&plan->game,&profile,1,running,true,&error,detail,sizeof(detail))&&fflush(file)==0;
+    if(ok&&fsync(fileno(file))!=0&&errno!=ENOSYS&&errno!=ENOTSUP)ok=false;
+    if(fclose(file)!=0)ok=false;
+    /* backup_read has a hard 128 MiB verifier cap. Explain that refusal
+       instead of implying corruption or attempting an unverifiable restore. */
+    struct stat packed;
+    if(ok&&stat(path,&packed)==0&&packed.st_size>128L*1024*1024){
+        remove(path);incident_text(incident,"El respaldo temporal supera el límite de verificación de 128 MiB. Sin cambios.");return false;
+    }
+    BackupInfo archive={0};RestoreMap original={plan->source.id,plan->source.id};unsigned same=0;
+    /* Verify exact identity, all payload CRCs and byte-for-byte source tree,
+       using the frozen physical volume instead of the archive fallback path. */
+    if(ok)ok=backup_read(path,&archive,NULL,NULL)&&archive.title_id==plan->game.title_id&&
+        !archive.multiple_games&&archive.game_count==1&&archive.count==1&&archive.profiles[0].id==plan->source.id&&
+        backup_verify_game(path,plan->game.title_id,running)&&
+        restore_compare(path,plan->game.title_id,plan->game.usb,&original,1,&same)&&same==1;
+    if(!ok||!running()||!local_copy_current(plan)){
+        remove(path);incident_text(incident,running()?"No se pudo verificar el origen o la partida cambió. Sin cambios.":"Copia cancelada. Sin cambios.");
+        return false;
+    }
+    atomic_store(&local_copy_stage,2);
+    const RestoreMap map={plan->source.id,plan->target.id};
+    /* Exactly one destination. restore_apply first compares, saves and
+       verifies its existing backup, then journals, stages, verifies and
+       rolls back on errors. It never receives source/common/other IDs. */
+    ok=restore_apply(mount,path,plan->game.title_id,plan->game.usb,&map,1,incident);
+    if(!incident->pending&&!incident->can_retry)remove(path);
+    return ok;
 }

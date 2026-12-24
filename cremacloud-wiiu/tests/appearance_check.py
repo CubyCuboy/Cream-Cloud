@@ -66,6 +66,21 @@ int main(void)
             const uint32_t rfills[]={retro->base,retro->surface,retro->panel};
             for(unsigned i=0;i<4;++i)for(unsigned j=0;j<3;++j)
                 assert(contrast(rtones[i],rfills[j])>=4.5);
+            const Palette *graphite=appearance_material_palette(theme,mode!=0,MATERIAL_GRAFITO);
+            const uint32_t gtones[]={graphite->text,graphite->secondary,graphite->primary,graphite->success};
+            const uint32_t gfills[]={graphite->base,graphite->surface,graphite->panel};
+            assert(graphite->name==p->name&&graphite->base!=p->base&&graphite->surface!=retro->surface);
+            for(unsigned i=0;i<4;i++)for(unsigned j=0;j<3;j++)assert(contrast(gtones[i],gfills[j])>=4.5);
+            const Palette *print=appearance_material_palette(theme,mode!=0,MATERIAL_SERIGRAFIA);
+            const uint32_t ptones[]={print->text,print->secondary,print->primary,print->success};
+            const uint32_t pfills[]={print->base,print->surface,print->panel};
+            assert(print->name==p->name&&print->primary!=p->primary&&print->surface!=graphite->surface);
+            for(unsigned i=0;i<4;i++)for(unsigned j=0;j<3;j++)assert(contrast(ptones[i],pfills[j])>=4.5);
+            const uint32_t rail=mode?appearance_mix_tone(print->base,0x000000ff,35):appearance_mix_tone(print->text,print->primary,14);
+            const uint32_t rail_ink=mode?print->text:print->surface;
+            assert(contrast(rail_ink,rail)>=4.5);
+            const unsigned alpha=mode?62:94;
+            assert(contrast(appearance_mix_tone(rail_ink,print->primary,alpha),appearance_mix_tone(rail,print->primary,alpha))>=4.5);
             const uint32_t quiet=appearance_skeleton(p,0),shimmer=appearance_skeleton(p,500);
             assert(quiet!=p->surface && shimmer!=quiet && quiet==appearance_skeleton(p,1000));
             assert(contrast(shimmer,p->surface)>contrast(quiet,p->surface));
@@ -79,16 +94,17 @@ int main(void)
                 unsigned shadow[]={cast>>24,cast>>16&255,cast>>8&255};
                 for(unsigned a=0;a<3;++a)for(unsigned b=0;b<3;++b)
                     if(rgb[a]>rgb[b])assert(shadow[a]<=shadow[b]); /* 180 degree hue reflection */
-                assert(light(cast)<light(style->base));
+                if(solid!=MATERIAL_MUSICA)assert(light(cast)<light(style->base));
+                else{assert(style->base==0x000000ff&&style->surface==style->base&&style->panel==style->base);assert(appearance_effective_dark(solid,false));const uint32_t tones[]={style->text,style->secondary,style->primary,style->success};for(unsigned i=0;i<4;i++)assert(contrast(tones[i],style->base)>=4.5);}
                 const uint32_t band=appearance_section_fill(style,style->surface);
-                assert(light(band)<light(style->surface) && contrast(band,style->text)>=4.5);
+                assert((solid==MATERIAL_MUSICA?band==style->surface:light(band)<light(style->surface)) && contrast(band,style->text)>=4.5);
                 assert(contrast(band,style->primary)>=3.0);
-                AppearancePrefs desired={.theme=theme,.notch=53,.solid=solid,.dark=dark!=0};
+                AppearancePrefs desired={.theme=theme,.notch=53,.solid=solid,.dark=dark!=0,.music_theme=theme+1};
                 FILE *file=tmpfile();
                 assert(file && appearance_write(file,desired));
                 rewind(file);
                 AppearancePrefs saved=appearance_read(file);
-                assert(saved.theme==theme && saved.solid==desired.solid && saved.dark==desired.dark && saved.notch==53);
+                assert(saved.theme==theme && saved.solid==desired.solid && saved.dark==desired.dark && saved.notch==53&&saved.music_theme==theme+1);
                 fclose(file);
             }
         }
@@ -109,7 +125,7 @@ int main(void)
     assert(!invalid.theme && invalid.solid && !invalid.notch && !invalid.dark);
     const AppearancePrefs malformed=parse("");
     assert(!malformed.theme && !malformed.solid && !malformed.notch && !malformed.dark);
-    puts("All Aero, Solid and Retro palettes meet 4.5:1 on text, complementary casts and darker section bands, all 42 appearance combinations round-trip, and legacy preferences load.");
+    puts("All Aero, Solid, Retro, Grafito, Serigrafía and Music palettes meet 4.5:1 on text, complementary casts and darker section bands, all 84 appearance combinations round-trip, and legacy preferences load.");
     return 0;
 }
 """
@@ -126,6 +142,6 @@ with tempfile.TemporaryDirectory(prefix="cream-appearance-") as path:
     subprocess.run(cmd, cwd=tmp, check=True)
     subprocess.run([str(exe)], cwd=tmp, check=True)
 ui=(root / "ui.c").read_text(encoding="utf-8")
-assert "if(contains(appearance_light,x,y))return APPEARANCE_LIGHT;" in ui
+assert "appearance_choice_enabled(solid_style,APPEARANCE_LIGHT)" in ui
 assert "if(contains(appearance_dark,x,y))return APPEARANCE_DARK;" in ui
 assert "appearance_skeleton(palette,phase)" in ui and "appearance_skeleton(appearance_material_palette(current_theme,dark_mode,solid_style),ms)" in ui

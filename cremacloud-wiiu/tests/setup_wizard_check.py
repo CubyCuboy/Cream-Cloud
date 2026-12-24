@@ -17,7 +17,7 @@ int main(int argc,char **argv){
  w.first=true; w.prefs=(SetupOptions){.lang=0,.theme=6,.hover=1,.live=1};
  assert(setup_edit(&w,1,1) && w.prefs.lang==2);w.step=1;
  assert(setup_edit(&w,0,1)&&w.prefs.theme==0);assert(setup_edit(&w,6,-1)&&w.prefs.theme==6);
- assert(setup_edit(&w,7,1)&&w.prefs.dark);assert(setup_edit(&w,8,1)&&w.prefs.solid==1);assert(setup_edit(&w,8,1)&&w.prefs.solid==2);assert(setup_edit(&w,9,1)&&w.prefs.drawer);
+ assert(setup_edit(&w,7,1)&&w.prefs.dark);assert(setup_edit(&w,8,1)&&w.prefs.solid==1);assert(setup_edit(&w,8,1)&&w.prefs.solid==2);assert(setup_edit(&w,8,1)&&w.prefs.solid==MATERIAL_GRAFITO);assert(setup_edit(&w,8,1)&&w.prefs.solid==MATERIAL_SERIGRAFIA);assert(setup_edit(&w,8,1)&&w.prefs.solid==MATERIAL_MUSICA);assert(!setup_edit(&w,7,1)&&w.prefs.dark);assert(setup_edit(&w,0,1)&&w.prefs.music_theme==1&&w.prefs.theme==6);assert(setup_edit(&w,8,1)&&w.prefs.solid==MATERIAL_AERO);assert(setup_edit(&w,8,-1)&&w.prefs.solid==MATERIAL_MUSICA);assert(setup_edit(&w,8,-1)&&w.prefs.solid==MATERIAL_SERIGRAFIA);assert(!setup_edit(&w,SETUP_PATTERN_FIRST+PANEL_PATTERN_CIRCUIT,1));assert(setup_edit(&w,8,-1)&&w.prefs.solid==MATERIAL_GRAFITO);assert(setup_edit(&w,9,1)&&w.prefs.drawer);
  assert(setup_edit(&w,10,1)&&w.prefs.tv==1);assert(setup_edit(&w,11,1)&&w.prefs.grid==1);assert(setup_edit(&w,12,1)&&w.prefs.clock==1);
  assert(setup_edit(&w,SETUP_WALLPAPER_FIRST+WALLPAPER_LEAVES,1)&&w.prefs.wallpaper==WALLPAPER_LEAVES);
  assert(setup_edit(&w,SETUP_PATTERN_FIRST+PANEL_PATTERN_CIRCUIT,1)&&w.prefs.pattern==PANEL_PATTERN_CIRCUIT);
@@ -32,7 +32,7 @@ int main(int argc,char **argv){
  fputs("CCSETUP4 1 2 6 1 0 2 1 1 2 0 1 0 1 1 1 1 1 1 1 1 1 2 1\n",v4);fclose(v4);
  assert(setup_load_file(sd,"setup.draft",&restored)&&restored.prefs.wallpaper==WALLPAPER_ORIGINAL&&restored.prefs.display_staged&&restored.prefs.wallpaper_intensity==DECOR_NORMAL&&restored.prefs.pattern_intensity==DECOR_NORMAL);
  assert(setup_store(sd,&w,false));char p[512];setup_path(p,sizeof p,sd,"runtime.log");FILE *f=fopen(p,"wb");assert(f);fputs("first run log",f);fclose(f);
- assert(setup_probe(sd,&restored)==SETUP_RESUME && restored.step==SETUP_CONTROLS && restored.prefs.input_staged && restored.prefs.input.pointer_size==2 && !restored.prefs.input.touch_enabled && restored.prefs.button_style==1 && restored.prefs.display_staged && restored.prefs.grid==1 && restored.prefs.clock==1 && restored.prefs.tv==1 && restored.prefs.wallpaper==WALLPAPER_LEAVES && restored.prefs.pattern==PANEL_PATTERN_CIRCUIT && restored.prefs.wallpaper_intensity==DECOR_STRONG && restored.prefs.pattern_intensity==DECOR_SOFT);
+ assert(setup_probe(sd,&restored)==SETUP_RESUME && restored.step==SETUP_CONTROLS && restored.prefs.input_staged && restored.prefs.input.pointer_size==2 && !restored.prefs.input.touch_enabled && restored.prefs.button_style==1 && restored.prefs.display_staged && restored.prefs.grid==1 && restored.prefs.clock==1 && restored.prefs.tv==1 && restored.prefs.wallpaper==WALLPAPER_LEAVES && restored.prefs.pattern==PANEL_PATTERN_CIRCUIT && restored.prefs.wallpaper_intensity==DECOR_STRONG && restored.prefs.pattern_intensity==DECOR_SOFT&&restored.prefs.music_theme==1);
  w.step=SETUP_REVIEW;assert(setup_store(sd,&w,false));assert(setup_probe(sd,&restored)==SETUP_RESUME && restored.step==SETUP_REVIEW);
  assert(setup_store(sd,&w,true) && setup_done(sd));assert(!setup_exists(sd,"setup.draft"));
  assert(setup_probe(sd,&restored)==SETUP_EXISTING && setup_store(sd,&w,true));

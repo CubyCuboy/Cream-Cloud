@@ -58,7 +58,7 @@ static atomic_bool account_scan_done;
 static uint16_t account_matches[MAX_TITLES * 2];
 static ACPMetaXml metadata __attribute__((aligned(64)));
 static ACPSaveDirInfo dirs[MAX_SAVE_DIRS] __attribute__((aligned(64)));
-static uint8_t image_data[256 * 1024] __attribute__((aligned(64)));
+static uint8_t image_data[320 * 1024] /* RGBA 256x256 plus TGA/PNG headers */ __attribute__((aligned(64)));
 static uint32_t mii_pixels[ICON_MAX * ICON_MAX];
 static FSClient fs;
 static FSCmdBlock command, account_command;
@@ -612,7 +612,7 @@ static bool mii_icon(size_t user)
     return found;
 }
 
-static void cloud_avatar_source(int bytes,CloudMiiRaster *out,unsigned *best)
+static void cloud_avatar_source(int bytes,CloudMiiRaster *out,unsigned *best,const uint8_t *legacy)
 {
     unsigned width,height;
     if(bytes<=0||(size_t)bytes>sizeof(image_data)||
@@ -620,7 +620,8 @@ static void cloud_avatar_source(int bytes,CloudMiiRaster *out,unsigned *best)
     /* ACT/TGA pixels are in native Wii U RGBA byte order; PNG decodes RGBA. */
     CloudMiiRaster *candidate=malloc(sizeof(*candidate));
     if(!candidate)return;
-    if(cloud_mii_make_square((const uint8_t *)mii_pixels,width,height,candidate)){
+    if(cloud_mii_make_square((const uint8_t *)mii_pixels,width,height,candidate)&&
+       (!legacy||cloud_mii_source_matches((const uint8_t *)mii_pixels,width,height,candidate,legacy))){
         out->side=candidate->side;
         memcpy(out->rgba,candidate->rgba,(size_t)out->side*out->side*4);
         *best=width*height;
@@ -628,7 +629,7 @@ static void cloud_avatar_source(int bytes,CloudMiiRaster *out,unsigned *best)
     free(candidate);
 }
 
-bool saves_cloud_avatar(uint32_t id,CloudMiiRaster *out)
+bool saves_cloud_avatar_for_preview(uint32_t id,CloudMiiRaster *out,const uint8_t *legacy)
 {
     if(!id||!out||!accounts_open||loading_catalog)return false;
     out->side=0;
@@ -640,16 +641,21 @@ bool saves_cloud_avatar(uint32_t id,CloudMiiRaster *out)
             size_t bytes=0;
             if(act_image(&bytes,image_data,sizeof(image_data),type,slot)==0 &&
                bytes>0&&bytes<=sizeof(image_data)&&act_id(slot)==id)
-                cloud_avatar_source((int)bytes,out,&best);
+                cloud_avatar_source((int)bytes,out,&best,legacy);
         }
         break;
     }
     char path[128];
     snprintf(path,sizeof(path),"/vol/storage_mlc01/usr/save/system/act/%08x/miiimg00.dat",(unsigned)id);
     const int bytes=read_icon_file(path,&account_command,image_data,sizeof(image_data));
-    cloud_avatar_source(bytes,out,&best);
+    cloud_avatar_source(bytes,out,&best,legacy);
     pthread_mutex_unlock(&disk_cache_lock);
     return best!=0&&out->side!=0;
+}
+
+bool saves_cloud_avatar(uint32_t id,CloudMiiRaster *out)
+{
+    return saves_cloud_avatar_for_preview(id,out,NULL);
 }
 
 static void *load_account_picture(void *unused)

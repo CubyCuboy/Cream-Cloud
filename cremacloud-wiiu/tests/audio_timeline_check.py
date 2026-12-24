@@ -58,14 +58,19 @@ track=root/'content/system-music/saucer-lane-01.mp3'
 if not track.is_file(): track=next((root/'content').rglob('saucer-lane-01.mp3'))
 source='#define TRACK "'+track.as_posix().replace('"','\\"')+'"\n'+source
 contact=cut(m,'typedef struct {bool active;unsigned kind,value;','static int controller_preview_remote')
+h=(root/'ui.h').read_text('utf8')
+slider_first=next(line for line in h.splitlines() if line.startswith('#define UI_MUSIC_SLIDER_FIRST '))
+settings_pages=next(line for line in h.splitlines() if line.startswith('enum { UI_LANGUAGE_PAGE=18,'))
 second=r'''
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
 typedef struct{unsigned audio_slider_active,settings_selected,settings_page,rest_seek_preview;bool resting,settings_open;} UiView;
-enum{UI_EFFECTS_PAGE=21,SOUND_ACCEPT};
+'''+slider_first+'\n'+settings_pages+r'''
+enum{SOUND_ACCEPT};
 static unsigned control_kind,level,persist_count,preview_count,seek_count;static bool valid=true;
-static unsigned applied_seek;static bool preview_held;
+static unsigned applied_seek,draft_value,draft_changes;static bool preview_held;
+static bool ui_music_custom_slider(UiView *v,unsigned k,unsigned p){assert(v->settings_page==UI_MUSIC_CUSTOM_PAGE&&k>=UI_MUSIC_SLIDER_FIRST);draft_value=p;draft_changes++;return true;}
 static void audio_remote_preview_hold(bool held){preview_held=held;}
 static bool ui_audio_slider_valid(const UiView *v,unsigned k){return valid&&k==control_kind;}
 static int ui_audio_slider_hit(const UiView *v,int x,int y,int *l,int *r){if(!valid||y!=40)return -1;*l=100;*r=200;return control_kind;}
@@ -85,6 +90,17 @@ int main(void){UiView v={0};v.settings_open=true;v.settings_page=2;bool dirty=fa
  assert(audio_slider_contact(&v,1,false,false,false,0,0,240,&dirty)&&seek_count==1&&applied_seek==9000);
  assert(audio_slider_contact(&v,1,true,true,false,150,40,260,&dirty));valid=false;
  assert(audio_slider_contact(&v,1,false,false,true,0,0,280,&dirty)&&seek_count==1);
+ /* Visual customization shares ownership, but never changes/persists audio
+    levels nor seeks. Both pointer sources update the live staged value. */
+ valid=true;v.resting=false;v.settings_page=UI_MUSIC_CUSTOM_PAGE;control_kind=UI_MUSIC_SLIDER_FIRST+3;
+ unsigned saved_level=level,saved_persist=persist_count,saved_seek=seek_count;
+ for(unsigned source=0;source<2;source++){
+   assert(audio_slider_contact(&v,source,true,true,false,125,40,300+source*100,&dirty)&&v.settings_selected==3&&draft_value==25);
+   assert(audio_slider_contact(&v,source,false,true,false,210,100,320+source*100,&dirty)&&draft_value==100);
+   assert(audio_slider_contact(&v,source,false,false,false,0,0,340+source*100,&dirty)&&!v.audio_slider_active);
+   assert(level==saved_level&&persist_count==saved_persist&&seek_count==saved_seek);
+ }
+ assert(draft_changes==4);
  return 0;}
 '''
 for i,src in enumerate((source,second)):

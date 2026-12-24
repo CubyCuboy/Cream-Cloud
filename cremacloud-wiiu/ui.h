@@ -11,12 +11,15 @@
 #include "send_queue.h"
 #include "saves.h"
 #include "rest_display.h"
+#include "rest_player_layout.h"
 #include "now_playing_state.h"
 #include "touch_fx.h"
 #include "preview_alerts.h"
 #include "notice_center.h"
 #include "preview_peers.h"
 #include "wiimote_pointer.h"
+#include "control_press.h"
+#include "help_catalog.h"
 
 typedef enum { UI_IDLE, UI_SCANNING, UI_VERIFYING, UI_RECONNECTING } UiActivity;
 enum { CONNECTION_LIMIT = LAN_MAX_SERVERS * 2 };
@@ -40,13 +43,19 @@ enum { DOCK_LINKS, DOCK_TRANSFERS, DOCK_DOWNLOADS, DOCK_ALERTS, DOCK_TAB_COUNT }
 enum { DOCK_PEER_TEST, DOCK_PEER_IP, DOCK_PEER_DROP, DOCK_SESSION_IP,
        DOCK_SESSION_CLOSE, DOCK_SESSION_STOP, DOCK_LINK_ACTION_COUNT };
 enum { CLOUD_FOCUS_LOCATIONS, CLOUD_FOCUS_FILES, CLOUD_FOCUS_DETAILS, CLOUD_FOCUS_PROFILE };
-enum { SAVE_CONTEXT_LAYERS=3 };
+enum { SAVE_CONTEXT_LAYERS=2 };
 unsigned ui_save_actions(unsigned layer,const int **actions);
-typedef enum { TRANSFER_NONE, TRANSFER_SCOPE, TRANSFER_ACTIONS, TRANSFER_TARGETS, TRANSFER_RESULT, TRANSFER_CONFIRM, TRANSFER_ACCOUNT_ONLINE, TRANSFER_LAN_REVIEW } TransferPage;
+enum { SAVE_GLYPH_NONE,SAVE_GLYPH_SD,SAVE_GLYPH_LAN,SAVE_GLYPH_CLOUD,SAVE_GLYPH_COPY_SEND,
+       SAVE_GLYPH_PROFILE,SAVE_GLYPH_RESTORE,SAVE_GLYPH_HISTORY,SAVE_GLYPH_STAR,SAVE_GLYPH_MARK };
+typedef struct { int command;unsigned label,glyph;bool enabled; } UiSaveAction;
+UiSaveAction ui_save_action(size_t game,int command,bool account_games);
+bool ui_concentration_first_painted(const CcFocusModal *m);
+typedef enum { TRANSFER_NONE, TRANSFER_SCOPE, TRANSFER_ACTIONS, TRANSFER_TARGETS, TRANSFER_RESULT, TRANSFER_CONFIRM, TRANSFER_ACCOUNT_ONLINE, TRANSFER_LAN_REVIEW, TRANSFER_LOCAL_COPY } TransferPage;
 typedef struct {
     TransferPage page;
     bool all, profile_backup, account, selection, received, multimedia, media_many;
     bool fixed_action, scope_required, scope_confirmed, scope_favorite_pending;
+    bool local_copy_painted;
     bool lan_slot_ready,lan_slot_approved,lan_slot_painted;unsigned lan_slot_first;
     unsigned lan_slot_state[QUEUE_MAX_TARGETS],lan_slot_matches[QUEUE_MAX_TARGETS];
     AccountOnlineChoice account_online;
@@ -95,6 +104,7 @@ typedef struct {
     bool file_storage_focus;
     unsigned home_selected, offer_selected, media_delete_revision;
     unsigned save_control, save_panel_choice, save_panel_layer, workspace_cursor;
+    bool save_panel_backward;
     bool workspace_nav, gallery_filter_nav, resting;
     bool now_playing;
     NowPlayingState now_music;
@@ -106,6 +116,7 @@ typedef struct {
     unsigned rest_sleep_choice;
     unsigned sensor_bar_status;
     unsigned rest_controller_cursor,rest_controller_mask,rest_disconnect_target;
+    unsigned rest_power_stage,rest_power_keep;uint32_t rest_power_signature;bool rest_gamepad_live;
     unsigned rest_controller_kinds[4];
     size_t rest_rockola_cursor;
     uint64_t rest_volume_tap;
@@ -113,6 +124,7 @@ typedef struct {
     uint64_t rest_started, rest_pour_started;
     TouchFx touch_fx;
     bool gamepad_control,wiimote_control,nunchuk_control;
+    uint8_t controller_press[CC_PRESS_KEYS],controller_stick_press[CC_PRESS_KEYS];
     unsigned rest_nunchuk_mask;
     unsigned controller_kind,controller_battery,controller_battery_max;
     bool controller_battery_valid,controller_charging;
@@ -126,6 +138,10 @@ typedef struct {
     bool rest_display_error;
     unsigned gallery_filter_cursor,gallery_action_focus;
     bool save_panel, received_actions, received_picker, received_more;
+    bool game_backup_review_painted;
+    uint32_t game_backup_accounts[12];
+    size_t game_backup_account_count,game_backup_recovery_first;
+
     unsigned lan_action,lan_detail_action,lan_detail_ops_page, received_choice;
     bool lan_ip_open, lan_show_ip, lan_live_status, lan_private_ips,lan_detail_open;
     LanServer lan_detail_peer;
@@ -144,7 +160,8 @@ typedef struct {
     unsigned dock_tab, cloud_column, cloud_location;
     uint64_t notch_pinned;
     bool dock_details, dock_show_ip;
-    unsigned storage_action;
+    unsigned storage_action,system_entry;
+    bool update_from_system_storage;
     const struct PeerDropPlan *drop_plan;
     bool dock_close_confirm, dock_stop_confirm;
     int dock_focus, dock_link_focus;
@@ -222,6 +239,7 @@ typedef struct {
     char query[41], rename[241], settings_notice[120], queue_notice[100];
     UiTransfer transfer;
     unsigned animation_ms;
+    CcHelpState help;
 } UiView;
 
 bool ui_init(const char *sd_mount);
@@ -250,6 +268,8 @@ bool ui_scroll_lock_pointer(int,int *,int *);
 void ui_draw_scroll(const UiView *);
 size_t ui_scroll_dock_base(size_t);
 int ui_touch(int x, int y, const UiView *view);
+bool ui_now_playing_toast_at(const UiView *view,int x,int y);
+bool ui_now_playing_allowed(const UiView *view);
 int ui_audio_slider_hit(const UiView *v,int x,int y,int *left,int *right);
 bool ui_audio_slider_valid(const UiView *v,unsigned kind);
 bool ui_concentration_rect(const UiView *,int,int,int,CcFocusRect *);
@@ -258,11 +278,12 @@ void ui_hover_sample(const UiView *view,bool valid,int x,int y,uint64_t ms);
 enum { UI_LOCAL = -1, UI_CLOUD = -2, UI_SEARCH = -3, UI_NONE = -4,
        UI_HOST = -5, UI_STOP = -6, UI_SAVED = -7, UI_BACK = -8, UI_FIND_GAME = -9, UI_PREVIOUS = -10, UI_NEXT = -11, UI_TRANSFER = -12, UI_ALL = -13, UI_ONE = -14, UI_SEND = -15, UI_QUEUE = -16, UI_SETTINGS = -17, UI_COPY = -18, UI_PROFILE_BACKUP = -19, UI_MARK = -20, UI_QUEUE_DETAIL = -21, UI_QUEUE_LOG = -22, UI_DRIVE = -23, UI_DRIVE_REFRESH = -24, UI_DRIVE_PAGE = -25, UI_DRIVE_UNLINK = -26, UI_DRIVE_BACK = -27, UI_DRIVE_TARGET = -28, UI_DRIVE_STORAGE = -29, UI_DRIVE_REMOVE = -30, UI_DRIVE_RENAME = -31, UI_DRIVE_TRASH = -32, UI_DRIVE_SEND = -33, UI_DRIVE_UPLOAD = -34, UI_DRIVE_LOG = -35, UI_DRIVE_SLOT = -36, UI_DRIVE_GAME = -37, UI_DRIVE_EXPORT = -38, UI_CONNECTIONS = -39, UI_TEST_LINK = -40, UI_TEST_ALL = -41, UI_DROP_LINK = -42, UI_GALLERY = -43, UI_MEDIA_RECEIVED = -44, UI_MEDIA_CAPTURES = -45, UI_MEDIA_SEND = -46, UI_VERIFY_BACK = -47, UI_SEND_LAN = -48, UI_HOME = -49, UI_HISTORY = -50, UI_RECEIVED = -51, UI_MEDIA_INFO = -52, UI_MEDIA_MARK = -53, UI_MEDIA_TRASH = -54, UI_MEDIA_CLOUD = -55, UI_OFFER_ONCE = -56, UI_OFFER_SESSION = -57, UI_OFFER_ALWAYS = -58, UI_OFFER_DENY = -59, UI_DRIVE_MATCH = -60, UI_DRIVE_CLONE_ALL = -61, UI_DRIVE_CONTENTS = -62, UI_OFFER_REVIEW = -63, UI_SAVE_ORDER = -64, UI_SAVE_FAVORITES = -65, UI_SAVE_FAVORITE = -66, UI_SAVE_PANEL_PROFILES = -67, UI_DOCK_ALERTS = -68, UI_DOCK_LINKS = -69, UI_DOCK_QUEUE = -70, UI_DOCK_DISMISS = -71, UI_RECEIVED_ACTIONS = -72, UI_RECEIVED_PICK = -73, UI_RECEIVED_APPLY = -74, UI_RECEIVED_MORE = -75, UI_DOCK_PREVIOUS = -76, UI_DOCK_NEXT = -77, UI_RECEIVED_MEDIA = -78, UI_RECEIVED_INCIDENTS = -79, UI_SENT = -80, UI_SAVE_ACCOUNTS = -81, UI_ACCOUNT_NETWORK = -82, UI_ACCOUNT_BACKUP = -83, UI_CLOUD_SAVES = -84, UI_CLOUD_GALLERY = -85, UI_CLOUD_ACCOUNTS = -86, UI_CLOUD_PREVIOUS = -87, UI_CLOUD_NEXT = -88, UI_ACCOUNT_GAMES = -89, UI_ACCOUNT_MARKED = -90, UI_ACCOUNT_COMPLETE = -91, UI_ACCOUNT_ONLINE = -92, UI_SAVE_GAMES_TAB = -93, UI_SAVE_ACCOUNTS_TAB = -94, UI_FILES = -95, UI_FILES_OPEN = -96, UI_FILES_REFRESH = -97, UI_FILES_DELETE = -98, UI_ISSUES_IN = -99, UI_ISSUES_OUT = -100, UI_ISSUES_DRIVE = -101, UI_ISSUES_CLEAR = -102, UI_FILES_STORAGE = -103, UI_DOCK_DOWNLOADS = -104, UI_SAVE_LAYER = -105, UI_MEDIA_FULL = -106, UI_MEDIA_CONTROLS = -107, UI_VIDEO_PLAY = -108, UI_VIDEO_BACK = -109, UI_VIDEO_FORWARD = -110, UI_DOCK_DETAILS = -111, UI_LAN_IP = -112, UI_LAN_SHOW_IP = -113, UI_SAVE_LAYER_PREVIOUS = -114, UI_SAVE_PIN = -115, UI_SAVE_REVIEW = -116, UI_SAVE_MANAGE = -117, UI_HISTORY_TAB0 = -118, UI_HISTORY_TAB1 = -119, UI_HISTORY_TAB2 = -120, UI_HISTORY_TAB3 = -121, UI_HISTORY_TAB4 = -122, UI_MEDIA_FILTER_ALL = -123, UI_MEDIA_FILTER_PHOTOS = -124, UI_MEDIA_FILTER_VIDEOS = -125, UI_DOCK_PIN_HEADER = -126, UI_DOCK_PIN_ROW0 = -127, UI_DOCK_PIN_ROW1 = -128, UI_DOCK_PIN_ROW2 = -129, UI_DOCK_PIN_ROW3 = -130, UI_LAN_PEER_IP0 = -131, UI_LAN_PEER_ACTION0 = -137, UI_NAV0 = -143, UI_NAV_TOGGLE = -151, UI_MEDIA_FILTER_AUDIO = -152, UI_MUSIC_PARENT = -189, UI_MUSIC_ROOT = -190, UI_REST_HOLD = -153, UI_REST_RESUME = -154, UI_CLOUD_INSPECT = -170, UI_CLOUD_INSPECT_ACTION = -171, UI_CLOUD_DOWNLOAD = -172, UI_REST_SLEEP = -180, UI_REST_MUSIC = -175, UI_REST_NEXT = -176, UI_REST_PREV = -177, UI_REST_MUTE = -178, UI_REST_LOOP = -179 };
 enum { UI_NOW_OPEN=-2500, UI_NOW_CLOSE=-2501, UI_NOW_PREVIOUS=-2502,
-       UI_NOW_PAUSE=-2503, UI_NOW_NEXT=-2504, UI_NOW_VOLUME=-2505, UI_NOW_SEEK=-2506 };
+       UI_NOW_PAUSE=-2503, UI_NOW_NEXT=-2504, UI_NOW_VOLUME=-2505, UI_NOW_SEEK=-2506,
+       UI_NOW_MUTE=-2507, UI_NOW_REPEAT=-2508, UI_NOW_ORDER=-2509, UI_NOW_ORDER_ROW0=-2510 };
 enum { UI_REST_ROCKOLA=-241, UI_REST_VOL_DOWN=-242, UI_REST_VOL_UP=-243,
        UI_REST_ROCKOLA_CLOSE=-244, UI_REST_ROCKOLA_PARENT=-245, UI_REST_ROCKOLA_LIBRARY=-246, UI_REST_ROCKOLA_ORDER=-247,
        UI_REST_ROCKOLA_FAVORITE_0=-10000, UI_REST_ROCKOLA_EXCLUDE_0=-13000, UI_ROCKOLA_ACTION_LIMIT=2304 };
-enum { UI_ROCKOLA_ROWS=5, UI_SAVE_VERSION_HISTORY=-560,UI_SAVE_LOCATION_FILTER=-561,UI_SAVE_DATE_FILTER=-562,UI_STORAGE_CACHE=-563 };
+enum { UI_ROCKOLA_ROWS=5, UI_SAVE_VERSION_HISTORY=-560,UI_SAVE_LOCATION_FILTER=-561,UI_SAVE_DATE_FILTER=-562,UI_STORAGE_CACHE=-563, UI_SAVE_COPY_ACCOUNT=-564, UI_LOCAL_COPY_ACCOUNT0=-565, UI_LOCAL_COPY_CONFIRM=-577, UI_LOCAL_COPY_PREV=-578, UI_LOCAL_COPY_NEXT=-579, UI_GAME_BACKUP_RECOVERY=-580 };
 enum { UI_VIDEO_RESUME=-532,UI_VIDEO_RESTART=-533,UI_ISSUE_ACTIONS=-534,UI_ISSUE_EXECUTE=-535 };
 size_t ui_rockola_first(size_t cursor,size_t count);
 
@@ -343,7 +364,7 @@ size_t ui_save_grid_move(size_t selected,size_t count,int dx,int dy);
 size_t ui_save_grid_page(size_t selected,size_t count,int dir);
 /* Hint styles are visual only: input mappings and hardware support do not change. */
 enum { UI_INPUT_SETTINGS_PAGE=14, UI_INPUT_SETTINGS_TILE=7 };
-enum { UI_NOTCH_PREVIEW_PAGE=17, UI_NOTCH_PREVIEW_OPTION=8,UI_NOTCH_POPUPS_OPTION=9, NOTCH_PREVIEW_SCENARIOS=5 };
+enum { UI_NOTCH_PREVIEW_PAGE=17, UI_NOTCH_PREVIEW_OPTION=8,UI_NOTCH_POPUPS_OPTION=9, UI_NOTCH_MUSIC_OPTION=10, NOTCH_PREVIEW_SCENARIOS=5 };
 enum { UI_NOTCH_DEMO_PREV=-280,UI_NOTCH_DEMO_NEXT=-281,UI_NOTCH_DEMO_PLAY=-282,
        UI_NOTCH_DEMO_TAB_PREV=-283,UI_NOTCH_DEMO_TAB_NEXT=-284,UI_NOTCH_DEMO_PIN=-285,
        UI_NOTCH_DEMO_ALERT=-286,UI_NOTCH_DEMO_TEST=-287,UI_DOCK_PEER_IP=-288,
@@ -351,7 +372,16 @@ enum { UI_NOTCH_DEMO_PREV=-280,UI_NOTCH_DEMO_NEXT=-281,UI_NOTCH_DEMO_PLAY=-282,
 enum { UI_GALLERY_PAIR=-221,UI_GALLERY_ZOOM=-222 };
 enum { GALLERY_TV,GALLERY_DRC,GALLERY_TOGETHER,GALLERY_DUAL };
 bool ui_gallery_dual_outputs(void);
-enum { UI_LANGUAGE_PAGE=18, UI_MOVEMENT_PAGE=20, UI_MOVEMENT_TILE=10, UI_EFFECTS_PAGE=21 };
+enum { UI_LANGUAGE_PAGE=18, UI_MOVEMENT_PAGE=20, UI_MOVEMENT_TILE=10, UI_EFFECTS_PAGE=21,UI_MUSIC_CUSTOM_PAGE=22 };
+enum { UI_SUPPORT_PAGE=23, UI_HELP_PAGE=24 };
+enum { UI_SUPPORT_OPEN=-580, UI_HELP_OPEN=-581, UI_HELP_SEARCH=-582, UI_HELP_CAT_PREV=-583,
+    UI_HELP_CAT_NEXT=-584, UI_HELP_PREV=-585, UI_HELP_NEXT=-586, UI_HELP_ROW0=-590 };
+bool ui_music_custom_open(UiView *v);
+void ui_music_custom_cancel(void);
+bool ui_music_custom_input(UiView *v,const char *mount,int hit,unsigned buttons);
+bool ui_music_custom_slider(UiView *v,unsigned kind,unsigned percent);
+#define UI_MUSIC_SLIDER_FIRST 100u
+enum { UI_MC_UP=1u,UI_MC_DOWN=2u,UI_MC_LEFT=4u,UI_MC_RIGHT=8u,UI_MC_A=16u,UI_MC_B=32u,UI_MC_L=64u,UI_MC_R=128u,UI_MC_RESET=256u,UI_MC_SAVE=512u };
 enum { UI_EFFECT_PREVIEW_0=-2350 };
 enum { UI_REST_ORDER_OPEN=-2380, UI_REST_ORDER_0=-2381, UI_REST_ORDER_CLOSE=-2384,
        UI_REST_CONTROLLERS=-2385, UI_REST_CONTROLLER_0=-2386, UI_REST_CONTROLLER_CLOSE=-2391,
@@ -360,6 +390,9 @@ enum { UI_ONLINE_DUMP=-2480,UI_ONLINE_ACTIVE=-2481,UI_ONLINE_TARGET=-2482,UI_ONL
 enum { UPDATE_LAYER_NONE,UPDATE_LAYER_OFFER,UPDATE_LAYER_DIAGNOSTICS,UPDATE_LAYER_RECOVERY };
 enum { UI_UP_DIAG=-3100, UI_UP_ACTION0=-3101, UI_UPDATE_NOTES_INSTALLED=-3110, UI_UPDATE_RESTART=-3111, UI_UPDATE_VERSION_PREV=-3112, UI_UPDATE_VERSION_NEXT=-3113 };
 enum { UI_UPDATE_PAGE=16, UI_UPDATE_SETTINGS_TILE=8, UI_LANGUAGE_SETTINGS_TILE=9 };
+enum { UI_STORAGE_BACKUPS=-610, UI_STORAGE_NAND=-611, UI_STORAGE_INVENTORY_ROW0=-612,
+       UI_STORAGE_INVENTORY_PREV=-620, UI_STORAGE_INVENTORY_NEXT=-621, UI_STORAGE_INVENTORY_RELOAD=-622,
+       UI_STORAGE_APP_UPDATES=-623 };
 enum { UI_UPDATE_CHECK=-203, UI_UPDATE_INSTALL=-204, UI_UPDATE_CANCEL=-205, UI_UPDATE_EXIT=-206,
        UI_UPDATE_NOTES_UP=-207, UI_UPDATE_NOTES_DOWN=-208, UI_UPDATE_NOTES_FULL=-495, UI_MODAL_ROW0=-740 };
 unsigned ui_appearance_open(void);
@@ -404,3 +437,4 @@ int ui_received_tab(const UiView *view);
 size_t ui_settings_count(const UiView *view);
 
 enum { UI_REST_SLEEP_KEEP=-8100,UI_REST_SLEEP_DISCONNECT=-8101,UI_REST_SLEEP_CANCEL=-8102 };
+enum { UI_POWER_ALL=-8200,UI_POWER_KEEP=-8201,UI_POWER_LCD=-8202,UI_POWER_KEEP0=-8203 };

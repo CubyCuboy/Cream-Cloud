@@ -8,7 +8,7 @@ start=main.index('                    if(view.rest_volume_tap &&')
 end=main.index('                } else if(view.rest_volume_open',start)
 button=main[start:end]
 tick_start=main.index('            if(view.rest_volume_tap && rest_now-view.rest_volume_tap>370)')
-tick_end=main.index('            if(view.rest_order_phase==2)',tick_start)
+tick_end=main.index('            const bool order_toggle=',tick_start)
 tick=main[tick_start:tick_end]
 fixture=r'''
 #include <assert.h>

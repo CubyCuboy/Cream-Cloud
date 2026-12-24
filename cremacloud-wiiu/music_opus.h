@@ -72,7 +72,7 @@ static void music_convert_be32(unsigned char bytes[4],uint32_t value)
 {
     for(unsigned i=0;i<4;++i)bytes[i]=(unsigned char)(value>>((3-i)*8));
 }
-static bool music_convert_write(FILE *out,SwrContext *resampler,const AVFrame *frame,uint8_t *buffer,
+static bool music_convert_write(FILE *out,FILE *compare,long compare_end,SwrContext *resampler,const AVFrame *frame,uint8_t *buffer,
                                 uint32_t *frames)
 {
     uint8_t *planes[]={buffer};
@@ -84,7 +84,16 @@ static bool music_convert_write(FILE *out,SwrContext *resampler,const AVFrame *f
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
     for(int i=0;i<n*4;i+=2){uint8_t byte=buffer[i];buffer[i]=buffer[i+1];buffer[i+1]=byte;}
 #endif
-    if(n && fwrite(buffer,4,(size_t)n,out)!=(size_t)n)return false;
+    if(compare&&n){
+        const long offset=ftell(compare);const size_t bytes=(size_t)n*4;
+        if(offset<0||offset>compare_end||bytes>(uint64_t)(compare_end-offset))return false;
+        uint8_t actual[4096];
+        for(size_t i=0;i<bytes;){
+            size_t step=bytes-i<sizeof(actual)?bytes-i:sizeof(actual);
+            if(fread(actual,1,step,compare)!=step||memcmp(actual,buffer+i,step))return false;
+            i+=step;
+        }
+    }else if(out&&n&&fwrite(buffer,4,(size_t)n,out)!=(size_t)n)return false;
     *frames+=(uint32_t)n;
     return true;
 }
@@ -129,7 +138,7 @@ static int music_convert_stream(const AVFormatContext *input,MusicConvertFormat 
 }
 /* Local-only demux/decode to a temporary PCM WAV. The caller closes and
  * renames only on success, keeps the original input, and may cancel at any time. */
-static bool music_convert_output(FILE *source,FILE *out,MusicPickerKind kind,const atomic_bool *cancel)
+static bool music_convert_run(FILE *source,FILE *out,FILE *compare,long compare_end,MusicPickerKind kind,const atomic_bool *cancel)
 {
     if(fseek(source,0,SEEK_END))return false;
     const long length=ftell(source);
@@ -174,10 +183,18 @@ static bool music_convert_output(FILE *source,FILE *out,MusicPickerKind kind,con
     codec->max_samples=MUSIC_CONVERT_FRAME_CAP*8;
     codec->thread_count=1;
     if(avcodec_open2(codec,decoder,NULL)<0 ||
-       fwrite(wave,1,sizeof(wave),out)!=sizeof(wave))goto cleanup;
+       (out&&fwrite(wave,1,sizeof(wave),out)!=sizeof(wave)))goto cleanup;
     pcm=av_malloc(MUSIC_CONVERT_BUFFER_FRAMES*4u);
     if(!pcm)goto cleanup;
+#ifdef __WIIU__
+    unsigned comparison_packets=0;
+#endif
     while(!atomic_load(cancel)){
+#ifdef __WIIU__
+        /* Legacy cover identification is a background comparison, not
+           playback. Give the separate live music ring regular time slices. */
+        if(compare&&++comparison_packets%24u==0)SDL_Delay(1);
+#endif
         int status=av_read_frame(format,packet);
         const bool last=status==AVERROR_EOF;
         if(status<0 && !last)goto cleanup;
@@ -189,7 +206,7 @@ static bool music_convert_output(FILE *source,FILE *out,MusicPickerKind kind,con
                av_channel_layout_compare(&channels,&frame->ch_layout)){
                 if(frame->sample_rate<8000 || frame->sample_rate>192000 ||
                    frame->ch_layout.nb_channels<1 || frame->ch_layout.nb_channels>8)goto cleanup;
-                if(resampler && !music_convert_write(out,resampler,NULL,pcm,&frames))goto cleanup;
+                if(resampler && !music_convert_write(out,compare,compare_end,resampler,NULL,pcm,&frames))goto cleanup;
                 swr_free(&resampler);
                 av_channel_layout_uninit(&channels);
                 rate=frame->sample_rate;
@@ -200,14 +217,16 @@ static bool music_convert_output(FILE *source,FILE *out,MusicPickerKind kind,con
                                        &channels,sample_format,rate,0,NULL)<0 ||
                    swr_init(resampler)<0)goto cleanup;
             }
-            if(!music_convert_write(out,resampler,frame,pcm,&frames))goto cleanup;
+            if(!music_convert_write(out,compare,compare_end,resampler,frame,pcm,&frames))goto cleanup;
             av_frame_unref(frame);
         }
         if(status!=AVERROR(EAGAIN) && status!=AVERROR_EOF)goto cleanup;
         if(last){
             uint32_t art_bytes=0;
-            if(!resampler || !music_convert_write(out,resampler,NULL,pcm,&frames) ||
-               !frames || atomic_load(cancel) || !music_convert_art(source,out,&art_bytes))goto cleanup;
+            if(!resampler || !music_convert_write(out,compare,compare_end,resampler,NULL,pcm,&frames) ||
+               !frames || atomic_load(cancel))goto cleanup;
+            if(compare){good=ftell(compare)==compare_end;break;}
+            if(!out||!music_convert_art(source,out,&art_bytes))goto cleanup;
             const uint32_t bytes=frames*4;
             music_convert_le32(wave+4,36+bytes+art_bytes);
             music_convert_le32(wave+40,bytes);
@@ -226,6 +245,20 @@ cleanup:
     if(io){av_freep(&io->buffer);avio_context_free(&io);}
     else av_free(read);
     return good;
+}
+static bool music_convert_output(FILE *source,FILE *out,MusicPickerKind kind,const atomic_bool *cancel)
+{
+    return out&&music_convert_run(source,out,NULL,0,kind,cancel);
+}
+/* Strict full-stream comparison against an existing local converted WAV:
+ * the identical decoder/resampler/byte order, no player and no output file.
+ * A different duration or even one changed sample rejects the candidate. */
+static bool music_convert_matches(FILE *source,FILE *existing,MusicPickerKind kind,const atomic_bool *cancel)
+{
+    MusicWav wav;
+    if(!music_wav_open(existing,&wav)||wav.rate!=MUSIC_CONVERT_RATE||wav.channels!=2||
+       wav.end<=wav.start||fseek(existing,wav.start,SEEK_SET))return false;
+    return music_convert_run(source,NULL,existing,wav.end,kind,cancel);
 }
 #endif
 #endif

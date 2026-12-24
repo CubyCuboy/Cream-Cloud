@@ -9,6 +9,7 @@
     {2, "ComicHandArt · QuietPointer", "Quiet Pointer contributors", "MIT", "https://github.com/quietapps/QuietPointer/blob/main/QuietPointer/Cursor/HandCursorRenderer.swift"},
     {2, "Wii Homebrew Cursors 1.1a · Player 1 point & grab", "drmr", "Public domain (2010-06-05)", "https://wiibrew.org/w/index.php?title=Wii_Homebrew_Cursors&oldid=85291"},
     {2, "Wii U / Wii Remote / GamePad", "Nintendo", "Trademarks; no endorsement", "https://www.nintendo.com/"},
+    {2, "WiiU Controller Icon (design inspiration)", "Cars0Anime", "Reference only; original CreamCloud vector, no artwork copied", "https://www.deviantart.com/cars0anime/art/WiiU-Controller-Icon-263067429"},
     {2, "Google Drive", "Google", "Brand guidelines", "https://developers.google.com/workspace/drive/api/guides/branding"},
     {2, "GameTDB game covers", "GameTDB / respective game publishers", "Remote content; not a bundled art license", "https://www.gametdb.com/"},
     {3, "System / SD fonts", "Platform / selected font author", "System fonts not redistributed by CreamCloud", "https://github.com/CubyCuboy/Cream-Cloud"},

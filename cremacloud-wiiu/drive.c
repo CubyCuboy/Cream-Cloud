@@ -34,7 +34,7 @@
 #include <stdint.h>
 #include <zlib.h>
 
-enum { CODE, TOKEN, UPLOAD, REPLACE_SLOT, LIST, DOWNLOAD, RENAME, TRASH, OPEN_BACKUP, EXPORT, APPLY, RECOVER, RETRY, DISCARD, VERSION_HISTORY, VERSION_COMPARE, MII_LOOKUP, RESTORE_PREFLIGHT, SLOT_CHOICES };
+enum { CODE, TOKEN, UPLOAD, REPLACE_SLOT, LIST, DOWNLOAD, RENAME, TRASH, OPEN_BACKUP, EXPORT, APPLY, RECOVER, RETRY, DISCARD, VERSION_HISTORY, VERSION_COMPARE, MII_LOOKUP, RESTORE_PREFLIGHT, SLOT_CHOICES, LOCAL_ACCOUNT_SCAN, LOCAL_ACCOUNT_APPLY, SCOPED_RECOVERY };
 enum { DRIVE_DOWNLOAD_LIMIT = 0x7fffffff };
 #define DRIVE_META_NAME ".creamcloud-meta-v1.txt"
 #define DRIVE_META_KIND "cc_meta_v1"
@@ -160,12 +160,50 @@ static char file_parents[DRIVE_ENTRIES][160], selected_parent[160], new_name[160
 static char upload_slot_name[41], upload_slot_note[241];
 static BackupInfo inspected;
 static uint64_t inspect_game;
-static uint64_t history_game, history_scan_game;
+static unsigned history_generation;
+static GameBackupScope history_scan_scope,history_open_scope;
+static BackupVersion history_open_version;
+static RestoreRecoveryReview history_recovery_scan,history_recovery_approved;
+static RestoreIncident history_incident_scan;
+static bool history_recovery_scan_ready;
+static char history_open_digest[65];
+bool drive_history_scoped(void){return view.page==DRIVE_HISTORY&&view.history_scope.title!=0;}
+void drive_leave_game_history(void){
+    if(!view.history_scope.title)return;
+    ++history_generation;view.history_scope=(GameBackupScope){0};
+    view.history_recovery_ready=view.history_recovery_review=false;view.history_game_name[0]=0;
+    if(active&&(action==VERSION_HISTORY||action==OPEN_BACKUP))atomic_store(&cancel,true);
+}
+static bool history_restore_blocked(const char *mount,RestoreIncident *fresh){
+    restore_inspect(mount,fresh);
+    if(fresh->pending||fresh->can_retry)return true;
+    char retry[420];struct stat st;
+    int n=snprintf(retry,sizeof(retry),"%s/creamcloud-restauracion.reintento",mount);
+    if(n<=0||(size_t)n>=sizeof(retry)||stat(retry,&st)==0||errno!=ENOENT){
+        fresh->pending=true;return true;
+    }
+    return false;
+}
+static bool history_version_current(const BackupVersion *v){
+    struct stat st;
+    return v&&stat(v->path,&st)==0&&S_ISREG(st.st_mode)&&st.st_size>=0&&
+        (uint64_t)st.st_size==v->bytes&&(int64_t)st.st_mtime==v->date;
+}
+
 static BackupVersion history_versions[DRIVE_ENTRIES];
 static size_t history_count; /* private to worker until joined */
 static bool history_truncated;
 static unsigned history_walk_count;
 static RestoreIncident restore_result;
+/* Worker snapshots only; the UI's local_copy is updated after join. */
+static LocalCopyView local_copy;
+static LocalCopyAccount local_copy_scan[LOCAL_COPY_ACCOUNTS];
+static SaveExport local_copy_game;
+static size_t local_copy_count;
+static LocalCopyPlan local_copy_plan;
+static bool local_copy_ok;
+const LocalCopyView *drive_local_copy_view(void){return &local_copy;}
+
 static RestoreMap maps[BACKUP_PROFILES];
 static size_t map_count;
 static bool clone_all, manual_storage, restore_ok;
@@ -1124,14 +1162,6 @@ static bool cloud_mii_full_fetch(const char *folder,const char *profile,const ch
     if(!request_json(url,NULL)||response.size!=bytes||memchr(response.body,0,bytes))return false;
     doc=cJSON_ParseWithLengthOpts(response.body,bytes+1,NULL,1);bool ok=cloud_mii_full_read(doc,profile,legacy,out);cJSON_Delete(doc);return ok;
 }
-static bool cloud_mii_matching_local(const char *profile,const char *legacy,CloudMiiRaster *out)
-{
-    if(!cloud_mii_profile(profile)||atomic_load(&cancel))return false;
-    if(!saves_cloud_avatar((uint32_t)strtoul(profile,NULL,16),out)||out->side<=CLOUD_MII_SIDE)return false;
-    uint8_t reduced[CLOUD_MII_BYTES];char digest[65];cloud_mii_resample(out->rgba,out->side,out->side,reduced,CLOUD_MII_SIDE,CLOUD_MII_SIDE);
-    return cloud_mii_hash(reduced,sizeof(reduced),digest)&&!strcmp(digest,legacy);
-}
-
 static bool cloud_mii_desc_valid(const char *text)
 {
     const size_t n=strlen(text);
@@ -1197,9 +1227,17 @@ static void read_cloud_mii_record(const char *id,CloudMii *out) {
                         valid=cloud_mii_high_read(extra,profile,digest,high);
                         cJSON_Delete(extra);
                     }
-                    /* An older backup without the full marker can recover real local
-                       source detail only when its legacy digest matches exactly. */
-                    if(!valid)valid=cloud_mii_matching_local(profile,digest,high);
+                    /* Prefer the genuine higher-resolution local source even if the
+                       remote compact extension fit only at a smaller size. */
+                    if((!valid||high->side<CLOUD_MII_HIGH_SIDE)&&!atomic_load(&cancel)){
+                        CloudMiiRaster *local=valid?malloc(sizeof(*local)):high;
+                        if(local&&saves_cloud_avatar_for_preview((uint32_t)strtoul(profile,NULL,16),local,out->rgba)&&
+                           local->side>(valid?high->side:CLOUD_MII_SIDE)){
+                            if(local!=high)*high=*local;
+                            valid=true;
+                        }
+                        if(local!=high)free(local);
+                    }
                     if(valid)cloud_mii_prepare(out,high->rgba,high->side);
                     else cloud_mii_prepare(out,out->rgba,CLOUD_MII_SIDE);
                     free(high);
@@ -1948,14 +1986,18 @@ static bool scan_history_directory(const char *dirpath,int location,bool nested)
         if(!S_ISREG(st.st_mode) || !zip_name(name) ||
            (location==0 && strncmp(name,"Antes de restaurar-",19)))continue;
         BackupInfo info;
-        if(!backup_read_game(path,history_scan_game,&info))continue;
-        BackupVersion v={.game=info.title_id,.date=st.st_mtime,.bytes=st.st_size>0?(uint64_t)st.st_size:0};
+        if(!backup_read_game(path,history_scan_scope.title,&info))continue;
+        const unsigned origin_kind=location==2?BACKUP_ORIGIN_RECEIVED:backup_safety_origin(name,info.title_id);
+        /* Root entries must be genuine pre-restore naming and exact ZIP title.
+           Unknown-origin received/SD backups remain eligible; known safety
+           copies from the other physical save location do not. */
+        if((location==0&&origin_kind==BACKUP_ORIGIN_UNKNOWN)||!backup_scope_match(&history_scan_scope,info.title_id,origin_kind))continue;
+        BackupVersion v={.game=info.title_id,.date=st.st_mtime,.bytes=st.st_size>0?(uint64_t)st.st_size:0,.origin=origin_kind};
         snprintf(v.path,sizeof(v.path),"%s",path);
         snprintf(v.name,sizeof(v.name),"%s",name);
-        char origin[76]="SD · origen no registrado";
-        if(location==0) {
-            snprintf(origin,sizeof(origin),"Wii U · %s",strstr(name,"-USB-") ? "USB" :
-                     strstr(name,"-MLC-") ? "Consola" : "Copia de seguridad");
+        char origin[76];snprintf(origin,sizeof(origin),"%s",cc_text(CC_TX_GAME_BACKUP_BACKUP_ORIGIN));
+        if(origin_kind==BACKUP_ORIGIN_SAFETY_USB||origin_kind==BACKUP_ORIGIN_SAFETY_MLC) {
+            snprintf(origin,sizeof(origin),"%s",cc_text(origin_kind==BACKUP_ORIGIN_SAFETY_USB?CC_TX_GAME_BACKUP_SAFETY_USB:CC_TX_GAME_BACKUP_SAFETY_MLC));
         } else if(location==2 && nested) {
             char receipt[620];
             int n=snprintf(receipt,sizeof(receipt),"%s/origen.txt",dirpath);
@@ -1980,6 +2022,8 @@ static bool scan_history_directory(const char *dirpath,int location,bool nested)
 static bool scan_version_history(void)
 {
     history_count=history_walk_count=0;history_truncated=false;
+    if(history_scan_scope.title)(void)history_restore_blocked(mount_path,&history_incident_scan);
+    history_recovery_scan_ready=history_scan_scope.title&&restore_recovery_review(mount_path,history_scan_scope.title,history_scan_scope.usb,&history_recovery_scan);
     char dir[420];
     int n=snprintf(dir,sizeof(dir),"%s" CREAM_BACKUP_DIR,mount_path);
     if(n<0||(size_t)n>=sizeof(dir))return false;
@@ -2035,20 +2079,50 @@ static void *run(void *unused)
     }
     else if(action==RENAME || action==TRASH) mutate_file();
     else if(action==OPEN_BACKUP) {
-        result = backup_read_game(opened_path, inspect_game, &inspected) ? CURLE_OK : CURLE_READ_ERROR;
+        bool valid=backup_read_game(opened_path,inspect_game,&inspected);
+        if(history_open_scope.title){
+            valid=valid&&history_version_current(&history_open_version)&&inspected.title_id==history_open_scope.title&&
+                backup_scope_match(&history_open_scope,inspected.title_id,history_open_version.origin)&&
+                digest_zip(opened_path,history_open_digest)&&history_version_current(&history_open_version);
+        }
+        result=valid?CURLE_OK:CURLE_READ_ERROR;
     } else if (action == EXPORT) result = export_zip() ? CURLE_OK : CURLE_WRITE_ERROR;
     else if(action==VERSION_HISTORY) result=scan_version_history()?CURLE_OK:CURLE_READ_ERROR;
     else if(action==RESTORE_PREFLIGHT) {
         run_restore_preflight();
+        if(!preflight.error&&history_open_scope.title){
+            char digest[65];RestoreIncident fresh={0};
+            if(history_restore_blocked(mount_path,&fresh))preflight.error=CC_TX_GAME_BACKUP_RECOVERY_OTHER;
+            else if(!history_version_current(&history_open_version)||!digest_zip(opened_path,digest)||
+                strcmp(digest,history_open_digest)||!history_version_current(&history_open_version))
+                preflight.error=CC_TX_GAME_BACKUP_CHANGED;
+        }
         if(!preflight.error &&
            !restore_describe(opened_path,preflight.title,preflight.usb,maps,map_count,preflight.previews,preflight.source_date))
             preflight.error=CC_TX_RESTORE_PREVIEW_FAILED;
     }
+    else if(action==LOCAL_ACCOUNT_SCAN){
+        for(size_t i=0;i<local_copy_count&&!atomic_load(&cancel);i++)
+            restore_local_account(&local_copy_game,&local_copy_scan[i]);
+    }
+    else if(action==LOCAL_ACCOUNT_APPLY)
+        local_copy_ok=restore_local_copy(mount_path,&local_copy_plan,&restore_result);
+    else if(action==SCOPED_RECOVERY)
+        restore_ok=restore_recovery_apply(mount_path,&history_recovery_approved,&restore_result);
     else if(action==VERSION_COMPARE) result=restore_compare(opened_path,view.backup.title_id,view.usb,maps,map_count,
                                                             &comparison_same)?CURLE_OK:CURLE_READ_ERROR;
     else if(action>=APPLY && action<=DISCARD) {
-        if (action == APPLY) restore_ok=restore_apply(mount_path, opened_path, view.backup.title_id, view.usb,
-                                           maps, map_count, &restore_result);
+        if (action == APPLY) {
+            char digest[65];RestoreIncident fresh={0};
+            const bool blocked=history_open_scope.title&&history_restore_blocked(mount_path,&fresh);
+            bool unchanged=!history_open_scope.title||
+                (!blocked&&view.backup.title_id==history_open_scope.title&&view.usb==history_open_scope.usb&&map_count==1&&
+                 history_version_current(&history_open_version)&&digest_zip(opened_path,digest)&&
+                 !strcmp(digest,history_open_digest)&&history_version_current(&history_open_version));
+            if(unchanged)restore_ok=restore_apply(mount_path,opened_path,view.backup.title_id,view.usb,maps,map_count,&restore_result);
+            else{restore_ok=false;if(fresh.pending||fresh.can_retry)restore_result=fresh;
+                 snprintf(restore_result.message,sizeof(restore_result.message),"%s",cc_text(fresh.pending||fresh.can_retry?CC_TX_GAME_BACKUP_RECOVERY_OTHER:CC_TX_GAME_BACKUP_CHANGED));}
+        }
         else if (action == RECOVER) restore_recover(mount_path, &restore_result);
         else if (action == RETRY) restore_ok=restore_retry(mount_path, &restore_result);
         else restore_discard(mount_path, &restore_result);
@@ -2071,7 +2145,7 @@ static void *run(void *unused)
 
 static bool start(int job)
 {
-    if(active) return false;
+    if(active || (local_copy.phase!=LOCAL_COPY_CLOSED&&job!=LOCAL_ACCOUNT_SCAN&&job!=LOCAL_ACCOUNT_APPLY)) return false;
     drive_size_interrupt();
     home_menu_protect();
     action=job;
@@ -2079,13 +2153,16 @@ static bool start(int job)
         trash_diagnostic=(CloudTrashDiagnostic){0};view.trash_stage=CLOUD_TRASH_STAGE_NONE;view.trash_reply=CLOUD_TRASH_REPLY_NONE;
         atomic_store(&trash_patching,false);view.trash_checking=true;view.trash_already=false;
         view.trash_reason[0]=view.trash_status[0]=0;view.trash_message=CLOUD_TRASH_MSG_NONE;view.trash_error=CLOUD_TRASH_ERROR_NONE;view.trash_http=0;view.trash_transport=0;++view.trash_serial;}
+    if(job==OPEN_BACKUP&&!drive_history_scoped())history_open_scope=(GameBackupScope){0};
     if(job==APPLY)view.restore_title_id=view.backup.title_id;
+    else if(job==SCOPED_RECOVERY){view.restore_title_id=history_recovery_approved.title;view.usb=history_recovery_approved.usb;}
     else if(job==RETRY){
         view.restore_title_id=restore_result.title_id;view.usb=restore_result.usb;
     }
-    if(job==APPLY || job==RETRY || job==OPEN_BACKUP || job==RESTORE_PREFLIGHT)view.restore_finished=false;
+    if(job==APPLY || job==RETRY || job==OPEN_BACKUP || job==RESTORE_PREFLIGHT||job==SCOPED_RECOVERY)view.restore_finished=false;
     if(job==MII_LOOKUP) {memset(&mii_pending,0,sizeof(mii_pending));strcpy(mii_pending.id,mii_job_id);}
-    if (job == APPLY || job == RETRY || job==VERSION_COMPARE || job==RESTORE_PREFLIGHT) restore_clear_cancel();
+    if (job == APPLY || job == RETRY || job==VERSION_COMPARE || job==RESTORE_PREFLIGHT||
+        job==LOCAL_ACCOUNT_SCAN||job==LOCAL_ACCOUNT_APPLY||job==SCOPED_RECOVERY) restore_clear_cancel();
     atomic_store(&done,false);atomic_store(&cancel,false);
     atomic_store(&transfer_pause_requested,false);atomic_store(&transfer_paused,false);atomic_store(&transfer_can_pause,false);
     view.transfer_paused=view.transfer_pause_requested=view.transfer_can_pause=false;
@@ -2105,7 +2182,7 @@ static bool start(int job)
     atomic_store(&media_display_index,(unsigned)media_cursor);
     active=pthread_create(&thread,NULL,run,NULL)==0;
     view.busy=active;
-    view.restoring = active && (job == APPLY || job == RETRY);
+    view.restoring = active && (job == APPLY || job == RETRY || job==SCOPED_RECOVERY);
     if (job == UPLOAD || job == REPLACE_SLOT || job == DOWNLOAD) view.downloading = job == DOWNLOAD;
     view.transfer=active && (job == UPLOAD || job == REPLACE_SLOT || job == DOWNLOAD);
     if (job == DOWNLOAD || job == UPLOAD || job == REPLACE_SLOT) {
@@ -2121,6 +2198,72 @@ static bool start(int job)
     }
     if(!active) snprintf(view.status,sizeof(view.status),"No se pudo iniciar el trabajo de Drive.");
     return active;
+}
+
+static bool local_copy_focus_valid(size_t i){return local_copy_eligible(&local_copy,i);}
+void drive_local_copy_move(int direction){
+    if(!local_copy.count||!direction||(local_copy.phase!=LOCAL_COPY_SOURCE&&local_copy.phase!=LOCAL_COPY_TARGET))return;
+    for(size_t i=0;i<local_copy.count;i++){
+        local_copy.focus=(local_copy.focus+local_copy.count+(direction>0?1:local_copy.count-1))%local_copy.count;
+        if(local_copy_focus_valid(local_copy.focus))break;
+    }
+}
+void drive_local_copy_page(int direction){
+    if(!direction||!local_copy.count||(local_copy.phase!=LOCAL_COPY_SOURCE&&local_copy.phase!=LOCAL_COPY_TARGET))return;
+    size_t start=local_copy.focus/4*4;
+    if(direction<0){if(!start)return;start-=4;}
+    else{if(start+4>=local_copy.count)return;start+=4;}
+    local_copy.focus=start;
+    for(size_t i=start;i<start+4&&i<local_copy.count;i++)
+        if(local_copy_focus_valid(i)){local_copy.focus=i;break;}
+}
+static void local_copy_first(void){local_copy.focus=local_copy.count?local_copy.count-1:0;drive_local_copy_move(1);}
+void drive_local_copy_unavailable(const SaveExport *game){
+    if(game&&local_copy.phase==LOCAL_COPY_CLOSED)local_copy=(LocalCopyView){.game=*game,.phase=LOCAL_COPY_RESULT,.error=CC_TX_LOCAL_COPY_BUSY};
+}
+bool drive_local_copy_begin(const SaveExport *game){
+    if(!game||active||!mount_path[0]||view.restore.pending||view.restore.can_retry||
+        (uint32_t)(game->title_id>>32)!=0x00050000)return false;
+    local_copy=(LocalCopyView){.game=*game,.phase=LOCAL_COPY_SCAN,.source=LOCAL_COPY_ACCOUNTS,.target=LOCAL_COPY_ACCOUNTS};
+    uint32_t ids[12];char names[12][64];size_t count=saves_accounts(ids,names);
+    memset(local_copy_scan,0,sizeof(local_copy_scan));local_copy_count=0;
+    for(size_t i=0;i<count&&i<LOCAL_COPY_ACCOUNTS;i++)if(ids[i]){
+        bool duplicate=false;for(size_t j=0;j<local_copy_count;j++)duplicate|=local_copy_scan[j].id==ids[i];
+        if(duplicate)continue;
+        local_copy_scan[local_copy_count].id=ids[i];
+        snprintf(local_copy_scan[local_copy_count].name,sizeof(local_copy_scan[0].name),"%s",names[i]);
+        local_copy_count++;
+    }
+    local_copy_game=*game;
+    if(local_copy_count<2||!start(LOCAL_ACCOUNT_SCAN)){
+        local_copy.phase=LOCAL_COPY_RESULT;local_copy.error=local_copy_count<2?CC_TX_LOCAL_COPY_TWO:CC_TX_LOCAL_COPY_START_ERROR;
+    }
+    return true;
+}
+bool drive_local_copy_choose(size_t row){
+    if(active||!local_copy_focus_valid(row))return false;
+    if(local_copy.phase==LOCAL_COPY_SOURCE){
+        local_copy.source=row;local_copy.target=LOCAL_COPY_ACCOUNTS;local_copy.phase=LOCAL_COPY_TARGET;local_copy_first();
+    }else if(local_copy.phase==LOCAL_COPY_TARGET){
+        local_copy.target=row;local_copy.phase=LOCAL_COPY_REVIEW;
+    }else return false;
+    return true;
+}
+bool drive_local_copy_confirm(void){
+    if(active||view.restore.pending||view.restore.can_retry||!local_copy_make_plan(&local_copy,&local_copy_plan))return false;
+    local_copy.phase=LOCAL_COPY_RUNNING;local_copy.stage=1;local_copy.progress=0;local_copy.cancel_requested=false;
+    restore_result=(RestoreIncident){0};local_copy_ok=false;
+    if(!start(LOCAL_ACCOUNT_APPLY)){local_copy.phase=LOCAL_COPY_RESULT;local_copy.error=CC_TX_LOCAL_COPY_START_ERROR;return false;}
+    return true;
+}
+bool drive_local_copy_back(void){
+    if(local_copy.phase==LOCAL_COPY_SCAN||local_copy.phase==LOCAL_COPY_RUNNING){
+        if(!local_copy.cancel_requested){local_copy.cancel_requested=true;atomic_store(&cancel,true);restore_request_cancel();}
+        return false;
+    }
+    if(local_copy.phase==LOCAL_COPY_TARGET){local_copy.phase=LOCAL_COPY_SOURCE;local_copy.focus=local_copy.source;local_copy.target=LOCAL_COPY_ACCOUNTS;return false;}
+    if(local_copy.phase==LOCAL_COPY_REVIEW){local_copy.phase=LOCAL_COPY_TARGET;local_copy.focus=local_copy.target;local_copy.target=LOCAL_COPY_ACCOUNTS;return false;}
+    local_copy=(LocalCopyView){0};return true;
 }
 
 static void cloud_copy_text(char *out,size_t capacity,const char *text);
@@ -2567,8 +2710,10 @@ void drive_refresh(void)
     memset(view.details, 0, sizeof(view.details));
     if (view.page == DRIVE_RECEIVED) { view.folder[0] = 0; show_received(); return; }
     if(view.page==DRIVE_HISTORY) {
-        view.folder[0]=0;view.more_files=false;history_scan_game=history_game;
-        if(start(VERSION_HISTORY))snprintf(view.status,sizeof(view.status),"Buscando versiones locales…");
+        view.folder[0]=0;view.more_files=false;view.history_recovery_ready=view.history_recovery_review=false;
+        history_scan_scope=view.history_scope;
+        if(start(VERSION_HISTORY))snprintf(view.status,sizeof(view.status),"%s",cc_text(CC_TX_GAME_BACKUP_SEARCH));
+        else snprintf(view.status,sizeof(view.status),"%s",cc_text(CC_TX_GAME_BACKUP_CHANGED));
         return;
     }
     if (view.page == DRIVE_INCIDENTS) {
@@ -2712,7 +2857,12 @@ void drive_action(void)
     if(view.slot_source && view.page==DRIVE_CLOUD){drive_replace_slot();return;}
     if (view.page == DRIVE_RECEIVED || view.page==DRIVE_HISTORY) {
         if (view.detail && view.review) {
-            if (!clone_all) {
+            if(drive_history_scoped()&&(history_open_scope.generation!=view.history_scope.generation||
+                view.backup.title_id!=view.history_scope.title||view.usb!=view.history_scope.usb||
+                map_count!=1||view.restore_destinations!=1||maps[0].source!=view.review_rows[0].source||
+                maps[0].target!=view.review_rows[0].target)){
+                view.review=false;snprintf(view.status,sizeof(view.status),"%s",cc_text(CC_TX_GAME_BACKUP_CHANGED));return;}
+            if (!clone_all && !drive_history_scoped()) {
                 map_count = 0;
                 for (size_t i = 0; i < view.backup.count; ++i)
                     if (view.include[i]) maps[map_count++] = (RestoreMap){view.backup.profiles[i].id, view.targets[i]};
@@ -2723,8 +2873,13 @@ void drive_action(void)
         } else if (!view.detail && view.selected < view.count) {
             view.sd_source=false;
             if(view.page==DRIVE_HISTORY) {
-                snprintf(opened_path,sizeof(opened_path),"%s",history_versions[view.selected].path);
-                inspect_game=history_game;
+                const BackupVersion *v=&history_versions[view.selected];
+                if(view.selected>=history_count||!history_version_current(v)||
+                    !backup_scope_match(&view.history_scope,v->game,v->origin)||view.title_ids[view.selected]!=v->game){
+                    drive_refresh();snprintf(view.status,sizeof(view.status),"%s",cc_text(CC_TX_GAME_BACKUP_CHANGED));return;}
+                history_open_scope=view.history_scope;history_open_version=*v;history_open_digest[0]=0;
+                snprintf(opened_path,sizeof(opened_path),"%s",v->path);
+                inspect_game=v->game;
                 if(start(OPEN_BACKUP))snprintf(view.status,sizeof(view.status),"Leyendo perfiles de la versión.");
                 return;
             }
@@ -2809,6 +2964,24 @@ bool drive_tick(void)
     }
     if(active && atomic_load(&done)) {
         pthread_join(thread,NULL);
+        if(action==LOCAL_ACCOUNT_SCAN||action==LOCAL_ACCOUNT_APPLY){
+            active=view.busy=false;
+            if(action==LOCAL_ACCOUNT_SCAN){
+                local_copy.count=local_copy_count;
+                memcpy(local_copy.accounts,local_copy_scan,local_copy_count*sizeof(local_copy_scan[0]));
+                if(atomic_load(&cancel)||local_copy_ready_count(&local_copy)<2){
+                    local_copy.phase=LOCAL_COPY_RESULT;
+                    local_copy.error=atomic_load(&cancel)?CC_TX_LOCAL_COPY_CANCELLED:CC_TX_LOCAL_COPY_TWO;
+                }else{local_copy.phase=LOCAL_COPY_SOURCE;local_copy_first();}
+            }else{
+                view.restore=restore_result;local_copy.success=local_copy_ok;
+                local_copy.phase=LOCAL_COPY_RESULT;local_copy.progress=local_copy_ok?100:restore_progress();
+                if(!local_copy_ok && !restore_result.message[0])local_copy.error=CC_TX_LOCAL_COPY_FAILED;
+                snprintf(local_copy.result,sizeof(local_copy.result),"%s",restore_result.message);
+                snprintf(local_copy.backup,sizeof(local_copy.backup),"%s",restore_result.backup);
+            }
+            return true;
+        }
         if(action==SLOT_CHOICES){
             active=view.busy=false;view.slot_loading=false;
             if(!view.slot_chooser){clear_console_upload(&console_upload);slot_clear();
@@ -2896,17 +3069,28 @@ bool drive_tick(void)
         view.transfer_paused=view.transfer_pause_requested=view.transfer_can_pause=false;
         if(action==MII_LOOKUP) { /* Metadata lookup does not change the listing or transfer result. */
         } else if(action==VERSION_HISTORY) {
+            if(view.page!=DRIVE_HISTORY||history_scan_scope.generation!=view.history_scope.generation||atomic_load(&cancel)){
+                view.count=0;view.history_recovery_ready=false;
+            }else{
             view.count=history_count;view.selected=0;view.more_files=history_truncated;
+            view.history_recovery_ready=history_recovery_scan_ready;view.history_recovery=history_recovery_scan;
+            if(history_scan_scope.title&&(history_incident_scan.pending||history_incident_scan.can_retry||view.restore.pending||view.restore.can_retry))view.restore=history_incident_scan;
+
             for(size_t i=0;i<history_count;++i) {
                 snprintf(view.files[i],sizeof(view.files[i]),"%s",history_versions[i].name);
                 snprintf(view.details[i],sizeof(view.details[i]),"%s",history_versions[i].summary);
-                view.title_ids[i]=history_versions[i].game;
+                view.title_ids[i]=history_versions[i].game;view.history_origin[i]=(unsigned char)history_versions[i].origin;
                 file_browser_size(view.sizes[i],sizeof(view.sizes[i]),history_versions[i].bytes);
                 view.kinds[i]=DRIVE_ZIP;
             }
             snprintf(view.status,sizeof(view.status),result!=CURLE_OK ? "Lectura parcial de la SD." :
                      history_truncated ? "Últimas versiones disponibles · lista limitada." :
                      "%u versiones · de reciente a antigua.",(unsigned)view.count);
+            }
+        } else if(action==SCOPED_RECOVERY){
+            view.restore=restore_result;view.history_recovery_review=view.history_recovery_ready=false;
+            view.restore_finished=true;view.restore_failed=!restore_ok;
+            snprintf(view.status,sizeof(view.status),"%s",view.restore.message);
         } else if(action==RESTORE_PREFLIGHT) {
             view.usb=preflight.usb;
             const char *volume=view.usb?"USB":cc_text(CC_TX_CONSOLE_0309);
@@ -2969,12 +3153,16 @@ bool drive_tick(void)
             snprintf(view.status,sizeof(view.status), result == CURLE_OK ? "ZIP guardado en CreamCloud SD/Respaldos." :
                      "No se pudo exportar el ZIP. Revisa el espacio de la SD.");
         } else if (action == OPEN_BACKUP) {
-            if (result == CURLE_OK) {
+            if(history_open_scope.title&&(!drive_history_scoped()||history_open_scope.generation!=view.history_scope.generation)){
+                memset(&view.backup,0,sizeof(view.backup));view.detail=view.review=false;
+            }else if (result == CURLE_OK) {
                 view.backup = inspected;
                 view.detail = true;
                 view.review = false;
                 view.profile = 0;
-                view.usb = manual_storage = view.create_profile = false;
+                view.usb = drive_history_scoped()?view.history_scope.usb:false;
+                manual_storage=drive_history_scoped();view.create_profile=false;
+                if(drive_history_scoped()){view.backup.game_count=1;view.backup.multiple_games=false;view.backup.games[0]=view.history_scope.title;}
                 memset(view.include, 0, sizeof(view.include));
                 memset(view.targets, 0, sizeof(view.targets));
                 memset(view.target_labels, 0, sizeof(view.target_labels));
@@ -3184,6 +3372,15 @@ bool drive_tick(void)
         }
         return true;
     }
+    if(active&&action==LOCAL_ACCOUNT_APPLY){
+        unsigned stage=restore_local_copy_stage(),value=stage>=2?restore_progress():0;if(!stage)stage=1;
+        if(stage!=local_copy.stage||value!=local_copy.progress){local_copy.stage=stage;local_copy.progress=value;return true;}
+        return false;
+    }
+    if(active&&action==LOCAL_ACCOUNT_SCAN)return false;
+    /* Do not let idle Drive metadata jobs interrupt the explicit local
+       choice while its catalogue/review remains visible. */
+    if(local_copy.phase!=LOCAL_COPY_CLOSED)return false;
     if(active && action==TRASH && view.trash_checking && atomic_load(&trash_patching)){
         view.trash_checking=false;return true;
     }
@@ -3306,6 +3503,7 @@ void drive_library(unsigned library)
 void drive_show_page(unsigned page)
 {
     if (page > DRIVE_HISTORY || view.pending || view.upload_prompt || view.slot_chooser) return;
+    if(page!=DRIVE_HISTORY&&view.history_scope.title)drive_leave_game_history();
     pending_cloud_back=false;
     if (active) {
         if (page == DRIVE_RECEIVED && view.transfer) {
@@ -3322,14 +3520,28 @@ void drive_show_page(unsigned page)
     drive_refresh();
 }
 
-void drive_history_game(uint64_t title)
+bool drive_history_game(uint64_t title,bool usb,bool recovery,const char *name)
 {
-    history_game=title;
-    drive_show_page(DRIVE_HISTORY);
+    if(!title||active||view.pending||view.slot_chooser||view.upload_prompt)return false;
+    view.history_scope=(GameBackupScope){.title=title,.usb=usb,.recovery=recovery,.generation=++history_generation};
+    snprintf(view.history_game_name,sizeof(view.history_game_name),"%s",name?name:"");
+    view.history_recovery_ready=view.history_recovery_review=false;
+    view.restore_finished=false;
+    drive_show_page(DRIVE_HISTORY);return true;
+}
+bool drive_history_recovery(void){
+    if(!drive_history_scoped()||active||view.detail||!view.history_recovery_ready)return false;
+    if(!view.history_recovery_review){view.history_recovery_review=true;return true;}
+    if(view.history_recovery.title!=view.history_scope.title||view.history_recovery.usb!=view.history_scope.usb)return false;
+    history_recovery_approved=view.history_recovery;
+    restore_result=(RestoreIncident){.pending=history_recovery_approved.pending,.can_retry=!history_recovery_approved.pending};restore_ok=false;
+    view.history_recovery_review=false;
+    return start(SCOPED_RECOVERY);
 }
 
 void drive_page(int direction)
 {
+    if(drive_history_scoped())return;
     if (view.detail) { drive_target(direction); return; }
     if (view.slot_source) { view.slot_source = view.slot_review = false; }
     if (view.pending) return;
@@ -3375,7 +3587,7 @@ void drive_dismiss_restore(void){view.restore_finished=false;}
 
 bool drive_retry_restore_result(void)
 {
-    if(active || !view.restore_finished || !view.restore_failed || view.restore.pending)return false;
+    if(active || drive_history_scoped() || !view.restore_finished || !view.restore_failed || view.restore.pending)return false;
     if(view.restore.can_retry){
         restore_result=view.restore;
         view.review=false;
@@ -3797,7 +4009,7 @@ bool drive_get_selection(BackupInfo *selection)
 
 const char *drive_opened_path(void)
 {
-    return view.detail && view.backup.count && !view.review && !active ? opened_path : NULL;
+    return !drive_history_scoped() && view.detail && view.backup.count && !view.review && !active ? opened_path : NULL;
 }
 
 void drive_back(void)
@@ -3806,10 +4018,10 @@ void drive_back(void)
         if(action==LIST && view.page==DRIVE_CLOUD && folder_depth && !view.slot_review) {
             pending_cloud_back=true;
             atomic_store(&cancel,true);
-        } else if (action == APPLY || action == RETRY || action==VERSION_COMPARE || action==RESTORE_PREFLIGHT) {
+        } else if (action == APPLY || action == RETRY || action==VERSION_COMPARE || action==RESTORE_PREFLIGHT || action==SCOPED_RECOVERY) {
         atomic_store(&cancel,true);restore_request_cancel();
             snprintf(view.status, sizeof(view.status), "Cancelando y verificando el estado anterior…");
-        } else if (action == EXPORT || action==VERSION_HISTORY) {
+        } else if (action == EXPORT || action==VERSION_HISTORY || (action==OPEN_BACKUP&&drive_history_scoped())) {
             atomic_store(&cancel,true);
             snprintf(view.status,sizeof(view.status),"Cancelando transferencia de Drive…");
         }
@@ -3826,6 +4038,7 @@ void drive_back(void)
         snprintf(view.status,sizeof(view.status),"Actualización del slot cancelada.");
         return;
     }
+    if(view.history_recovery_review){view.history_recovery_review=false;return;}
     if (view.review) { view.review = clone_all = false; return; }
     if (!view.detail && view.page == DRIVE_INCIDENTS) view.page = DRIVE_RECEIVED;
     view.detail = view.sd_source = false;
@@ -3834,7 +4047,7 @@ void drive_back(void)
 
 void drive_next_game(void)
 {
-    if (!view.detail || view.review || active || view.backup.game_count < 2) return;
+    if (drive_history_scoped()||!view.detail || view.review || active || view.backup.game_count < 2) return;
     size_t i = 0;
     while (i < view.backup.game_count && view.backup.games[i] != view.backup.title_id) ++i;
     inspect_game = view.backup.games[(i+1) % view.backup.game_count];
@@ -3843,6 +4056,7 @@ void drive_next_game(void)
 
 void drive_match_profiles(void)
 {
+    if(drive_history_scoped())return;
     if (!view.detail || view.review || active) return;
     uint32_t ids[12];
     char names[12][64];
@@ -3868,14 +4082,26 @@ bool drive_set_target(uint32_t id, const char *name)
 {
     if (!view.detail || view.review || active || view.profile >= view.backup.count ||
         !view.backup.profiles[view.profile].id || !id) return false;
+    if(drive_history_scoped()){
+        uint32_t ids[12];char names[12][64];size_t n=saves_accounts(ids,names),i=0;
+        for(;i<n&&ids[i]!=id;i++){}if(i>=n||strcmp(names[i],name))return false;
+        memset(view.include,0,sizeof(view.include));memset(view.targets,0,sizeof(view.targets));memset(view.target_labels,0,sizeof(view.target_labels));
+    }
     view.targets[view.profile] = id;
     snprintf(view.target_labels[view.profile],sizeof(view.target_labels[0]),"%.63s",name);
     view.include[view.profile] = true;
     return true;
 }
 
+bool drive_history_select_common(void){
+    if(!drive_history_scoped()||active||!view.detail||view.review||view.profile>=view.backup.count||view.backup.profiles[view.profile].id)return false;
+    memset(view.include,0,sizeof(view.include));memset(view.targets,0,sizeof(view.targets));memset(view.target_labels,0,sizeof(view.target_labels));
+    view.include[view.profile]=true;snprintf(view.target_labels[view.profile],sizeof(view.target_labels[0]),"Datos compartidos");return true;
+}
+
 void drive_target(int direction)
 {
+    if(drive_history_scoped())return;
     if (!view.detail || view.review || active || !view.backup.profiles[view.profile].id) return;
     uint32_t ids[12];
     char names[12][64];
@@ -3894,6 +4120,7 @@ void drive_target(int direction)
 
 void drive_toggle_profile(void)
 {
+    if(drive_history_scoped())return;
     if (!view.detail || view.review || active) return;
     size_t i = view.profile;
     if (!view.include[i] && view.backup.profiles[i].id && !view.targets[i]) drive_target(1);
@@ -3935,7 +4162,8 @@ static void start_restore_preview(void)
     }
     memset(&preflight,0,sizeof(preflight));
     preflight.title=view.backup.title_id;preflight.usb=view.usb;
-    preflight.automatic=!manual_storage;preflight.history=view.page==DRIVE_HISTORY;
+    preflight.automatic=!manual_storage&&!drive_history_scoped();preflight.history=view.page==DRIVE_HISTORY;
+    if(drive_history_scoped()){preflight.title=view.history_scope.title;preflight.usb=view.history_scope.usb;}
     view.review=false;view.create_profile=false;view.storage_summary[0]=0;
     if(!start(RESTORE_PREFLIGHT))clone_all=false;
     else snprintf(view.status,sizeof(view.status),"%s",cc_text(CC_TX_RESTORE_PREFLIGHT));
@@ -3943,6 +4171,7 @@ static void start_restore_preview(void)
 
 void drive_clone_all(void)
 {
+    if(drive_history_scoped())return;
     if (!view.detail || view.review || active || view.profile >= view.backup.count) return;
     uint32_t source = view.backup.profiles[view.profile].id;
     if (!source) {
@@ -3980,6 +4209,9 @@ void drive_prepare_restore(void)
         }
         ++total;
     }
+    if(drive_history_scoped()&&(total!=1||view.backup.title_id!=view.history_scope.title||view.usb!=view.history_scope.usb)){
+        snprintf(view.status,sizeof(view.status),"%s",cc_text(CC_TX_GAME_BACKUP_SELECT_PROFILE));return;
+    }
     if (!total) {
         snprintf(view.status, sizeof(view.status), "Selecciona al menos un perfil y un destino.");
         return;
@@ -3993,6 +4225,7 @@ void drive_prepare_restore(void)
 
 void drive_storage(void)
 {
+    if(drive_history_scoped())return;
     if (view.detail && !view.review && !active) { view.usb = !view.usb; manual_storage = true; }
 }
 

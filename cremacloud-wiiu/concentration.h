@@ -10,7 +10,7 @@ enum { CC_FOCUS_MAX=9,CC_FOCUS_HOLD_MS=480,CC_FOCUS_SLOP=14,CC_FOCUS_IR_SLOP=28,
 typedef struct { int command,label; bool enabled; } CcFocusAction;
 typedef struct { unsigned kind,row,count; int short_hit; uint64_t identity; char title[160],stable[1024]; CcFocusAction actions[CC_FOCUS_MAX]; } CcFocusTarget;
 typedef struct { int x,y,w,h; } CcFocusRect;
-typedef struct { CcFocusTarget target; CcFocusRect source; unsigned selected; uint64_t opened,close_started; unsigned close_from; int close_choice; bool closing; } CcFocusModal;
+typedef struct { CcFocusTarget target; CcFocusRect source; unsigned selected; uint64_t opened,visual_started,close_started; unsigned close_from; int close_choice; bool closing,wait_first_paint; } CcFocusModal;
 typedef struct { CcFocusTarget target; uint64_t start; int x,y; unsigned slop; CcFocusRect source; bool active,consumed; } CcFocusHold;
 enum { CC_FOCUS_IGNORE,CC_FOCUS_DEFER,CC_FOCUS_SHORT,CC_FOCUS_LONG,CC_FOCUS_SWALLOW };
 static inline bool cc_focus_same(CcFocusTarget a,CcFocusTarget b) {return a.kind&&a.kind==b.kind&&a.row==b.row&&a.identity&&a.identity==b.identity&&!strcmp(a.stable,b.stable);}
@@ -62,18 +62,22 @@ static inline CcFocusRect cc_focus_center_rect(void){return (CcFocusRect){249,10
 static inline unsigned cc_focus_ramp(uint64_t elapsed,unsigned duration){
     if(elapsed>=duration)return 256;unsigned p=(unsigned)(elapsed*256/duration);return 256-(256-p)*(256-p)/256;
 }
+static inline uint64_t cc_focus_epoch(const CcFocusModal *m){return m->visual_started?m->visual_started:m->opened;}
 static inline unsigned cc_focus_travel(const CcFocusModal *m,uint64_t now,bool reduced){
     if(reduced)return m->closing?0:256;
+    if(m->wait_first_paint&&!m->closing)return 0;
     if(m->closing)return m->close_from*(256-cc_focus_ramp(now>=m->close_started?now-m->close_started:0,CC_FOCUS_CLOSE_MS))/256;
-    return cc_focus_ramp(now>=m->opened?now-m->opened:0,CC_FOCUS_TRAVEL_MS);
+    const uint64_t epoch=cc_focus_epoch(m);return cc_focus_ramp(now>=epoch?now-epoch:0,CC_FOCUS_TRAVEL_MS);
 }
 static inline unsigned cc_focus_action_progress(const CcFocusModal *m,unsigned i,uint64_t now,bool reduced){
     if(reduced)return m->closing?0:256;
+    if(m->wait_first_paint&&!m->closing)return 0;
+    const uint64_t epoch=cc_focus_epoch(m);
     if(m->closing){uint64_t elapsed=now>=m->close_started?now-m->close_started:0;
-        uint64_t before=m->close_started>=m->opened?m->close_started-m->opened:0,delay=CC_FOCUS_ACTION_DELAY+i*CC_FOCUS_ACTION_STEP;
+        uint64_t before=m->close_started>=epoch?m->close_started-epoch:0,delay=CC_FOCUS_ACTION_DELAY+i*CC_FOCUS_ACTION_STEP;
         unsigned from=before>delay?cc_focus_ramp(before-delay,CC_FOCUS_ACTION_MS):0;
         return from*(256-cc_focus_ramp(elapsed,CC_FOCUS_ACTION_MS+(m->target.count-1-i)*5))/256;}
-    uint64_t elapsed=now>=m->opened?now-m->opened:0,delay=CC_FOCUS_ACTION_DELAY+i*CC_FOCUS_ACTION_STEP;
+    uint64_t elapsed=now>=epoch?now-epoch:0,delay=CC_FOCUS_ACTION_DELAY+i*CC_FOCUS_ACTION_STEP;
     return elapsed<=delay?0:cc_focus_ramp(elapsed-delay,CC_FOCUS_ACTION_MS);
 }
 static inline CcFocusRect cc_focus_action_frame(const CcFocusModal *m,unsigned i,uint64_t now,bool reduced){
@@ -81,7 +85,7 @@ static inline CcFocusRect cc_focus_action_frame(const CcFocusModal *m,unsigned i
     int inward=r.x<427?22:-22;r.x+=inward*(int)(256-p)/256;return r;
 }
 static inline bool cc_focus_interactive(const CcFocusModal *m,uint64_t now,bool reduced){
-    return m->target.kind&&!m->closing&&(reduced||
+    return m->target.kind&&!m->closing&&!m->wait_first_paint&&(reduced||
         (cc_focus_travel(m,now,false)==256&&cc_focus_action_progress(m,m->target.count-1,now,false)==256));
 }
 static inline void cc_focus_close(CcFocusModal *m,uint64_t now,int choice,bool reduced){

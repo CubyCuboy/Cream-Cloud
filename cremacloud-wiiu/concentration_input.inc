@@ -81,7 +81,7 @@ static CcFocusTarget concentration_target(const UiView *v,int hit,bool key){
         concentration_add(&t,UI_TEST_LINK,CC_TX_A_TEST_CONNECTION_0077,true);
         concentration_add(&t,UI_LAN_PEER_IP0,CC_TX_SHOW_IP_1046,!v->lan_private_ips);
         concentration_add(&t,UI_DROP_LINK,CC_TX_DISCONNECT_DEVICE_0360,true);
-    }else if(v->saved&&!v->multi&&!v->account_games&&!saves_loading()&&!saves_filter_busy()){
+    }else if(v->saved&&!v->multi&&(!v->account_games||(!v->save_detail&&!v->save_accounts))&&!saves_loading()&&!saves_filter_busy()){
         if(v->save_accounts){
             uint32_t ids[12];char names[12][64];size_t n=saves_accounts(ids,names);
             if(key)row=v->account_selected;if(row>=n)return t;
@@ -103,12 +103,13 @@ static CcFocusTarget concentration_target(const UiView *v,int hit,bool key){
             if(key)row=v->game_selected;SaveExport s={0};if(row>=saves_game_count()||!saves_export_info(row,&s))return t;
             t.kind=CC_FOCUS_GAME;t.row=row;t.identity=cc_focus_number(cc_focus_number(cc_focus_hash(0,s.game),s.title_id),s.usb);
             snprintf(t.title,sizeof(t.title),"%.159s",s.game);
-            const int labels[]={CC_TX_BACK_UP_TO_SD_0491,CC_TX_CHOOSE_LAN_DESTINATION_0394,CC_TX_UPLOAD_TO_CLOUD_1004,
-                CC_TX_COPY_AND_SEND_0322,CC_TX_VIEW_PROFILES_AND_DESTINATION_1051,CC_TX_REVIEW_RESTORATION_0906,CC_TX_VERSION_HISTORY_0494,
-                saves_game_favorite(row)?CC_TX_REMOVE_FROM_FAVORITES_0823:CC_TX_ADD_TO_FAVORITES_0487};
-            unsigned n=0;for(unsigned layer=0;layer<SAVE_CONTEXT_LAYERS;++layer){const int *actions;unsigned count=ui_save_actions(layer,&actions);
-                for(unsigned i=0;i<count&&n<8;++i,++n)concentration_add(&t,actions[i],labels[n],actions[i]!=UI_SAVE_VERSION_HISTORY||!drive_view()->busy);}
-            concentration_add(&t,UI_MARK,CC_TX_MARK_0594,true);
+            for(unsigned layer=0;layer<SAVE_CONTEXT_LAYERS;++layer){
+                const int *actions;unsigned count=ui_save_actions(layer,&actions);
+                for(unsigned i=0;i<count;++i){
+                    UiSaveAction a=ui_save_action(row,actions[i],v->account_games);
+                    concentration_add(&t,a.command,(int)a.label,a.enabled);
+                }
+            }
         }
     }
     t.short_hit=(int)t.row;return t;
@@ -119,7 +120,7 @@ static CcFocusTarget concentration_revalidate(const UiView *v,CcFocusTarget orig
 }
 static bool concentration_open_source(UiView *v,CcFocusTarget t,CcFocusRect r,uint64_t now){
     if(v->concentration.target.kind||!cc_focus_available(t)||r.w<8||r.h<8)return false;
-    v->concentration=(CcFocusModal){.target=t,.source=r,.opened=now};
+    v->concentration=(CcFocusModal){.target=t,.source=r,.opened=now,.wait_first_paint=true};
     if(t.kind==CC_FOCUS_EFFECT)v->concentration.selected=t.row==1?audio_effect_bank():audio_effect_choice((SoundCue)(t.row-2));
     else if(t.kind==CC_FOCUS_ORDER)v->concentration.selected=(unsigned)audio_music_order();
     else if(!t.actions[0].enabled)v->concentration.selected=cc_focus_step(t,0,1);
@@ -171,7 +172,13 @@ static bool concentration_execute(UiView *v,unsigned choice,int *hit){
     v->concentration=(CcFocusModal){0};
     switch(t.kind){
         case CC_FOCUS_GAME:v->game_selected=t.row;v->save_control=0;
-            if(action!=UI_MARK){v->save_panel=true;v->save_panel_start=OSGetSystemTime();v->save_panel_choice=v->save_panel_layer=0;}
+            /* Enter the same contextual action dispatch at its real layer and
+               focused row. Parent return therefore preserves the true action. */
+            v->save_panel=true;v->save_panel_start=OSGetSystemTime();v->save_panel_choice=v->save_panel_layer=0;
+            for(unsigned layer=0;layer<SAVE_CONTEXT_LAYERS;++layer){
+                const int *commands;unsigned n=ui_save_actions(layer,&commands);
+                for(unsigned j=0;j<n;++j)if(commands[j]==action){v->save_panel_layer=layer;v->save_panel_choice=j;}
+            }
             break;
         case CC_FOCUS_PROFILE:v->profile_selected=t.row;break;
         case CC_FOCUS_ACCOUNT:v->account_selected=t.row;v->account_favorite_pending=false;break;

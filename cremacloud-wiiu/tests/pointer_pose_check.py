@@ -24,10 +24,17 @@ src=r"""
 #include "pointer_art.h"
 #include "wiimote_point.h"
 #include "wiimote_grip.h"
+#include "music_input_fx.h"
+typedef uint64_t OSTime;
+static OSTime OSGetSystemTime(void){return 0;}
+static unsigned music_input_strength(unsigned k,OSTime now,bool red){return 0;}
+static uint32_t music_input_tone(uint32_t c,unsigned strength,OSTime now,unsigned slot){return c;}
+static uint32_t music_frame_tint(OSTime now,unsigned slot){return 0xff0000ffu;}
 static bool dark_mode=true;
 static uint32_t accent=0x26aa77ffu,cream=0xffefdfffu;
 static uint8_t *private_hand_rgba,*private_grip_rgba;
 static PointerArtBounds private_hand_bounds,private_grip_bounds;
+static PointerArtLook private_hand_look;
 static unsigned private_hand_width,private_grip_width;
 static WiiPointerFx pointer_fx;
 static struct {unsigned pointer_size,pointer_trail,pointer_light;} control_prefs={100,2,2};
@@ -81,6 +88,37 @@ int main(void){
     private_grip_rgba=ref;private_grip_bounds=private_hand_bounds;private_grip_width=3;
     for(int t=0;t<5;t++){accent=poses[t];
         for(unsigned i=0;i<3;i++)assert(grip_pixel(i,0)==pointer_tex_pixel(i,0));
+    }
+    /* A private pointing pose with a colored outline and P1 uses its
+     * actual reference ramps to recolor the original closed pose. */
+    uint8_t colored[32*32*4]={0};
+    for(unsigned y=2;y<30;++y)for(unsigned x=4;x<28;++x){
+        uint8_t *p=colored+4*(y*32+x);
+        bool line=x<6||x>=26||y<4||y>=28||
+            (y>=17&&y<25&&(x==16||x==15&&y<19));
+        p[0]=line?12:238;p[1]=line?y<15?70:45:238;p[2]=line?y<15?230:140:238;p[3]=255;
+    }
+    private_hand_rgba=colored;private_hand_width=32;private_grip_rgba=NULL;
+    assert(pointer_art_bounds(colored,32,32,&private_hand_bounds));
+    private_hand_look=pointer_art_reference_look(colored,32,private_hand_bounds);
+    assert(private_hand_look.colored&&private_hand_look.numbered);
+    assert(private_hand_look.edge[0]!=private_hand_look.edge[3]);
+    for(int t=0;t<5;t++){
+        accent=poses[t];unsigned edges=0,marks=0;
+        for(unsigned y=0;y<CC_GRAB_H;y++)for(unsigned x=0;x<CC_GRAB_W;x++){
+            const uint8_t *p=cc_grab_rgba+4*(y*CC_GRAB_W+x);
+            uint32_t actual=grip_pixel(x,y);
+            assert((actual&255)==p[3]); /* exact silhouette and antialiasing */
+            unsigned lum=pointer_art_luma(p[0],p[1],p[2]);
+            if(p[3]==255&&!lum){assert(actual!=0xffu);++edges;}
+            if(p[3]==255&&x>=15&&x<21&&y>=17&&y<30&&pointer_art_chroma(p)>18&&lum<120){
+                assert(actual!=pointer_art_tint(p,accent));++marks;
+            }
+        }
+        assert(edges>100&&marks>10);
+        unsigned number=grip_pixel(19,23),adjacent=grip_pixel(15,23);
+        assert(pointer_art_luma(adjacent>>24,(adjacent>>16)&255,(adjacent>>8)&255)>
+               pointer_art_luma(number>>24,(number>>16)&255,(number>>8)&255)+48);
     }
     private_hand_rgba=private_grip_rgba=NULL;
     int out=0;WiiPointerCursor c={.x=250,.y=100,.visible=true,.held=true,.pressed_ms=1000};

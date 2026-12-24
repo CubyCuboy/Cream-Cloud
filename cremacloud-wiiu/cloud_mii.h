@@ -142,12 +142,54 @@ static inline bool cloud_mii_make_square(const uint8_t *src,unsigned sw,unsigned
         cloud_mii_sample(src,sw,sh,w,h,x,y,out->rgba+((size_t)(y+(side-h)/2)*side+x+(side-w)/2)*4);
     return cloud_mii_visible(out->rgba,(size_t)side*side*4);
 }
+/* Original v1 thumbnails on Wii U used a 96px icon then sampled every
+ * third texel, truncating per interpolation pass. Desktop/Android used
+ * endpoint-aligned bilinear on the original image with a single truncation.
+ * Compare known local pixels against a validated legacy image, never infer a
+ * portrait from a profile number or a similar-looking preview. */
+static inline bool cloud_mii_old_preview_equals(const uint8_t *src,unsigned sw,unsigned sh,
+                                                const uint8_t *expected,bool wii)
+{
+    unsigned side=wii?96:CLOUD_MII_SIDE,step=wii?3:1;
+    for(unsigned y=0;y<CLOUD_MII_SIDE;++y)for(unsigned x=0;x<CLOUD_MII_SIDE;++x){
+        unsigned fx=x*step*(sw-1)*256/(side-1),fy=y*step*(sh-1)*256/(side-1);
+        unsigned sx=fx>>8,sy=fy>>8,nx=sx+(sx+1<sw),ny=sy+(sy+1<sh);
+        unsigned tx=fx&255,ty=fy&255;
+        const uint8_t *a=src+4*(sy*sw+sx),*b=src+4*(sy*sw+nx),
+                      *c=src+4*(ny*sw+sx),*d=src+4*(ny*sw+nx);
+        for(unsigned i=0;i<4;++i){
+            unsigned top=a[i]*(256-tx)+b[i]*tx,bottom=c[i]*(256-tx)+d[i]*tx;
+            unsigned value=wii?(((top>>8)*(256-ty)+(bottom>>8)*ty)>>8):
+                               ((top*(256-ty)+bottom*ty)>>16);
+            if(value!=*expected++)return false;
+        }
+    }
+    return true;
+}
+static inline bool cloud_mii_source_matches(const uint8_t *src,unsigned sw,unsigned sh,
+                                             const CloudMiiRaster *square,const uint8_t *legacy)
+{
+    uint8_t reduced[CLOUD_MII_BYTES];
+    cloud_mii_resample(square->rgba,square->side,square->side,reduced,CLOUD_MII_SIDE,CLOUD_MII_SIDE);
+    return !memcmp(reduced,legacy,sizeof(reduced))||cloud_mii_old_preview_equals(src,sw,sh,legacy,true)||
+           cloud_mii_old_preview_equals(src,sw,sh,legacy,false);
+}
+static inline void cloud_mii_fitted(const uint8_t *src,unsigned side,uint8_t *dst,unsigned box)
+{
+    /* Never stretch a 32px-only backup into a 76px face. Keep its whole-image
+     * footprint at native logical size, centered in the unchanged UI slot. */
+    if(side>=box){cloud_mii_resample(src,side,side,dst,box,box);return;}
+    unsigned pad=(box-side)/2;
+    memset(dst,0,(size_t)box*box*4);
+    for(unsigned y=0;y<side;++y)
+        memcpy(dst+((size_t)(pad+y)*box+pad)*4,src+(size_t)y*side*4,(size_t)side*4);
+}
 static inline void cloud_mii_prepare(CloudMii *out,const uint8_t *src,unsigned side)
 {
     out->source_side=side;
-    cloud_mii_resample(src,side,side,out->tile,40,40);
-    cloud_mii_resample(src,side,side,out->detail,44,44);
-    cloud_mii_resample(src,side,side,out->inspect,76,76);
+    cloud_mii_fitted(src,side,out->tile,40);
+    cloud_mii_fitted(src,side,out->detail,44);
+    cloud_mii_fitted(src,side,out->inspect,76);
 }
 static inline const uint8_t *cloud_mii_picture(const CloudMii *out,unsigned side)
 {

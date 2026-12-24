@@ -14,17 +14,17 @@ code=r"""
 #include <stdbool.h>
 #include <stdlib.h>
 typedef struct {int x,y,w,h;}Rect;
+#include "appearance_theme.h"
 #include "appearance_document.h"
 #include "workspace_width.h"
 #include "drawer_motion.h"
-enum {THEME_COUNT=7,APPEARANCE_SOLID=8,APPEARANCE_AERO,APPEARANCE_LIGHT,APPEARANCE_DARK,APPEARANCE_SAVE_GRID,APPEARANCE_CLOCK,APPEARANCE_ENAMEL,APPEARANCE_DRAWER,APPEARANCE_WALLPAPER_FIRST,APPEARANCE_PATTERN_FIRST=APPEARANCE_WALLPAPER_FIRST+WALLPAPER_COUNT,APPEARANCE_WALLPAPER_INTENSITY=APPEARANCE_PATTERN_FIRST+PANEL_PATTERN_COUNT,APPEARANCE_PATTERN_INTENSITY,APPEARANCE_END};
 enum {WIDTH=854,HEIGHT=480,UI_NONE=-4,UI_DOCK_DETAILS=-22,UI_NOTCH_PREVIEW_PAGE=20,DOCK_ALERTS=4};
 typedef struct {bool alerts_modal,offer_open,dock_close_confirm,issue_actions,queue_open,queue_detail,dock_details,settings_open;unsigned dock_tab,settings_page,notch_preview_level;}UiView;
 static void audio_scroll_step(bool horizontal,int direction){(void)horizontal;(void)direction;}
 #include "scroll_viewport.inc"
 static int sc_scope(const UiView *v){return SC_APPEARANCE;}
 static int sc_context(const UiView *v){return 1;}
-static unsigned current_theme=4;
+static unsigned current_theme=4,solid_style;
 static bool contains(Rect r,int x,int y){return x>=r.x&&x<r.x+r.w&&y>=r.y&&y<r.y+r.h;}
 static UiView mock;static bool expand=true,has_content=true;
 static unsigned ui_dock_tabs(const UiView*v,unsigned tabs[3]){(void)v;(void)tabs;return has_content?1:0;}
@@ -50,9 +50,19 @@ int main(void){
    Rect disp=pane_rect(wide,vis);
    assert(disp.x>=DRAWER_GRIP_W && disp.x+disp.w<=844);
    appearance_pos=px;
-   assert(app_hit(pane_unx(wide,disp.x+disp.w/2),disp.y+disp.h/2)==id);
+   assert(app_hit(pane_unx(wide,disp.x+disp.w/2),disp.y+disp.h/2)==(appearance_choice_enabled(solid_style,id)?id:UI_NONE));
    assert(app_hit(real.x,APP_DOC_TOP-1)==UI_NONE);assert(app_hit(real.x,APP_DOC_TOP+APP_DOC_HEIGHT)==UI_NONE);
  }
+ /* All retained wallpaper/pattern cards remain visible but disabled in packages.
+    The custom button only exists for Music. */
+ for(unsigned m=MATERIAL_SERIGRAFIA;m<=MATERIAL_MUSICA;m++){
+   solid_style=m;
+   for(unsigned id=0;id<APPEARANCE_END;id++){
+     Rect real=app_choice(id);appearance_pos=app_reveal_material(0,real,m);Rect shown=app_display(real,appearance_pos);
+     assert(app_hit(shown.x+shown.w/2,shown.y+shown.h/2)==(appearance_choice_enabled(m,id)?(int)id:UI_NONE));
+   }
+ }
+ solid_style=MATERIAL_AERO;
  /* Last two cells are a live, inert preview, not an eighth palette.
     Every visible color, clock, layout and TV setting keeps its own hit target. */
  for(int wide=0;wide<2;wide++){
@@ -88,7 +98,7 @@ int main(void){
  return 0;
 }
 """
-for anchor in ['if(compact_drawer && !view->queue_open)draw_closed_tab(view);','(view->queue_open&&(!compact_drawer||view->queue_detail||view->dock_close_confirm||view->dock_stop_confirm))','if(compact_drawer){\n        centered_notch_label(slide+81,slide+12,slide+150,454,1,muted,CREAM_UPDATE_VERSION);\n        draw_rail_ticket(view,rail_tab(),true);','empty_panel(history_control((Rect){168,182,671,194})','return history_control((Rect){225+','case 1:return SC_APPEARANCE;']:
+for anchor in ['if(compact_drawer && !view->queue_open)draw_closed_tab(view);','(view->queue_open&&(!compact_drawer||view->queue_detail||view->dock_close_confirm||view->dock_stop_confirm))','if(compact_drawer){\n        centered_notch_label(slide+81,slide+12,slide+150,454,1,printed?rail_ink:muted,CREAM_UPDATE_VERSION);\n        draw_rail_ticket(view,rail_tab(),true);','empty_panel(history_control((Rect){168,182,671,194})','return history_control((Rect){225+','case 1:return SC_APPEARANCE;']:
  assert anchor in u,anchor
 with tempfile.TemporaryDirectory() as d:
  p=Path(d);(p/'test.c').write_text(code,'utf8');cl=shutil.which('cl')

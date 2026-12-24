@@ -127,6 +127,13 @@ int main(void) {
         assert(r.x>=eye.x+eye.w || r.x+r.w<=eye.x || r.y>=eye.y+eye.h || r.y+r.h<=eye.y);
     }
   }
+  /* A themed return only begins after the backend provided its real reply. */
+  UiConnection pending={.probe_started=100,.status="Probando."};
+  for(OSTime ms=100;ms<10000;ms+=17)assert(!lan_map_pulse(&pending,ms).returning);
+  pending.probe_ended=100+PROBE_LEG_MS+PROBE_HOLD_MS+200;pending.probe_ok=true;
+  assert(!lan_map_pulse(&pending,pending.probe_ended-1).returning);
+  assert(lan_map_pulse(&pending,pending.probe_ended+1).returning);
+  pending.probe_ok=false;assert(!lan_map_pulse(&pending,pending.probe_ended+1).returning&&lan_map_pulse(&pending,pending.probe_ended+1).failed);
   /* Smooth subpixel travel: 30 consecutive frames actually move, not
      just five integer-pixel jumps over the complete cycle. */
   unsigned last=0;for(unsigned i=0;i<30;++i){LanSearchWave a=lan_search_wave(root,50+i*16,0);

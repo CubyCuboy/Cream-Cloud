@@ -13,6 +13,13 @@ static CcFocusTarget target(unsigned kind){
  return t;
 }
 int main(void){
+    CcFocusModal wait={.target={.kind=CC_FOCUS_GAME,.count=9},.opened=100,.wait_first_paint=true};
+    assert(!cc_focus_interactive(&wait,900,false)&&!cc_focus_interactive(&wait,900,true));
+    assert(cc_focus_travel(&wait,900,false)==0&&cc_focus_action_progress(&wait,8,900,false)==0);
+    wait.wait_first_paint=false;wait.visual_started=900;
+    assert(cc_focus_travel(&wait,900,false)==0&&!cc_focus_interactive(&wait,901,false));
+    assert(cc_focus_interactive(&wait,1400,false));
+
  CcFocusTarget t=target(CC_FOCUS_GAME),changed=t;CcFocusHold h={0};
  assert(cc_focus_available(t));
  assert(cc_focus_hold(&h,t,true,true,false,120,140,100)==CC_FOCUS_DEFER);

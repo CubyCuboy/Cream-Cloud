@@ -19,7 +19,7 @@ source=r'''
 typedef struct{uint32_t surface,outline,legend;}PadColors;
 typedef struct{int x,y,w,h;}Rect;typedef int TTF_Font;static TTF_Font fake_font,*body_font=&fake_font;
 static uint32_t ink=1,accent=2,cream=3;
-static bool render_wiimote=true,render_nunchuk=false;
+static bool render_wiimote=true,render_nunchuk=false,render_nunchuk_c_alias=false;
 static unsigned badges,arrows,labels;
 static PadButton button;
 static int tx,tw,ty;
@@ -67,7 +67,14 @@ int main(void){
     assert(!badges&&!arrows&&labels==1&&!strcmp(caption,"Open"));
     reset();assert(draw_pad_hint_resolved(10,20,142,"ZL / R  Abrir","ZL / R  Open",true)>0);
     assert(badges==1&&button==PAD_ZL&&!arrows&&labels==1&&!strcmp(caption,"Open"));
-    render_nunchuk=false;
+    /* C now owns the contextual 2 shortcut in workspace mode, not an
+       unavailable ZR action. Keep the explicit minus glyph and caption. */
+    render_nunchuk_c_alias=true;reset();
+    assert(draw_pad_hint_resolved(22,50,150,"ZR  Ver detalles","ZR  More details",false)==0);
+    assert(!badges&&labels==1&&!strcmp(caption,"More details"));
+    reset();assert(draw_pad_hint_resolved(22,50,150,"-  Notch","-  Notch",false)>0);
+    assert(badges==1&&button==PAD_MINUS&&labels==1);
+    render_nunchuk=false;render_nunchuk_c_alias=false;
     render_wiimote=false;reset();
     assert(draw_pad_hint_resolved(22,50,150,"ZR  Ver detalles","ZR  More details",false)>0);
     assert(badges==1&&button==PAD_ZR&&!arrows&&labels==1&&tx>22&&tw<150);

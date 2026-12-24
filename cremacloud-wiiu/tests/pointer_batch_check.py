@@ -4,7 +4,7 @@ import os,shutil,subprocess,tempfile
 root=Path(__file__).resolve().parents[1]
 ui=(root/'ui.c').read_text(encoding='utf8')
 a=ui.index('typedef struct { int ax,ay,bx,by; unsigned alpha; } PointerTrailSegment;')
-b=ui.index('static unsigned pointer_motion(',a)
+b=ui.index('/* Shared actual spectrum frame',a)
 code=r"""
 #include <assert.h>
 #include <stdbool.h>

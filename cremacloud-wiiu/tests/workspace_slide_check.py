@@ -18,8 +18,12 @@ assert 'ws_freeze_slide(workspace_previous,canvas,WIDTH,zone,transition_directio
 assert 'if(transition_local==3 || transition_local==4 || transition_local==15 || transition_local==CLOUD_ENTRANCE_TRANSITION)' in u
 assert '&& !workspace_settled;' in u
 assert 'if(cloud_entry_started||workspace_entry_started)transition_start=OSGetSystemTime();' in u
-assert 'body_moving?0:draw_motions(renderer,start)' in u
-assert 'body_moving?0:draw_motions(pad_renderer,start)' in u
+# Retained scene overlay guard now also excludes both notch transitions.
+assert 'if(!gpu_notch_started&&!gpu_dock_tab_started&&!body_moving)draws+=draw_motions(renderer,start);' in u
+assert 'if(!gpu_notch_started&&!gpu_dock_tab_started&&!body_moving)draws+=draw_motions(pad_renderer,start);' in u
+assert 'music_scene_or_default(renderer,texture,previous_texture,view,scene_now,notch_present,start)' in u
+assert 'music_scene_or_default(pad_renderer,pad_texture,pad_previous,view,scene_now,notch_present,start)' in u
+assert 'if(!s||!(s->model.background_pixels||s->model.panel_pixels))return SDL_RenderCopy(out,tex,from,to);' in (root/'music_visualizer_ui.inc').read_text('utf8')
 assert 'if(workspace_body_hit_blocked(x,y))return UI_NONE;' in u
 source=r"""
 #include <assert.h>
@@ -61,6 +65,7 @@ static int layer[3];
 static void SDL_RenderCopy(SDL_Renderer*out,SDL_Texture*t,const SDL_Rect*s,const SDL_Rect*d){
  (void)out;assert(copied<3);layer[copied]=*t;if(s)src[copied]=*s;if(d)dst[copied]=*d;copied++;
 }
+static int music_scene_copy(SDL_Renderer*out,SDL_Texture*t,const SDL_Rect*s,const SDL_Rect*d){SDL_RenderCopy(out,t,s,d);return 0;}
 static WsRect workspace_transition_zone;
 static int transition_local=3,transition_direction;
 static unsigned compose(unsigned elapsed){

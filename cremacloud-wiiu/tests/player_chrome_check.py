@@ -15,6 +15,10 @@ assert 'player_chrome_change?17:film_chrome?14' in u
 assert 'kind==17&&!player_chrome_source(player_chrome_inflight)' in u
 assert 'ws_freeze_dissolve(workspace_previous,canvas,WIDTH,player_chrome_bands[i]' in u
 assert 'draw_gpu_clip(renderer)' in u and 'draw_gpu_clip(pad_renderer)' in u
+# Live video cannot use the reactive material compositor. Its ordinary copy
+# fallback is the exact route exercised by this chrome-band regression.
+music=(root/'music_visualizer_ui.inc').read_text('utf8')
+assert 'if(!s||!(s->model.background_pixels||s->model.panel_pixels))return SDL_RenderCopy(out,tex,from,to);' in music
 assert 'if(!clip_view_playing(view) || (!visible&&!fading)' in u
 src=r"""
 #include <assert.h>
@@ -41,6 +45,9 @@ static void SDL_RenderCopy(SDL_Renderer*out,SDL_Texture*t,const SDL_Rect*src,con
   else assert(src&&dst&&!memcmp(src,dst,sizeof(*src))&&t==&b&&t->blend==SDL_BLENDMODE_BLEND);
   regions[calls]=src?*src:(WsRect){0,0,WIDTH,HEIGHT};
   opacity[calls]=t->alpha;which[calls]=t->id;calls++;
+}
+static void music_scene_copy(SDL_Renderer*out,SDL_Texture*t,const SDL_Rect*src,const SDL_Rect*dst){
+  SDL_RenderCopy(out,t,src,dst);
 }
 """+bands+r"""
 static unsigned composite(unsigned elapsed){

@@ -24,13 +24,13 @@ typedef struct {int x,y,w,h;} Rect;
 #include "setup_layout.h"
 #include "workspace_width.h"
 #include "online_export_layout.h"
-enum {WIDTH=854,HEIGHT=480,UI_NONE=-1,UI_NOTCH_PREVIEW_OPTION=8,UI_NOTCH_POPUPS_OPTION=9};
+enum {WIDTH=854,HEIGHT=480,UI_NONE=-1,UI_NOTCH_PREVIEW_OPTION=8,UI_NOTCH_POPUPS_OPTION=9,UI_NOTCH_MUSIC_OPTION=10};
 typedef struct {unsigned settings_page;} UiView;
 static void audio_scroll_step(bool horizontal,int direction){(void)horizontal;(void)direction;}
 #include "scroll_viewport.inc"
 static int sc_scope(const UiView *v){return v->settings_page==11?SC_SETTINGS_OTHER:SC_NONE;}
 static int sc_context(const UiView *v){return v->settings_page;}
-static bool compact_drawer;static unsigned current_theme;
+static bool compact_drawer;static unsigned current_theme,solid_style;
 static bool contains(Rect r,int x,int y){return x>=r.x&&y>=r.y&&x<r.x+r.w&&y<r.y+r.h;}
 static bool overlap(Rect a,Rect b){return a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y;}
 '''+geometry+control_geometry+r'''
@@ -46,10 +46,13 @@ int main(void){
        option in each 480p document and the staged first-run document. */
     assert(APP_COLOR_HEADING-APP_DOC_TOP==SETTINGS_PAD);
     gap(APP_COLOR_HEADING,app_palette_card(0).y,app_palette_card(6).y+APP_COLOR_H,APP_MATERIAL_HEADING);
-    gap(APP_MATERIAL_HEADING,appearance_aero.y,appearance_aero.y+appearance_aero.h,APP_MODE_HEADING);
+    gap(APP_MATERIAL_HEADING,appearance_aero.y,appearance_musica.y+appearance_musica.h,APP_PACKAGE_NOTE_TOP);
+    assert(APP_MODE_HEADING-APP_PACKAGE_NOTE_TOP-APP_PACKAGE_NOTE_H==SETTINGS_PAD);
+    assert(appearance_package_scroll.y==APP_PACKAGE_SCROLL_TOP&&appearance_package_scroll.h>=44);
+    assert(APP_PACKAGE_SCROLL_TOP-(appearance_menu.y+appearance_menu.h)==SETTINGS_PAD);
     gap(APP_MODE_HEADING,appearance_light.y,appearance_light.y+appearance_light.h,APP_DISPLAY_HEADING);
     gap(APP_DISPLAY_HEADING,appearance_resolution.y,appearance_resolution.y+appearance_resolution.h,APP_NAV_HEADING);
-    gap(APP_NAV_HEADING,appearance_menu.y,appearance_menu.y+appearance_menu.h,APP_WALLPAPER_HEADING);
+    gap(APP_NAV_HEADING,appearance_menu.y,appearance_package_scroll.y+appearance_package_scroll.h,APP_WALLPAPER_HEADING);
     gap(APP_WALLPAPER_HEADING,app_intensity_card(false).y,app_wallpaper_card(WALLPAPER_COUNT-1).y+APP_WALLPAPER_H,APP_PATTERN_HEADING);
     gap(APP_PATTERN_HEADING,app_intensity_card(true).y,app_pattern_card(PANEL_PATTERN_COUNT-1).y+APP_PATTERN_H,APP_DOC_END);
     for(unsigned wide=0;wide<2;wide++){
@@ -91,7 +94,8 @@ int main(void){
         /* Notch options still have 44px-height targets; a real shared rail
            is registered just once, separate from Sound's same scope key. */
         gap(NOTCH_HEAD_A,notch_setting_row(0).y,notch_setting_row(5).y+NOTCH_ROW_H,NOTCH_HEAD_B);
-        gap(NOTCH_HEAD_B,notch_setting_row(6).y,notch_setting_row(8).y+NOTCH_ROW_H,NOTCH_DOC_END);
+        gap(NOTCH_HEAD_B,notch_setting_row(6).y,notch_setting_row(8).y+NOTCH_ROW_H,NOTCH_HEAD_C);
+        gap(NOTCH_HEAD_C,notch_setting_row(9).y,notch_setting_row(10).y+NOTCH_ROW_H,NOTCH_DOC_END);
         UiView v={.settings_page=11};
         sc_reset();sc_open(SC_SETTINGS_OTHER,notch_doc_viewport,1,1,NOTCH_DOC_H,0,NOTCH_DOC_H+NOTCH_DOC_RANGE,0);sc_close();
         assert(sc_scrollable(SC_SETTINGS_OTHER)&&sc_context(&v)==11);
@@ -104,7 +108,7 @@ int main(void){
             assert(ui_scroll_drag(input,rail.x+2,rail.y+rail.h-1,132));
             assert(sc_pos()>=NOTCH_DOC_RANGE-2);ui_scroll_release(input,143,false);
         }
-        for(unsigned i=0;i<=UI_NOTCH_POPUPS_OPTION;i++){
+        for(unsigned i=0;i<=UI_NOTCH_MUSIC_OPTION;i++){
             Rect a=notch_setting_row(i);assert(a.h>=44);
             notch_doc_pos=settings_document_reveal(0,a,NOTCH_DOC_TOP,NOTCH_DOC_H,NOTCH_DOC_RANGE);
             Rect r=settings_document_row(a,notch_doc_pos),z=pane_rect(wide,r);
@@ -114,16 +118,17 @@ int main(void){
             for(unsigned j=0;j<i;j++)assert(!overlap(a,notch_setting_row(j)));
         }
         for(notch_doc_pos=0;notch_doc_pos<=NOTCH_DOC_RANGE;notch_doc_pos++){
-            for(unsigned h=0;h<2;h++){
-                int y=(h?NOTCH_HEAD_B:NOTCH_HEAD_A)+SETTINGS_SECTION_H/2-notch_doc_pos;
+            const int headings[]={NOTCH_HEAD_A,NOTCH_HEAD_B,NOTCH_HEAD_C};
+            for(unsigned h=0;h<3;h++){
+                int y=headings[h]+SETTINGS_SECTION_H/2-notch_doc_pos;
                 if(y>=NOTCH_DOC_TOP&&y<NOTCH_DOC_TOP+NOTCH_DOC_H)assert(notch_hit(210,y)==UI_NONE);
             }
         }
     }
     assert(sound_heading_tops[0]-sound_viewport.y==SETTINGS_PAD);
     gap(sound_heading_tops[0],player_card.y,player_controls[6].y+player_controls[6].h,sound_heading_tops[1]);
-    gap(sound_heading_tops[1],player_controls[11].y,player_controls[13].y+player_controls[13].h,sound_heading_tops[2]);
-    assert(player_controls[13].y-(player_controls[11].y+player_controls[11].h)==SETTINGS_PAD);
+    gap(sound_heading_tops[1],player_controls[11].y,player_controls[11].y+player_controls[11].h,sound_heading_tops[2]);
+    assert(SOUND_OPTION_COUNT==13);
     gap(sound_heading_tops[2],player_controls[4].y,player_controls[9].y+player_controls[9].h,sound_heading_tops[3]);
     gap(sound_heading_tops[3],player_controls[10].y,player_controls[5].y+player_controls[5].h,SOUND_DOC_END);
     gap(connection_headings[0],connection_options[0].y,connection_options[2].y+connection_options[2].h,connection_headings[1]);
@@ -149,7 +154,8 @@ int main(void){
     assert(language_choice(0).y-(170+SETTINGS_SECTION_H)==SETTINGS_PAD);
     const unsigned first[]={0,7,9,SETUP_WALLPAPER_INTENSITY,SETUP_PATTERN_INTENSITY},last[]={6,8,12,SETUP_PATTERN_FIRST-1,SETUP_PATTERN_INTENSITY-2};
     for(unsigned i=0;i<5;i++)gap(setup_appearance_headings[i],setup_appearance_top(first[i]),setup_appearance_top(last[i])+setup_appearance_height(last[i]),
-        i<4?setup_appearance_headings[i+1]:SETUP_APPEARANCE_END);
+        i==1?SETUP_PACKAGE_NOTE_TOP:i<4?setup_appearance_headings[i+1]:SETUP_APPEARANCE_END);
+    assert(setup_appearance_headings[2]-SETUP_PACKAGE_NOTE_TOP-SETUP_PACKAGE_NOTE_H==SETTINGS_PAD);
     assert(online_settings_info.y>=(140+SETTINGS_SECTION_H)+4);
     Rect online[]={online_settings_info,online_settings_export,online_settings_share,online_settings_cache,online_settings_status};
     for(unsigned i=0;i<sizeof online/sizeof online[0];++i){

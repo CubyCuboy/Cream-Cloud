@@ -7,9 +7,9 @@ def fn(a,b):return ui[ui.index(a):ui.index(b,ui.index(a))]
 assert 'if(contains((Rect){173,150,644,CONTROL_DOC_H-10},x,y))' in ui
 assert 'const int hover_scope=sc_scope(view)' in ui
 assert 'const Rect viewport={173,150,644,CONTROL_DOC_H-10};' in ui
-assert 'draw_pad_legend(x+w/2,y+h/2,w-6,h-9,colors.legend,legend)' in ui
-assert 'draw_pad_legend(x+11,y+11,14,13,colors.legend,legend)' in ui
-assert 'TTF_RenderUTF8_Blended(clock_font,text' in ui
+assert 'draw_pad_legend(c.x,c.y,maxw,maxh,colors.legend,legend)' in ui and 'key_centered_legend(c,w-6,13,colors,input_legend(style,button))' in ui
+assert 'key_centered_legend(c,14,13,colors,physical==PAD_X?' in ui
+assert 'TTF_RenderUTF8_Blended(legend_font,text' in ui
 source=r'''
 #include <assert.h>
 #include <stdint.h>
@@ -17,10 +17,15 @@ source=r'''
 #include <string.h>
 #include "control_symbols.h"
 #include "control_dpad.h"
+#include "appearance_theme.h"
+#include "graphite_material.h"
 typedef struct{int x,y,w,h;}Rect;
 typedef struct{uint32_t surface,outline,legend;}PadColors;
-enum{WIDTH=85,HEIGHT=80};
-static uint32_t canvas[WIDTH*HEIGHT],cream=0x112233ff,accent=0x556677ff,border=0x8899aaff;
+enum{WIDTH=85,HEIGHT=80,CAPTURE_STRIDE=WIDTH*3};
+static uint32_t canvas[WIDTH*HEIGHT],cream=0x112233ff,accent=0x556677ff,border=0x8899aaff,ink=0x222222ff;
+static unsigned solid_style,current_theme;static bool dark_mode,render_pad_preview;
+/* Reactive rims are recorded separately; this fixture measures actual base raster clipping. */
+static void music_input_rim_pixel(int x,int y,uint32_t expected){(void)x;(void)y;(void)expected;}
 static uint8_t *capture;
 static Rect sc_clip;
 static bool sc_point(int x,int y){return x>=sc_clip.x&&x<sc_clip.x+sc_clip.w&&y>=sc_clip.y&&y<sc_clip.y+sc_clip.h;}
@@ -29,7 +34,9 @@ static uint32_t icon_mix(uint32_t bg,uint32_t tone,unsigned alpha){return over_t
 static void horizontal(int x,int y,int w,uint32_t c){for(int i=x;i<x+w;i++)if(sc_point(i,y))canvas[y*WIDTH+i]=c;}
 '''
 source+=fn("static void hud_pixel(int x,int y,uint32_t color,unsigned alpha)\n{","static void hud_line(")
+source+=fn("static void paint_glyph_pixel(", "static void draw_controller_art(")
 source+=fn("static void draw_pad_symbol(int cx,int cy,ControlSymbol symbol,PadColors colors)\n{","/* Use the existing high-DPI font")
+source+="static unsigned press_value;static unsigned pad_pressure(PadButton key){return press_value;}\n"
 source+=fn("static void draw_dpad_rows(int x,int y,PadButton direction,PadColors colors,ControllerStyle style,unsigned first,unsigned last)\n{","static void draw_control_dpad(")
 source+=r'''
 static void pointer_metrics(int *w,int *h,int *tx,int *ty,int *px,int *py){*w=36;*h=40;*tx=*ty=*px=*py=0;}
@@ -46,6 +53,14 @@ static unsigned hud_round_stroke(void *out,int ax,int ay,int bx,int by,uint32_t 
 }
 static void pill(Rect r,int radius,uint32_t c){for(int y=r.y;y<r.y+r.h;y++)horizontal(r.x,y,r.w,c);}
 '''
+source+=r'''
+#include "value_material.h"
+typedef void SDL_Renderer;
+static unsigned draw_value_layers(SDL_Renderer *out,const CcScrollPlan *plan,unsigned opacity){
+    assert(!out&&opacity==255);for(unsigned i=0;i<plan->count;i++)pill(plan->layers[i].box,plan->layers[i].radius,plan->layers[i].color);return plan->count;
+}
+'''
+source+=fn("static void draw_value_steps(Rect bounds,", '#include "setup_ui.inc"')
 source+=fn("static void draw_input_hand_preview(int cx,int cy,unsigned size)\n{",'#include "debug_ui.inc"')
 source+=r'''
 static void clear(void){for(int i=0;i<WIDTH*HEIGHT;i++)canvas[i]=0xa0a0a0ff;}
@@ -57,7 +72,7 @@ static void check_outside(Rect r){
     assert(in>0);
 }
 int main(void){
-    for(ControlSymbol s=CONTROL_CROSS;s<=CONTROL_SHARE;s++){
+    for(ControlSymbol s=CONTROL_CROSS;s<=CONTROL_GUIDE;s++){
         unsigned edge=0,solid=0,clear=0;
         for(unsigned y=0;y<CC_PAD_SYMBOL_SIDE;y++)for(unsigned x=0;x<CC_PAD_SYMBOL_SIDE;x++){
             unsigned a=cc_pad_symbol_alpha(s,x,y);
@@ -77,6 +92,9 @@ int main(void){
         Rect r={20,21,30,11};clear();sc_clip=r;
         draw_dpad_rows(27,14,PAD_DOWN,colors,(ControllerStyle)style,0,DPAD_SIDE);
         check_outside(r);
+        uint32_t before[WIDTH*HEIGHT];memcpy(before,canvas,sizeof(before));clear();press_value=255;
+        draw_dpad_rows(27,14,PAD_DOWN,colors,(ControllerStyle)style,0,DPAD_SIDE);
+        check_outside(r);assert(memcmp(before,canvas,sizeof(before)));press_value=0;
     }
     /* The real preview renderer intersects the card and viewport, even when
        the preview's hand or effect primitives would extend beyond either. */

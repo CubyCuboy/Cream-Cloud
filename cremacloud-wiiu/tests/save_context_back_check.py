@@ -4,7 +4,7 @@ import shutil,subprocess,tempfile,os
 r=Path(__file__).resolve().parents[1]
 m=(r/'main.c').read_text('utf8');u=(r/'ui.c').read_text('utf8')
 helpers=m[m.index('typedef enum { SAVE_PARENT_NONE,'):m.index('#include "lan_slot_review.inc"')]
-menu=u[u.index('unsigned ui_save_actions('):u.index('static Rect save_panel_button(')]
+start=u.index('unsigned ui_save_actions(');menu=u[start:u.index('\n}',start)+2]
 # Validate all actual shared touch / IR / controller Back routes, and that
 # completion discards pending transfer fields rather than dispatching again.
 assert 'const bool back = hit == UI_BACK || (buttons & VPAD_BUTTON_B);' in m
@@ -20,11 +20,12 @@ assert 'drive_slot_back();audio_play(SOUND_BACK);\n            if(!d->slot_choos
 assert 'view.cloud_progress==1 && (hit==UI_BACK || (buttons&VPAD_BUTTON_B))' in m
 assert 'else if(drive->page==DRIVE_HISTORY)open_section(UI_SAVED)' in m
 assert 'save_parent_cloud_section(UI_SAVE_VERSION_HISTORY);' in m
-assert 'save_parent_cloud_section(UI_RECEIVED);' in m
+assert 'drive_history_game(origin.title,origin.usb,action==UI_SAVE_REVIEW,game.game)' in m
 assert 'save_parent_cloud_section(UI_CLOUD);' in m
 assert 'if (queued) {\n        save_parent_finish_transfer();' in m
 assert 'save_parent_capture(&origin,action,SAVE_PARENT_TRANSFER)&&begin_save_scope(' in m
-assert 'save_parent_capture(&origin,action,SAVE_PARENT_PROFILES)&&saves_select_game(' in m
+assert 'save_parent_capture(&origin,action,SAVE_PARENT_TRANSFER)&&saves_export_info(' in m
+assert 'if(drive_local_copy_back())save_parent_finish_transfer();' in m
 assert 'dirty|=save_parent_poll();' in m
 assert 'save_parent=(SaveParent){0};' in m[m.index('static void open_section(int section)\n{'):m.index('static bool begin_save_scope(')]
 # UI hit-testing remains centralized and both pointer and physical Back
@@ -38,8 +39,8 @@ code=r"""
 #include <string.h>
 typedef struct {uint64_t title_id;bool usb;} SaveExport;
 enum { UI_NONE=-1,UI_COPY=-2,UI_SEND_LAN=-3,UI_DRIVE_UPLOAD=-4,
- UI_SAVE_MANAGE=-5,UI_SAVE_PANEL_PROFILES=-6,UI_SAVE_REVIEW=-7,UI_SAVE_VERSION_HISTORY=-8,UI_SAVE_FAVORITE=-9,
- UI_SAVED=-10,UI_CLOUD=-11,UI_RECEIVED=-12,UI_SAVE_VERSION_HISTORY_SECTION=-13,UI_HOME=-14,SAVE_CONTEXT_LAYERS=3};
+ UI_SAVE_COPY_ACCOUNT=-5,UI_SAVE_PANEL_PROFILES=-6,UI_SAVE_REVIEW=-7,UI_SAVE_VERSION_HISTORY=-8,UI_SAVE_FAVORITE=-9,UI_MARK=-19,
+ UI_SAVED=-10,UI_CLOUD=-11,UI_RECEIVED=-12,UI_SAVE_VERSION_HISTORY_SECTION=-13,UI_HOME=-14,SAVE_CONTEXT_LAYERS=2};
 enum {TRANSFER_NONE,TRANSFER_SCOPE,TRANSFER_TARGETS,TRANSFER_CONFIRM,TRANSFER_RESULT,TRANSFER_LAN_REVIEW};
 typedef struct {unsigned page,checked,scope_choice;bool scope_confirmed;} UiTransfer;
 static struct {
@@ -94,20 +95,17 @@ int main(void){
  total=3;save_parent_finish_transfer();
  assert(!view.save_panel&&view.game_selected==2&&save_parent.kind==SAVE_PARENT_NONE);
  total=4;
- /* Profiles own their transfer children. Exiting that wizard goes to the
-    profile list; then Back returns to the game's context, not root. */
- capture(UI_SAVE_PANEL_PROFILES,SAVE_PARENT_PROFILES,1,1);
- view.save_detail=true;view.transfer.page=TRANSFER_SCOPE;
- save_parent_finish_transfer();
- assert(view.save_detail&&!view.save_panel&&save_parent.kind==SAVE_PARENT_PROFILES);
- loading=true;save_parent_return();
+ /* Local account copy leaves the exact game/physical storage context
+    selected; backing out never switches to the other volume or invokes another action. */
+ capture(UI_SAVE_COPY_ACCOUNT,SAVE_PARENT_TRANSFER,0,1);
+ view.transfer.page=TRANSFER_SCOPE;loading=true;save_parent_finish_transfer();
  assert(!view.save_panel&&!view.save_detail&&save_parent.kind==SAVE_PARENT_PENDING);
  assert(!save_parent_poll());loading=false;assert(save_parent_poll());
- assert(view.save_panel&&view.game_selected==1&&view.save_panel_layer==1&&view.save_panel_choice==1);
+ assert(view.save_panel&&view.game_selected==1&&view.save_panel_layer==0&&view.save_panel_choice==3);
  /* History/review/cloud progress preserve the origin even across section
     resets and a reloaded account list. Filter completes asynchronously. */
  view.account_games=true;view.account_selected=1;strcpy(view.query,"Mario");
- capture(UI_SAVE_VERSION_HISTORY,SAVE_PARENT_CLOUD,2,2);
+ capture(UI_SAVE_VERSION_HISTORY,SAVE_PARENT_CLOUD,1,2);
  assert(save_parent.account_id==0x80000002&&save_parent.choice==1);
  save_parent_cloud_section(UI_CLOUD);
  assert(!view.saved&&save_parent.kind==SAVE_PARENT_CLOUD&&open_calls==1);
@@ -115,15 +113,15 @@ int main(void){
  save_parent_return();
  assert(view.saved&&view.account_games&&view.account_selected==0&&active_filter==0x80000002);
  assert(!strcmp(view.query,"Mario")&&filter_busy&&!view.save_panel&&save_parent.kind==SAVE_PARENT_PENDING);
- filter_busy=false;assert(save_parent_poll());assert(view.save_panel&&view.game_selected==2&&view.save_panel_layer==2&&view.save_panel_choice==1);
+ filter_busy=false;assert(save_parent_poll());assert(view.save_panel&&view.game_selected==2&&view.save_panel_layer==1&&view.save_panel_choice==1);
  /* Manual navigation drops the return, so an unrelated Back has no effect. */
- capture(UI_SAVE_REVIEW,SAVE_PARENT_CLOUD,2,2);save_parent_cloud_section(UI_RECEIVED);
+ capture(UI_SAVE_REVIEW,SAVE_PARENT_CLOUD,1,2);save_parent_cloud_section(UI_SAVE_VERSION_HISTORY_SECTION);
  open_section(UI_HOME);assert(save_parent.kind==SAVE_PARENT_NONE);
  save_parent_return();assert(!view.saved);
  /* Removed account falls back safely to the list rather than restoring
     a different account/game's action panel. */
  view.account_games=true;view.account_selected=0;
- capture(UI_SAVE_REVIEW,SAVE_PARENT_CLOUD,2,2);save_parent_cloud_section(UI_RECEIVED);
+ capture(UI_SAVE_REVIEW,SAVE_PARENT_CLOUD,1,2);save_parent_cloud_section(UI_SAVE_VERSION_HISTORY_SECTION);
  account_ids[0]=0x80000001;account_count=1;
  save_parent_return();assert(!view.account_games&&active_filter==0&&save_parent.kind==SAVE_PARENT_PENDING);
  filter_busy=false;assert(save_parent_poll());assert(!view.save_panel);

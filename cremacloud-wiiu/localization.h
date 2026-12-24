@@ -14,7 +14,7 @@ typedef enum {
 #define CC_ITEM(id, number, es, en) id=number,
 #include "localization_catalog.inc"
 #undef CC_ITEM
-    CC_TX_COUNT=5400
+    CC_TX_COUNT=5800
 } CcTextId;
 /* Direct indexed lookup for every built-in presentation string. */
 const char *cc_text(CcTextId id);

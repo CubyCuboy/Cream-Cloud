@@ -44,6 +44,7 @@ common=r"""
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <errno.h>
@@ -117,7 +118,7 @@ static DIR *opendir(const char *p){char pat[768];snprintf(pat,sizeof(pat),"%s/*"
     d->h=FindFirstFileA(pat,&d->d);if(d->h==INVALID_HANDLE_VALUE){free(d);return NULL;}d->first=true;return d;}
 static struct dirent *readdir(DIR *d){if(d->first)d->first=false;else if(!FindNextFileA(d->h,&d->d))return NULL;
     snprintf(d->item.d_name,sizeof(d->item.d_name),"%s",d->d.cFileName);return &d->item;}
-static void closedir(DIR *d){FindClose(d->h);free(d);}
+static int closedir(DIR *d){int ok=FindClose(d->h);free(d);return ok?0:-1;}
 #define S_ISDIR(m) (((m)&_S_IFMT)==_S_IFDIR)
 #define S_ISREG(m) (((m)&_S_IFMT)==_S_IFREG)
 #else
@@ -131,6 +132,13 @@ static bool flush_file(FILE *f){return fflush(f)==0;}
 static bool apply_verify(const char *p,void *expected){if(!apply_file(p))return false;FILE *f=fopen(p,"rb");if(!f)return false;
     bool ok=verify_asset(f,NULL,(UpdateOffer*)expected);fclose(f);return ok;}
 #include "update_recovery_archive.inc"
+static char staged_app[768],recovery_candidate[768];
+static const char *fail_unlink;
+static int retention_unlink(const char *p){if(fail_unlink&&strstr(p,fail_unlink)){errno=EACCES;return -1;}return unlink(p);}
+#undef unlink
+#define unlink retention_unlink
+#include "update_retention.inc"
+#undef unlink
 static void test_payload(const char *p,const unsigned char *bytes,size_t n){FILE *f=fopen(p,"wb");assert(f&&fwrite(bytes,1,n,f)==n);assert(!fclose(f));}
 static void archive_checks(const unsigned char *payload,const UpdateOffer *identity){
     #define OLD "sd/" CC_UPDATE_LEGACY_DIR "/"
@@ -173,6 +181,120 @@ static void archive_checks(const unsigned char *payload,const UpdateOffer *ident
     /* Directly attempting to migrate any manual bundle cannot affect it. */
     migrate_archive("wiiu/apps/active/Cream_Cloud.wuhb",CC_UPDATE_ARCHIVE_DIR "/Previous-8.bak",&release_catalog);
     assert(apply_file("sd/wiiu/apps/active/Cream_Cloud.wuhb")&&apply_absent(NEW "Previous-8.bak"));
+
+}
+#define RREL CC_UPDATE_ARCHIVE_DIR "/"
+#define RROOT "retain-sd/" RREL
+static UpdateCatalog retained_catalog;
+static void retention_pair(const char *name,const char *v,const unsigned char *payload,const UpdateOffer *base,bool published){
+    UpdateOffer id=*base;Version parsed;snprintf(id.version,sizeof(id.version),"%s",v);
+    assert(parse_version(v,&parsed));
+    char path[160],meta[165];snprintf(path,sizeof(path),"%s/%s%s",mount_path,RREL,name);
+    snprintf(meta,sizeof(meta),"%s.meta",path);
+    test_payload(path,payload,(size_t)base->bytes);assert(recovery_write_receipt(meta,&id));
+    if(published&&catalog_find(&retained_catalog,v)==retained_catalog.count){
+        /* Same exact asset validator as the real HTTPS metadata path. */
+        char hash[65],json[1024],name[96];UpdateOffer verified;
+        for(unsigned i=0;i<32;i++)snprintf(hash+2*i,3,"%02x",id.sha[i]);
+        snprintf(name,sizeof(name),"Cream-Cloud-WiiU-%s.wuhb",v);
+        snprintf(json,sizeof(json),"{\"tag_name\":\"wiiu-v%s\",\"draft\":false,\"prerelease\":false,\"assets\":[{\"name\":\"%s\",\"browser_download_url\":\"" UPDATE_ASSETS "wiiu-v%s/%s\",\"size\":%llu,\"digest\":\"sha256:%s\"}]}",v,name,v,name,(unsigned long long)id.bytes,hash);
+        cJSON *release=cJSON_Parse(json);assert(release&&release_asset(release,&verified));cJSON_Delete(release);
+        catalog_insert(&retained_catalog,parsed,&verified,"");
+    }
+}
+static void retention_checks(const unsigned char *payload,const UpdateOffer *base){
+    snprintf(mount_path,sizeof(mount_path),"retain-sd");mkdir(mount_path,0777);
+    char folder[352];assert(recovery_directory(folder));
+    /* The just-created rollback is authoritative even when its release was
+     * the installed synthetic catalog entry. The older journal is protected. */
+    retention_pair("Previous-1.bak","0.8.0",payload,base,false); /* anchor outside catalog */
+    retention_pair("Previous-2.bak","0.7.0",payload,base,true); /* old boot journal */
+    retention_pair("Previous-3.bak","0.9.9-fix2",payload,base,true);
+    retention_pair("Previous-8.bak","0.9.9-fix2",payload,base,true); /* exact duplicate */
+    retention_pair("Previous-4.bak","0.9.8",payload,base,true);
+    retention_pair("Previous-5.bak","0.6.0",payload,base,true);
+    retention_pair("Previous-6.bak","0.5.0",payload,base,false); /* not downloadable */
+    retention_pair("Previous-7.bak","0.4.0",payload,base,true);
+    test_payload(RROOT "Previous-7.bak",(const unsigned char*)"bad",3); /* invalid bytes/valid receipt */
+    test_payload(RROOT "Previous-9.bak",payload,(size_t)base->bytes); /* no receipt */
+    test_payload(RROOT "manual.wuhb",payload,(size_t)base->bytes);
+    mkdir(RROOT "Previous-a.bak",0777); /* directory, never recursive */
+    test_payload(RROOT "Previous-a.bak/keep",payload,(size_t)base->bytes);
+    test_payload(RROOT "Previous-b.bak.meta",(const unsigned char*)"orphan",6);
+    /* No anchor, bad anchor, cancellation: no action at all. */
+    retain_recovery(&retained_catalog,RREL "Previous-f.bak",NULL,"0.10.0");
+    retain_recovery(&retained_catalog,RREL "Previous-7.bak",NULL,"0.10.0");
+    atomic_store(&canceled,true);retain_recovery(&retained_catalog,RREL "Previous-1.bak",RREL "Previous-2.bak","0.10.0");
+    atomic_store(&canceled,false);
+    assert(apply_file(RROOT "Previous-4.bak")&&apply_file(RROOT "Previous-5.bak")&&apply_file(RROOT "Previous-8.bak"));
+    fail_unlink="Previous-5.bak";
+    retain_recovery(&retained_catalog,RREL "Previous-1.bak",RREL "Previous-2.bak","0.10.0");
+    assert(apply_file(RROOT "Previous-1.bak")&&apply_file(RROOT "Previous-2.bak")&&apply_file(RROOT "Previous-3.bak"));
+    assert(apply_absent(RROOT "Previous-8.bak")&&apply_absent(RROOT "Previous-8.bak.meta"));
+    assert(apply_absent(RROOT "Previous-4.bak")&&apply_absent(RROOT "Previous-4.bak.meta"));
+    assert(apply_file(RROOT "Previous-5.bak")&&apply_file(RROOT "Previous-5.bak.meta"));
+    fail_unlink=NULL;
+    retain_recovery(&retained_catalog,RREL "Previous-1.bak",RREL "Previous-2.bak","0.10.0");
+    assert(apply_absent(RROOT "Previous-5.bak")&&apply_absent(RROOT "Previous-5.bak.meta"));
+    assert(apply_file(RROOT "Previous-6.bak")&&apply_file(RROOT "Previous-6.bak.meta"));
+    assert(apply_file(RROOT "Previous-7.bak")&&apply_file(RROOT "Previous-7.bak.meta"));
+    assert(apply_file(RROOT "Previous-9.bak")&&apply_file(RROOT "manual.wuhb"));
+    assert(apply_file(RROOT "Previous-a.bak/keep")&&apply_file(RROOT "Previous-b.bak.meta"));
+    /* Only while the exact staged rollback is active, retain it too. A newer
+     * duplicate is safe to evict, but its release is still browsable. */
+    retention_pair("Previous-c.bak","0.3.0",payload,base,true);
+    snprintf(staged_app,sizeof(staged_app),"%s",RROOT "Previous-c.bak");
+    retain_recovery(&retained_catalog,RREL "Previous-1.bak",RREL "Previous-2.bak","0.10.0");
+    assert(apply_file(staged_app)&&apply_absent(RROOT "Previous-3.bak"));
+    assert(retention_downloadable(&retained_catalog,&catalog_at(&retained_catalog,catalog_find(&retained_catalog,"0.9.9-fix2"))->asset));
+    staged_app[0]=0;
+    /* A replaced release digest cannot prove downloading the archived bytes. */
+    retention_pair("Previous-d.bak","0.2.0",payload,base,true);
+    unsigned changed=catalog_find(&retained_catalog,"0.2.0");
+    retained_catalog.item[retained_catalog.order[changed]].asset.sha[0]^=0xff;
+    retain_recovery(&retained_catalog,RREL "Previous-1.bak",RREL "Previous-2.bak","0.10.0");
+    assert(apply_file(RROOT "Previous-d.bak")&&apply_file(RROOT "Previous-d.bak.meta"));
+    /* Incomplete bounded directory inventory: no partial deletion plan. */
+    for(unsigned i=0;i<CC_RECOVERY_SCAN_MAX+1;i++){
+        char name[32];snprintf(name,sizeof(name),"Previous-%x.bak",0x100+i);
+        retention_pair(name,"0.9.9-fix2",payload,base,true);
+    }
+    retain_recovery(&retained_catalog,RREL "Previous-1.bak",NULL,"0.10.0");
+    retain_recovery(&retained_catalog,NULL,NULL,"0.10.0");
+    for(unsigned i=0;i<CC_RECOVERY_SCAN_MAX+1;i++){
+        char path[128];snprintf(path,sizeof(path),RROOT "Previous-%x.bak",0x100+i);assert(apply_file(path));
+    }
+    snprintf(mount_path,sizeof(mount_path),"sd");
+}
+#define NJROOT "retain-nj/" RREL
+static void retention_manual_no_journal(const unsigned char *payload,const UpdateOffer *base){
+    retained_catalog.count=0;
+    snprintf(mount_path,sizeof(mount_path),"retain-nj");mkdir(mount_path,0777);
+    char folder[352];assert(recovery_directory(folder));
+    retention_pair("Previous-1.bak","0.9.9-fix9",payload,base,true); /* selected staged package */
+    retention_pair("Previous-2.bak","0.9.9-fix3",payload,base,true); /* deterministic newest anchor */
+    retention_pair("Previous-5.bak","0.9.9-fix3",payload,base,true); /* duplicate */
+    retention_pair("Previous-3.bak","0.9.8",payload,base,true);
+    retention_pair("Previous-4.bak","0.9.6",payload,base,true);
+    retention_pair("Previous-6.bak","0.9.4",payload,base,true);
+    retention_pair("Previous-7.bak","0.8.1",payload,base,false); /* not downloadable */
+    retention_pair("Previous-8.bak","0.8.0",payload,base,true);
+    test_payload(NJROOT "Previous-8.bak",(const unsigned char*)"bad",3);
+    test_payload(NJROOT "Previous-9.bak",payload,(size_t)base->bytes);
+    snprintf(staged_app,sizeof(staged_app),"%s",NJROOT "Previous-1.bak");
+    /* The no-journal route never adopts stale/unavailable or corrupt files. */
+    UpdateCatalog unavailable={0};
+    retain_recovery(&unavailable,NULL,NULL,"0.10.0");
+    assert(apply_file(NJROOT "Previous-4.bak")&&apply_file(NJROOT "Previous-5.bak"));
+    retain_recovery(&retained_catalog,NULL,NULL,"0.10.0");
+    assert(apply_file(NJROOT "Previous-1.bak")&&apply_file(NJROOT "Previous-2.bak")&&apply_file(NJROOT "Previous-3.bak"));
+    assert(apply_absent(NJROOT "Previous-4.bak")&&apply_absent(NJROOT "Previous-4.bak.meta"));
+    assert(apply_absent(NJROOT "Previous-5.bak")&&apply_absent(NJROOT "Previous-6.bak"));
+    assert(apply_file(NJROOT "Previous-7.bak")&&apply_file(NJROOT "Previous-8.bak")&&apply_file(NJROOT "Previous-9.bak"));
+    /* No boot marker or trial journal was invented for the FTP installation. */
+    assert(apply_absent("retain-nj" CREAM_CONFIG_DIR "/update-trial.txt"));
+    assert(apply_absent("retain-nj" CREAM_CONFIG_DIR "/update-boot-ok.txt"));
+    staged_app[0]=0;snprintf(mount_path,sizeof(mount_path),"sd");
 }
 """
 selection=cut("bool update_notice_select(","bool update_metadata_active(")+cut("bool update_select_previous(","bool update_set_automatic(")+cut("bool update_release_step(","bool update_recovery_available(")
@@ -257,6 +379,8 @@ int main(void){
     f=fopen("already.wuhb","rb");char keep[9]={0};
     assert(f && fread(keep,1,8,f)==8 && !strcmp(keep,"previous"));fclose(f);
     archive_checks(payload,&update);
+    retention_checks(payload,&update);
+    retention_manual_no_journal(payload,&update);
     return 0;
 }
 """
@@ -288,4 +412,4 @@ with tempfile.TemporaryDirectory() as d:
         cmd=["cc","-std=c11",f"-I{root}","check.c",str(root/"third_party/cJSON.c"),"-lcrypto","-o",name]
     subprocess.run(cmd,cwd=tmp,check=True)
     subprocess.run([str(tmp/name)],cwd=tmp,check=True)
-print("Updater: ordered independently selectable fixes, exact tag/notes/SHA, explicit downgrade gate, stable secure origin, exclusive destination, verified hidden archive migration and collisions passed.")
+print("Updater: ordered independently selectable fixes, exact tag/notes/SHA, explicit downgrade gate, stable secure origin, exclusive destination, verified hidden archive migration, collisions and bounded rollback retention passed.")

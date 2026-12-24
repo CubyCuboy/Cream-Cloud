@@ -33,6 +33,62 @@ static inline int wallpaper_band(int dist2,int radius,int width){
 static inline int wallpaper_mod_distance(int x,int period){
     int d=x%period;if(d<0)d+=period;return d<period-d?d:period-d;
 }
+/* Positive modulo and floor cell number, including negative overscan. */
+static inline int wallpaper_wrap(int n,int period){int u=n%period;return u<0?u+period:u;}
+static inline int wallpaper_cell(int n,int period){return (n-wallpaper_wrap(n,period))/period;}
+enum { DECO_PITCH_X=112,DECO_PITCH_Y=144,FOLD_PITCH_X=190,FOLD_PITCH_Y=126 };
+/* Continuous Art Deco ogees: two mirrored periodic ribbons, with three
+ * parallel strands each. Unlike cell-local semicircles, each strand exists
+ * for EVERY y and passes through crossings without a row clipping boundary.
+ * The periodic bend is interpolated in Q4 to keep the fine lines smooth. */
+static inline int wallpaper_deco_bend(int y){
+    const int ph=wallpaper_wrap(y,DECO_PITCH_Y)*256;
+    const int i=ph/DECO_PITCH_Y,f=ph%DECO_PITCH_Y;
+    const int w=wallpaper_wave(i)*(DECO_PITCH_Y-f)+wallpaper_wave(i+1)*f;
+    return w*(32*16)/(128*DECO_PITCH_Y);
+}
+static inline int wallpaper_deco_ribbon(int x,int y,bool mirror){
+    const int bend=wallpaper_deco_bend(y);
+    /* The mirrored family has the same periodic anchor. */
+    return wallpaper_mod_distance(x*16+(mirror?bend:-bend),DECO_PITCH_X*16);
+}
+static inline unsigned wallpaper_deco_lattice(int x,int y){
+    int intensity=68;
+    for(unsigned family=0;family<2;family++){
+        const int d=wallpaper_deco_ribbon(x,y,family!=0);
+        /* Main contour with a narrower inlaid parallel strand on either side.
+         * Combine by maximum, never add intersection brightness twice. */
+        int fine=wallpaper_clamp(255-wallpaper_abs(d-10*16)*12,0,255);
+        int line=wallpaper_clamp(255-d*11,0,255);
+        int candidate=68+(d<10*16?20:0);
+        int hi=68+fine*111/255;if(hi>candidate)candidate=hi;
+        hi=68+line*179/255;if(hi>candidate)candidate=hi;
+        if(candidate>intensity)intensity=candidate;
+    }
+    return (unsigned)intensity;
+}
+/* Folded paper is a true diamond lattice. Rotated coordinates identify
+ * alternating folded and flat diamonds; the crease splits each folded
+ * diamond into two subtly different triangular faces. Every shared edge
+ * has the same line on either side, including at negative coordinates. */
+static inline unsigned wallpaper_folded_paper(int x,int y){
+    const int period=FOLD_PITCH_X*FOLD_PITCH_Y;
+    const int a=FOLD_PITCH_Y*x+FOLD_PITCH_X*y,b=FOLD_PITCH_Y*x-FOLD_PITCH_X*y;
+    const int u=wallpaper_wrap(a,period),v=wallpaper_wrap(b,period);
+    const int edge_u=u<period-u?u:period-u,edge_v=v<period-v?v:period-v;
+    const int edge=edge_u<edge_v?edge_u:edge_v;
+    const bool fold=((wallpaper_cell(a,period)+wallpaper_cell(b,period))%2)!=0;
+    int value=97;
+    if(fold){
+        const int crease=u+v-period;
+        value=crease<0?148:196;
+        /* Slight light falloff gives the two paper faces a physical fold. */
+        value+=(8*wallpaper_abs(crease))/period;
+    }
+    /* A soft one-pixel bevel joins the diamond faces along the same ridge. */
+    if(edge<190)value=(186*(190-edge)+value*edge)/190;
+    return (unsigned)value;
+}
 static inline unsigned wallpaper_pattern(unsigned id,int x,int y)
 {
     int m=128;
@@ -77,15 +133,8 @@ static inline unsigned wallpaper_pattern(unsigned id,int x,int y)
         break;}
 
 
-    case WALLPAPER_DECO:{
-        int row=y/72,dx=(x+(row&1)*72)%144-72,dy=y%72-72;
-        m=81;
-        for(int r=26;r<=78;r+=13){
-            int line=wallpaper_band(dx*dx+dy*dy,r,4);
-            if(line)m=wallpaper_clamp(m+line*2/3,0,255);
-        }
-        if(wallpaper_abs(dx)<2)m=190;
-        break;}
+    case WALLPAPER_DECO:return wallpaper_deco_lattice(x,y);
+    case WALLPAPER_FOLDED_PAPER:return wallpaper_folded_paper(x,y);
     case WALLPAPER_MOUNTAINS:{
         const int a=196+(wallpaper_wave(x/2+27)*60)/128+(wallpaper_wave(x+13)*20)/128;
         const int b=278+(wallpaper_wave(x*2/3+100)*67)/128+(wallpaper_wave(x*2)*15)/128;

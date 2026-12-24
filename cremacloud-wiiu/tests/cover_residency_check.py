@@ -34,6 +34,10 @@ static bool capture,sc_frame_only;
 static SDL_Rect sc_clip;
 static struct {uint32_t pixels[SAVE_ICON*SAVE_ICON],grid[SAVE_GRID_COVER*SAVE_GRID_COVER];bool opaque;} icon_job;
 '''
+# Non-Music cover retention uses the unchanged native upload primitive;
+# Music's tag conversion/persistent mask is exercised by its own real renderer fixture.
+source+=func((root/'music_visualizer_ui.inc').read_text('utf8'),'static bool music_raw_upload(')
+source+='\n#define music_scene_upload_part music_raw_upload\n'
 source+=cut(ui,'static struct {SDL_Texture *tv,*pad;','static void update_scene(void)')
 source+=func(saves,'static void prepare_cover_rasters(')+func(ui,'static bool resident_cover_blit(')
 source+=r'''

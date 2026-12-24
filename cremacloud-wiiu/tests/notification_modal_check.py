@@ -6,7 +6,8 @@ main=(root/'main.c').read_text('utf8');ui=(root/'ui.c').read_text('utf8')
 row=ui[ui.index('NoticeRow ui_inbox_row('):ui.index('unsigned ui_alert_item_count(',ui.index('NoticeRow ui_inbox_row('))]
 gate=main[main.index('        const bool sim_alerts='):main.index('        /* Dedicated preview consumes')]
 # Execute the actual scene/overlay routing against inexpensive draw spies.
-overlay=ui[ui.index('    const unsigned sheet=ui_update_sheet(view);'):ui.index('    if (update_notification_popups()&&view->toast_started',ui.index('    const bool modal=view->drop_plan||'))]
+overlay_start=ui.index('    const unsigned sheet=ui_update_sheet(view);')
+overlay=ui[overlay_start:ui.index('    if (update_notification_popups()&&view->toast_started',overlay_start)]
 code=r'''
 #include <assert.h>
 #include <string.h>
@@ -14,7 +15,8 @@ code=r'''
 #include "drive.h"
 #include "localization.h"
 enum {VPAD_BUTTON_A=1,VPAD_BUTTON_B=2,VPAD_BUTTON_UP=4,VPAD_BUTTON_DOWN=8,VPAD_BUTTON_X=16,VPAD_BUTTON_Y=32,
-VPAD_BUTTON_LEFT=64,VPAD_BUTTON_RIGHT=128};enum {SOUND_OPEN,SOUND_BACK,SOUND_ACCEPT,SOUND_ERROR,SOUND_MARK,SOUND_UNMARK,SOUND_ERASE};
+VPAD_BUTTON_LEFT=64,VPAD_BUTTON_RIGHT=128,VPAD_BUTTON_MINUS=256};
+static bool external_nunchuk_notch;enum {SOUND_OPEN,SOUND_BACK,SOUND_ACCEPT,SOUND_ERROR,SOUND_MARK,SOUND_UNMARK,SOUND_ERASE};
 typedef struct {LanServer device;bool disconnected,manual_test;uint64_t client_test_start,probe_reveal;} OutboundLink;
 static OutboundLink test_pool[CONNECTION_LIMIT];
 static UiView view,demo;static QueueView queue_view;
@@ -95,6 +97,7 @@ size_t ui_activity_count(const UiView *v){(void)v;return activity_count;}
 #define sc_close() ((void)0)
 #define draw_drop(...) record('D')
 #define draw_alerts_modal(...) record('N')
+#define draw_rest_controllers(...) record('P')
 #define notice_sheet_fade(...) ((void)0)
 static void render_overlay(const UiView *view){pass_count=0;passes[0]=0;
 '''+overlay+r'''
@@ -115,6 +118,11 @@ int main(void){
  test_drive.busy=true;expect_frame("SRBW");test_drive.busy=false;expect_frame("SRBW");
  appearance_rev++;expect_frame("SRBW");expect_frame("BW");
  cloud_skeleton_count=16;view.alerts_modal=true;expect_frame("SCRBN");assert(!cloud_skeleton_count);expect_frame("BN");
+ /* Power management is a higher-priority focal overlay. Its distinct
+    snapshot is captured once, never reusing the inbox or drawer blur. */
+ view.rest_controller_menu=true;cloud_skeleton_count=16;expect_frame("SCRBP");assert(!cloud_skeleton_count);expect_frame("BP");
+ capture=true;cloud_skeleton_count=16;expect_frame("BP");assert(cloud_skeleton_count==16);capture=false;
+ view.rest_controller_menu=false;expect_frame("SCRBN");assert(!cloud_skeleton_count);expect_frame("BN");
  view.alerts_modal=false;expect_frame("SRBW");view.workspace_nav=false;expect_frame("S");
  view.drop_plan=(void *)&view;expect_frame("SCRBD");view.drop_plan=NULL;expect_frame("S");compact_drawer=false;
  view.update_notes_full=true;expect_frame("SCRKT");expect_frame("KT");
@@ -130,6 +138,10 @@ int main(void){
  queue_view.count=1;queue_view.rows[0]=(SendRow){.batch=8,.target=0,.state=SEND_FAILED,.attempts=1};
  view.offer_pending=true;view.offer.serial=live_offer=9;
  dispatch(UI_DOCK_ALERTS,0);assert(view.alerts_modal&&view.queue_open&&view.dock_details);paint();
+ /* Exact minus closes sibling notch, not inbox or selected issue. */
+ external_nunchuk_notch=true;dispatch(UI_NONE,VPAD_BUTTON_MINUS);external_nunchuk_notch=false;
+ assert(view.alerts_modal&&!view.queue_open&&!view.dock_details&&mutations==0);
+ view.queue_open=view.dock_details=true;
  tap(1,NC_MENU);option(0);assert(mutations==1);
  queue_view.rows[0].attempts=2;
  tap(1,NC_MENU);assert(view.alerts_modal&&view.inbox.popup==NP_NONE);option(0);assert(mutations==1); /* no fake popup to dismiss */

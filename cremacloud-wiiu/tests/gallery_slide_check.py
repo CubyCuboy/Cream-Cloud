@@ -5,6 +5,11 @@ root=Path(__file__).resolve().parents[1]
 u=(root/'ui.c').read_text('utf8')
 start=u.index('    if(transition_local==6 || transition_local==2){',u.index('static unsigned copy_scene('))
 copy=u[start:u.index('    if(transition_local==17)',start)]
+# Non-Music copy must forward the exact source/destination to SDL; the separate
+# Music renderer test executes the reactive branch itself.
+music=(root/'music_visualizer_ui.inc').read_text('utf8')
+assert 'return SDL_RenderCopy(out,tex,from,to);' in music
+assert 'music_scene_copy(renderer,previous_texture,&src,&dst);' in copy
 assert 'gallery_interrupt=gallery_inflight&&((gallery_same&&last_focus!=media_now)||chrome_change)&&redraw' in u
 assert 'redraw=ws_repaint(gallery_inflight,gallery_same&&last_focus==media_now,gallery_same,' in u
 assert 'gs_freeze_slide(workspace_previous,canvas,WIDTH,from,transition_direction,gallery_presented_elapsed)' in u
@@ -17,7 +22,7 @@ assert 'context_interrupt=context_inflight&&context_changed&&redraw' in u
 assert 'kind==2?context_zone:kind==14?(WsRect){0,DOCK_TOP,WIDTH,HEIGHT-DOCK_TOP}:gallery_zone' in u
 assert 'context_zone=context_game_changed?context_game_zone:context_actions_zone' in u
 assert 'context_game_zone={cp.x+6,cp.y+8,cp.w-12,200}' in u
-assert 'context_actions_zone={cr.x-4,cr.y-5,cr.w+8,3*48+2}' in u
+assert 'context_actions_zone={cr.x-4,cr.y-5,cr.w+8,4*48+2}' in u
 assert '(WsRect){compact_drawer?48:viewer_picture.x-6,105,848-(compact_drawer?48:viewer_picture.x-6),265}' in u
 assert 'film_chrome?14:film_move?6' in u
 assert 'gallery_mini_placeholder(mini,item,media_thumbnail_pending(index))' in u
@@ -33,6 +38,7 @@ static int layer[3],copied;
 static void SDL_RenderCopy(SDL_Renderer*out,SDL_Texture*t,const SDL_Rect*s,const SDL_Rect*d){
     (void)out;assert(copied<3);layer[copied]=*t;if(s)src[copied]=*s;if(d)dst[copied]=*d;copied++;
 }
+#define music_scene_copy SDL_RenderCopy
 static int transition_local=6,transition_direction;
 static WsRect gallery_transition_zone;
 static unsigned compose(unsigned elapsed){

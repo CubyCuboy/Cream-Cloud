@@ -6,6 +6,9 @@ import os, sys, json, re, shutil, subprocess, tempfile
 root=Path(__file__).resolve().parents[1]
 ui=(root/'ui.c').read_text(encoding='utf8')
 main=(root/'main.c').read_text(encoding='utf8')
+header=(root/'ui.h').read_text(encoding='utf8')
+# Extract the production semantic glyph enum used by actual icon functions.
+save_glyphs=re.search(r"enum \{ SAVE_GLYPH_NONE.*?\};",header,re.S).group(0)
 def cut(a,b):
     i=ui.index(a);return ui[i:ui.index(b,i+len(a))]
 base=r'''
@@ -18,13 +21,16 @@ base=r'''
 #include <math.h>
 #include "appearance_theme.h"
 #include "wallpaper_render.h"
+#include "panel_pattern_render.h"
+#include "music_visualizer.h"
 enum{WIDTH=854,HEIGHT=480,CAPTURE_STRIDE=WIDTH*3};
-typedef struct{int x,y,w,h;}Rect;
+typedef struct{int x,y,w,h;}Rect;typedef Rect SDL_Rect;
 #include "material_clip.h"
 static CcContentClip content_clip;
+static Rect music_preview_box;static const Palette *music_preview_palette;static bool music_preview_interaction;
 #include "home_layout.h"
 static uint32_t canvas[WIDTH*HEIGHT],accent,background,beige,border;
-static bool sc_frame_only,dark_mode,material_shadow_skip,compact_drawer;
+static bool sc_frame_only,sc_partial_rows,dark_mode,material_shadow_skip,compact_drawer;
 static unsigned solid_style,current_pattern,current_pattern_intensity;static uint8_t *capture;
 static Rect sc_clip; static unsigned sc_paint=1;
 static int rounded_opaque_inset(int radius,int edge);
@@ -42,7 +48,7 @@ static bool overlap(Rect a,Rect b){return a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&
 enum { UI_NONE=-1,UI_LOCAL=2,UI_CLOUD=4,UI_SAVED=6,UI_FILES=8,UI_HISTORY=10,UI_SETTINGS=12 };
 #include "prototype_art.inc"
 '''
-code=base+cut('static Rect home_tile(unsigned i)','static Rect proto_nav_row')+cut('static uint32_t icon_mix(uint32_t from, uint32_t to, unsigned amount)\n{','static uint32_t theme_fill(')+cut('static unsigned pill_coverage(','static const uint8_t glyphs[')+cut('static int material_radius(Rect r,unsigned material,bool control)\n{','static void focus_line(Rect rect)')+cut('typedef enum { ICON_NONE','static uint32_t icon_mix(uint32_t from, uint32_t to, unsigned amount)\n{')+cut('static void draw_solid_icon(', 'static void device_icon(')+cut('static uint32_t home_mark_tone(', 'static void draw_launcher(')+r'''
+code=base+save_glyphs+"\n"+cut("typedef struct {SDL_Rect r;uint32_t expected;} MusicInputRim;","static unsigned music_input_button_strength(")+cut('static Rect home_tile(unsigned i)','static Rect proto_nav_row')+cut('static uint32_t icon_mix(uint32_t from, uint32_t to, unsigned amount)\n{','static uint32_t theme_fill(')+cut('static unsigned pill_coverage(','static const uint8_t glyphs[')+cut('static int material_radius(Rect r,unsigned material,bool control)\n{','static void focus_line(Rect rect)')+cut('typedef enum { ICON_NONE','static uint32_t icon_mix(uint32_t from, uint32_t to, unsigned amount)\n{')+cut('#include "controller_art.h"', 'static void device_icon(')+cut('static void draw_favorite_star(int x,int y)\n{','static void draw_game_context(')+cut('static uint32_t home_mark_tone(', 'static void draw_launcher(')+r'''
 static int hit(int x,int y){
 '''+cut('        const int hits[] = {UI_LOCAL, UI_CLOUD, UI_SAVED, UI_FILES, UI_HISTORY, UI_SETTINGS};','\n    }')+r'''
 }
@@ -60,7 +66,7 @@ static void draw_native(unsigned theme,unsigned material,bool dark,bool wide,FIL
     compact_drawer=wide;solid_style=material;dark_mode=dark;current_pattern=raster?PANEL_PATTERN_WAVES:PANEL_PATTERN_NONE;
     accent=p->primary;background=p->base;border=p->outline;beige=p->panel;
     sc_clip=(Rect){0,0,WIDTH,HEIGHT};
-    paint(background);
+    paint(background);music_input_count=0;
     const Rect hero=home_hero_box(wide);
     HomeHeroSurface h=launcher_hero_surface(hero,p);
     draw_home_mark(h.mark,p);
@@ -104,6 +110,27 @@ static void draw_native(unsigned theme,unsigned material,bool dark,bool wide,FIL
         }
     }
 }
+static void test_graphite_filled_icons(void){
+    /* Real Bell and favourite-star masks: hatching is strictly inside the
+       visible shape. Their unchanged edge samples keep icons recognisable. */
+    const Palette *p=appearance_material_palette(0,false,MATERIAL_GRAFITO);
+    const Rect r={20,20,100,45};sc_clip=(Rect){0,0,WIDTH,HEIGHT};accent=p->primary;
+    uint32_t before[100*45];
+    solid_style=MATERIAL_SOLID;paint(p->surface);draw_solid_icon(32,25,4,ICON_BELL,accent);draw_favorite_star(78,32);
+    for(int y=0;y<r.h;y++)memcpy(before+y*r.w,canvas+(r.y+y)*WIDTH+r.x,r.w*sizeof(uint32_t));
+    solid_style=MATERIAL_GRAFITO;paint(p->surface);draw_solid_icon(32,25,4,ICON_BELL,accent);draw_favorite_star(78,32);
+    unsigned star=0,bell=0;
+    for(int y=0;y<r.h;y++)for(int x=0;x<r.w;x++){
+        uint32_t old=before[y*r.w+x],now=canvas[(r.y+y)*WIDTH+r.x+x];
+        assert((old==p->surface)==(now==p->surface));
+        if(old!=now){
+            assert(x>0&&x+1<r.w&&y>0&&y+1<r.h);
+            assert(before[y*r.w+x-1]!=p->surface&&before[y*r.w+x+1]!=p->surface&&before[(y-1)*r.w+x]!=p->surface&&before[(y+1)*r.w+x]!=p->surface);
+            if(x<50)bell++;else star++;
+        }
+    }
+    assert(bell>10&&star>5);
+}
 static void test_scaled_brand(void){
     for(unsigned theme=0;theme<THEME_COUNT;theme++){
         const Palette *p=appearance_material_palette(theme,false,MATERIAL_AERO);
@@ -121,19 +148,21 @@ static void test_scaled_brand(void){
     }
 }
 int main(int argc,char **argv){
-    test_scaled_brand();
+    test_scaled_brand();test_graphite_filled_icons();
     for(unsigned theme=0;theme<THEME_COUNT;theme++)
         for(unsigned m=0;m<MATERIAL_COUNT;m++)for(unsigned d=0;d<2;d++)for(unsigned w=0;w<2;w++)
             draw_native(theme,m,d!=0,w!=0,NULL,NULL);
     assert(home_mark_tone(appearance_material_palette(0,false,0),75)!=home_mark_tone(appearance_material_palette(2,false,0),75));
     assert(home_mark_tone(appearance_material_palette(0,true,0),220)!=home_mark_tone(appearance_material_palette(2,true,0),220));
-    puts("84 native Inicio palette/material/mode/width renders: distinct semantic accents, actual themed glyphs and mark, 6 exact hit IDs, larger non-overlapping title/detail bounds.");
+    puts("Native Inicio palette/material/mode/width renders: distinct semantic accents, actual themed glyphs and mark, 6 exact hit IDs, larger non-overlapping title/detail bounds.");
     if(argc==3){
         FILE *raster=fopen(argv[1],"wb"),*meta=fopen(argv[2],"wb");assert(raster&&meta);
         draw_native(0,MATERIAL_AERO,false,false,raster,meta);
         draw_native(2,MATERIAL_SOLID,false,true,raster,meta);
         draw_native(1,MATERIAL_AERO,true,false,raster,meta);
         draw_native(4,MATERIAL_ENAMEL,true,true,raster,meta);
+        draw_native(0,MATERIAL_SERIGRAFIA,false,true,raster,meta);
+        draw_native(0,MATERIAL_SERIGRAFIA,true,true,raster,meta);
         fclose(raster);fclose(meta);
     }
     return 0;
@@ -197,11 +226,11 @@ with tempfile.TemporaryDirectory(prefix='cream-home-') as tmp:
     subprocess.run([str(exe),str(raw),str(meta)],cwd=d,check=True)
     data=raw.read_bytes();block=854*480*3
     positions=iter(meta.read_text().splitlines())
-    page=Image.new('RGB',(1660,1015),'#202724');draw=ImageDraw.Draw(page)
+    page=Image.new('RGB',(1660,1477),'#202724');draw=ImageDraw.Draw(page)
     title_font=ImageFont.truetype(str(font_root/'segoeuib.ttf'),28) if (font_root/'segoeuib.ttf').exists() else big
     draw.text((20,8),'CreamCloud · Inicio ampliado',font=title_font,fill='#eef1ea')
     draw.text((20,42),'Superficies, ilustraciones e icono de marca del renderer nativo; texto de muestra en fuente de host.',font=body,fill='#bfcac3')
-    for i,title in enumerate(['Aero Café · Claro · Clásico','Sólido Azul · Claro · Retráctil','Aero Verde · Oscuro · Clásico','Retro Pastel · Oscuro · Retráctil']):
+    for i,title in enumerate(['Aero Café · Claro · Clásico','Sólido Azul · Claro · Retráctil','Aero Verde · Oscuro · Clásico','Retro Pastel · Oscuro · Retráctil','Serigrafía Café · Claro · Retráctil','Serigrafía Café · Oscuro · Retráctil']):
         theme,mat,dark,wide,text,accent,secondary=map(int,next(positions).split())
         rgb=lambda n:((n>>16)&255,(n>>8)&255,n&255)
         hero_box=tuple(map(int,next(positions).split()))

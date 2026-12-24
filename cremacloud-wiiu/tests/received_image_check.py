@@ -47,7 +47,7 @@ static uint32_t pixels[1920*1080];
 static uint8_t *capture;
 """ + take(ui,"static void horizontal(int x, int y, int width, uint32_t color)\n{","static uint32_t icon_mix(") + r"""
 static bool has_preview(const char *path){return !!path;}
-""" + take(media,"static void decode_image(","static void thumbnail_music_art(") + scale + r"""
+""" + take(media,"static void decode_image(","static bool thumbnail_album_picture(") + scale + r"""
 int main(void){
     const Rect well={44,126,766,254};
     unsigned w=0,h=0;

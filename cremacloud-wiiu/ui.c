@@ -8,6 +8,7 @@
 #include "gallery_focus.h"
 #include "appearance_theme.h"
 #include "wallpaper_render.h"
+#include "panel_pattern_render.h"
 #include "status_hud.h"
 #include "input_preferences.h"
 #include "control_dpad.h"
@@ -15,6 +16,7 @@
 #include "brand_cup_art.h"
 #include <errno.h>
 #include "file_browser.h"
+#include "system_inventory.h"
 #include "ui.h"
 #include "activity_peer.h"
 #include "movement_archive.h"
@@ -34,6 +36,9 @@
 #include "saves.h"
 #include "audio.h"
 #include "album_raster.h"
+#include "music_visualizer.h"
+#include "music_input_fx.h"
+_Static_assert((unsigned)CC_MUSIC_STYLE==(unsigned)MATERIAL_MUSICA,"Música package ID matches renderer");
 
 #include <SDL.h>
 #include <SDL_ttf.h>
@@ -56,6 +61,8 @@
 
 enum { WIDTH = 854, HEIGHT = 480, ROWS_SHOWN = 4, ROW_STEP = 46 };
 typedef struct { int x, y, w, h; } Rect;
+#include "music_customization.h"
+#include "music_customization_layout.h"
 #include "material_clip.h"
 static CcContentClip content_clip;
 #define CC_SC_CONTENT_CLIP 1
@@ -91,8 +98,14 @@ static const Rect proto_nav_toggle = {8,445,146,29};
 static void player_pause_glyph(int x,int y,uint32_t color);
 static void player_skip_glyph(int x,int y,bool forward,uint32_t color);
 static void player_repeat_glyph(int x,int y,uint32_t color);
-static const Rect rest_lcd_button={773,54,76,35};
-static const Rect rest_battery_badge={526,54,236,35};
+static void music_time_text(char text[24],uint32_t ms);
+static const Rect rest_lcd_button={773,54,76,64};
+enum { REST_LCD_EYE_H=35 };
+/* Rockola covers this corner; one gate prevents a hidden hotspot and GPU eye. */
+static bool rest_eye_visible(const UiView *v){
+    return v->resting&&!v->queue_open&&!v->offer_open&&!v->rest_rockola;
+}
+static const Rect rest_battery_badge={509,54,253,35};
 static const Rect rest_sleep_window={98,110,658,254},rest_sleep_keep={116,219,301,58},rest_sleep_disconnect={437,219,301,58},rest_sleep_cancel={116,308,136,38};
 static const Rect corner_clock={786,4,64,44};
 static void draw_rest_controllers(const UiView *view);
@@ -102,24 +115,26 @@ static const Rect rest_hold_button={10,3,52,56};
 enum { REST_CUP_SHOWN_W=40, REST_CUP_SHOWN_H=34 };
 static Rect rest_plus_rect(Rect cup){return (Rect){cup.x+(cup.w-30)/2,cup.y+42,30,14};}
 enum { EFFECT_SETTINGS_COUNT=SOUND_REST_POUR+2 };
-static const Rect rest_player={30,355,794,116};
-static const Rect rest_music_prev={43,416,79,40},rest_music_play={128,416,79,40},
-                  rest_music_next={213,416,79,40},rest_music_mute={298,416,122,40},
-                  rest_music_loop={426,416,87,40},rest_music_order={519,416,130,40},rest_music_rockola={655,416,156,40};
-static const Rect rest_seek_summary={568,385,234,24},rest_seek_panel={169,274,516,76},rest_seek_track={217,309,420,8};
+static const Rect rest_player={24,355,806,116};
+static const Rect rest_music_prev={36,416,68,40},rest_music_play={110,416,68,40},
+                  rest_music_next={184,416,68,40},rest_music_mute={258,416,137,40},
+                  rest_music_loop={401,416,78,40},rest_music_order={485,416,171,40},rest_music_rockola={662,416,156,40};
+/* Title and timeline share the same horizontal lane. Status lives above the
+ * title, not above the timeline: each has an independent text budget. */
+static const Rect rest_title_lane={102,384,390,25},rest_seek_summary={502,382,307,27},
+                  rest_seek_panel={169,274,516,76},rest_seek_track={217,309,420,8};
 static const Rect rest_volume_track={265,306,324,6};
-static const Rect rest_order_panel={460,232,344,174},rest_controller_panel={100,70,654,380};
-static Rect rest_order_row(unsigned i,int dy){return (Rect){473,268+(int)i*43+dy,318,36};}
-static Rect rest_controller_row(unsigned i){return (Rect){117,126+(int)i*52,620,46};}
-static const Rect rest_controller_back={117,401,136,37},
-                  rest_disconnect_yes={458,296,244,44},rest_disconnect_no={152,296,244,44};
+static const Rect rest_order_panel={440,197,371,200},rest_controller_panel={30,48,794,426};
+static Rect rest_order_row(unsigned i,int dy){return (Rect){454,233+(int)i*42+dy,343,36};}
+static Rect rest_controller_row(unsigned i){return (Rect){48,116+(int)i*56,435,52};}
+static Rect rest_power_row(unsigned i){return (Rect){496,116+(int)(i-REST_POWER_ALL)*92,310,84};}
+static Rect rest_keep_row(unsigned i){return (Rect){114+(int)(i%2)*322,178+(int)(i/2)*64,304,56};}
+static const Rect rest_controller_back={48,426,142,36},
+                  rest_disconnect_panel={96,110,662,284},rest_disconnect_yes={446,337,294,44},rest_disconnect_no={114,337,294,44};
 static int rest_order_offset(const UiView *view,uint64_t now,bool reduce)
 {
     if(reduce || !view->rest_order_phase)return 0;
-    unsigned age=(unsigned)(now>=view->rest_order_since?now-view->rest_order_since:0);
-    if(age>160u)age=160u;
-    unsigned q=view->rest_order_phase==1?160u-age:age;
-    return (int)(16u*q*q/(160u*160u));
+    return rest_order_motion_offset(view->rest_order_phase,view->rest_order_since,now);
 }
 static const Rect rest_volume_panel={179,266,496,83},rest_volume_down={193,294,54,35},rest_volume_up={607,294,54,35};
 static const Rect rockola_frame={38,71,778,400},rockola_back={52,422,126,35},
@@ -323,6 +338,12 @@ static const Rect sd_proto_gallery={669,86,168,34},sd_proto_files={630,442,209,3
 static const Rect sd_proto_cache={418,86,242,34};
 static const Rect sd_proto_back={168,442,104,32},sd_proto_meter={167,133,673,103};
 static const Rect sd_proto_scan={397,442,219,32};
+static const Rect sd_proto_nand={248,442,138,32};
+static const Rect system_prev={248,442,50,32},system_next={303,442,50,32};
+static const Rect system_app={383,442,270,32},system_reload={662,442,177,32};
+static Rect system_inventory_row(unsigned row){
+    const int x=compact_drawer?48:168;return (Rect){x,185+(int)row*44,840-x,40};
+}
 static Rect sd_proto_row(unsigned row){return (Rect){(compact_drawer?48:167)+(int)(row%2)*(compact_drawer?398:340),247+(int)(row/2)*37,compact_drawer?392:333,32};}
 static const Rect saved_button = { 36, 408, 177, 44 };
 static const Rect host_button = { 228, 408, 225, 44 };
@@ -405,10 +426,10 @@ static const Rect drive_remove = { 645, 133, 159, 38 };
 static const Rect drive_storage_button = { 470, 133, 166, 38 };
 enum { NOTCH_HIDE=1u, NOTCH_COLLAPSED=2u, NOTCH_QUIET_BELL=4u, NOTCH_NO_DEVICES=8u,
     NOTCH_NO_COUNTS=16u, NOTCH_NO_PIN=32u, NOTCH_REDUCE_MOTION=64u };
-static unsigned current_theme,notch_options,appearance_rev,clock_mode=CLOCK_24H,current_wallpaper=WALLPAPER_ORIGINAL,current_pattern=PANEL_PATTERN_NONE;
+static unsigned current_theme,preferred_theme,music_theme,notch_options,appearance_rev,clock_mode=CLOCK_24H,current_wallpaper=WALLPAPER_ORIGINAL,current_pattern=PANEL_PATTERN_NONE;
 static unsigned current_wallpaper_intensity=DECOR_NORMAL,current_pattern_intensity=DECOR_NORMAL;
 static unsigned solid_style;
-static bool dark_mode,save_grid_mode,material_shadow_skip;
+static bool dark_mode,preferred_dark,save_grid_mode,material_shadow_skip,neutral_package_scroll;
 static InputPrefs control_prefs=INPUT_PREFS_DEFAULT;
 static uint32_t background, ink, muted, accent, cream, beige, border, green;
 enum { REST_ART_COLS=6,REST_ART_ROWS=3,REST_ART_SIDE=160,REST_ART_FRAME_MS=37,REST_HINT_MS=12000 };
@@ -451,7 +472,9 @@ static void apply_palette_colors(const Palette *p)
 }
 static void apply_theme(unsigned index)
 {
-    current_theme = index < THEME_COUNT ? index : 0;
+    preferred_theme=index<THEME_COUNT?index:0;
+    current_theme=appearance_effective_theme(solid_style,preferred_theme,music_theme);
+    dark_mode=appearance_effective_dark(solid_style,preferred_dark);
     const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
     ++appearance_rev;
     apply_palette_colors(p);
@@ -501,11 +524,79 @@ static bool write_appearance(const char *mount)
     if(!preference_paths(mount,"theme.cfg",path,part,previous))return false;
     FILE *file=fopen(part,"w");
     if(!file)return false;
-    const bool ok=appearance_write(file,(AppearancePrefs){.theme=current_theme,.notch=notch_options,
-        .solid=solid_style,.dark=dark_mode,.save_grid=save_grid_mode,.clock=clock_mode,.drawer=compact_drawer,.wallpaper=current_wallpaper,.pattern=current_pattern,.wallpaper_intensity=current_wallpaper_intensity,.pattern_intensity=current_pattern_intensity});
+    const bool ok=appearance_write(file,(AppearancePrefs){.theme=preferred_theme,.notch=notch_options,
+        .solid=solid_style,.dark=preferred_dark,.save_grid=save_grid_mode,.clock=clock_mode,.drawer=compact_drawer,.wallpaper=current_wallpaper,.pattern=current_pattern,.wallpaper_intensity=current_wallpaper_intensity,.pattern_intensity=current_pattern_intensity,.music_theme=music_theme,.neutral_package_scroll=neutral_package_scroll});
     return commit_preferences(file,path,part,previous,ok);
 }
 
+static CcMusicPrefs music_prefs,music_draft;
+static bool music_prefs_loaded,music_draft_open;
+static unsigned music_custom_tab,music_draft_theme;
+const CcMusicPrefs *cc_music_prefs(void){
+    if(!music_prefs_loaded){music_prefs=cc_music_defaults();music_prefs_loaded=true;}
+    return music_draft_open?&music_draft:&music_prefs;
+}
+static void music_custom_read(const char *mount){
+    char path[320],part[320],previous[320];
+    FILE *file=NULL;if(preference_paths(mount,"music_visual.cfg",path,part,previous)){
+        file=fopen(path,"r");if(!file)file=fopen(previous,"r");
+    }
+    music_prefs=cc_music_read(file);if(file)fclose(file);
+    music_prefs_loaded=true;music_draft_open=false;
+}
+static bool music_custom_write(const char *mount){
+    char path[320],part[320],previous[320];
+    if(!preference_paths(mount,"music_visual.cfg",path,part,previous))return false;
+    FILE *file=fopen(part,"w");if(!file)return false;
+    return commit_preferences(file,path,part,previous,cc_music_write(file,music_prefs));
+}
+bool ui_music_custom_open(UiView *v){
+    if(!v||!appearance_music(solid_style))return false;
+    music_draft=*cc_music_prefs();music_draft_theme=current_theme;music_draft_open=true;music_custom_tab=MUSIC_CUSTOM_VISUALIZER;
+    v->settings_page=UI_MUSIC_CUSTOM_PAGE;v->settings_selected=mc_first(music_custom_tab);v->settings_notice[0]=0;return true;
+}
+void ui_music_custom_cancel(void){music_draft_open=false;}
+static void music_custom_leave(UiView *v){ui_music_custom_cancel();v->settings_page=1;v->settings_selected=APPEARANCE_MUSIC_CUSTOM;}
+static bool music_custom_choose(unsigned id){
+    if(id>=MC_PALETTE_FIRST&&id<MC_FIELDS){
+        if(id==MC_PALETTE_RAINBOW)music_draft.rainbow=1;
+        else {music_draft_theme=id-MC_PALETTE_FIRST;music_draft.rainbow=0;}
+        return true;
+    }
+    if(mc_switch(id)){unsigned *value=mc_field(&music_draft,id);*value=!*value;return true;}return false;
+}
+bool ui_music_custom_slider(UiView *v,unsigned kind,unsigned percent){
+    if(!v||v->settings_page!=UI_MUSIC_CUSTOM_PAGE||!music_draft_open||kind<MC_SLIDER_KIND)return false;
+    unsigned id=kind-MC_SLIDER_KIND;if(id<mc_first(music_custom_tab)||id>=mc_end(music_custom_tab)||!mc_slider(id))return false;
+    v->settings_selected=id;return mc_set_percent(&music_draft,id,percent);
+}
+bool ui_music_custom_input(UiView *v,const char *mount,int hit,unsigned input){
+    if(!v||v->settings_page!=UI_MUSIC_CUSTOM_PAGE||!music_draft_open)return false;
+    if(hit==UI_BACK||(input&UI_MC_B)){music_custom_leave(v);v->settings_notice[0]=0;audio_play(SOUND_BACK);return true;}
+    if(hit==MC_RESET_HIT||(input&UI_MC_RESET)){music_draft=cc_music_defaults();music_draft_theme=preferred_theme;audio_play(SOUND_ACCEPT);return true;}
+    if(hit==MC_SAVE_HIT||(input&UI_MC_SAVE)){
+        music_prefs=cc_music_clamp(music_draft);music_theme=music_draft_theme+1;apply_theme(preferred_theme);
+        bool ok=music_custom_write(mount);if(!write_appearance(mount))ok=false;
+        music_custom_leave(v);
+        snprintf(v->settings_notice,sizeof(v->settings_notice),"%s",cc_text(ok?CC_TX_MC_SAVED:CC_TX_MC_SAVE_ERROR));
+        audio_play(ok?SOUND_ACCEPT:SOUND_ERROR);return true;
+    }
+    if((hit>=MC_TAB_HIT&&hit<MC_TAB_HIT+MUSIC_CUSTOM_TABS)||(input&(UI_MC_L|UI_MC_R))){
+        music_custom_tab=hit>=MC_TAB_HIT&&hit<MC_TAB_HIT+MUSIC_CUSTOM_TABS?(unsigned)(hit-MC_TAB_HIT):(music_custom_tab+(input&UI_MC_L?MUSIC_CUSTOM_TABS-1:1))%MUSIC_CUSTOM_TABS;
+        v->settings_selected=mc_first(music_custom_tab);audio_play(SOUND_KEY);return true;
+    }
+    if(hit>=0&&(unsigned)hit>=mc_first(music_custom_tab)&&(unsigned)hit<mc_end(music_custom_tab)){
+        v->settings_selected=(unsigned)hit;if(music_custom_choose((unsigned)hit))audio_play(SOUND_ACCEPT);return true;
+    }
+    unsigned id=(unsigned)v->settings_selected;
+    const int dy=input&UI_MC_UP?-1:input&UI_MC_DOWN?1:0,dx=input&UI_MC_LEFT?-1:input&UI_MC_RIGHT?1:0;
+    if(dy||(dx&&music_custom_tab==MUSIC_CUSTOM_PALETTES)){
+        unsigned next=mc_move(music_custom_tab,id,dy?0:dx,dy);
+        if(next!=id){v->settings_selected=next;audio_play(SOUND_KEY);return true;}
+    }else if(dx&&mc_adjust(&music_draft,id,dx)){audio_play(SOUND_KEY);return true;}
+    if((input&UI_MC_A)&&music_custom_choose(id)){audio_play(SOUND_ACCEPT);return true;}
+    return false;
+}
 static InputPrefs read_input_preferences(const char *mount)
 {
     char path[320],part[320],previous[320];
@@ -540,7 +631,9 @@ bool ui_select_input_option(const char *mount,unsigned option)
 bool ui_select_theme(const char *mount,size_t index)
 {
     if(index>=THEME_COUNT)return false;
-    apply_theme((unsigned)index);
+    if(appearance_music(solid_style))music_theme=(unsigned)index+1u;
+    else preferred_theme=(unsigned)index;
+    apply_theme(preferred_theme);
     return write_appearance(mount);
 }
 
@@ -548,12 +641,15 @@ bool ui_select_style(const char *mount,unsigned material)
 {
     if(material>=MATERIAL_COUNT)return false;
     solid_style=material;
-    apply_theme(current_theme);
+    apply_theme(preferred_theme);
     return write_appearance(mount);
 }
 
 bool ui_select_appearance_choice(const char *mount,size_t choice)
 {
+    if(!appearance_choice_enabled(solid_style,choice))return false;
+    if(choice==APPEARANCE_DARK&&appearance_music(solid_style))return true;
+    if(choice==APPEARANCE_PACKAGE_SCROLL){neutral_package_scroll=!neutral_package_scroll;++appearance_rev;return write_appearance(mount);}
     if(choice==APPEARANCE_WALLPAPER_INTENSITY||choice==APPEARANCE_PATTERN_INTENSITY){
         unsigned *level=choice==APPEARANCE_WALLPAPER_INTENSITY?&current_wallpaper_intensity:&current_pattern_intensity;
         *level=decor_next(*level);++appearance_rev;return write_appearance(mount);
@@ -573,11 +669,11 @@ bool ui_select_appearance_choice(const char *mount,size_t choice)
         return write_appearance(mount);
     }
     if(choice>=1 && choice<=THEME_COUNT)return ui_select_theme(mount,choice-1);
-    if(choice==APPEARANCE_SOLID || choice==APPEARANCE_AERO || choice==APPEARANCE_ENAMEL)
-        return ui_select_style(mount,choice==APPEARANCE_ENAMEL?MATERIAL_ENAMEL:choice==APPEARANCE_SOLID?MATERIAL_SOLID:MATERIAL_AERO);
+    if(choice==APPEARANCE_SOLID || choice==APPEARANCE_AERO || choice==APPEARANCE_ENAMEL || choice==APPEARANCE_GRAFITO || choice==APPEARANCE_SERIGRAFIA || choice==APPEARANCE_MUSICA)
+        return ui_select_style(mount,choice==APPEARANCE_MUSICA?MATERIAL_MUSICA:choice==APPEARANCE_SERIGRAFIA?MATERIAL_SERIGRAFIA:choice==APPEARANCE_GRAFITO?MATERIAL_GRAFITO:choice==APPEARANCE_ENAMEL?MATERIAL_ENAMEL:choice==APPEARANCE_SOLID?MATERIAL_SOLID:MATERIAL_AERO);
     if(choice==APPEARANCE_LIGHT || choice==APPEARANCE_DARK) {
-        dark_mode=choice==APPEARANCE_DARK;
-        apply_theme(current_theme);
+        preferred_dark=choice==APPEARANCE_DARK;
+        apply_theme(preferred_theme);
         return write_appearance(mount);
     }
     return false;
@@ -585,11 +681,11 @@ bool ui_select_appearance_choice(const char *mount,size_t choice)
 
 static bool ui_set_tv_resolution(const char *mount,unsigned next);
 SetupOptions ui_setup_current(bool privacy,bool live){
-    return (SetupOptions){(unsigned)cc_language_mode(),current_theme,dark_mode,compact_drawer,solid_style,privacy,live,control_prefs.hover,(notch_options&NOTCH_REDUCE_MOTION)!=0,(unsigned)control_prefs.style,(notch_options&NOTCH_QUIET_BELL)!=0,control_prefs,true,save_grid_mode,clock_mode,ui_tv_height()<=480?0:ui_tv_height()<=720?1:2,true,current_wallpaper,current_pattern,drive_timezone(),current_wallpaper_intensity,current_pattern_intensity};
+    return (SetupOptions){(unsigned)cc_language_mode(),preferred_theme,preferred_dark,compact_drawer,solid_style,privacy,live,control_prefs.hover,(notch_options&NOTCH_REDUCE_MOTION)!=0,(unsigned)control_prefs.style,(notch_options&NOTCH_QUIET_BELL)!=0,control_prefs,true,save_grid_mode,clock_mode,ui_tv_height()<=480?0:ui_tv_height()<=720?1:2,true,current_wallpaper,current_pattern,drive_timezone(),current_wallpaper_intensity,current_pattern_intensity,music_theme};
 }
 bool ui_setup_apply(const char *mount,SetupOptions o){
     if(!setup_valid(o))return false;
-    dark_mode=o.dark!=0;compact_drawer=o.drawer!=0;solid_style=o.solid;current_wallpaper=o.wallpaper;current_pattern=o.pattern;current_wallpaper_intensity=o.wallpaper_intensity;current_pattern_intensity=o.pattern_intensity;
+    preferred_dark=o.dark!=0;music_theme=o.music_theme;compact_drawer=o.drawer!=0;solid_style=o.solid;current_wallpaper=o.wallpaper;current_pattern=o.pattern;current_wallpaper_intensity=o.wallpaper_intensity;current_pattern_intensity=o.pattern_intensity;
     if(o.reduce)notch_options|=NOTCH_REDUCE_MOTION;else notch_options&=~NOTCH_REDUCE_MOTION;
     if(o.quiet_notifications)notch_options|=NOTCH_QUIET_BELL;else notch_options&=~NOTCH_QUIET_BELL;
     if(o.display_staged){
@@ -621,6 +717,7 @@ bool ui_apply_saved_grid(const char *mount,bool grid)
 bool ui_toggle_notch_setting(const char *mount,unsigned setting)
 {
     if(setting==UI_NOTCH_POPUPS_OPTION)return update_set_notification_popups(!update_notification_popups());
+    if(setting==UI_NOTCH_MUSIC_OPTION)return audio_set_now_playing_enabled(!audio_now_playing_enabled());
     if(setting>=8)return false;
     if(setting==7)notch_options=0;
     else notch_options^=1u<<setting;
@@ -636,6 +733,18 @@ static bool notch_backdrop_ready;
 static bool alerts_backdrop_ready, alerts_composing;
 static uint8_t *capture;
 static uint32_t canvas[WIDTH * HEIGHT];
+/* One generation per actual scene upload; changing audio never touches it. */
+static unsigned music_scene_epoch=1;
+static void music_scene_changed(void){if(++music_scene_epoch==0)++music_scene_epoch;}
+static void music_visual_release(SDL_Renderer *out);
+static bool music_scene_upload_part(const SDL_Rect *area,const uint32_t *data);
+static void music_frame_begin(OSTime now);
+static unsigned music_frame_energy(OSTime now);
+static uint32_t music_frame_tint(OSTime now,unsigned slot);
+static unsigned music_present_flat(SDL_Renderer *out,SDL_Texture *tex,const UiView *view,OSTime now);
+static Rect music_preview_box;
+static const Palette *music_preview_palette;
+static bool music_preview_interaction;
 static uint32_t *previous_canvas, *base_canvas;
 static uint32_t *dock_under, *dock_panel;
 /* Only pure scroll redraws can reuse static chrome; model/input changes use
@@ -659,7 +768,7 @@ static struct {
 static struct {uint32_t *bg;size_t cap,count,rejected;Rect r,back;int owner,ctx;unsigned birth;bool valid;} scroll_tile;
 static bool sc_partial_rows;
 static bool scroll_tile_kind(int k){return k==SC_SAVES||k==SC_SETTINGS||k==SC_GALLERY||
-    k==SC_ACCOUNTS||k==SC_DOCK_PEER||k==SC_DOCK_TX||k==SC_INPUT_SETTINGS||
+    k==SC_ACCOUNTS||k==SC_DOCK_PEER||k==SC_DOCK_TX||k==SC_ROCKOLA||k==SC_INPUT_SETTINGS||
     k==SC_CONNECTION_SETTINGS||k==SC_CACHE_SETTINGS||k==SC_PRIVACY||(k==SC_SETTINGS_OTHER&&sc_z[k].pitch==1);}
 static void scroll_tile_copy(Rect r,uint32_t *bg,bool store){
     for(int y=0;y<r.h;y++){
@@ -667,25 +776,26 @@ static void scroll_tile_copy(Rect r,uint32_t *bg,bool store){
         if(store)memcpy(cache,row,(size_t)r.w*4);else memcpy(row,cache,(size_t)r.w*4);
     }
 }
+static void scroll_tile_capture(int kind,Rect r,size_t count,int ctx){
+    Rect back=r;
+    if(kind==SC_SETTINGS||kind==SC_GALLERY||kind==SC_DOCK_PEER||kind==SC_DOCK_TX)
+        back.w=WIDTH-r.x;
+    const size_t area=(size_t)back.w*back.h;
+    if(area>scroll_tile.cap&&(!scroll_tile.rejected||area<scroll_tile.rejected)){
+        uint32_t *next=realloc(scroll_tile.bg,area*4);
+        if(next){scroll_tile.bg=next;scroll_tile.cap=area;}else scroll_tile.rejected=area;
+    }
+    if(area<=scroll_tile.cap&&scroll_tile.bg){
+        scroll_tile_copy(back,scroll_tile.bg,true);scroll_tile.r=r;scroll_tile.back=back;
+        scroll_tile.owner=kind;scroll_tile.ctx=ctx;scroll_tile.count=count;
+        scroll_tile.birth=(unsigned)OSTicksToMilliseconds(OSGetSystemTime());scroll_tile.valid=true;
+    }
+}
 static Rect sc_cached_begin(int kind,Rect r,int horiz,int px,size_t count){
     sc_plane.active=false;
     if(!sc_frame_only || capture || r.x<0 || r.y<0 || r.w<=0 || r.h<=0 ||
        r.x+r.w>WIDTH || r.y+r.h>HEIGHT || r.w*r.h>260000)return r;
-    if(!sc_partial_rows && scroll_tile_kind(kind)){
-        Rect back=r;
-        if(kind==SC_SETTINGS || kind==SC_GALLERY || kind==SC_DOCK_PEER || kind==SC_DOCK_TX)
-            back.w=WIDTH-r.x; /* restore AA rail/old thumb, not just moving cards */
-        size_t area=(size_t)back.w*back.h;
-        if(area>scroll_tile.cap && (!scroll_tile.rejected || area<scroll_tile.rejected)){
-            uint32_t *next=realloc(scroll_tile.bg,area*4);
-            if(next){scroll_tile.bg=next;scroll_tile.cap=area;}else scroll_tile.rejected=area;
-        }
-        if(area<=scroll_tile.cap){
-            scroll_tile_copy(back,scroll_tile.bg,true);scroll_tile.r=r;scroll_tile.back=back;scroll_tile.owner=kind;
-            scroll_tile.ctx=sc_key;scroll_tile.count=count;
-            scroll_tile.birth=(unsigned)OSTicksToMilliseconds(OSGetSystemTime());scroll_tile.valid=true;
-        }
-    }
+    if(!sc_partial_rows && scroll_tile_kind(kind))scroll_tile_capture(kind,r,count,sc_key);
     /* Restrict strip reuse to pure row painters. Artwork on patterned
        backdrops and moving focused elements retain their independent paths. */
     switch(kind){
@@ -745,14 +855,14 @@ static void sc_card_clear(bool release){
 }
 static int sc_card_slot(Rect b,size_t idx){
     if(!sc_frame_only || capture || !sc_paint || b.w<=24 || b.h<=24 ||
-       b.w>512 || b.h>400 || b.w*b.h>SC_CARD_MAX)return -1;
+       b.w>800 || b.h>400 || b.w*b.h>SC_CARD_MAX)return -1;
     return (int)(idx%SC_CARD_SLOTS);
 }
 static void card(Rect rect,uint32_t edge,uint32_t fill);
 static void surface_shadow(Rect r,uint32_t fill);
 static int material_radius(Rect r,unsigned material,bool control);
 static unsigned material_content_begin(Rect r,unsigned material,bool control,bool focused,int pad){
-    const int rim=(material==MATERIAL_AERO?2:material==MATERIAL_ENAMEL?3:1)+(focused?1:0);
+    const int rim=(material==MATERIAL_AERO||material==MATERIAL_GRAFITO||material==MATERIAL_SERIGRAFIA?2:material==MATERIAL_ENAMEL?3:1)+(focused?1:0);
     return cc_content_begin(&content_clip,cc_content_mask(r,material_radius(r,material,control),rim,pad,material==MATERIAL_ENAMEL));
 }
 static void material_content_end(unsigned saved){cc_content_end(&content_clip,saved);}
@@ -828,7 +938,7 @@ static bool renderer_vsync;
 static unsigned tv_height = HEIGHT;
 static int tv_output_width,tv_output_height;
 static char renderer_name[64] = "OSScreen";
-typedef enum { MOTION_BAR, MOTION_PACKET_OUT, MOTION_PACKET_BACK, MOTION_SKELETON, MOTION_FOCUS, MOTION_PULSE, MOTION_STORAGE, MOTION_UPDATE_ICON, MOTION_SIGNAL_SCAN, MOTION_VERTICAL_PAD, MOTION_HANDSHAKE, MOTION_CLOUD_UP, MOTION_CLOUD_DOWN, MOTION_RESTORE_ARC, MOTION_SD_DOWN, MOTION_SD_SKELETON, MOTION_SD_DOT } MotionKind;
+typedef enum { MOTION_BAR, MOTION_PACKET_OUT, MOTION_PACKET_BACK, MOTION_SKELETON, MOTION_FOCUS, MOTION_PULSE, MOTION_STORAGE, MOTION_UPDATE_ICON, MOTION_SIGNAL_SCAN, MOTION_VERTICAL_PAD, MOTION_HANDSHAKE, MOTION_CLOUD_UP, MOTION_CLOUD_DOWN, MOTION_RESTORE_ARC, MOTION_SD_DOWN, MOTION_SD_SKELETON, MOTION_SD_DOT, MOTION_LAN_ACTIVITY_OUT, MOTION_LAN_ACTIVITY_IN } MotionKind;
 #ifndef CREAM_PERF_BASELINE
 typedef struct { Rect area; uint32_t color; MotionKind kind; } Motion;
 static Motion motion[16];
@@ -950,10 +1060,12 @@ static bool ui_set_tv_resolution(const char *mount,unsigned next)
 bool ui_toggle_tv_hd(const char *mount){return ui_set_tv_resolution(mount,tv_height==HEIGHT?720:tv_height==720?1080:HEIGHT);}
 
 static void np_release(SDL_Renderer *out);
+static void focus_gpu_release_output(SDL_Renderer *out);
+static void focus_gpu_draw(SDL_Renderer *,const UiView *,OSTime);
 static void np_draw_overlay(SDL_Renderer *,const UiView *,OSTime);
 static void release_output(SDL_Window **output, SDL_Renderer **gpu, SDL_Texture **scene)
 {
-    if (*gpu) {np_release(*gpu);SDL_DestroyRenderer(*gpu);}
+    if (*gpu) {np_release(*gpu);focus_gpu_release_output(*gpu);music_visual_release(*gpu);SDL_DestroyRenderer(*gpu);}
     if (*output) SDL_DestroyWindow(*output);
     *scene = NULL;
     *gpu = NULL;
@@ -1004,10 +1116,7 @@ static void shelf_reset(bool destroy)
 }
 static bool upload_scene_part(const SDL_Rect *area,const uint32_t *start)
 {
-    const int pitch=WIDTH*(int)sizeof(uint32_t);
-    bool ok=SDL_UpdateTexture(texture,area,start,pitch)==0;
-    if(pad_texture && SDL_UpdateTexture(pad_texture,area,start,pitch)!=0)ok=false;
-    return ok;
+    return music_scene_upload_part(area,start);
 }
 static void update_scene_saved(bool saved)
 {
@@ -1120,6 +1229,7 @@ static WiiPointerFx pointer_fx;
 static uint8_t *private_hand_rgba,*private_grip_rgba;
 static unsigned private_hand_width,private_grip_width;
 static PointerArtBounds private_hand_bounds,private_grip_bounds;
+static PointerArtLook private_hand_look;
 static unsigned private_hand_kind; /* 1 = private SD PNG, 2 = private build reference. */
 #ifdef CREAM_LOCAL_WII_POINTER
 extern const uint8_t local_wii_pointer_begin[],local_wii_pointer_end[];
@@ -1141,7 +1251,20 @@ static bool finish_private_hand(png_image *image,unsigned kind)
         if(rgba && png_image_finish_read(image,NULL,rgba,0,NULL) &&
            pointer_art_bounds(rgba,image->width,image->height,&bounds)) {
             if(kind==3){private_grip_rgba=rgba;private_grip_width=image->width;private_grip_bounds=bounds;}
-            else {private_hand_rgba=rgba;private_hand_width=image->width;private_hand_bounds=bounds;private_hand_kind=kind;}
+            else {
+                private_hand_look=pointer_art_reference_look(rgba,image->width,bounds);
+                unsigned stride=image->width;
+                /* The private pointing file remains untouched. Retain the
+                 * original crop/hotspot and derive only its actual pixels. */
+                if((bounds.width<37||bounds.height<39)&&bounds.width*3<=192&&bounds.height*3<=192){
+                    uint8_t *up=malloc((size_t)bounds.width*bounds.height*3u*3u*4u);
+                    if(up&&pointer_art_upscale(rgba,stride,bounds,3,up)){
+                        free(rgba);rgba=up;stride=bounds.width*3;
+                        bounds=(PointerArtBounds){0,0,bounds.width*3,bounds.height*3,bounds.tip_x*3,bounds.tip_y*3};
+                    }else free(up);
+                }
+                private_hand_rgba=rgba;private_hand_width=stride;private_hand_bounds=bounds;private_hand_kind=kind;
+            }
             ok=true;
         } else free(rgba);
     }
@@ -1302,8 +1425,11 @@ static uint32_t grip_pixel(unsigned x,unsigned y){
     const uint8_t *p=private_grip_rgba?
         private_grip_rgba+((size_t)(b->top+y)*private_grip_width+b->left+x)*4:
         cc_grab_rgba+4*(y*CC_GRAB_W+x);
-    /* Match the open hand's neutral-preserving tint, NOT a luminance
-       recolor: keep drmr's ink, dimensional shading and the real P1 mark. */
+    /* Preserve every source alpha and silhouette pixel. If the actual
+       pointing PNG has a colored contour/P1, match its color ramps first,
+       then apply the exact same theme recolor as the pointing pose. */
+    if(private_hand_rgba&&private_hand_look.colored)
+        return pointer_art_grip_match(&private_hand_look,p,accent,x,y,grip_width(),grip_height());
     return pointer_art_tint(p,accent);
 }
 static void grip_metrics(int *w,int *h,int *x,int *y){
@@ -1444,15 +1570,77 @@ static unsigned pointer_trail_batch(SDL_Renderer *out,const PointerTrailSegment 
     }
     return calls;
 }
+/* Shared actual spectrum frame (owned by Music compositor). A silent,
+ * disabled, or reduced-motion package has no reactive baseline. */
+static unsigned music_frame_energy(OSTime now);
+static uint32_t music_frame_tint(OSTime now,unsigned slot);
+static bool music_visual_allowed(const UiView *v);
+static bool music_visual_stable(void);
+static unsigned music_input_strength(unsigned kind,OSTime now,bool reduced){
+    if(solid_style!=MATERIAL_MUSICA||reduced)return 0;
+    const CcMusicPrefs *prefs=cc_music_prefs();
+    if(!cc_music_input_strength(prefs,kind,solid_style,reduced,100))return 0;
+    return cc_music_input_strength(prefs,kind,solid_style,reduced,music_frame_energy(now));
+}
+static uint32_t music_input_tone(uint32_t normal,unsigned strength,OSTime now,unsigned slot){
+    return strength?icon_mix(normal,music_frame_tint(now,slot),strength*2u):normal;
+}
+typedef struct {SDL_Rect r;uint32_t expected;} MusicInputRim;
+enum {MUSIC_INPUT_RIM_MAX=2048};
+static MusicInputRim music_input_rims[MUSIC_INPUT_RIM_MAX];
+static unsigned music_input_count;
+static void music_input_rim_pixel(int x,int y,uint32_t expected){
+    if(solid_style!=MATERIAL_MUSICA||capture||sc_frame_only||sc_partial_rows||
+       x<0||y<0||x>=WIDTH||y>=HEIGHT||!sc_point(x,y)||canvas[y*WIDTH+x]!=expected)return;
+    if(music_input_count){
+        MusicInputRim *last=&music_input_rims[music_input_count-1];
+        if(last->expected==expected&&last->r.y==y&&last->r.x+last->r.w==x){++last->r.w;return;}
+    }
+    if(music_input_count<MUSIC_INPUT_RIM_MAX)
+        music_input_rims[music_input_count++]=(MusicInputRim){{x,y,1,1},expected};
+}
+static unsigned music_input_button_strength(const UiView *view,OSTime now){
+    if(!music_input_count||!music_visual_allowed(view)||!music_visual_stable())return 0;
+    return music_input_strength(CC_MUSIC_INPUT_BUTTON,now,ui_notice_reduced_motion());
+}
+static unsigned music_input_buttons(SDL_Renderer *out,const UiView *view,OSTime now){
+    unsigned strength=music_input_button_strength(view,now);
+    if(!out||!strength)return 0;
+    static SDL_Rect runs[MUSIC_INPUT_RIM_MAX];unsigned n=0;
+    /* Canvas equality rejects keys covered by later cards or clipped draws.
+       The real rim receives light only; legends and touch geometry stay put. */
+    for(unsigned i=0;i<music_input_count&&n<MUSIC_INPUT_RIM_MAX;++i){
+        const MusicInputRim *r=&music_input_rims[i];int begin=-1;
+        for(int dx=0;dx<=r->r.w&&n<MUSIC_INPUT_RIM_MAX;++dx){
+            bool hit=dx<r->r.w&&canvas[r->r.y*WIDTH+r->r.x+dx]==r->expected;
+            if(hit&&begin<0)begin=dx;
+            if(!hit&&begin>=0){runs[n++]=(SDL_Rect){r->r.x+begin,r->r.y,dx-begin,1};begin=-1;}
+        }
+    }
+    if(!n)return 0;
+    const uint32_t tone=music_frame_tint(now,0);
+    SDL_BlendMode prior;SDL_GetRenderDrawBlendMode(out,&prior);SDL_SetRenderDrawBlendMode(out,SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(out,tone>>24,tone>>16,tone>>8,strength*150u/100u);
+    SDL_RenderFillRects(out,runs,(int)n);SDL_SetRenderDrawBlendMode(out,prior);return 1;
+}
 static unsigned pointer_motion(SDL_Renderer *out,WiiPointerCursor cursor,uint64_t now,bool reduce)
 {
     if(!out || !cursor.visible || reduce)return 0;
     SDL_BlendMode old;
     SDL_GetRenderDrawBlendMode(out,&old);SDL_SetRenderDrawBlendMode(out,SDL_BLENDMODE_BLEND);
-    const uint32_t glow=icon_mix(cream,accent,168);
-    const uint32_t edge=icon_mix(hand_ink(),accent,115);
+    const OSTime tick=OSGetSystemTime();
+    const unsigned live=music_input_strength(CC_MUSIC_INPUT_POINTER,tick,reduce),
+        trail_live=music_input_strength(CC_MUSIC_INPUT_TRAIL,tick,reduce);
+    const uint32_t glow=music_input_tone(icon_mix(cream,accent,168),live,tick,1);
+    const uint32_t trail_glow=music_input_tone(icon_mix(cream,accent,168),trail_live,tick,2);
+    const uint32_t edge=music_input_tone(icon_mix(hand_ink(),accent,115),live,tick,1);
     unsigned calls=0;
     const unsigned size=input_pointer_scale(control_prefs.pointer_size);
+    if(live&&control_prefs.pointer_light){
+        int px,py;pose_palm_offset(cursor.grabbing,pointer_scale(now,reduce),&px,&py);
+        calls+=hud_spotlight(out,cursor.x+px,cursor.y+py,music_frame_tint(tick,1),
+            input_effect_alpha(control_prefs.pointer_light,live*52u/100u),14+(int)live/12);
+    }
 
     if(control_prefs.pointer_trail && pointer_fx.count) {
         PointerTrailSegment segments[WII_FX_TRAIL];
@@ -1468,7 +1656,7 @@ static unsigned pointer_motion(SDL_Renderer *out,WiiPointerCursor cursor,uint64_
                 life*life*210/(WII_FX_TRAIL_MS*WII_FX_TRAIL_MS));
             int ax,ay,bx,by;trail_palm_offset(a,size,&ax,&ay);trail_palm_offset(b,size,&bx,&by);
             if(segment_count<WII_FX_TRAIL)segments[segment_count++]=(PointerTrailSegment){
-                a->x+ax,a->y+ay,b->x+bx,b->y+by,opacity};
+                a->x+ax,a->y+ay,b->x+bx,b->y+by,cc_music_input_alpha(opacity,trail_live)};
         }
         const WiiFxPoint *tip=&pointer_fx.points[(pointer_fx.next+WII_FX_TRAIL-1)%WII_FX_TRAIL];
         int px,py;pose_palm_offset(cursor.grabbing,pointer_scale(now,reduce),&px,&py);
@@ -1477,15 +1665,15 @@ static unsigned pointer_motion(SDL_Renderer *out,WiiPointerCursor cursor,uint64_
         const unsigned distance=wii_fx_distance(tip->x+ox,tip->y+oy,cursor.x+px,cursor.y+py);
         if(now-tip->at<100 && distance>0 && distance<90 && segment_count<WII_FX_TRAIL)
             segments[segment_count++]=(PointerTrailSegment){tip->x+ox,tip->y+oy,cursor.x+px,cursor.y+py,
-                input_effect_alpha(control_prefs.pointer_trail,190)};
-        calls+=pointer_trail_batch(out,segments,segment_count,glow,3+(int)control_prefs.pointer_trail);
+                cc_music_input_alpha(input_effect_alpha(control_prefs.pointer_trail,190),trail_live)};
+        calls+=pointer_trail_batch(out,segments,segment_count,trail_glow,3+(int)control_prefs.pointer_trail);
     }
     if(pointer_fx.have_press && now-pointer_fx.pressed_at<WII_FX_CLICK_MS) {
         const unsigned age=(unsigned)(now-pointer_fx.pressed_at);
         const unsigned life=WII_FX_CLICK_MS-age;
         const int radius=6+(int)(age*21/WII_FX_CLICK_MS);
         hud_ring(out,pointer_fx.press_x,pointer_fx.press_y,radius,24,edge,life*120/WII_FX_CLICK_MS);
-        hud_ring(out,pointer_fx.press_x,pointer_fx.press_y,radius+1,24,glow,life*216/WII_FX_CLICK_MS);
+        hud_ring(out,pointer_fx.press_x,pointer_fx.press_y,radius+1,24,glow,cc_music_input_alpha(life*216/WII_FX_CLICK_MS,live));
         calls+=2;
     }
     if(dark_mode && control_prefs.pointer_light && pointer_fx.have_press) {
@@ -1499,8 +1687,8 @@ static unsigned pointer_motion(SDL_Renderer *out,WiiPointerCursor cursor,uint64_
             opacity=148*left/WII_FX_RELEASE_MS;radius=17+(int)(left*16/WII_FX_RELEASE_MS);
         } else if(age<WII_FX_CLICK_MS)opacity=(unsigned)((WII_FX_CLICK_MS-age)*100/WII_FX_CLICK_MS);
         int px,py;pose_palm_offset(cursor.grabbing,pointer_scale(now,reduce),&px,&py);
-        calls+=hud_spotlight(out,cursor.x+px,cursor.y+py,icon_mix(0xffffffffu,accent,112),
-            input_effect_alpha(control_prefs.pointer_light,opacity),radius);
+        calls+=hud_spotlight(out,cursor.x+px,cursor.y+py,music_input_tone(icon_mix(0xffffffffu,accent,112),live,tick,1),
+            cc_music_input_alpha(input_effect_alpha(control_prefs.pointer_light,opacity),live),radius);
     }
     if(pointer_fx.held && pointer_fx.have_press) {
         const uint64_t age=now-pointer_fx.pressed_at;
@@ -1533,7 +1721,9 @@ static unsigned draw_controller_pointer(SDL_Renderer *out,const UiView *view)
         pointer_fx_live_presented=!reduce && pointer_pending_animation(&pointer_fx,now);
     }
     hover_phase_painted=hc_effect_phase(solid_style,control_prefs.hover,hover_started,now,reduce);
-    if(!out || !cursor.visible || (on_pad && view->rest_display.phase!=REST_DISPLAY_LIVE))return 0;
+    if(!out || (on_pad && view->rest_display.phase!=REST_DISPLAY_LIVE))return 0;
+    const unsigned button_draws=music_input_buttons(out,view,OSGetSystemTime());
+    if(!cursor.visible)return button_draws;
     const unsigned slot=on_pad?1:0;
     const uint32_t fill=hand_fill(),edge=accent;
     const unsigned tex_w=cursor.grabbing?grip_width():pointer_texture_width();
@@ -1543,7 +1733,7 @@ static unsigned draw_controller_pointer(SDL_Renderer *out,const UiView *view)
     if(!(*pose)) {
         (*pose)=SDL_CreateTexture(out,SDL_PIXELFORMAT_RGBA8888,
             SDL_TEXTUREACCESS_STREAMING,tex_w,tex_h);
-        if(!(*pose))return 0;
+        if(!(*pose))return button_draws;
         SDL_SetTextureBlendMode((*pose),SDL_BLENDMODE_BLEND);
         SDL_SetTextureScaleMode((*pose),SDL_ScaleModeLinear);
         theme[0]=0;
@@ -1552,7 +1742,7 @@ static unsigned draw_controller_pointer(SDL_Renderer *out,const UiView *view)
         static uint32_t pixels[192*192];
         for(unsigned y=0;y<tex_h;++y)for(unsigned x=0;x<tex_w;++x)
             pixels[y*tex_w+x]=cursor.grabbing?grip_pixel(x,y):pointer_tex_pixel(x,y);
-        if(SDL_UpdateTexture((*pose),NULL,pixels,tex_w*4)!=0)return 0;
+        if(SDL_UpdateTexture((*pose),NULL,pixels,tex_w*4)!=0)return button_draws;
         theme[0]=edge;
         theme[1]=fill;
     }
@@ -1564,26 +1754,27 @@ static unsigned draw_controller_pointer(SDL_Renderer *out,const UiView *view)
     const SDL_Rect target={cursor.x-tx*(int)scale/100,cursor.y-ty*(int)scale/100,
                           w*(int)scale/100,h*(int)scale/100};
     SDL_RenderCopy(out,(*pose),NULL,&target);
-    return calls+1;
+    return calls+1+button_draws;
 }
 
 static void present_flat(const UiView *view)
 {
-    clear_output(renderer);
-    SDL_RenderCopy(renderer,texture,NULL,NULL);
     const OSTime now=OSGetSystemTime();
+    clear_output(renderer);
+    music_present_flat(renderer,texture,view,now);
     if(!view->now_playing&&!view->concentration.target.kind){
     draw_shared_scroll(renderer,view);
     draw_clock_layer(renderer,view,now);
     draw_rest_controls_layer(renderer,view,now);
     pour_overlay(view,renderer,now);
     }
+    if(view->concentration.target.kind)focus_gpu_draw(renderer,view,now);
     np_draw_overlay(renderer,view,now);
     draw_controller_pointer(renderer,view);
     SDL_RenderPresent(renderer);
     if (pad_renderer) {
         clear_output(pad_renderer);
-        SDL_RenderCopy(pad_renderer,pad_texture,NULL,NULL);
+        music_present_flat(pad_renderer,pad_texture,view,now);
         if(!view->now_playing&&!view->concentration.target.kind){
         draw_shared_scroll(pad_renderer,view);
         draw_clock_layer(pad_renderer,view,now);
@@ -1591,6 +1782,7 @@ static void present_flat(const UiView *view)
         pour_overlay(view,pad_renderer,now);
         }
         draw_gamepad_eyelids(pad_renderer,view,now);
+        if(view->concentration.target.kind)focus_gpu_draw(pad_renderer,view,now);
         np_draw_overlay(pad_renderer,view,now);
         draw_controller_pointer(pad_renderer,view);
         SDL_RenderPresent(pad_renderer);
@@ -1604,11 +1796,11 @@ bool ui_init(const char *sd_mount)
     load_private_hand(sd_mount);
     const AppearancePrefs appearance=read_appearance(sd_mount);
     solid_style=appearance.solid;
-    dark_mode=appearance.dark;
-    save_grid_mode=appearance.save_grid;
+    preferred_dark=appearance.dark;music_theme=appearance.music_theme;
+    save_grid_mode=appearance.save_grid;neutral_package_scroll=appearance.neutral_package_scroll;
     clock_mode=appearance.clock;compact_drawer=appearance.drawer;
     notch_options=appearance.notch;current_wallpaper=appearance.wallpaper;current_pattern=appearance.pattern;current_wallpaper_intensity=appearance.wallpaper_intensity;current_pattern_intensity=appearance.pattern_intensity;
-    apply_theme(appearance.theme);
+    apply_theme(appearance.theme);music_custom_read(sd_mount);
     char path[256], choice[8];
     FILE *prefs = video_path(path, sd_mount) ? fopen(path, "r") : NULL;
     if (prefs) {
@@ -2152,16 +2344,16 @@ static bool contains(Rect rect, int x, int y)
 static const Rect sound_viewport={168,145,654,280},player_card={180,201,630,120},player_art={192,214,82,94},sound_back={168,442,101,32};
 static const Rect player_controls[] = {
     {282,267,126,44},{414,267,126,44},{546,267,126,44},
-    {180,331,630,48},{180,725,630,48},{180,949,630,48},
+    {180,331,630,48},{180,665,630,48},{180,889,630,48},
     {180,443,311,50},{499,443,311,50},{678,267,131,44},
-    {180,781,630,52},{180,889,630,52},{180,549,630,60},
-    {180,387,630,48},{180,619,630,50}
+    {180,721,630,52},{180,829,630,52},{180,549,630,60},
+    {180,387,630,48}
 };
-enum { SOUND_OPTION_COUNT=14, SOUND_DOC_END=1007, SOUND_DOC_RANGE=SOUND_DOC_END-425 };
-static const int sound_heading_tops[]={155,503,679,843};
+enum { SOUND_OPTION_COUNT=13, SOUND_DOC_END=947, SOUND_DOC_RANGE=SOUND_DOC_END-425 };
+static const int sound_heading_tops[]={155,503,619,783};
 static int sound_pos;
 static size_t sound_last=(size_t)-1;
-static const unsigned sound_order[]={0,1,2,8,3,12,6,7,11,13,4,9,10,5};
+static const unsigned sound_order[]={0,1,2,8,3,12,6,7,11,4,9,10,5};
 static Rect sound_display(Rect r,int pos){r.y-=pos;return r;}
 static bool sound_control_enabled(size_t i);
 static bool sound_visible(Rect r){return r.y+r.h>sound_viewport.y && r.y<sound_viewport.y+sound_viewport.h;}
@@ -2177,8 +2369,9 @@ static Rect theme_card(unsigned i)
     return app_palette_card(i);
 }
 static int appearance_pos;static size_t appearance_last=(size_t)-1;
-static const Rect appearance_resolution={180,APP_DISPLAY_TOP,210,APP_DISPLAY_H},appearance_style={399,APP_MATERIAL_TOP,210,APP_MATERIAL_H},appearance_aero={180,APP_MATERIAL_TOP,210,APP_MATERIAL_H},appearance_enamel={618,APP_MATERIAL_TOP,210,APP_MATERIAL_H};
+static const Rect appearance_resolution={180,APP_DISPLAY_TOP,210,APP_DISPLAY_H},appearance_style={508,APP_MATERIAL_TOP,320,APP_MATERIAL_H},appearance_aero={180,APP_MATERIAL_TOP,320,APP_MATERIAL_H},appearance_enamel={180,APP_MATERIAL_TOP+APP_MATERIAL_STEP,320,APP_MATERIAL_H},appearance_grafito={508,APP_MATERIAL_TOP+APP_MATERIAL_STEP,320,APP_MATERIAL_H},appearance_serigrafia={180,APP_MATERIAL_TOP+2*APP_MATERIAL_STEP,320,APP_MATERIAL_H},appearance_musica={508,APP_MATERIAL_TOP+2*APP_MATERIAL_STEP,320,APP_MATERIAL_H};
 static const Rect appearance_save_grid={399,APP_DISPLAY_TOP,210,APP_DISPLAY_H};
+static const Rect appearance_package_scroll={180,APP_PACKAGE_SCROLL_TOP,648,APP_PACKAGE_SCROLL_H},appearance_music_custom={600,APP_PACKAGE_NOTE_TOP,228,APP_PACKAGE_NOTE_H};
 static const Rect appearance_menu={180,APP_NAV_TOP,648,APP_NAV_H};
 static const Rect appearance_clock={618,APP_DISPLAY_TOP,210,APP_DISPLAY_H};
 /* Preview navigation is deliberately inert for search/favorites/accounts;
@@ -2190,10 +2383,11 @@ static const Rect saved_layout_apply={613,440,226,34};
 static const Rect appearance_light={180,APP_MODE_TOP,320,APP_MODE_H},appearance_dark={508,APP_MODE_TOP,320,APP_MODE_H};
 static Rect app_choice(size_t id){
     if(id>=1&&id<=THEME_COUNT)return theme_card((unsigned)id-1);
-    if(id==APPEARANCE_WALLPAPER_INTENSITY||id==APPEARANCE_PATTERN_INTENSITY)return app_intensity_card(id==APPEARANCE_PATTERN_INTENSITY);
-    if(id>=APPEARANCE_PATTERN_FIRST&&id<APPEARANCE_WALLPAPER_INTENSITY)return app_pattern_card((unsigned)(id-APPEARANCE_PATTERN_FIRST));
-    if(id>=APPEARANCE_WALLPAPER_FIRST&&id<APPEARANCE_PATTERN_FIRST)return app_wallpaper_card((unsigned)(id-APPEARANCE_WALLPAPER_FIRST));
-    switch(id){case APPEARANCE_AERO:return appearance_aero;case APPEARANCE_SOLID:return appearance_style;case APPEARANCE_ENAMEL:return appearance_enamel;
+    if(id==APPEARANCE_WALLPAPER_INTENSITY||id==APPEARANCE_PATTERN_INTENSITY)return app_intensity_card_material(id==APPEARANCE_PATTERN_INTENSITY,solid_style);
+    if(id>=APPEARANCE_PATTERN_FIRST&&id<APPEARANCE_WALLPAPER_INTENSITY)return app_pattern_card_material((unsigned)(id-APPEARANCE_PATTERN_FIRST),solid_style);
+    if(id>=APPEARANCE_WALLPAPER_FIRST&&id<APPEARANCE_PATTERN_FIRST)return app_wallpaper_card_material((unsigned)(id-APPEARANCE_WALLPAPER_FIRST),solid_style);
+    switch(id){case APPEARANCE_AERO:return appearance_aero;case APPEARANCE_SOLID:return appearance_style;case APPEARANCE_ENAMEL:return appearance_enamel;case APPEARANCE_GRAFITO:return appearance_grafito;case APPEARANCE_SERIGRAFIA:return appearance_serigrafia;case APPEARANCE_MUSICA:return appearance_musica;
+    case APPEARANCE_PACKAGE_SCROLL:return appearance_package_scroll;case APPEARANCE_MUSIC_CUSTOM:return appearance_music_custom;
     case APPEARANCE_LIGHT:return appearance_light;case APPEARANCE_DARK:return appearance_dark;
     case APPEARANCE_SAVE_GRID:return appearance_save_grid;case APPEARANCE_CLOCK:return appearance_clock;
     case APPEARANCE_DRAWER:return appearance_menu;default:return appearance_resolution;}
@@ -2203,6 +2397,7 @@ static const Rect proto_settings_back={168,442,101,32};
 #include "online_export_layout.h"
 static const Rect about_back={168,442,101,32},about_next={533,442,305,32};
 static const Rect about_qr={683,187,143,143},about_link={182,370,486,40};
+static const Rect about_help={280,442,176,32},about_support={466,442,172,32},about_advance={648,442,190,32};
 static const Rect credit_prev={182,342,156,38},credit_next={348,342,156,38},credit_qr={685,174,138,138};
 
 #include "setup_layout.h"
@@ -2342,12 +2537,15 @@ unsigned ui_update_sheet(const UiView *v){
 enum { NOTCH_DOC_TOP=132,NOTCH_DOC_H=300,NOTCH_HEAD_A=NOTCH_DOC_TOP+SETTINGS_PAD,
        NOTCH_ROWS_A=NOTCH_HEAD_A+SETTINGS_SECTION_H+SETTINGS_PAD,NOTCH_ROW_H=44,NOTCH_ROW_STEP=NOTCH_ROW_H+SETTINGS_ROW_GAP,
        NOTCH_HEAD_B=NOTCH_ROWS_A+2*NOTCH_ROW_STEP+NOTCH_ROW_H+SETTINGS_PAD,NOTCH_ROWS_B=NOTCH_HEAD_B+SETTINGS_SECTION_H+SETTINGS_PAD,
-       NOTCH_POPUPS_TOP=NOTCH_ROWS_B+NOTCH_ROW_STEP,NOTCH_SIM_TOP=NOTCH_POPUPS_TOP+NOTCH_ROW_STEP,NOTCH_DOC_END=NOTCH_SIM_TOP+NOTCH_ROW_H+SETTINGS_PAD,
+       NOTCH_SIM_TOP=NOTCH_ROWS_B+NOTCH_ROW_STEP,NOTCH_HEAD_C=NOTCH_SIM_TOP+NOTCH_ROW_H+SETTINGS_PAD,
+       NOTCH_POPUPS_TOP=NOTCH_HEAD_C+SETTINGS_SECTION_H+SETTINGS_PAD,NOTCH_MUSIC_TOP=NOTCH_POPUPS_TOP+NOTCH_ROW_STEP,
+       NOTCH_DOC_END=NOTCH_MUSIC_TOP+NOTCH_ROW_H+SETTINGS_PAD,
        NOTCH_DOC_RANGE=NOTCH_DOC_END-NOTCH_DOC_TOP-NOTCH_DOC_H };
 static const Rect notch_doc_viewport={168,NOTCH_DOC_TOP,654,NOTCH_DOC_H};
 static int notch_doc_pos;static size_t notch_doc_last=(size_t)-1;
 static Rect notch_setting_row(unsigned index){return index==UI_NOTCH_PREVIEW_OPTION?(Rect){180,NOTCH_SIM_TOP,630,NOTCH_ROW_H}:
     index==UI_NOTCH_POPUPS_OPTION?(Rect){180,NOTCH_POPUPS_TOP,630,NOTCH_ROW_H}:
+    index==UI_NOTCH_MUSIC_OPTION?(Rect){180,NOTCH_MUSIC_TOP,630,NOTCH_ROW_H}:
     (Rect){180+(int)(index%2)*319,index<6?NOTCH_ROWS_A+(int)(index/2)*NOTCH_ROW_STEP:NOTCH_ROWS_B,311,NOTCH_ROW_H};}
 static Rect demo_option(unsigned i){return (Rect){180+(int)(i%2)*325,208+(int)(i/2)*43,317,42};}
 static const Rect demo_prev={168,385,104,39},demo_next={735,385,104,39};
@@ -2457,9 +2655,10 @@ size_t ui_settings_move(unsigned page,size_t current,int dx,int dy)
             while(slot+1<count && proto_settings_order[slot]!=current)++slot;
         }
         else {
-            if(current==UI_NOTCH_PREVIEW_OPTION)return dy<0?UI_NOTCH_POPUPS_OPTION:current;
-            if(current==UI_NOTCH_POPUPS_OPTION)return dy<0?6:dy>0?UI_NOTCH_PREVIEW_OPTION:current;
-            if(dy>0 && current>=6 && current<8)return UI_NOTCH_POPUPS_OPTION;
+            if(current==UI_NOTCH_PREVIEW_OPTION)return dy<0?6:dy>0?UI_NOTCH_POPUPS_OPTION:current;
+            if(current==UI_NOTCH_POPUPS_OPTION)return dy<0?UI_NOTCH_PREVIEW_OPTION:dy>0?UI_NOTCH_MUSIC_OPTION:current;
+            if(current==UI_NOTCH_MUSIC_OPTION)return dy<0?UI_NOTCH_POPUPS_OPTION:current;
+            if(dy>0 && current>=6 && current<8)return UI_NOTCH_PREVIEW_OPTION;
             slot=current<count?current:0;
         }
         int col=(int)(slot%2)+dx,row=(int)(slot/2)+dy;
@@ -2470,7 +2669,7 @@ size_t ui_settings_move(unsigned page,size_t current,int dx,int dy)
     }
     if(page==UI_INPUT_SETTINGS_PAGE)return controls_move(current,dx,dy);
     if(page==2) {
-        const size_t rows[]={0,1,2,8,3,12,6,7,11,13,4,9,10,5};
+        const size_t rows[]={0,1,2,8,3,12,6,7,11,4,9,10,5};
         size_t at=0;while(at+1<sizeof(rows)/sizeof(rows[0]) && rows[at]!=current)++at;
         if(dy<0){if(at<4)return current;if(at==4)return 1;if(at==6||at==7)return 12;return rows[at-1];}
         if(dy>0){if(at<4)return 3;if(at==6||at==7)return 11;return at+1<sizeof(rows)/sizeof(rows[0])?rows[at+1]:current;}
@@ -2485,32 +2684,45 @@ size_t ui_settings_move(unsigned page,size_t current,int dx,int dy)
         return current;
     }
     if(page!=1)return current;
+    if(!appearance_choice_enabled(solid_style,current))return appearance_music(solid_style)?APPEARANCE_DARK:APPEARANCE_DRAWER;
     if(current>=1 && current<=THEME_COUNT) {
         if(dy<0&&current>3)return current-3;
         if(dy>0&&current+3<=THEME_COUNT)return current+3;
-        if(dy>0)return (current-1)%3==2?APPEARANCE_ENAMEL:(current-1)%3==1?APPEARANCE_SOLID:APPEARANCE_AERO;
+        if(dy>0)return (current-1)%3?APPEARANCE_SOLID:APPEARANCE_AERO;
         if(dx<0 && current>1)return current-1;
         if(dx>0 && current<THEME_COUNT)return current+1;
-    } else if(current==APPEARANCE_SOLID || current==APPEARANCE_AERO || current==APPEARANCE_ENAMEL) {
-        if(dy<0)return current==APPEARANCE_AERO?THEME_COUNT:current==APPEARANCE_SOLID?5:6;
-        if(dy>0)return current==APPEARANCE_AERO?APPEARANCE_LIGHT:APPEARANCE_DARK;
-        if(dx<0)return current==APPEARANCE_ENAMEL?APPEARANCE_SOLID:APPEARANCE_AERO;
-        if(dx>0)return current==APPEARANCE_AERO?APPEARANCE_SOLID:APPEARANCE_ENAMEL;
+    } else if(current==APPEARANCE_SOLID || current==APPEARANCE_AERO || current==APPEARANCE_ENAMEL || current==APPEARANCE_GRAFITO) {
+        const bool right=current==APPEARANCE_SOLID||current==APPEARANCE_GRAFITO;
+        const bool lower=current==APPEARANCE_ENAMEL||current==APPEARANCE_GRAFITO;
+        if(dy<0)return lower?(right?APPEARANCE_SOLID:APPEARANCE_AERO):(right?6:THEME_COUNT);
+        if(dy>0)return lower?(right?APPEARANCE_MUSICA:APPEARANCE_SERIGRAFIA):(right?APPEARANCE_GRAFITO:APPEARANCE_ENAMEL);
+        if(dx<0)return lower?APPEARANCE_ENAMEL:APPEARANCE_AERO;
+        if(dx>0)return lower?APPEARANCE_GRAFITO:APPEARANCE_SOLID;
+    } else if(current==APPEARANCE_SERIGRAFIA||current==APPEARANCE_MUSICA){
+        if(dy<0)return current==APPEARANCE_MUSICA?APPEARANCE_GRAFITO:APPEARANCE_ENAMEL;
+        if(dy>0)return appearance_music(solid_style)?APPEARANCE_MUSIC_CUSTOM:(current==APPEARANCE_MUSICA?APPEARANCE_DARK:APPEARANCE_LIGHT);
+        if(dx<0)return APPEARANCE_SERIGRAFIA;
+        if(dx>0)return APPEARANCE_MUSICA;
+    } else if(current==APPEARANCE_MUSIC_CUSTOM){
+        if(dy<0)return APPEARANCE_MUSICA;if(dy>0)return APPEARANCE_DARK;
+    } else if(current==APPEARANCE_PACKAGE_SCROLL){
+        if(dy<0)return APPEARANCE_DRAWER;
+        if(dy>0)return appearance_wallpaper_locked(solid_style)?current:APPEARANCE_WALLPAPER_INTENSITY;
     } else if(current==APPEARANCE_LIGHT || current==APPEARANCE_DARK) {
-        if(dy<0)return current==APPEARANCE_LIGHT?APPEARANCE_AERO:APPEARANCE_ENAMEL;
+        if(dy<0)return appearance_music(solid_style)?APPEARANCE_MUSIC_CUSTOM:(current==APPEARANCE_LIGHT?APPEARANCE_SERIGRAFIA:APPEARANCE_MUSICA);
         if(dy>0)return current==APPEARANCE_LIGHT?0:APPEARANCE_SAVE_GRID;
-        if(dx<0)return APPEARANCE_LIGHT;
+        if(dx<0)return appearance_music(solid_style)?APPEARANCE_DARK:APPEARANCE_LIGHT;
         if(dx>0)return APPEARANCE_DARK;
     } else if(current==0 || current==APPEARANCE_SAVE_GRID || current==APPEARANCE_CLOCK) {
         if(dy>0)return APPEARANCE_DRAWER;
-        if(dy<0)return current==0?APPEARANCE_LIGHT:APPEARANCE_DARK;
+        if(dy<0)return current==0&&!appearance_music(solid_style)?APPEARANCE_LIGHT:APPEARANCE_DARK;
         if(dx<0)return current==APPEARANCE_CLOCK?APPEARANCE_SAVE_GRID:0;
         if(dx>0)return current==0?APPEARANCE_SAVE_GRID:APPEARANCE_CLOCK;
     }else if(current==APPEARANCE_DRAWER){
         if(dy<0)return APPEARANCE_CLOCK;
-        if(dy>0)return APPEARANCE_WALLPAPER_INTENSITY;
+        if(dy>0)return APPEARANCE_PACKAGE_SCROLL;
     }else if(current==APPEARANCE_WALLPAPER_INTENSITY){
-        if(dy<0)return APPEARANCE_DRAWER;
+        if(dy<0)return APPEARANCE_PACKAGE_SCROLL;
         if(dy>0)return APPEARANCE_WALLPAPER_FIRST;
     }else if(current==APPEARANCE_PATTERN_INTENSITY){
         if(dy<0)return APPEARANCE_PATTERN_FIRST-1;
@@ -2520,13 +2732,16 @@ size_t ui_settings_move(unsigned page,size_t current,int dx,int dy)
         if(dy<0)return i<3?APPEARANCE_WALLPAPER_INTENSITY:current-3;
         if(dy>0){unsigned target=i+3;if(target<WALLPAPER_COUNT)return APPEARANCE_WALLPAPER_FIRST+target;
             if(i/3<(WALLPAPER_COUNT-1)/3)return APPEARANCE_PATTERN_FIRST-1;
-            return APPEARANCE_PATTERN_INTENSITY;}
+            return appearance_patterns_locked(solid_style)?current:APPEARANCE_PATTERN_INTENSITY;}
         if(dx<0 && i%3)return current-1;
         if(dx>0 && i%3!=2 && i+1<WALLPAPER_COUNT)return current+1;
     }else if(current>=APPEARANCE_PATTERN_FIRST && current<APPEARANCE_WALLPAPER_INTENSITY){
         unsigned i=(unsigned)(current-APPEARANCE_PATTERN_FIRST);
         if(dy<0){if(i>=3)return current-3;return APPEARANCE_PATTERN_INTENSITY;}
-        if(dy>0 && i+3<PANEL_PATTERN_COUNT)return current+3;
+        if(dy>0){
+            if(i+3<PANEL_PATTERN_COUNT)return current+3;
+            if(i/3<(PANEL_PATTERN_COUNT-1)/3)return APPEARANCE_PATTERN_FIRST+PANEL_PATTERN_COUNT-1;
+        }
         if(dx<0 && i%3)return current-1;
         if(dx>0 && i%3!=2 && i+1<PANEL_PATTERN_COUNT)return current+1;
     }
@@ -2621,6 +2836,25 @@ static const Rect choice_one = {36, 179, 374, 126}, choice_all = {433, 179, 385,
 static const Rect account_offline_card={36,180,382,174},account_online_card={432,180,386,174};
 static const Rect scope_prev={56,319,52,39},scope_next={358,319,52,39};
 static const Rect scope_confirm={470,342,348,48};
+enum { LOCAL_COPY_ROWS=4 };
+static const Rect local_copy_back_box={54,408,177,44},local_copy_confirm_box={472,408,346,44},
+                  local_copy_prev_box={248,408,44,44},local_copy_next_box={388,408,44,44};
+static Rect local_copy_row(unsigned row){return (Rect){54,156+(int)row*61,764,54};}
+static size_t local_copy_first_row(const LocalCopyView *c){return c->focus/LOCAL_COPY_ROWS*LOCAL_COPY_ROWS;}
+static int local_copy_touch(const UiView *v,int x,int y){
+    const LocalCopyView *c=drive_local_copy_view();
+    if(contains(local_copy_back_box,x,y))return UI_BACK;
+    if(c->phase==LOCAL_COPY_REVIEW&&v->transfer.local_copy_painted&&contains(local_copy_confirm_box,x,y))return UI_LOCAL_COPY_CONFIRM;
+    if(c->phase==LOCAL_COPY_SOURCE||c->phase==LOCAL_COPY_TARGET){
+        const size_t first=local_copy_first_row(c);
+        for(unsigned i=0;i<LOCAL_COPY_ROWS&&first+i<c->count;i++)
+            if(contains(local_copy_row(i),x,y)&&local_copy_eligible(c,first+i))return UI_LOCAL_COPY_ACCOUNT0-(int)(first+i);
+        if(first&&contains(local_copy_prev_box,x,y))return UI_LOCAL_COPY_PREV;
+        if(first+LOCAL_COPY_ROWS<c->count&&contains(local_copy_next_box,x,y))return UI_LOCAL_COPY_NEXT;
+    }
+    return UI_NONE;
+}
+
 static const Rect cloud_progress_panel={168,144,672,284};
 /* Keep the same lower edge; the trash receipt needs room for the diagnosed
  * request stage and sanitized reason even in the compact workspace. */
@@ -2796,13 +3030,36 @@ static size_t dock_count_for(const UiView *view,unsigned tab);
 unsigned ui_save_actions(unsigned layer,const int **actions)
 {
     static const int menu[SAVE_CONTEXT_LAYERS][4]={
-        {UI_COPY,UI_SEND_LAN,UI_DRIVE_UPLOAD,UI_NONE},
-        {UI_SAVE_MANAGE,UI_SAVE_PANEL_PROFILES,UI_NONE,UI_NONE},
-        {UI_SAVE_REVIEW,UI_SAVE_VERSION_HISTORY,UI_SAVE_FAVORITE,UI_NONE}
+        {UI_COPY,UI_SEND_LAN,UI_DRIVE_UPLOAD,UI_SAVE_COPY_ACCOUNT},
+        {UI_SAVE_REVIEW,UI_SAVE_VERSION_HISTORY,UI_SAVE_FAVORITE,UI_MARK}
     };
     layer%=SAVE_CONTEXT_LAYERS;
     *actions=menu[layer];
-    return layer==1?2:3;
+    return 4;
+}
+/* Shared descriptor: the catalogue above is the only ordering/list of
+ * commands. Both presentations use these exact labels, pictograms and
+ * live eligibility; no position-based parallel translation arrays. */
+UiSaveAction ui_save_action(size_t game,int command,bool account_games){
+    UiSaveAction a={.command=command};
+    switch(command){
+        case UI_COPY:a.label=CC_TX_BACK_UP_TO_SD_0491;a.glyph=SAVE_GLYPH_SD;break;
+        case UI_SEND_LAN:a.label=CC_TX_CHOOSE_LAN_DESTINATION_0394;a.glyph=SAVE_GLYPH_LAN;break;
+        case UI_DRIVE_UPLOAD:a.label=CC_TX_UPLOAD_TO_CLOUD_1004;a.glyph=SAVE_GLYPH_CLOUD;break;
+        case UI_SAVE_COPY_ACCOUNT:a.label=CC_TX_LOCAL_COPY_ACTION;a.glyph=SAVE_GLYPH_COPY_SEND;break;
+        case UI_SAVE_REVIEW:a.label=CC_TX_GAME_BACKUP_RESTORE;a.glyph=SAVE_GLYPH_RESTORE;break;
+        case UI_SAVE_VERSION_HISTORY:a.label=CC_TX_VERSION_HISTORY_0494;a.glyph=SAVE_GLYPH_HISTORY;break;
+        case UI_SAVE_FAVORITE:a.label=saves_game_favorite(game)?CC_TX_REMOVE_FROM_FAVORITES_0823:CC_TX_ADD_TO_FAVORITES_0487;a.glyph=SAVE_GLYPH_STAR;break;
+        case UI_MARK:a.label=CC_TX_MARK_0594;a.glyph=SAVE_GLYPH_MARK;break;
+        default:return a;
+    }
+    SaveExport s={0};
+    a.enabled=game<saves_game_count()&&!saves_loading()&&!saves_filter_busy()&&saves_export_info(game,&s)&&
+        ((command!=UI_SAVE_VERSION_HISTORY&&command!=UI_SAVE_REVIEW)||!drive_view()->busy)&&
+        (command!=UI_SAVE_COPY_ACCOUNT||(!drive_view()->busy&&!drive_view()->restore.pending&&
+                                        !drive_view()->restore.can_retry&&(uint32_t)(s.title_id>>32)==0x00050000))&&
+        (command!=UI_MARK||!account_games);
+    return a;
 }
 
 static Rect save_panel_button(unsigned choice)
@@ -3081,7 +3338,8 @@ static char key_char(const UiView *view, size_t key)
 
 bool ui_edit_query(UiView *view, size_t key)
 {
-    char *query = view->lan_ip_open ? view->lan_ip : view->drive_rename_open ? view->rename : view->query;
+    const bool faq=view->settings_open&&view->settings_page==UI_HELP_PAGE&&view->help.keyboard;
+    char *query = faq ? view->help.draft : view->lan_ip_open ? view->lan_ip : view->drive_rename_open ? view->rename : view->query;
     if(view->lan_ip_open && (key==UI_KEY_LAYER || key==UI_KEY_SHIFT || !key_visible(view,key)))return false;
     if (key == UI_KEY_LAYER) { view->numeric_keys = !view->numeric_keys; view->key_selected = 0; return true; }
     if (key == UI_KEY_SHIFT) {
@@ -3105,7 +3363,7 @@ bool ui_edit_query(UiView *view, size_t key)
         return true;
     }
     char c = key == UI_KEY_SPACE ? ' ' : key_char(view,key);
-    size_t limit = view->lan_ip_open ? sizeof(view->lan_ip) : view->upload_prompt_step == 2 ? sizeof(view->rename) : sizeof(view->query);
+    size_t limit = faq ? sizeof(view->help.draft) : view->lan_ip_open ? sizeof(view->lan_ip) : view->upload_prompt_step == 2 ? sizeof(view->rename) : sizeof(view->query);
     if(view->lan_ip_open && c!='.' && c!=' ' && (c<'0' || c>'9'))return false;
     if (!c || length + 1 >= limit) return false;
     query[length] = c;
@@ -3239,6 +3497,7 @@ static const Rect proto_media_prev={265,442,46,31},proto_media_next={318,442,46,
 static bool proto_media_grid(const UiView *view){return view->gallery && !view->media_detail && !view->media_info && !view->received_images;}
 int ui_workspace_section(const UiView *view)
 {
+    if(view->settings_open&&(view->settings_page==UI_SUPPORT_PAGE||view->settings_page==UI_HELP_PAGE))return -1;
     if(ui_update_sheet(view)||view->online_exporting||view->online_plan_stage||view->rest_controller_menu)return -1;
     if(view->resting || (view->queue_open&&(!compact_drawer||view->queue_detail||view->dock_close_confirm||view->dock_stop_confirm)) ||
        view->offer_open || view->delete_dialog || view->target ||
@@ -3286,7 +3545,7 @@ static bool legacy_pane(const UiView *v){
        v->drop_plan || v->offer_open || v->online_exporting)return false; /* backdrop keeps its existing workspace geometry */
     unsigned p=v->settings_page;
     return v->cache_page || p==1 || p==2 || p==5 || p==6 || p==11 || p==12 || p==13 || p==UI_LANGUAGE_PAGE ||
-       p==UI_INPUT_SETTINGS_PAGE || p==UI_MOVEMENT_PAGE || p==UI_DEBUG_PAGE || p==UI_EFFECTS_PAGE ||
+       p==UI_INPUT_SETTINGS_PAGE || p==UI_MOVEMENT_PAGE || p==UI_DEBUG_PAGE || p==UI_EFFECTS_PAGE || p==UI_MUSIC_CUSTOM_PAGE ||
        p==UI_NOTCH_PREVIEW_PAGE || p==UI_UPDATE_PAGE || (p>=7 && p<=10);
 }
 static bool drawer_available(const UiView *v){
@@ -3390,6 +3649,7 @@ static int dock_peer_card_touch(const UiView *view,Rect r,unsigned row,int x,int
     return UI_NONE;
 }
 static int ui_touch_at(int x,int y,const UiView *view);
+static int help_touch(const UiView *v,int x,int y);
 static bool workspace_body_hit_blocked(int x,int y);
 static Rect up_action_rect(unsigned layer,unsigned i){
     if(layer==UPDATE_LAYER_OFFER)return i==4?(Rect){75,226,704,72}:(Rect){75+(int)(i%2)*357,350+(int)(i/2)*48,347,43};
@@ -3411,6 +3671,10 @@ static bool audio_slider_track(const UiView *v,unsigned kind,Rect *result){
         return false;
     }
     if(!v->settings_open||v->cache_page)return false;
+    if(v->settings_page==UI_MUSIC_CUSTOM_PAGE&&music_draft_open&&kind>=MC_SLIDER_KIND){
+        const unsigned id=kind-MC_SLIDER_KIND;if(id<mc_first(music_custom_tab)||id>=mc_end(music_custom_tab)||!mc_slider(id))return false;
+        *result=pane_rect(legacy_pane(v),mc_track(id));return true;
+    }
     Rect row,clip;
     if(v->settings_page==UI_EFFECTS_PAGE && kind==1){
         row=effects_row(0);row.y-=sc_owner==SC_SETTINGS_OTHER?sc_pos():(int)effects_first(v->settings_selected)*54;
@@ -3424,7 +3688,11 @@ static bool audio_slider_track(const UiView *v,unsigned kind,Rect *result){
     *result=pane_rect(legacy_pane(v),logical);return true;
 }
 int ui_audio_slider_hit(const UiView *v,int x,int y,int *left,int *right){
-    if(workspace_body_hit_blocked(x,y))return -1;
+    if(ui_now_playing_toast_at(v,x,y)||workspace_body_hit_blocked(x,y))return -1;
+    if(v->settings_page==UI_MUSIC_CUSTOM_PAGE){for(unsigned id=mc_first(music_custom_tab);id<mc_end(music_custom_tab);id++){
+        Rect track;if(!audio_slider_track(v,MC_SLIDER_KIND+id,&track))continue;
+        if(!contains(pane_rect(legacy_pane(v),mc_slider_box(id)),x,y))continue;if(left)*left=track.x;if(right)*right=track.x+track.w;return MC_SLIDER_KIND+(int)id;
+    }return -1;}
     for(unsigned kind=0;kind<5;++kind){Rect track;if(!audio_slider_track(v,kind,&track))continue;
         if(!contains(volume_touch_box(track),x,y))continue;
         if(left)*left=track.x;if(right)*right=track.x+track.w;return (int)kind;
@@ -3446,6 +3714,7 @@ int ui_touch(int x, int y, const UiView *view)
         if(contains((Rect){center.x,center.y,center.w,center.h},x,y))return UI_NONE;
         return UI_CONCENTRATION_CLOSE;
     }
+    if(view->transfer.page==TRANSFER_LOCAL_COPY)return local_copy_touch(view,x,y);
     if(view->rest_sleep_prompt){
         if(contains(rest_sleep_keep,x,y))return UI_REST_SLEEP_KEEP;
         if(contains(rest_sleep_disconnect,x,y))return UI_REST_SLEEP_DISCONNECT;
@@ -3453,16 +3722,25 @@ int ui_touch(int x, int y, const UiView *view)
         return UI_NONE;
     }
     if(view->rest_controller_menu){
-            if(view->rest_disconnect_target){
-                if(contains(rest_disconnect_yes,x,y))return UI_REST_DISCONNECT_ACCEPT;
-                if(contains(rest_disconnect_no,x,y))return UI_REST_DISCONNECT_CANCEL;
-                return UI_NONE;
-            }
-            if(contains(rest_controller_back,x,y))return UI_REST_CONTROLLER_CLOSE;
-            for(unsigned i=0;i<5;++i)if((!i||(view->rest_controller_mask&(1u<<(i-1))))&&contains(rest_controller_row(i),x,y))
-                return UI_REST_CONTROLLER_0-(int)i;
+        if(view->rest_power_stage==1){
+            if(contains(rest_disconnect_no,x,y))return UI_REST_DISCONNECT_CANCEL;
+            for(unsigned i=0;i<4;++i)if((view->rest_controller_mask&(1u<<i))&&contains(rest_keep_row(i),x,y))return UI_POWER_KEEP0-(int)i;
             return UI_NONE;
         }
+        if(view->rest_disconnect_target){
+            unsigned drop=0;
+            if(rest_controller_plan(view->rest_disconnect_target,view->rest_controller_mask,(int)view->rest_power_keep,view->rest_gamepad_live,true,&drop)&&contains(rest_disconnect_yes,x,y))return UI_REST_DISCONNECT_ACCEPT;
+            if(contains(rest_disconnect_no,x,y))return UI_REST_DISCONNECT_CANCEL;
+            return UI_NONE;
+        }
+        if(contains(rest_controller_back,x,y))return UI_REST_CONTROLLER_CLOSE;
+        for(unsigned i=0;i<5;++i)if((!i||(view->rest_controller_mask&(1u<<(i-1))))&&contains(rest_controller_row(i),x,y))return UI_REST_CONTROLLER_0-(int)i;
+        unsigned drop=0;
+        if(contains(rest_power_row(REST_POWER_ALL),x,y)&&rest_controller_plan(REST_POWER_ALL,view->rest_controller_mask,-1,view->rest_gamepad_live,true,&drop))return UI_POWER_ALL;
+        if(contains(rest_power_row(REST_POWER_KEEP),x,y)&&(view->rest_controller_mask&(view->rest_controller_mask-1u)))return UI_POWER_KEEP;
+        if(contains(rest_power_row(REST_POWER_LCD),x,y)&&view->rest_gamepad_live)return UI_POWER_LCD;
+        return UI_NONE;
+    }
 
     if(view->online_plan_stage){
         if(contains(online_plan_back,x,y))return UI_ONLINE_PLAN_BACK;
@@ -3480,7 +3758,7 @@ int ui_touch(int x, int y, const UiView *view)
     if(update_view()->phase==UPDATE_READY)return update_page_touch(view,x,y);
     if(view->update_layer)return up_layer_hit(view->update_layer,x,y);
     if(view->now_playing)return np_touch(view,x,y);
-    int np_key=np_touch(view,x,y);if(np_key!=UI_NONE)return np_key;
+    if(ui_now_playing_toast_at(view,x,y))return UI_NOW_OPEN;
     if(workspace_body_hit_blocked(x,y))return UI_NONE; /* destination controls are not visible yet */
     if(ui_scroll_handle_at(view,x,y))return UI_NONE; /* the visible rail owns its complete hit strip */
     if(ui_update_sheet(view))return update_page_touch(view,x,y); /* before drawer, notch, pan remap or another dialog */
@@ -3488,7 +3766,7 @@ int ui_touch(int x, int y, const UiView *view)
         const DriveView *restore=drive_view();
         if(restore->restoring)return UI_NONE;
         if(contains(restore_leave,x,y))return UI_BACK;
-        if(restore->restore_failed && !restore->restore.pending &&
+        if(!restore->history_scope.title&&restore->restore_failed && !restore->restore.pending &&
            (restore->detail || restore->restore.can_retry) && contains(restore_retry_button,x,y))return UI_DRIVE;
         return UI_NONE;
     }
@@ -3552,7 +3830,7 @@ void ui_hover_sample(const UiView *view,bool valid,int x,int y,uint64_t ms){
     int hit=ui_touch(x,y,view);hover_probe=false;
     sc_hit=prev_hit;sc_hit_first=prev_first;sc_mapped_base=prev_base;sc_dock_target=prev_target;
     Rect r=hover_probe_box;
-    if(!view->now_playing&&!view->concentration.target.kind&&!view->rest_controller_menu&&!view->rest_sleep_prompt&&!view->online_plan_stage&&!view->online_exporting && hit!=UI_DRAWER_TOGGLE && hit!=UI_DOCK_DETAILS && y>=70 && compact_drawer && !rail_motion.px && !view->workspace_nav && !view->queue_open && !ui_update_sheet(view) && legacy_pane(view) &&
+    if(!view->now_playing&&!view->concentration.target.kind&&!view->rest_controller_menu&&!view->rest_sleep_prompt&&!view->online_plan_stage&&!view->online_exporting && hit!=UI_NOW_OPEN && hit!=UI_DRAWER_TOGGLE && hit!=UI_DOCK_DETAILS && y>=70 && compact_drawer && !rail_motion.px && !view->workspace_nav && !view->queue_open && !ui_update_sheet(view) && legacy_pane(view) &&
        (view->settings_page!=UI_NOTCH_PREVIEW_PAGE || !view->notch_preview_level)){
         int logical=pane_unx(true,x)+r.x-x;int right=pane_x(true,logical+r.w);r.x=pane_x(true,logical);r.w=right-r.x;
     }
@@ -3561,7 +3839,7 @@ void ui_hover_sample(const UiView *view,bool valid,int x,int y,uint64_t ms){
     if(view->alerts_modal && hit<=UI_MODAL_ROW0 && hit>UI_MODAL_ROW0-(ISSUE_LIMIT+1))hit=UI_NONE;
     int rad=hc_radius(&hover_surfaces,r,-1);
     const bool stepped=hc_stepped(&hover_surfaces,r,solid_style==MATERIAL_ENAMEL);
-    if(rad<0)rad=solid_style==MATERIAL_ENAMEL?6:solid_style==MATERIAL_SOLID?5:16;
+    if(rad<0)rad=solid_style==MATERIAL_ENAMEL?6:solid_style==MATERIAL_SOLID?5:solid_style==MATERIAL_GRAFITO?7:solid_style==MATERIAL_SERIGRAFIA?8:16;
     hover_clip=(Rect){0,0,WIDTH,HEIGHT};
     const int hover_scope=sc_scope(view);
     if(hit!=UI_NONE && hover_scope>SC_NONE && hover_scope<SC_TOTAL){
@@ -3733,14 +4011,17 @@ static int ui_touch_at(int x,int y,const UiView *view)
     }
     if(view->resting && !view->queue_open) {
         if(view->rest_order_phase){
+            /* The same visible switch toggles both ways. The underlay never
+             * receives a tap while the selector is animating or open. */
+            if(contains(view->rest_rockola?rockola_order_badge:rest_music_order,x,y))return UI_REST_ORDER_OPEN;
             if(view->rest_order_phase!=1)return UI_NONE;
             int dy=rest_order_offset(view,OSTicksToMilliseconds(OSGetSystemTime()),(notch_options&NOTCH_REDUCE_MOTION)!=0);
             for(unsigned i=0;i<MUSIC_ORDER_COUNT;++i)if(contains(rest_order_row(i,dy),x,y))return UI_REST_ORDER_0-(int)i;
-            return UI_REST_ORDER_CLOSE;
+            return UI_NONE;
         }
         if(contains(notch_bell,x,y))return UI_DOCK_ALERTS;
         if(ui_dock_allows_expansion() && (view->queue_open||ui_dock_has_content(view)) && contains(notch_toggle,x,y))return UI_QUEUE;
-        if(contains(rest_lcd_button,x,y))return UI_REST_SLEEP;
+        if(rest_eye_visible(view)&&contains(rest_lcd_button,x,y))return UI_REST_SLEEP;
         if(view->rest_rockola){
             if(contains(rockola_back,x,y))return UI_REST_ROCKOLA_CLOSE;
             if(audio_picker_busy())return UI_NONE;
@@ -3861,6 +4142,24 @@ static int ui_touch_at(int x,int y,const UiView *view)
     if (view->files_open && !view->queue_open && !view->settings_open) {
         const BrowserView *files = file_browser_view();
         if(view->file_storage) {
+            const SystemInventory *sys=system_inventory_view();
+            if(sys->pane!=SYS_PANE_CLOSED){
+                Rect back=pane_rect(compact_drawer,sd_proto_back);back.w=70;
+                if(contains(back,x,y))return UI_BACK;
+                if(sys->pane==SYS_PANE_BACKUPS&&contains(pane_rect(compact_drawer,system_app),x,y))return UI_STORAGE_APP_UPDATES;
+                if(sys->state!=SYS_LOADING&&contains(pane_rect(compact_drawer,system_reload),x,y))return UI_STORAGE_INVENTORY_RELOAD;
+                if(sys->state==SYS_READY&&sys->count){
+                    unsigned selected=view->system_entry<sys->count?view->system_entry:sys->count-1;
+                    const unsigned first=selected/SYS_LIST_ROWS*SYS_LIST_ROWS;
+                    if(first&&contains(pane_rect(compact_drawer,system_prev),x,y))return UI_STORAGE_INVENTORY_PREV;
+                    if(first+SYS_LIST_ROWS<sys->count&&contains(pane_rect(compact_drawer,system_next),x,y))return UI_STORAGE_INVENTORY_NEXT;
+                    for(unsigned i=0;i<SYS_LIST_ROWS&&first+i<sys->count;++i)
+                        if(contains(system_inventory_row(i),x,y))return UI_STORAGE_INVENTORY_ROW0-(int)i;
+                }
+                return UI_NONE;
+            }
+            if(contains(sd_proto_row(7),x,y))return UI_STORAGE_BACKUPS;
+            if(contains(pane_rect(compact_drawer,sd_proto_nand),x,y))return UI_STORAGE_NAND;
             if(contains(pane_rect(compact_drawer,sd_proto_gallery),x,y))return UI_GALLERY;
             if(contains(pane_rect(compact_drawer,sd_proto_cache),x,y))return UI_STORAGE_CACHE;
             if(contains(pane_rect(compact_drawer,sd_proto_scan),x,y))return UI_FILES_REFRESH;
@@ -3961,6 +4260,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
         return UI_NONE;
     }
     if (view->settings_open && !view->queue_open) {
+        if(!view->cache_page&&(view->settings_page==UI_SUPPORT_PAGE||view->settings_page==UI_HELP_PAGE))return help_touch(view,x,y);
         if(view->cache_page){
             if(view->cache_page>=4)return UI_NONE;
             if(contains(proto_settings_back,x,y))return UI_BACK;
@@ -3973,6 +4273,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
             }
             return UI_NONE;
         }
+        if(!view->cache_page && view->settings_page==UI_MUSIC_CUSTOM_PAGE){int id=mc_hit(music_custom_tab,x,y);return id==-1?UI_BACK:id<0?UI_NONE:id;}
         if(!view->cache_page && view->settings_page==UI_DEBUG_PAGE)return debug_hit(view,x,y);
         if(!view->cache_page && view->settings_page==UI_LANGUAGE_PAGE)return language_touch(x,y);
         if(!view->cache_page && view->settings_page==UI_UPDATE_PAGE)return update_page_touch(view,x,y);
@@ -4028,17 +4329,21 @@ static int ui_touch_at(int x,int y,const UiView *view)
             return settings_root_hit(x,y,sc_owner==SC_SETTINGS?(unsigned)sc_output_px:settings_top(view));
         if(!view->cache_page && view->settings_page>=7 && view->settings_page<=10){
             if(contains(about_back,x,y))return UI_BACK;
-            if(contains(about_next,x,y))return UI_CREDIT_SECTION_NEXT;
+            if(view->settings_page==7){
+                if(contains(about_help,x,y))return UI_HELP_OPEN;
+                if(contains(about_support,x,y))return UI_SUPPORT_OPEN;
+                if(contains(about_advance,x,y))return UI_CREDIT_SECTION_NEXT;
+            }else if(contains(about_next,x,y))return UI_CREDIT_SECTION_NEXT;
             if(view->settings_page==8){
                 if(view->settings_selected && contains(credit_prev,x,y))return UI_CREDIT_PREVIOUS;
                 if(view->settings_selected+1<CC_CREDITS_COUNT && contains(credit_next,x,y))return UI_CREDIT_NEXT;
             }
-            if(view->settings_page==7&&(contains(about_qr,x,y)||contains(about_link,x,y)))return 0;
+            /* Repository QR/link and support QR are display-only. */
             return UI_NONE;
         }
         if (!view->cache_page && view->settings_page==11) {
             if(!contains(notch_doc_viewport,x,y))return UI_NONE;
-            for(unsigned i=0;i<=UI_NOTCH_POPUPS_OPTION;++i)if(contains(settings_document_row(notch_setting_row(i),notch_doc_pos),x,y))return (int)i;
+            for(unsigned i=0;i<=UI_NOTCH_MUSIC_OPTION;++i)if(contains(settings_document_row(notch_setting_row(i),notch_doc_pos),x,y))return (int)i;
             return UI_NONE;
         }
         if (!view->cache_page && view->settings_page==1) {
@@ -4049,17 +4354,22 @@ static int ui_touch_at(int x,int y,const UiView *view)
             if(contains(appearance_style,x,y))return APPEARANCE_SOLID;
             if(contains(appearance_aero,x,y))return APPEARANCE_AERO;
             if(contains(appearance_enamel,x,y))return APPEARANCE_ENAMEL;
-            if(contains(appearance_light,x,y))return APPEARANCE_LIGHT;
+            if(contains(appearance_grafito,x,y))return APPEARANCE_GRAFITO;
+            if(contains(appearance_serigrafia,x,y))return APPEARANCE_SERIGRAFIA;
+            if(contains(appearance_musica,x,y))return APPEARANCE_MUSICA;
+            if(contains(appearance_music_custom,x,y)&&appearance_music(solid_style))return APPEARANCE_MUSIC_CUSTOM;
+            if(contains(appearance_package_scroll,x,y))return APPEARANCE_PACKAGE_SCROLL;
+            if(contains(appearance_light,x,y))return appearance_choice_enabled(solid_style,APPEARANCE_LIGHT)?APPEARANCE_LIGHT:UI_NONE;
             if(contains(appearance_dark,x,y))return APPEARANCE_DARK;
             if(contains(appearance_save_grid,x,y))return APPEARANCE_SAVE_GRID;
             if(contains(appearance_clock,x,y))return APPEARANCE_CLOCK;
             if(contains(appearance_menu,x,y))return APPEARANCE_DRAWER;
-            if(contains(app_intensity_card(false),x,y))return APPEARANCE_WALLPAPER_INTENSITY;
-            if(contains(app_intensity_card(true),x,y))return APPEARANCE_PATTERN_INTENSITY;
+            if(contains(app_intensity_card_material(false,solid_style),x,y))return appearance_wallpaper_locked(solid_style)?UI_NONE:APPEARANCE_WALLPAPER_INTENSITY;
+            if(contains(app_intensity_card_material(true,solid_style),x,y))return appearance_patterns_locked(solid_style)?UI_NONE:APPEARANCE_PATTERN_INTENSITY;
             for(unsigned i=0;i<WALLPAPER_COUNT;++i)
-                if(contains(app_wallpaper_card(i),x,y))return APPEARANCE_WALLPAPER_FIRST+(int)i;
+                if(contains(app_wallpaper_card_material(i,solid_style),x,y))return appearance_wallpaper_locked(solid_style)?UI_NONE:APPEARANCE_WALLPAPER_FIRST+(int)i;
             for(unsigned i=0;i<PANEL_PATTERN_COUNT;++i)
-                if(contains(app_pattern_card(i),x,y))return APPEARANCE_PATTERN_FIRST+(int)i;
+                if(contains(app_pattern_card_material(i,solid_style),x,y))return appearance_patterns_locked(solid_style)?UI_NONE:APPEARANCE_PATTERN_FIRST+(int)i;
             return contains(appearance_resolution,x,y) ? 0 : UI_NONE;
         }
         if (contains(saved_button,x,y))return UI_BACK;
@@ -4149,7 +4459,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
             const int *actions;
             unsigned count=ui_save_actions(view->save_panel_layer,&actions);
             for(unsigned i=0;i<count;++i)
-                if(contains(pane_rect(compact_drawer,proto_action_row(i)),x,y))return actions[i];
+                if(contains(pane_rect(compact_drawer,proto_action_row(i)),x,y))return ui_save_action(view->game_selected,actions[i],view->account_games).enabled?actions[i]:UI_NONE;
             return UI_NONE;
         }
         if(proto_saves_layout(view))return saved_library_hit(view,saves_game_count(),x,y);
@@ -4299,6 +4609,42 @@ static int ui_touch_at(int x,int y,const UiView *view)
             return UI_NONE;
         }
         const DriveView *d = drive_view();
+        if(d->page==DRIVE_HISTORY&&d->history_scope.title){
+            if(contains(saved_button,x,y))return UI_BACK;
+            if(d->busy)return UI_NONE;
+            if(d->history_recovery_review){
+                if(contains(search_button,x,y)&&view->game_backup_review_painted)return UI_GAME_BACKUP_RECOVERY;
+                if(contains((Rect){236,408,44,44},x,y))return UI_PREVIOUS;
+                if(contains((Rect){384,408,44,44},x,y))return UI_NEXT;
+                return UI_NONE;
+            }
+            if(d->detail){
+                if(view->received_picker){
+                    if(contains(previous_button,x,y)||contains(recipient_card(0),x,y))return UI_PREVIOUS;
+                    if(contains(next_button,x,y)||contains(recipient_card(2),x,y))return UI_NEXT;
+                    if(view->game_backup_review_painted&&(contains(search_button,x,y)||contains(recipient_card(1),x,y)))return UI_RECEIVED_APPLY;
+                    return UI_NONE;
+                }
+                if(d->backup.count&&contains(search_button,x,y))
+                    return d->review?(view->game_backup_review_painted?UI_DRIVE:UI_NONE):UI_RECEIVED_ACTIONS;
+                if(x>=54&&x<796&&y>=230&&y<374){
+                    unsigned step=d->review?64:48,rows=d->review?2:3;
+                    size_t cursor=d->review?d->review_cursor:d->profile;
+                    size_t first=sc_index(cursor>=rows?cursor-rows+1:0),index=first+(size_t)(y-230)/step;
+                    if((unsigned)(y-230)%step<step-6&&index<(d->review?d->restore_destinations:d->backup.count))return (int)index;
+                }
+                return UI_NONE;
+            }
+            if(contains(drive_extra,x,y)&&d->history_recovery_ready)return UI_GAME_BACKUP_RECOVERY;
+            if(contains(drive_primary,x,y)&&d->count)return UI_DRIVE;
+            if(contains(search_button,x,y))return UI_DRIVE_REFRESH;
+            if(x>=54&&x<796&&y>=DRIVE_LIST_TOP&&y<DRIVE_LIST_TOP+ROWS_SHOWN*DRIVE_LIST_STEP&&
+                (y-DRIVE_LIST_TOP)%DRIVE_LIST_STEP<DRIVE_LIST_HEIGHT){
+                size_t index=sc_index(visible_start(d->selected))+(size_t)(y-DRIVE_LIST_TOP)/DRIVE_LIST_STEP;
+                if(index<d->count)return (int)index;
+            }
+            return UI_NONE;
+        }
         if(d->slot_chooser&&!view->drive_rename_open)return cloud_slot_hit(d,x,y);
         if (d->detail) {
             if (contains(saved_button,x,y)) return UI_DRIVE_BACK;
@@ -4362,11 +4708,11 @@ static int ui_touch_at(int x,int y,const UiView *view)
     return UI_NONE;
 }
 
-/* Three physically distinct materials. The geometry also determines which
+/* Four physically distinct materials. The geometry also determines which
  * pixels the cached list face can reuse. */
 static int material_radius(Rect r,unsigned material,bool control)
 {
-    int radius=material==MATERIAL_AERO?(control?16:20):material==MATERIAL_SOLID?5:(control?6:9);
+    int radius=material==MATERIAL_AERO?(control?16:20):material==MATERIAL_SOLID?5:material==MATERIAL_GRAFITO?(control?7:12):material==MATERIAL_SERIGRAFIA?(control?8:12):material==MATERIAL_MUSICA?(control?12:18):(control?6:9);
     if(radius>r.w/2)radius=r.w/2;if(radius>r.h/2)radius=r.h/2;
     return radius<0?0:radius;
 }
@@ -4531,12 +4877,180 @@ static void aero_shadow_span(Rect moved,int radius,int feather,const unsigned *a
         x=end;
     }
 }
+#include "graphite_material.h"
+/* Eight immutable small paper tiles are keyed by actual fill. In a normal
+ * view, all cards reuse the same entries; a palette change regenerates only
+ * that bounded tile, never an image or texture on every animation frame. */
+typedef struct {uint32_t fill;unsigned stamp;uint32_t color[GRAPHITE_LEVELS][GRAPHITE_TILE][GRAPHITE_TILE];} GraphiteTile;
+static GraphiteTile graphite_tiles[GRAPHITE_CACHE];static unsigned graphite_stamp;
+static uint8_t graphite_masks[GRAPHITE_LEVELS][GRAPHITE_TILE][GRAPHITE_TILE];static bool graphite_masks_ready;
+static void graphite_prepare_masks(void){
+    if(graphite_masks_ready)return;
+    for(unsigned k=0;k<GRAPHITE_LEVELS;k++)for(unsigned y=0;y<GRAPHITE_TILE;y++)for(unsigned x=0;x<GRAPHITE_TILE;x++)
+        graphite_masks[k][y][x]=(uint8_t)graphite_pencil(x,y,k);
+    graphite_masks_ready=true;
+}
+static const GraphiteTile *graphite_tile(uint32_t fill){
+    unsigned slot=0;
+    for(unsigned i=0;i<GRAPHITE_CACHE;i++){
+        if(graphite_tiles[i].stamp&&graphite_tiles[i].fill==fill){slot=i;goto found;}
+        if(graphite_tiles[i].stamp<graphite_tiles[slot].stamp)slot=i;
+    }
+    graphite_tiles[slot].fill=fill;graphite_prepare_masks();
+    uint32_t shades[64];for(unsigned i=0;i<64;i++)shades[i]=graphite_paper_tone(fill,i);
+    for(unsigned k=0;k<GRAPHITE_LEVELS;k++)for(unsigned y=0;y<GRAPHITE_TILE;y++)for(unsigned x=0;x<GRAPHITE_TILE;x++)
+        graphite_tiles[slot].color[k][y][x]=shades[graphite_masks[k][y][x]];
+found:;
+    if(++graphite_stamp==0){for(unsigned i=0;i<GRAPHITE_CACHE;i++)graphite_tiles[i].stamp=0;graphite_stamp=1;}
+    graphite_tiles[slot].stamp=graphite_stamp;return &graphite_tiles[slot];
+}
+static bool graphite_clip_span(int y,int *lo,int *hi){
+    if(y<0||y>=HEIGHT||y<sc_clip.y||y>=sc_clip.y+sc_clip.h)return false;
+    if(*lo<sc_clip.x)*lo=sc_clip.x;if(*hi>sc_clip.x+sc_clip.w)*hi=sc_clip.x+sc_clip.w;
+    if(*lo<0)*lo=0;if(*hi>WIDTH)*hi=WIDTH;
+    if(content_clip.count&&!cc_content_span(&content_clip,y,lo,hi))return false;
+    return *lo<*hi;
+}
+static void graphite_span(const GraphiteTile *tile,Rect origin,unsigned level,int lo,int hi,int y){
+    if(!graphite_clip_span(y,&lo,&hi))return;
+    const uint32_t *row=tile->color[level][(unsigned)(y-origin.y)&(GRAPHITE_TILE-1)];
+    while(lo<hi){
+        const unsigned x=(unsigned)(lo-origin.x)&(GRAPHITE_TILE-1);
+        unsigned n=GRAPHITE_TILE-x;if(n>(unsigned)(hi-lo))n=(unsigned)(hi-lo);
+        if(!capture)memcpy(canvas+y*WIDTH+lo,row+x,n*sizeof(*row));
+        else{uint8_t *q=capture+(HEIGHT-1-y)*CAPTURE_STRIDE+lo*3;for(unsigned i=0;i<n;i++,q+=3){const uint32_t c=row[x+i];q[0]=c>>8;q[1]=c>>16;q[2]=c>>24;}}
+        lo+=(int)n;
+    }
+}
+static void graphite_paper(Rect r,int radius,uint32_t fill,bool dense){
+    if(r.w<=0||r.h<=0||r.x>=sc_clip.x+sc_clip.w||r.x+r.w<=sc_clip.x||r.y>=sc_clip.y+sc_clip.h||r.y+r.h<=sc_clip.y)return;
+    const GraphiteTile *tile=graphite_tile(fill);
+    /* The antialiased perimeter is never overwritten. Stable grain is local
+     * to the card. Pencil pressure along its bottom and left is broken up
+     * into a soft, irregular erased edge, not a filled drop shadow. */
+    pill_shaded_mask(r,radius,fill,fill,fill,r,radius);
+    int y0=r.y>sc_clip.y?r.y:sc_clip.y,y1=r.y+r.h<sc_clip.y+sc_clip.h?r.y+r.h:sc_clip.y+sc_clip.h;
+    const int depth=r.h/6>18?18:r.h/6,side=r.w/10>36?36:r.w/10;
+    for(int y=y0;y<y1;y++){
+        int edge=y-r.y<r.y+r.h-1-y?y-r.y:r.y+r.h-1-y;
+        const int inset=rounded_opaque_inset(radius,edge),lo=r.x+inset,hi=r.x+r.w-inset;
+        if(lo>=hi)continue;
+        if(dense){graphite_span(tile,r,2,lo,hi,y);continue;}
+        const int row=y-r.y,remain=r.h-1-row;
+        int lip=(side*(row+1)/r.h)+(int)graphite_fade_jitter(0,(unsigned)row)-3;
+        if(lip<0)lip=0;
+        int stop=r.x+lip;if(stop<lo)stop=lo;if(stop>hi)stop=hi;
+        graphite_span(tile,r,1,lo,stop,y);
+        int start=stop;
+        if(remain<depth&&r.h>=32){
+            /* Dither pressure by the same local tile. No block boundary. */
+            for(int x=start;x<hi;){
+                int next=x+8;if(next>hi)next=hi;
+                const unsigned j=graphite_fade_jitter((unsigned)(x-r.x),(unsigned)row);
+                graphite_span(tile,r,remain+(int)j<depth?1:0,x,next,y);x=next;
+            }
+        }else graphite_span(tile,r,0,start,hi,y);
+    }
+}
+static void graphite_outline_span(Rect r,int lo,int hi,int y,int outer_lo,int outer_hi,
+        uint32_t pencil,uint32_t fill,bool focused){
+    if(!graphite_clip_span(y,&lo,&hi))return;
+    const int row=y-r.y,vertical=row<r.h-1-row?row:r.h-1-row;
+    for(int x=lo;x<hi;x++){
+        const int dx=x-outer_lo,rx=outer_hi-1-x,horizontal_layer=dx<rx?dx:rx;
+        const bool across=vertical<horizontal_layer;
+        const unsigned layer=(unsigned)(across?vertical:horizontal_layer);
+        const unsigned side=across?(row==vertical?0u:2u):(dx<rx?3u:1u);
+        const unsigned along=(unsigned)(across?x-r.x:row);
+        const uint32_t c=icon_mix(fill,pencil,graphite_outline_pressure(along,side,layer,focused));
+        if(capture){uint8_t *q=capture+(HEIGHT-1-y)*CAPTURE_STRIDE+x*3;q[0]=c>>8;q[1]=c>>16;q[2]=c>>24;}
+        else canvas[y*WIDTH+x]=c;
+    }
+}
+static void graphite_outline(Rect r,int radius,Rect body,int inner,uint32_t pencil,uint32_t fill,bool focused){
+    /* Draw base antialiasing with the same rounded geometry used by the
+       content mask. Draw only the opaque perimeter in pencil strokes. */
+    const uint32_t base=icon_mix(fill,pencil,focused?194:152);
+    pill_shaded_mask(r,radius,base,base,base,body,inner);
+    const int y0=r.y>sc_clip.y?r.y:sc_clip.y,y1=r.y+r.h<sc_clip.y+sc_clip.h?r.y+r.h:sc_clip.y+sc_clip.h;
+    for(int y=y0;y<y1;y++){
+        const int row=y-r.y,edge=row<r.h-1-row?row:r.h-1-row;
+        const int out=rounded_opaque_inset(radius,edge),lo=r.x+out,hi=r.x+r.w-out;
+        if(lo>=hi)continue;
+        if(y<body.y||y>=body.y+body.h){graphite_outline_span(r,lo,hi,y,lo,hi,pencil,fill,focused);continue;}
+        const int brow=y-body.y,bedge=brow<body.h-1-brow?brow:body.h-1-brow;
+        const int n=rounded_opaque_inset(inner,bedge),body_lo=body.x+n,body_hi=body.x+body.w-n;
+        if(body_lo>lo)graphite_outline_span(r,lo,body_lo<hi?body_lo:hi,y,lo,hi,pencil,fill,focused);
+        if(body_hi<hi)graphite_outline_span(r,body_hi>lo?body_hi:lo,hi,y,lo,hi,pencil,fill,focused);
+    }
+}
+static void graphite_shadow_span(Rect rect,int lo,int hi,int y,uint32_t cast,unsigned strength,int depth,bool side){
+    if(!graphite_clip_span(y,&lo,&hi))return;
+    for(int x=lo;x<hi;x++){
+        const int dist=side?rect.x-x:1+y-rect.y-rect.h;
+        const int taper=side?y-rect.y:rect.x+rect.w-x;
+        if(dist<=0||dist>depth||taper<1)continue;
+        const unsigned rem=(unsigned)(depth-dist+1), t=(unsigned)taper;
+        unsigned gain=rem*strength/(unsigned)depth;
+        if(side)gain=gain*t/(unsigned)rect.h;
+        else {if(t<(unsigned)(depth+4))gain=gain*t/(unsigned)(depth+4);
+            if(x<rect.x)gain=gain*(unsigned)(depth-(rect.x-x)+1)/(unsigned)depth;}
+        const unsigned gx=(unsigned)(x-rect.x),gy=(unsigned)(y-rect.y);
+        /* The eraser ends individual pencil lines; blank spaces stay blank. */
+        const unsigned eraser=graphite_eraser_length(gx,gy);
+        if(rem<=eraser)gain=gain*rem/(eraser+1u);
+        const unsigned a=graphite_shadow_alpha((unsigned)(x-rect.x),(unsigned)(y-rect.y),gain);
+        if(!a)continue;
+        if(capture){uint8_t *q=capture+(HEIGHT-1-y)*CAPTURE_STRIDE+x*3;const uint32_t c=shadow_over((uint32_t)q[2]<<24|(uint32_t)q[1]<<16|(uint32_t)q[0]<<8|255,cast,a);q[0]=c>>8;q[1]=c>>16;q[2]=c>>24;}
+        else {uint32_t *q=canvas+y*WIDTH+x;*q=shadow_over(*q,cast,a);}
+    }
+}
+static void graphite_shadow(Rect rect,bool firm,bool dark){
+    const int d=firm?10:5,bottom=rect.y+rect.h;
+    const uint32_t pigment=dark?0x060707FF:0x403329FF;
+    const unsigned strength=firm?(dark?202u:176u):(dark?143u:116u);
+    for(int y=rect.y;y<bottom;y++)graphite_shadow_span(rect,rect.x-d,rect.x,y,pigment,strength,d,true);
+    for(int y=bottom;y<bottom+d;y++)graphite_shadow_span(rect,rect.x-d,rect.x+rect.w,y,pigment,strength,d,false);
+}
+#include "serigraphy_material.h"
+/* Small overprint relief, not a digital blur. The two-ink keyline is regular
+ * and rounded; the halftone print itself supplies the material identity. */
+static void serigraphy_shadow(Rect rect,int radius,bool firm,bool dark){
+    const int depth=firm?3:2,bottom=rect.y+rect.h,right=rect.x+rect.w;
+    const Rect shifted={rect.x-depth,rect.y+depth,rect.w,rect.h};
+    const uint32_t cast=appearance_shadow_cast(accent,dark);
+    const unsigned opacity=firm?102:67;
+    int first=shifted.y>sc_clip.y?shifted.y:sc_clip.y,last=shifted.y+shifted.h<sc_clip.y+sc_clip.h?shifted.y+shifted.h:sc_clip.y+sc_clip.h;
+    for(int y=first;y<last;y++){
+        int lo,hi;if(!shadow_round_bounds(shifted,radius,y,&lo,&hi))continue;
+        if(y<bottom){if(hi>rect.x)hi=rect.x;}
+        if(hi>right)hi=right;
+        if(lo<hi)shadow_directional_span(lo,hi,y,cast,opacity,right,depth*2+3);
+    }
+}
+static void serigraphy_screen(Rect area,uint32_t pigment,unsigned strength,bool footer){
+    if(area.w<10||area.h<4)return;
+    const int height=area.h,width=area.w;
+    int y0=area.y>sc_clip.y?area.y:sc_clip.y,y1=area.y+height<sc_clip.y+sc_clip.h?area.y+height:sc_clip.y+sc_clip.h;
+    for(int y=y0;y<y1;y++){
+        int ry=y-area.y;
+        for(int x=area.x;x<area.x+width;){
+            const int rx=x-area.x;
+            unsigned fade=footer?(unsigned)(ry+1)*255u/(unsigned)height:255u-(unsigned)rx*255u/(unsigned)width;
+            unsigned alpha=serigraphy_dot((unsigned)rx,(unsigned)ry,strength*fade/255u);
+            if(alpha)shadow_blend_span(x,x+1,y,pigment,alpha);
+            ++x;
+        }
+    }
+}
 /* Cast is directional, not a halo. The side shadow climbs only the
  * left edge, growing denser lower down; the bottom is smoothly feathered
  * in Aero/Solid. Each destination sample is blended once over its underlay. */
 static void surface_shadow_profile(Rect rect,int radius,bool firm,bool dark,unsigned material)
 {
-    if(material_shadow_skip||rect.w<16||rect.h<12)return;
+    if(material_shadow_skip||rect.w<16||rect.h<12||appearance_music(material))return;
+    if(material==MATERIAL_GRAFITO){graphite_shadow(rect,firm,dark);return;}
+    if(material==MATERIAL_SERIGRAFIA){serigraphy_shadow(rect,radius,firm,dark);return;}
     const uint32_t cast=appearance_shadow_cast(accent,dark);
     const int bottom=rect.y+rect.h,right=rect.x+rect.w;
     if(material==MATERIAL_ENAMEL){
@@ -4621,17 +5135,74 @@ static void surface_shadow(Rect r,uint32_t fill)
 {
     (void)fill;surface_shadow_material(r,solid_style,background,dark_mode);
 }
-/* Real glass, flat solid, and hard molded bezel. Only the actual face gets
+/* Only opaque interior pixels receive the glass's inner keylight tag.
+ * Native clipping and AA edge RGB are unchanged. */
+static void music_stamp_rim(Rect body,int radius){
+    if(capture)return;
+    for(int y=body.y;y<body.y+body.h;++y){
+        int distance=y-body.y;if(body.y+body.h-1-y<distance)distance=body.y+body.h-1-y;
+        int inset=rounded_opaque_inset(radius,distance),lo=body.x+inset,hi=body.x+body.w-inset;
+        if(y<0||y>=HEIGHT||y<sc_clip.y||y>=sc_clip.y+sc_clip.h)continue;
+        if(lo<sc_clip.x)lo=sc_clip.x;if(hi>sc_clip.x+sc_clip.w)hi=sc_clip.x+sc_clip.w;
+        if(lo<0)lo=0;if(hi>WIDTH)hi=WIDTH;
+        if(content_clip.count&&!cc_content_span(&content_clip,y,&lo,&hi))continue;
+        if(hi<=lo)continue;
+        uint32_t *row=canvas+(size_t)y*WIDTH;
+        if(distance<2){for(int x=lo;x<hi;++x)if(row[x]==CC_MUSIC_PANEL_MARK)row[x]=CC_MUSIC_EDGE_MARK;}
+        else {
+            const int left=body.x+inset,right=body.x+body.w-inset-1;
+            for(int x=left;x<=left+1;++x)if(x>=lo&&x<hi&&row[x]==CC_MUSIC_PANEL_MARK)row[x]=CC_MUSIC_EDGE_MARK;
+            for(int x=right-1;x<=right;++x)if(x>=lo&&x<hi&&row[x]==CC_MUSIC_PANEL_MARK)row[x]=CC_MUSIC_EDGE_MARK;
+        }
+    }
+}
+/* Real glass, flat solid, hard molded bezel, and graphite paper. Only the actual face gets
  * these variants; grouped preference rows keep their single parent. */
 static void material_face(Rect rect,uint32_t edge,uint32_t fill,uint32_t shine,unsigned material,bool dark,bool control,bool focused)
 {
     const int radius=material_radius(rect,material,control);
-    const int rim=(material==MATERIAL_AERO?2:material==MATERIAL_ENAMEL?3:1)+(focused?1:0);
+    const int rim=(material==MATERIAL_AERO||material==MATERIAL_GRAFITO||material==MATERIAL_SERIGRAFIA?2:material==MATERIAL_ENAMEL?3:1)+(focused?1:0);
     if(rect.w<=2*rim||rect.h<=2*rim){if(material==MATERIAL_ENAMEL)retro_fill(rect,radius,fill);else pill(rect,radius,fill);return;}
     uint32_t shell=edge;
     if(material==MATERIAL_ENAMEL&&!focused)shell=icon_mix(edge,dark?accent:0x141817FF,dark?170:142);
     Rect body={rect.x+rim,rect.y+rim,rect.w-2*rim,rect.h-2*rim};
     const int inner=radius>rim?radius-rim:0;
+    if(material==MATERIAL_MUSICA){
+        /* The display and panel are pure black, not tinted charcoal. Keep
+         * intentional accent-filled action buttons readable, and a confident
+         * accent keyline for focus. Reactive decoration is painted separately. */
+        const uint32_t face=control?(fill==accent?fill:CC_MUSIC_BLACK):capture?CC_MUSIC_BLACK:CC_MUSIC_PANEL_MARK;
+        pill_shaded_mask(rect,radius,focused?accent:edge,focused?accent:edge,focused?accent:edge,body,inner);
+        pill(body,inner,face);
+        if(!control)music_stamp_rim(body,inner);
+        return;
+    }
+    if(material==MATERIAL_SERIGRAFIA){
+        const uint32_t keyline=focused?edge:icon_mix(edge,dark?0xF6E9C7FF:0x302017FF,70);
+        pill_shaded_mask(rect,radius,keyline,keyline,keyline,body,inner);
+        pill(body,inner,fill);
+        if(focused&&body.w>16&&body.h>12){
+            /* Stable double printed keyline around the selection, inside the
+             * reserved rim. Large areas keep their opaque readable paper. */
+            const uint32_t line=icon_mix(fill,keyline,116);
+            horizontal(rect.x+radius,rect.y+1,rect.w-2*radius,line);
+            horizontal(rect.x+radius,rect.y+rect.h-2,rect.w-2*radius,line);
+        }
+        if(!control&&rect.h>=100&&rect.w>=145){
+            const int depth=rect.h*16/100;
+            const unsigned clip=cc_content_begin(&content_clip,cc_content_mask(rect,radius,rim,2,false));
+            serigraphy_screen((Rect){rect.x+12,rect.y+rect.h-depth,rect.w-24,depth-5},accent,dark?20u:28u,true);
+            cc_content_end(&content_clip,clip);
+        }
+        return;
+    }
+    if(material==MATERIAL_GRAFITO){
+        const uint32_t pencil=icon_mix(edge,dark?0xE4D9C8FF:0x49392DFF,focused?10:128);
+        graphite_outline(rect,radius,body,inner,pencil,fill,focused);
+        graphite_paper(body,inner,fill,fill==accent);
+        /* A continuous first pass plus retraced sections lies entirely outside content. */
+        return;
+    }
     /* Never paint a frame pixel that the guaranteed opaque inner face will
      * overwrite. Preserve outer and inner AA samples exactly and keep the
      * one-pass frame cheap even for the larger Aero radius. */
@@ -4673,26 +5244,78 @@ static void material_control(Rect rect,uint32_t edge,uint32_t fill,uint32_t shin
 {
     surface_shadow_profile(rect,material_radius(rect,material,true),false,dark,material);
     material_face(rect,edge,fill,shine,material,dark,true,focused);
+    /* The real control rim (not arbitrary panel contents) participates in
+     * the same Music button response as physical keycaps. Sample only the
+     * two boundary strips; labels are drawn afterwards and revalidated. */
+    if(material==MATERIAL_MUSICA&&solid_style==MATERIAL_MUSICA&&!capture&&!sc_frame_only&&!sc_partial_rows){
+        const uint32_t tone=focused?accent:edge;
+        for(int y=0;y<rect.h;++y){
+            const bool cap=y<2||y>=rect.h-2;
+            if(cap){for(int x=0;x<rect.w;++x)music_input_rim_pixel(rect.x+x,rect.y+y,tone);}
+            else for(int x=0;x<2&&x<rect.w;++x){
+                music_input_rim_pixel(rect.x+x,rect.y+y,tone);
+                music_input_rim_pixel(rect.x+rect.w-1-x,rect.y+y,tone);
+            }
+        }
+    }
 }
 /* Decorative footer: max 16% of the panel height, inset from the rim,
  * anchored to the panel (scroll cache can reuse the same opaque interior).
  * Paint tiny translucent spans on top of the existing surface gradient. */
+/* Material-specific opacity budget is computed once per graphite palette,
+ * not on the Wii U render hot path. Every allowed feathered fiber plus a
+ * selected footer motif keeps the four real foreground roles readable. */
+static unsigned graphite_pattern_budget(const Palette *p){
+    static struct{const Palette *palette;unsigned budget;} budget[2*THEME_COUNT];
+    unsigned slot=0;
+    for(unsigned i=0;i<2*THEME_COUNT;i++){
+        if(budget[i].palette==p)return budget[i].budget;
+        if(!budget[i].palette){slot=i;break;}
+    }
+    const double fg[]={wallpaper_luminance(p->text),wallpaper_luminance(p->secondary),wallpaper_luminance(p->primary),wallpaper_luminance(p->success)};
+    const uint32_t face[]={p->base,p->surface,p->panel};
+    unsigned lo=0,hi=48;
+    while(lo<hi){unsigned mid=lo+(hi-lo+1)/2;bool safe=true;
+        for(unsigned j=0;j<3;j++)if(!wallpaper_tone_safe(shadow_over(graphite_paper_tone(face[j],36),p->primary,mid),fg))safe=false;
+        if(safe)lo=mid;else hi=mid-1;
+    }
+    budget[slot].palette=p;budget[slot].budget=lo;return lo;
+}
+/* Theme/body/pigment keyed row budget. On a retained scroll the same
+ * material shades repeat across cards, so don't repeatedly evaluate gamma
+ * and contrast curves on the Espresso core just to repaint a footer. */
+static unsigned footer_motif_budget(const Palette *p,uint32_t fill,uint32_t pigment,const double fg[4]){
+    static struct{const Palette *palette;uint32_t fill,pigment;unsigned cap;} cache[128];
+    const unsigned slot=wallpaper_hash(fill,pigment)&127u;
+    if(cache[slot].palette==p&&cache[slot].fill==fill&&cache[slot].pigment==pigment)return cache[slot].cap;
+    unsigned lo=0,hi=100;
+    if(wallpaper_tone_safe(shadow_over(fill,pigment,hi),fg))lo=hi;
+    while(lo<hi){unsigned mid=lo+(hi-lo+1)/2;
+        if(wallpaper_tone_safe(shadow_over(fill,pigment,mid),fg))lo=mid;else hi=mid-1;
+    }
+    cache[slot].palette=p;cache[slot].fill=fill;cache[slot].pigment=pigment;cache[slot].cap=lo;
+    return lo;
+}
 static void material_footer_pattern(Rect rect,unsigned pattern,uint32_t tone)
 {
-    if(pattern==PANEL_PATTERN_NONE||pattern>=PANEL_PATTERN_COUNT||current_pattern_intensity==DECOR_OFF||!large_surface(rect))return;
+    if(appearance_patterns_locked(solid_style)||pattern==PANEL_PATTERN_NONE||pattern>=PANEL_PATTERN_COUNT||current_pattern_intensity==DECOR_OFF||!large_surface(rect))return;
     const int h=rect.h*16/100,base=rect.y+rect.h-h;
     const int left=rect.x+12,right=rect.x+rect.w-12,finish=rect.y+rect.h-5;
     /* The Strong setting spends extra contrast only when the actual
        palette and body color have room. Determine foreground luminance
        once per card, not per pattern pixel, including staged previews. */
-    double foreground[4];bool contrast_ready=false;
-    if(current_pattern_intensity==DECOR_STRONG){
+    const bool modern_motif=pattern>=PANEL_PATTERN_HERRINGBONE;
+    double foreground[4];bool contrast_ready=false;unsigned graphite_budget=16;
+    const Palette *footer_palette=NULL;
+    if(modern_motif||current_pattern_intensity==DECOR_STRONG||solid_style==MATERIAL_GRAFITO){
         for(unsigned k=0;k<THEME_COUNT;k++){
             const Palette *p=appearance_material_palette(k,dark_mode,solid_style);
             if(p->primary!=tone)continue;
             foreground[0]=wallpaper_luminance(p->text);foreground[1]=wallpaper_luminance(p->secondary);
             foreground[2]=wallpaper_luminance(p->primary);foreground[3]=wallpaper_luminance(p->success);
-            contrast_ready=true;break;
+            contrast_ready=true;footer_palette=p;
+            if(solid_style==MATERIAL_GRAFITO)graphite_budget=graphite_pattern_budget(p);
+            break;
         }
     }
     for(int y=base;y<finish;++y){
@@ -4703,16 +5326,42 @@ static void material_footer_pattern(Rect rect,unsigned pattern,uint32_t tone)
          * remains distinguishable without reducing foreground contrast. */
         const bool engraving=dark_mode&&solid_style==MATERIAL_ENAMEL;
         unsigned standard=engraving?28u+(unsigned)py*40u/(unsigned)h:10u+(unsigned)py*22u/(unsigned)h;
+        /* The fine new motifs need a little more pigment than the old
+         * block textures. Spend it only if the actual row permits. */
+        if(modern_motif)standard=24u+(unsigned)py*54u/(unsigned)h;
         unsigned strength=decor_scale(standard,current_pattern_intensity);
         const uint32_t pigment=engraving?appearance_shadow_cast(tone,true):tone;
-        if(current_pattern_intensity==DECOR_STRONG){
+        if(solid_style==MATERIAL_GRAFITO&&strength>graphite_budget)strength=graphite_budget;
+        if((modern_motif||current_pattern_intensity==DECOR_STRONG)&&solid_style!=MATERIAL_GRAFITO){
             int lo=left>sc_clip.x?left:sc_clip.x,hi=right<sc_clip.x+sc_clip.w?right:sc_clip.x+sc_clip.w;
             if(lo<0)lo=0;if(hi>WIDTH)hi=WIDTH;
             if(lo>=hi||y<0||y>=HEIGHT)continue;
             int mid=lo+(hi-lo)/2;uint32_t bg;
             if(capture){const uint8_t *q=capture+(HEIGHT-1-y)*CAPTURE_STRIDE+mid*3;bg=(uint32_t)q[2]<<24|(uint32_t)q[1]<<16|(uint32_t)q[0]<<8|255;}
             else bg=canvas[y*WIDTH+mid];
-            if(!contrast_ready||!wallpaper_tone_safe(shadow_over(bg,pigment,strength),foreground))strength=standard;
+            if(modern_motif){
+                if(!contrast_ready)strength=decor_scale(10u+(unsigned)py*22u/(unsigned)h,current_pattern_intensity);
+                else{const unsigned budget=footer_motif_budget(footer_palette,bg,pigment,foreground);
+                    if(strength>budget)strength=budget;}
+            }else if(!contrast_ready||!wallpaper_tone_safe(shadow_over(bg,pigment,strength),foreground))strength=standard;
+        }
+        if(modern_motif){
+            /* Fade the upper 40% into the unpatterned face; never add an
+             * abrupt horizontal seam where the decoration begins. */
+            const unsigned fade_height=(unsigned)(finish-base)*2/5;
+            if(fade_height&&(unsigned)py<fade_height)strength=strength*(unsigned)py/fade_height;
+            /* The new motifs use the same clipped, theme-adaptive material
+             * painter and intensity preference as the previous choices. */
+            int lo=left>sc_clip.x?left:sc_clip.x,hi=right<sc_clip.x+sc_clip.w?right:sc_clip.x+sc_clip.w;
+            if(lo<0)lo=0;if(hi>WIDTH)hi=WIDTH;
+            unsigned coverage=0,span=0;
+            for(int x=lo;x<=hi;x++){
+                unsigned next=x<hi?panel_new_pattern_coverage(pattern,x-left,py,right-left,finish-base)*strength/255u:0;
+                if(next==coverage)continue;
+                if(coverage)shadow_blend_span((int)span,x,y,pigment,coverage);
+                span=(unsigned)x;coverage=next;
+            }
+            continue;
         }
         if(pattern==PANEL_PATTERN_SCANLINES){
             if(py%5==3)shadow_blend_span(left,right,y,pigment,strength);
@@ -4753,11 +5402,43 @@ static void material_footer_pattern(Rect rect,unsigned pattern,uint32_t tone)
         }
     }
 }
+static void music_stamp_footer(Rect rect){
+    if(capture||solid_style!=CC_MUSIC_STYLE)return;
+    CcMusicBox region=cc_music_footer((CcMusicBox){rect.x,rect.y,rect.w,rect.h}),r={0};
+    if(!cc_music_intersection(region,(CcMusicBox){sc_clip.x,sc_clip.y,sc_clip.w,sc_clip.h},&r)||
+       !cc_music_intersection(r,(CcMusicBox){0,0,WIDTH,HEIGHT},&r))return;
+    for(int y=r.y;y<r.y+r.h;++y){
+        int lo=r.x,hi=r.x+r.w;if(content_clip.count&&!cc_content_span(&content_clip,y,&lo,&hi))continue;
+        uint32_t *dst=canvas+(size_t)y*WIDTH;
+        for(int x=lo;x<hi;++x)if(dst[x]==CC_MUSIC_BLACK||dst[x]==CC_MUSIC_PANEL_MARK)dst[x]=CC_MUSIC_FOOT_MARK;
+    }
+}
 static void card(Rect rect, uint32_t edge, uint32_t fill)
 {
     surface_shadow(rect,fill);
     material_face(rect,edge,fill,beige,solid_style,dark_mode,false,edge==accent);
-    material_footer_pattern(rect,current_pattern,accent);
+    if(solid_style==CC_MUSIC_STYLE)music_stamp_footer(rect);
+    else material_footer_pattern(rect,appearance_effective_pattern(solid_style,current_pattern),accent);
+}
+/* Dedicated live customization viewport. Background bars are scaled from
+ * the same actual measured frame; this raster merely reserves the real
+ * window and its glass sample, not a synthetic waveform. */
+static void music_visualizer_preview(Rect viewport,const Palette *p,bool interaction){
+    if(viewport.w<70||viewport.h<60)return;
+    pill(viewport,16,p->outline);
+    Rect inside={viewport.x+2,viewport.y+2,viewport.w-4,viewport.h-4};
+    pill(inside,14,capture?CC_MUSIC_BLACK:CC_MUSIC_BG_MARK);
+    if(!capture){music_preview_box=inside;music_preview_palette=p;music_preview_interaction=interaction;}
+    Rect panel={inside.x+12,inside.y+inside.h/3,inside.w-24,inside.h*2/3-12};
+    pill(panel,14,p->primary);
+    Rect body={panel.x+2,panel.y+2,panel.w-4,panel.h-4};
+    pill(body,12,capture?CC_MUSIC_BLACK:CC_MUSIC_PANEL_MARK);music_stamp_rim(body,12);
+    music_stamp_footer(panel);
+    /* Demonstrate the actual control and copy hierarchy on the glass. */
+    int y=body.y+10;uint32_t line=interaction?p->primary:p->text;
+    pill((Rect){body.x+12,y,body.w/2,4},2,line);
+    pill((Rect){body.x+12,y+11,body.w/3,3},1,p->secondary);
+    pill((Rect){body.x+body.w-44,y-2,28,14},7,p->primary);
 }
 /* A category band is part of its parent face. Each material retains its
  * glass/flat/molded finish, but no extra drop-shadow or hit target is added. */
@@ -4770,7 +5451,15 @@ static uint32_t material_header_band(Rect r,const Palette *p,uint32_t body,unsig
     }else if(material==MATERIAL_ENAMEL && r.w>2*radius+2 && r.h>4){
         retro_fill(r,radius,icon_mix(tone,p->outline,95));
         retro_fill((Rect){r.x+1,r.y+1,r.w-2,r.h-2},radius>0?radius-1:0,tone);
-    }else pill(r,radius,tone);
+    }else if(material==MATERIAL_GRAFITO)graphite_paper(r,radius,(p->base>>24)<128?icon_mix(tone,0x080706FF,145):tone,true);
+    else if(material==MATERIAL_SERIGRAFIA){
+        pill(r,radius,tone);
+        const bool dark=(p->base>>24)<128;
+        const unsigned clip=cc_content_begin(&content_clip,cc_content_mask(r,radius,1,1,false));
+        serigraphy_screen((Rect){r.x+r.w-r.w/5-2,r.y+2,r.w/5,r.h-4},p->secondary,dark?66u:94u,false);
+        cc_content_end(&content_clip,clip);
+    }
+    else pill(r,radius,tone);
     return tone;
 }
 /* Semantic illustration band, title and two-line detail occupy separate
@@ -4812,7 +5501,7 @@ static void focus_line(Rect rect)
 
 typedef enum { ICON_NONE, ICON_LAN, ICON_CLOUD, ICON_TRAY, ICON_GEAR, ICON_SEARCH, ICON_SAVE, ICON_PHOTO,
     ICON_COPY, ICON_SEND, ICON_BACK, ICON_CHECK, ICON_STOP, ICON_PLAY, ICON_INFO, ICON_TRASH, ICON_HOME,
-    ICON_PHONE, ICON_TABLET, ICON_GAMEPAD, ICON_DESKTOP, ICON_NETWORK, ICON_BELL, ICON_STYLUS, ICON_PALETTE, ICON_SPEAKER, ICON_FOLDER, ICON_MOTION, ICON_EMPTY_MEDIA, ICON_EMPTY_PHOTO, ICON_EMPTY_VIDEO, ICON_PAD_B, ICON_EYE, ICON_EYE_OFF, ICON_SUN, ICON_MOON, ICON_REPEAT, ICON_VIBRATE, ICON_UPDATE, ICON_LANGUAGE, ICON_WIIU_CONSOLE, ICON_MII, ICON_ACCOUNTS, ICON_ACCOUNT_PACK, ICON_SD_BACKUP, ICON_FILE, ICON_ZIP, ICON_TXT, ICON_NOTCH, ICON_COUNT } Icon;
+    ICON_PHONE, ICON_TABLET, ICON_GAMEPAD, ICON_DESKTOP, ICON_NETWORK, ICON_BELL, ICON_STYLUS, ICON_PALETTE, ICON_SPEAKER, ICON_FOLDER, ICON_MOTION, ICON_EMPTY_MEDIA, ICON_EMPTY_PHOTO, ICON_EMPTY_VIDEO, ICON_PAD_B, ICON_EYE, ICON_EYE_OFF, ICON_SUN, ICON_MOON, ICON_REPEAT, ICON_VIBRATE, ICON_UPDATE, ICON_LANGUAGE, ICON_WIIU_CONSOLE, ICON_MII, ICON_ACCOUNTS, ICON_ACCOUNT_PACK, ICON_SD_BACKUP, ICON_FILE, ICON_ZIP, ICON_TXT, ICON_NOTCH, ICON_PAUSE, ICON_SKIP_PREV, ICON_SKIP_NEXT, ICON_SEEK_BACK, ICON_SEEK_FWD, ICON_SHUFFLE, ICON_IN_ORDER, ICON_MANUAL, ICON_CAMERA, ICON_CONTROLLER, ICON_RESTORE, ICON_HISTORY, ICON_STAR, ICON_COPY_SEND, ICON_SPEAKER_OFF, ICON_COUNT } Icon;
 
 static bool icon_circle(float x, float y, float cx, float cy, float radius)
 {
@@ -4838,6 +5527,22 @@ static bool icon_line(float x, float y, float ax, float ay, float bx, float by)
 
 #define LINE(a,b,c,d) icon_line(x,y,a,b,c,d)
 #define BOX(a,b,c,d,r) icon_round_rect(x,y,a,b,c,d,r)
+
+static bool controller_glyph(float x,float y)
+{
+    const bool shell=BOX(.12f,.27f,.88f,.70f,.19f)||icon_circle(x,y,.23f,.65f,.17f)||icon_circle(x,y,.77f,.65f,.17f);
+    const bool dpad=BOX(.19f,.41f,.39f,.49f,.015f)||BOX(.25f,.35f,.33f,.55f,.015f);
+    return shell&&!dpad&&!icon_circle(x,y,.68f,.44f,.045f)&&!icon_circle(x,y,.78f,.54f,.045f);
+}
+
+static bool vibration_lines(float x,float y)
+{
+    const float dx=x<.5f?.280f-x:x-.720f;
+    const float dy=y-(x<.5f?.560f:.420f);
+    const float r=sqrtf(dx*dx+dy*dy);
+    return dx>=.900f*r&&(fabsf(r-.118f)<.0165f||
+                       fabsf(r-.182f)<.0165f||fabsf(r-.244f)<.0165f);
+}
 
 static bool action_glyph(Icon icon, float x, float y)
 {
@@ -4871,12 +5576,12 @@ static bool action_glyph(Icon icon, float x, float y)
                LINE(.35f,.58f,.21f,.72f) || LINE(.21f,.72f,.35f,.86f);
     }
     case ICON_VIBRATE: {
-        const bool shell=BOX(.22f,.30f,.78f,.70f,.13f) && !BOX(.30f,.38f,.70f,.62f,.06f);
-        const bool controls=LINE(.38f,.46f,.38f,.54f)||LINE(.34f,.50f,.42f,.50f)||
-            icon_circle(x,y,.59f,.47f,.028f)||icon_circle(x,y,.65f,.53f,.028f);
-        return shell || controls ||
-            LINE(.10f,.28f,.055f,.41f)||LINE(.055f,.41f,.10f,.53f)||LINE(.10f,.53f,.055f,.66f)||
-            LINE(.90f,.28f,.945f,.41f)||LINE(.945f,.41f,.90f,.53f)||LINE(.90f,.53f,.945f,.66f);
+        /* Preserve the approved tilted Controls silhouette exactly. Three
+         * fine, spaced concentric strokes at each end signal movement.
+         * Their offset leaves clear space at both grips and the icon rim. */
+        const float dx=(x-.50f)/.72f,dy=(y-.50f)/.72f;
+        return controller_glyph(.50f+.978148f*dx-.207912f*dy,.50f+.207912f*dx+.978148f*dy)||
+               vibration_lines(x,y);
     }
     case ICON_SUN:
         return icon_circle(x,y,.5f,.5f,.235f) ||
@@ -4937,6 +5642,29 @@ static bool action_glyph(Icon icon, float x, float y)
     }
     case ICON_WIIU_CONSOLE:
         return BOX(.025f,.29f,.975f,.73f,.12f) && !BOX(.12f,.40f,.67f,.47f,.026f) && !icon_circle(x,y,.83f,.54f,.043f);
+    case ICON_RESTORE:
+        /* Circular rollback arrow around a saved document. */
+        return ((icon_circle(x,y,.52f,.53f,.41f)&&!icon_circle(x,y,.52f,.53f,.33f))&&!(x<.43f&&y<.39f))||
+            LINE(.10f,.20f,.10f,.44f)||LINE(.10f,.44f,.34f,.44f)||
+            BOX(.42f,.32f,.67f,.72f,.035f)&&!BOX(.48f,.40f,.61f,.62f,.02f);
+    case ICON_HISTORY:
+        /* Clock / revision history. Hands and perimeter survive small sizes. */
+        return (icon_circle(x,y,.5f,.5f,.42f)&&!icon_circle(x,y,.5f,.5f,.33f))||
+            LINE(.5f,.25f,.5f,.52f)||LINE(.5f,.52f,.69f,.65f)||
+            LINE(.08f,.12f,.08f,.31f)||LINE(.08f,.31f,.27f,.31f);
+    case ICON_STAR:
+        return LINE(.5f,.07f,.63f,.34f)||LINE(.63f,.34f,.93f,.38f)||LINE(.93f,.38f,.71f,.59f)||
+            LINE(.71f,.59f,.77f,.89f)||LINE(.77f,.89f,.50f,.74f)||LINE(.50f,.74f,.23f,.89f)||
+            LINE(.23f,.89f,.29f,.59f)||LINE(.29f,.59f,.07f,.38f)||LINE(.07f,.38f,.37f,.34f)||LINE(.37f,.34f,.50f,.07f);
+    case ICON_COPY_SEND:
+        return (BOX(.08f,.13f,.55f,.74f,.07f)&&!BOX(.16f,.22f,.47f,.64f,.025f))||
+            LINE(.28f,.84f,.71f,.84f)||LINE(.71f,.84f,.71f,.65f)||
+            LINE(.46f,.47f,.92f,.47f)||LINE(.74f,.29f,.92f,.47f)||LINE(.74f,.65f,.92f,.47f);
+    case ICON_CAMERA:
+        return (((BOX(.07f,.30f,.93f,.82f,.10f)||BOX(.27f,.18f,.56f,.36f,.045f))&&
+            !icon_circle(x,y,.50f,.56f,.23f)&&!BOX(.74f,.36f,.85f,.45f,.025f))||
+            (icon_circle(x,y,.50f,.56f,.18f)&&!icon_circle(x,y,.50f,.56f,.10f)));
+    case ICON_CONTROLLER:return controller_glyph(x,y);
     case ICON_GAMEPAD:
         return (BOX(.05f,.23f,.95f,.77f,.20f) && !BOX(.29f,.34f,.71f,.66f,.04f)) &&
             !icon_circle(x,y,.17f,.48f,.043f) && !icon_circle(x,y,.83f,.56f,.043f);
@@ -4996,6 +5724,34 @@ static bool action_glyph(Icon icon, float x, float y)
         return BOX(.22f,.22f,.78f,.78f,.11f);
     case ICON_PLAY:
         return x >= .29f && x <= .84f && fabsf(y-.50f) <= (.84f-x)*.65f;
+    case ICON_PAUSE:
+        return BOX(.25f,.19f,.42f,.81f,.035f)||BOX(.58f,.19f,.75f,.81f,.035f);
+    case ICON_SKIP_PREV:
+    case ICON_SKIP_NEXT: {
+        if(icon==ICON_SKIP_PREV)x=1.f-x;
+        const bool triangle=x>=.16f&&x<=.66f&&fabsf(y-.5f)<(.66f-x)*.64f;
+        return triangle||BOX(.75f,.18f,.86f,.82f,.035f);
+    }
+    case ICON_SEEK_BACK:
+    case ICON_SEEK_FWD: {
+        if(icon==ICON_SEEK_BACK)x=1.f-x;
+        return (x>=.09f&&x<=.49f&&fabsf(y-.5f)<(.49f-x)*.78f)||
+               (x>=.50f&&x<=.90f&&fabsf(y-.5f)<(.90f-x)*.78f);
+    }
+    case ICON_SHUFFLE:
+        /* Two thick crossing arrows with distinct destinations, matching Mix. */
+        return LINE(.10f,.25f,.31f,.25f)||LINE(.31f,.25f,.66f,.75f)||LINE(.66f,.75f,.90f,.75f)||
+               LINE(.10f,.75f,.31f,.75f)||LINE(.31f,.75f,.66f,.25f)||LINE(.66f,.25f,.90f,.25f)||
+               LINE(.75f,.12f,.90f,.25f)||LINE(.75f,.38f,.90f,.25f)||
+               LINE(.75f,.62f,.90f,.75f)||LINE(.75f,.88f,.90f,.75f);
+    case ICON_IN_ORDER:
+        return LINE(.12f,.5f,.86f,.5f)||LINE(.66f,.31f,.86f,.5f)||LINE(.66f,.69f,.86f,.5f);
+    case ICON_MANUAL:
+        /* Manual playback order is a pointing finger ONLY as a semantic
+         * transport option; never a fake Wii Remote key or generic hint. */
+        return LINE(.30f,.81f,.30f,.15f)||LINE(.30f,.15f,.42f,.15f)||LINE(.42f,.15f,.42f,.49f)||
+               LINE(.42f,.49f,.55f,.38f)||LINE(.55f,.38f,.82f,.55f)||LINE(.82f,.55f,.82f,.73f)||
+               LINE(.82f,.73f,.65f,.87f)||LINE(.65f,.87f,.44f,.87f)||LINE(.44f,.87f,.30f,.81f);
     case ICON_FOLDER:
         return LINE(.10f,.27f,.42f,.27f) || LINE(.42f,.27f,.53f,.38f) ||
                (BOX(.09f,.37f,.91f,.84f,.10f) && !BOX(.18f,.47f,.82f,.75f,.05f)) ||
@@ -5038,12 +5794,15 @@ static bool action_glyph(Icon icon, float x, float y)
                 !(x>.57f && y>.58f)) || icon_circle(x,y,.32f,.34f,.075f) ||
                icon_circle(x,y,.53f,.25f,.075f) || icon_circle(x,y,.69f,.39f,.075f) ||
                icon_circle(x,y,.30f,.57f,.075f) || LINE(.76f,.65f,.57f,.82f);
-    case ICON_SPEAKER: {
-        float wave=(x-.50f)*(x-.50f)+(y-.50f)*(y-.50f);
-        return BOX(.09f,.37f,.25f,.63f,.03f) || LINE(.23f,.37f,.49f,.19f) ||
-               LINE(.23f,.63f,.49f,.81f) || LINE(.49f,.19f,.49f,.81f) ||
+    case ICON_SPEAKER:
+    case ICON_SPEAKER_OFF: {
+        const float wave=(x-.50f)*(x-.50f)+(y-.50f)*(y-.50f);
+        const bool body=BOX(.09f,.37f,.25f,.63f,.03f) || LINE(.23f,.37f,.49f,.19f) ||
+               LINE(.23f,.63f,.49f,.81f) || LINE(.49f,.19f,.49f,.81f);
+        return body||(icon==ICON_SPEAKER_OFF?
+               (LINE(.65f,.37f,.87f,.63f)||LINE(.65f,.63f,.87f,.37f)):
                (x>.59f && y>.20f && y<.80f &&
-                ((wave>.196f && wave<.244f) || (wave>.066f && wave<.102f)));
+                ((wave>.196f && wave<.244f) || (wave>.066f && wave<.102f))));
     }
     case ICON_INFO:
         return (icon_circle(x,y,.5f,.5f,.43f) && !icon_circle(x,y,.5f,.5f,.34f)) ||
@@ -5168,6 +5927,27 @@ static void paint_theme_mask(ThemeMask mask,int x,int y,uint32_t fill,uint32_t t
    Context-keyed caching keeps normal screen/scroll/video draws unchanged. */
 static void build_wallpaper(uint32_t *dst,int w,int h,const Palette *p,unsigned material,unsigned id,bool wizard)
 {
+    if(appearance_wallpaper_locked(material)){for(int i=0;i<w*h;i++)dst[i]=0x000000FF;return;}
+    if(material==MATERIAL_SERIGRAFIA && (id==WALLPAPER_ORIGINAL||current_wallpaper_intensity==DECOR_OFF)){
+        const int foot=h/12;
+        const uint32_t spot=p->secondary;
+        for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+            unsigned fade=foot&&y>=h-foot?(unsigned)(y-h+foot)*255u/(unsigned)foot:0;
+            unsigned opacity=decor_scale(22u*fade/255u,current_wallpaper_intensity);
+            dst[y*w+x]=icon_mix(p->base,spot,serigraphy_dot((unsigned)x,(unsigned)y,opacity));
+        }
+        return;
+    }
+    if(material==MATERIAL_GRAFITO){
+        if(id==WALLPAPER_ORIGINAL||current_wallpaper_intensity==DECOR_OFF){
+            const GraphiteTile *tile=graphite_tile(p->base);
+            for(int y=0;y<h;y++)for(int x=0;x<w;x+=GRAPHITE_TILE){const int n=w-x<GRAPHITE_TILE?w-x:GRAPHITE_TILE;memcpy(dst+y*w+x,tile->color[0][y&(GRAPHITE_TILE-1)],n*sizeof(*dst));}
+        }else{
+            wallpaper_raster_level(dst,w,h,id,p,(p->base>>24)<128,current_wallpaper_intensity);
+
+        }
+        return;
+    }
     if(current_wallpaper_intensity==DECOR_OFF){for(int i=0;i<w*h;i++)dst[i]=p->base;return;}
     if(id!=WALLPAPER_ORIGINAL){wallpaper_raster_level(dst,w,h,id,p,(p->base>>24)<128,current_wallpaper_intensity);return;}
     if(material!=MATERIAL_AERO||wizard){
@@ -5221,6 +6001,12 @@ static void wallpaper_blit(Rect r,const uint32_t *src){
 }
 static void draw_app_wallpaper(const Palette *p,unsigned material,unsigned id,bool wizard)
 {
+    if(material==CC_MUSIC_STYLE&&!wizard){
+        /* RGB is pure black; only this full-page background is marked.
+         * Preview thumbs and ordinary black controls are never holes. */
+        for(int y=0;y<HEIGHT;y++)horizontal(0,y,WIDTH,capture?CC_MUSIC_BLACK:CC_MUSIC_BG_MARK);
+        return;
+    }
     static uint32_t *wall;
     static const Palette *last;
     static unsigned last_style,last_id,last_intensity;
@@ -5252,7 +6038,7 @@ static void draw_wallpaper_sample(Rect r,const Palette *p,unsigned material,unsi
 
 static void container_pattern(ThemeMask mask,Rect rect,uint32_t fill)
 {
-    if (rect.w>=255 && rect.h>=120)
+    if (!appearance_patterns_locked(solid_style)&&rect.w>=255 && rect.h>=120)
         paint_theme_mask(mask,rect.x+rect.w-186,rect.y+rect.h-118,fill,accent,true);
 }
 
@@ -5266,6 +6052,41 @@ static void empty_panel(Rect rect,ThemeMask pattern,ThemeMask picture,const char
     if (description && *description) label(rect.x+177,middle+9,rect.w-190,2,muted,description);
 }
 
+#include "controller_art.h"
+static void paint_glyph_pixel(int x,int y,uint32_t tone,unsigned alpha)
+{
+    if(!alpha||x<0||x>=WIDTH||y<0||y>=HEIGHT||!sc_point(x,y))return;
+    uint32_t c=tone;
+    if(alpha<255){
+        uint32_t under=canvas[y*WIDTH+x];
+        if(capture){const uint8_t *p=capture+(HEIGHT-1-y)*CAPTURE_STRIDE+x*3;
+            under=(uint32_t)p[2]<<24|(uint32_t)p[1]<<16|(uint32_t)p[0]<<8;}
+        c=icon_mix(under,tone,alpha);
+    }
+    horizontal(x,y,1,c);
+}
+static void draw_controller_art(Rect r,CcControllerArtKind kind,uint32_t tone)
+{
+    if(r.w<=0||r.h<=0)return;
+    const CcControllerArt art=cc_controller_art(kind);
+    unsigned w=0,h=0;
+    if(!cc_controller_fit(art,(unsigned)r.w,(unsigned)r.h,&w,&h))return;
+    typedef struct{CcControllerArtKind kind;unsigned w,h;uint8_t alpha[CC_ART_DRAW_SIDE*CC_ART_DRAW_SIDE];bool ready;} ArtCache;
+    static ArtCache cache[20];static unsigned next;
+    ArtCache *entry=NULL;
+    for(unsigned i=0;i<20;++i)if(cache[i].ready&&cache[i].kind==kind&&cache[i].w==w&&cache[i].h==h){entry=&cache[i];break;}
+    if(!entry){
+        static uint8_t src[CC_ART_MAX_PIXELS];
+        if(!cc_controller_decode(art,src,sizeof(src)))return;
+        entry=&cache[next++%20];
+        for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x)
+            entry->alpha[y*w+x]=cc_pad_alpha_area(src,art.w,art.h,art.w,w,h,x,y);
+        entry->kind=kind;entry->w=w;entry->h=h;entry->ready=true;
+    }
+    const int ox=r.x+(r.w-(int)w)/2,oy=r.y+(r.h-(int)h)/2;
+    for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x)
+        paint_glyph_pixel(ox+(int)x,oy+(int)y,tone,entry->alpha[y*w+x]);
+}
 static void draw_solid_icon(int x, int y, int scale, Icon icon, uint32_t tone)
 {
     enum { MAX_SIZE = 56, SAMPLES = 4 };
@@ -5273,6 +6094,7 @@ static void draw_solid_icon(int x, int y, int scale, Icon icon, uint32_t tone)
     static bool ready[ICON_COUNT][6];
     if ((unsigned)icon>=ICON_COUNT || scale<2 || scale>7)return;
     int size = scale*8;
+    if(icon==ICON_GAMEPAD){draw_controller_art((Rect){x+1,y+1,size-2,size-2},CC_ART_GAMEPAD,tone);return;}
     uint8_t *mask = masks[icon][scale-2];
     if (!ready[icon][scale-2]) {
         for (int row = 0; row < size; ++row)
@@ -5291,7 +6113,7 @@ static void draw_solid_icon(int x, int y, int scale, Icon icon, uint32_t tone)
     for (int row = y0; row < y1; ++row)
         for (int col = x0; col < x1; ++col) {
             int px = x+col, py = y+row;
-            unsigned alpha = mask[row*size+col];
+            unsigned alpha = solid_style==MATERIAL_GRAFITO?graphite_mask_coverage(mask,(unsigned)size,(unsigned)size,(unsigned)col,(unsigned)row,255):mask[row*size+col];
             if (!alpha || px < 0 || py < 0 || px >= WIDTH || py >= HEIGHT) continue;
             uint32_t color = tone;
             if (alpha < 255) {
@@ -5311,6 +6133,13 @@ static void action_icon(int x, int y, int scale, Icon icon, uint32_t tone)
     if (icon != ICON_NONE) draw_solid_icon(x,y,scale,icon,tone);
 }
 
+static void save_action_icon(int x,int y,int scale,unsigned glyph,uint32_t tone){
+    static const Icon pictograms[]={ICON_NONE,ICON_SD_BACKUP,ICON_DESKTOP,ICON_CLOUD,ICON_COPY_SEND,
+        ICON_MII,ICON_RESTORE,ICON_HISTORY,ICON_STAR,ICON_CHECK};
+    if(glyph>=sizeof(pictograms)/sizeof(pictograms[0]))return;
+    action_icon(x,y,scale,pictograms[glyph],tone);
+    if(glyph==SAVE_GLYPH_LAN)action_icon(x+scale*5,y+scale*4,scale>2?2:1,ICON_SEND,tone);
+}
 static void device_icon(int x, int y, const char *type, uint32_t color, uint32_t fill)
 {
     (void)fill;
@@ -5410,9 +6239,9 @@ static PadColors pad_colors(bool focused)
 #include "control_symbols.h"
 static void draw_pad_symbol(int cx,int cy,ControlSymbol symbol,PadColors colors)
 {
-    if(symbol<CONTROL_CROSS||symbol>CONTROL_SHARE)return;
-    static uint8_t masks[CONTROL_SHARE+1][CC_PAD_SYMBOL_SIDE*CC_PAD_SYMBOL_SIDE];
-    static bool ready[CONTROL_SHARE+1];
+    if(symbol<CONTROL_CROSS||symbol>CONTROL_GUIDE)return;
+    static uint8_t masks[CONTROL_GUIDE+1][CC_PAD_SYMBOL_SIDE*CC_PAD_SYMBOL_SIDE];
+    static bool ready[CONTROL_GUIDE+1];
     uint8_t *mask=masks[symbol];
     if(!ready[symbol]){
         for(unsigned y=0;y<CC_PAD_SYMBOL_SIDE;y++)for(unsigned x=0;x<CC_PAD_SYMBOL_SIDE;x++)
@@ -5421,7 +6250,7 @@ static void draw_pad_symbol(int cx,int cy,ControlSymbol symbol,PadColors colors)
     }
     for(int y=0;y<CC_PAD_SYMBOL_SIDE;y++)for(int x=0;x<CC_PAD_SYMBOL_SIDE;x++){
         unsigned a=mask[y*CC_PAD_SYMBOL_SIDE+x];
-        if(a)hud_pixel(cx-CC_PAD_SYMBOL_SIDE/2+x,cy-CC_PAD_SYMBOL_SIDE/2+y,colors.legend,a);
+        if(a)paint_glyph_pixel(cx-CC_PAD_SYMBOL_SIDE/2+x,cy-CC_PAD_SYMBOL_SIDE/2+y,colors.legend,a);
     }
 }
 /* Use the existing high-DPI font, reducing alpha with area coverage once.
@@ -5429,14 +6258,15 @@ static void draw_pad_symbol(int cx,int cy,ControlSymbol symbol,PadColors colors)
  * UI size, without loading a platform logo/font or stretching a 5x7 bitmap. */
 static bool draw_pad_legend(int cx,int cy,int maxw,int maxh,uint32_t tone,const char *text)
 {
-    if(!clock_font||!*text||strlen(text)>3||maxw<=0||maxh<=0)return false;
+    TTF_Font *legend_font=clock_font?clock_font:body_font;
+    if(!legend_font||!*text||strlen(text)>3||maxw<=0||maxh<=0)return false;
     typedef struct {TTF_Font *font;char text[4];unsigned mw,mh,w,h;uint8_t alpha[CC_PAD_TEXT_W*CC_PAD_TEXT_H];} Legend;
     static Legend cache[32];static unsigned next;
     if(maxw>CC_PAD_TEXT_W)maxw=CC_PAD_TEXT_W;if(maxh>CC_PAD_TEXT_H)maxh=CC_PAD_TEXT_H;
     Legend *entry=NULL;
-    for(unsigned i=0;i<32;i++)if(cache[i].font==clock_font&&cache[i].mw==(unsigned)maxw&&cache[i].mh==(unsigned)maxh&&!strcmp(cache[i].text,text)){entry=&cache[i];break;}
+    for(unsigned i=0;i<32;i++)if(cache[i].font==legend_font&&cache[i].mw==(unsigned)maxw&&cache[i].mh==(unsigned)maxh&&!strcmp(cache[i].text,text)){entry=&cache[i];break;}
     if(!entry){
-        SDL_Surface *raw=TTF_RenderUTF8_Blended(clock_font,text,(SDL_Color){255,255,255,255});
+        SDL_Surface *raw=TTF_RenderUTF8_Blended(legend_font,text,(SDL_Color){255,255,255,255});
         if(!raw)return false;
         SDL_Surface *surface=SDL_ConvertSurfaceFormat(raw,SDL_PIXELFORMAT_RGBA8888,0);SDL_FreeSurface(raw);
         if(!surface)return false;
@@ -5457,101 +6287,187 @@ static bool draw_pad_legend(int cx,int cy,int maxw,int maxh,uint32_t tone,const 
         if(dh>(unsigned)maxh){dw=(dw*(unsigned)maxh+dh/2)/dh;dh=(unsigned)maxh;}
         if(dw>(unsigned)maxw){dh=(dh*(unsigned)maxw+dw/2)/dw;dw=(unsigned)maxw;}
         if(!dw)dw=1;if(!dh)dh=1;
-        entry=&cache[next++%32];entry->font=clock_font;entry->mw=maxw;entry->mh=maxh;entry->w=dw;entry->h=dh;
+        entry=&cache[next++%32];entry->font=legend_font;entry->mw=maxw;entry->mh=maxh;entry->w=dw;entry->h=dh;
         snprintf(entry->text,sizeof(entry->text),"%s",text);
         for(unsigned y=0;y<dh;y++)for(unsigned x=0;x<dw;x++)
             entry->alpha[y*dw+x]=cc_pad_alpha_area(src,sw,sh,sw,dw,dh,x,y);
     }
     const int x0=cx-(int)entry->w/2,y0=cy-(int)entry->h/2;
     for(unsigned y=0;y<entry->h;y++)for(unsigned x=0;x<entry->w;x++)
-        hud_pixel(x0+(int)x,y0+(int)y,tone,entry->alpha[y*entry->w+x]);
+        paint_glyph_pixel(x0+(int)x,y0+(int)y,tone,entry->alpha[y*entry->w+x]);
     return true;
 }
 
 /* Direction keys share this renderer regardless of the page that asks for
  * a hint. A bounded two-entry cache per style/direction keeps the 4x edge
  * sampling out of repeated scene refreshes. */
+static unsigned pad_pressure(PadButton key);
+static bool render_pad_preview;
 static void draw_dpad_rows(int x,int y,PadButton direction,PadColors colors,ControllerStyle style,unsigned first,unsigned last)
 {
-    typedef struct { uint32_t surface,outline,legend,pixels[DPAD_SIDE*DPAD_SIDE];bool ready; } Mark;
+    typedef struct { uint32_t surface,outline,legend,pixels[DPAD_SIDE*DPAD_SIDE];unsigned material,pressure;bool dark,ready; } Mark;
     static Mark cache[CONTROL_STYLE_COUNT][4][2];
     static unsigned toggle[CONTROL_STYLE_COUNT][4];
     if(direction<PAD_LEFT || direction>PAD_DOWN)return;
     if((unsigned)style>=CONTROL_STYLE_COUNT)style=CONTROL_WIIU;
-    const unsigned dir=(unsigned)(direction-PAD_LEFT);
+    const unsigned dir=(unsigned)(direction-PAD_LEFT),pressure=(pad_pressure(direction)+15u)/32u;
     Mark *entry=NULL;
     for(unsigned i=0;i<2;++i) {
         Mark *m=&cache[style][dir][i];
-        if(m->ready && m->surface==colors.surface && m->outline==colors.outline && m->legend==colors.legend){
+        if(m->ready && m->pressure==pressure&&m->material==solid_style&&m->dark==dark_mode&&m->surface==colors.surface && m->outline==colors.outline && m->legend==colors.legend){
             entry=m;break;
         }
     }
     if(!entry) {
         entry=&cache[style][dir][toggle[style][dir]++&1u];
-        const uint32_t tint=icon_mix(colors.outline,colors.legend,132);
-        const uint32_t roles[DPAD_PART_COUNT]={
-            0,colors.outline,colors.surface,icon_mix(colors.surface,colors.outline,104),tint,colors.surface
-        };
-        for(unsigned row=0;row<DPAD_SIDE;++row)for(unsigned col=0;col<DPAD_SIDE;++col)
-            entry->pixels[row*DPAD_SIDE+col]=dpad_pixel(style,direction,col,row,roles);
-        entry->surface=colors.surface;entry->outline=colors.outline;entry->legend=colors.legend;entry->ready=true;
+        const uint32_t tint=icon_mix(icon_mix(colors.outline,colors.legend,132),colors.legend,pressure*10u);
+        for(unsigned row=0;row<DPAD_SIDE;++row){
+            const unsigned gloss=solid_style==MATERIAL_AERO&&row<10?(10-row)*(dark_mode?24:66)/10:0;
+            uint32_t roles[DPAD_PART_COUNT]={
+                0,colors.outline,icon_mix(colors.surface,0xffffffffu,gloss),
+                icon_mix(colors.surface,colors.outline,104),tint,colors.surface};
+            for(unsigned col=0;col<DPAD_SIDE;++col){
+                if(solid_style==MATERIAL_GRAFITO){
+                    roles[DPAD_FACE]=graphite_paper_pixel(colors.surface,col,row,1);
+                    roles[DPAD_RIM]=graphite_paper_pixel(colors.outline,col,row,2);
+                }else if(solid_style==MATERIAL_SERIGRAFIA){
+                    roles[DPAD_FACE]=(col%4==1&&row%4==1)?icon_mix(colors.surface,colors.outline,36):colors.surface;
+                }else if(solid_style==MATERIAL_MUSICA){
+                    roles[DPAD_RIM]=icon_mix(colors.outline,accent,170);
+                    roles[DPAD_FACE]=colors.surface;
+                }
+                entry->pixels[row*DPAD_SIDE+col]=dpad_pixel(style,direction,col,row,roles);
+            }
+        }
+        entry->surface=colors.surface;entry->outline=colors.outline;entry->legend=colors.legend;
+        entry->material=solid_style;entry->pressure=pressure;entry->dark=dark_mode;entry->ready=true;
     }
     for(unsigned row=first;row<last;++row)for(unsigned col=0;col<DPAD_SIDE;++col) {
         const uint32_t pixel=entry->pixels[row*DPAD_SIDE+col];
-        if(pixel&255u)hud_pixel(x+(int)col,y+(int)row,pixel|255u,pixel&255u);
+        if(pixel&255u)paint_glyph_pixel(x+(int)col,y+(int)row,pixel|255u,pixel&255u);
+        if(!render_pad_preview&&solid_style==MATERIAL_MUSICA&&pixel==icon_mix(colors.outline,accent,170))
+            music_input_rim_pixel(x+(int)col,y+(int)row,pixel);
     }
 }
 
 static void draw_control_dpad(int x,int y,PadButton direction,PadColors colors,ControllerStyle style){
     draw_dpad_rows(x,y,direction,colors,style,0,DPAD_SIDE);
 }
-static void draw_pad_button_as(int x,int y,PadButton button,PadColors colors,ControllerStyle style)
+#include "control_key_art.h"
+static bool render_wiimote,render_nunchuk,render_nunchuk_c_alias;
+static const uint8_t *render_press,*render_stick_press;
+static unsigned pad_pressure(PadButton key){
+    return !render_pad_preview&&render_press&&(unsigned)key<CC_PRESS_KEYS?render_press[key]:0;
+}
+static unsigned stick_pressure(PadButton key){
+    return !render_pad_preview&&render_stick_press&&(unsigned)key<CC_PRESS_KEYS?render_stick_press[key]:0;
+}
+typedef struct{int x,y;} KeyCenter;
+static unsigned key_material(void){return solid_style==MATERIAL_AERO?CC_KEY_AERO:solid_style==MATERIAL_ENAMEL?CC_KEY_RETRO:solid_style==MATERIAL_GRAFITO?CC_KEY_GRAPHITE:solid_style==MATERIAL_SERIGRAFIA?CC_KEY_PRINT:solid_style==MATERIAL_MUSICA?CC_KEY_MUSIC:CC_KEY_SOLID;}
+static KeyCenter draw_keycap_state(int x,int y,int width,bool round,PadColors colors,ControllerStyle family,unsigned pressure)
 {
-    const int w=pad_width(button), h=22;
-    const bool shoulder=button>=PAD_L && button<=PAD_ZR;
-    if(button>=PAD_LEFT && button<=PAD_DOWN){draw_control_dpad(x,y,button,colors,style);return;}
-    if (shoulder) {
-        // Rounded trigger with an arched top and a flat lower edge.
-        pill((Rect){x,y,w,h},10,colors.outline);
-        pill((Rect){x+1,y+1,w-2,h-2},9,colors.surface);
-        pill((Rect){x+4,y+h-5,w-8,2},1,icon_mix(colors.surface,colors.outline,115));
-    } else {
-        const int radius=(button<=PAD_Y || button==PAD_L3 || button==PAD_R3) ?
-            (style==CONTROL_PS4?8:h/2):6;
-        pill((Rect){x,y,w,h},radius,colors.outline);
-        pill((Rect){x+1,y+1,w-2,h-2},radius-1,colors.surface);
+    const unsigned material=key_material();
+    enum{H=22,MAX_W=34};
+    if(width<1||width>MAX_W)return (KeyCenter){x+width/2,y+H/2};
+    if((unsigned)family>=CONTROL_STYLE_COUNT)family=CONTROL_WIIU;
+    const unsigned step=(pressure+15u)/32u,quantized=step>=8?255:step*32;
+    typedef struct{int width;unsigned material,family,step;bool round,ready;uint8_t parts[H*MAX_W][CC_KEY_PARTS];} KeyMask;
+    static KeyMask cache[32];static unsigned next;
+    KeyMask *m=NULL;
+    for(unsigned i=0;i<32;i++)if(cache[i].ready&&cache[i].material==material&&cache[i].family==(unsigned)family&&cache[i].round==round&&cache[i].width==width&&cache[i].step==step){m=&cache[i];break;}
+    if(!m){
+        m=&cache[next++%32];m->width=width;m->ready=true;m->material=material;m->family=family;m->round=round;m->step=step;
+        for(unsigned py=0;py<H;++py)for(unsigned px=0;px<(unsigned)width;++px)
+            cc_key_coverage_state(material,family,round,width,H,px,py,quantized,m->parts[py*MAX_W+px]);
     }
-
-    colors.legend=input_face_tone(style,button,colors.surface,colors.legend);
-    const ControlSymbol symbol=input_symbol(style,button);
-    if(symbol!=CONTROL_TEXT) {
-        draw_pad_symbol(x+w/2,y+h/2,symbol,colors);
-    } else if (button==PAD_HOME) {
-        action_icon(x+3,y+3,2,ICON_HOME,colors.legend);
-    } else if (button==PAD_STYLUS) {
-        action_icon(x+2,y-1,3,ICON_STYLUS,colors.legend);
-    } else if (button==PAD_B && style==CONTROL_WIIU) {
-        action_icon(x+(w-16)/2,y+3,2,ICON_PAD_B,colors.legend);
-    } else if (button==PAD_PLUS || button==PAD_MINUS) {
-        horizontal(x+6,y+10,10,colors.legend);
-        horizontal(x+6,y+11,10,colors.legend);
-        if (button==PAD_PLUS)
-            for (int row=y+6;row<y+16;++row) horizontal(x+10,row,2,colors.legend);
-    } else {
-        const char *legend=input_legend(style,button);
-        if(!draw_pad_legend(x+w/2,y+h/2,w-6,h-9,colors.legend,legend)){
-            int width=(int)strlen(legend)*12-2;
-            if (body_font) TTF_SizeUTF8(body_font,legend,&width,NULL);
-            label(x+(w-width)/2,y+4,width+1,2,colors.legend,legend);
+    const uint32_t shadow=icon_mix(colors.surface,colors.outline,solid_style==MATERIAL_ENAMEL?192:128);
+    /* Only the physical face sinks and darkens; the legend follows its exact
+       optical center. Gloss is clipped to the face as in the approved style. */
+    const uint32_t face=icon_mix(colors.surface,colors.outline,pressure*42u/255u);
+    static uint8_t grain[2][H][MAX_W];static bool grain_ready;
+    if(material==CC_KEY_GRAPHITE&&!grain_ready){
+        for(unsigned y=0;y<H;y++)for(unsigned x=0;x<MAX_W;x++){grain[0][y][x]=(uint8_t)graphite_pencil(x,y,1);grain[1][y][x]=(uint8_t)graphite_pencil(x,y,2);}
+        grain_ready=true;
+    }
+    for(unsigned py=0;py<H;++py){
+        const unsigned gloss=material==CC_KEY_AERO&&py<12?(12-py)*(dark_mode?48:100)*(255u-pressure/2u)/(12u*255u):0;
+        uint32_t col[CC_KEY_PARTS]={0,shadow,material==CC_KEY_MUSIC?icon_mix(colors.outline,accent,170):colors.outline,icon_mix(face,0xffffffffu,gloss)};
+        for(unsigned px=0;px<(unsigned)width;++px){
+            if(material==CC_KEY_GRAPHITE){
+                col[CC_KEY_FACE]=graphite_paper_tone(face,grain[0][py][px]);
+                col[CC_KEY_RIM]=graphite_paper_tone(colors.outline,grain[1][py][px]);
+                col[CC_KEY_SHADOW]=graphite_paper_tone(shadow,grain[1][py][px]);
+            }else if(material==CC_KEY_PRINT){
+                col[CC_KEY_FACE]=(px%4==1&&py%4==1)?icon_mix(face,colors.outline,36):face;
+                col[CC_KEY_RIM]=colors.outline;
+            }else if(material==CC_KEY_MUSIC){
+                col[CC_KEY_FACE]=icon_mix(face,accent,pressure*25u/255u);
+            }
+            const uint8_t *a=m->parts[py*MAX_W+px];
+            unsigned count=16-a[CC_KEY_CLEAR],r=0,g=0,b=0;
+            if(!count)continue;
+            if(a[CC_KEY_FACE]==16){paint_glyph_pixel(x+(int)px,y+(int)py,col[CC_KEY_FACE],255);continue;}
+            if(a[CC_KEY_RIM]==16){
+                paint_glyph_pixel(x+(int)px,y+(int)py,col[CC_KEY_RIM],255);
+                if(!render_pad_preview&&material==CC_KEY_MUSIC)music_input_rim_pixel(x+(int)px,y+(int)py,col[CC_KEY_RIM]);
+                continue;
+            }
+            if(a[CC_KEY_SHADOW]==16){paint_glyph_pixel(x+(int)px,y+(int)py,col[CC_KEY_SHADOW],255);continue;}
+            for(unsigned k=1;k<CC_KEY_PARTS;++k){r+=a[k]*(col[k]>>24);g+=a[k]*((col[k]>>16)&255u);b+=a[k]*((col[k]>>8)&255u);}
+            paint_glyph_pixel(x+(int)px,y+(int)py,((r/count)<<24)|((g/count)<<16)|((b/count)<<8)|255u,(count*255+8)/16);
         }
     }
+    const CcKeyFace f=cc_key_face(material,width,H,quantized);
+    return (KeyCenter){x+(f.l+f.r+8)/16,y+(f.t+f.b+8)/16};
 }
-
-static bool render_wiimote,render_nunchuk;
+static void draw_keycap(int x,int y,int width,bool round,PadColors colors,ControllerStyle family){
+    (void)draw_keycap_state(x,y,width,round,colors,family,0);
+}
+static void key_centered_legend(KeyCenter c,int maxw,int maxh,PadColors colors,const char *legend)
+{
+    if(draw_pad_legend(c.x,c.y,maxw,maxh,colors.legend,legend))return;
+    int width=(int)strlen(legend)*12-2;
+    if(body_font)TTF_SizeUTF8(body_font,legend,&width,NULL);
+    int sz=width<=maxw?2:1;
+    if(sz==1)width=(int)strlen(legend)*6-1;
+    label(c.x-width/2,c.y-(7*sz)/2,width+2,sz,colors.legend,legend);
+}
+static void draw_stick_click(int x,int y,int w,PadColors colors,const char *legend,ControllerStyle family,unsigned pressure)
+{
+    KeyCenter c=draw_keycap_state(x,y,w,true,colors,family,pressure);
+    const int cx=c.x,cy=c.y-1;
+    for(int dy=-7;dy<=7;dy++)for(int dx=-10;dx<=10;dx++){
+        const int a=dx*dx*49+dy*dy*100;
+        if(a<4900&&a>3500)paint_glyph_pixel(cx+dx,cy+dy,colors.outline,190);
+    }
+    for(int row=0;row<3;++row)horizontal(cx-2+row,cy+8+row,5-2*row,colors.legend);
+    key_centered_legend((KeyCenter){cx,cy},w-12,10,colors,legend);
+}
+static void draw_pad_button_as(int x,int y,PadButton button,PadColors colors,ControllerStyle style)
+{
+    const int w=pad_width(button);
+    if(button>=PAD_LEFT && button<=PAD_DOWN){draw_control_dpad(x,y,button,colors,style);return;}
+    unsigned pressure=pad_pressure(button);
+    if(button==PAD_L3||button==PAD_R3){draw_stick_click(x,y,w,colors,input_legend(style,button),style,pressure);return;}
+    const bool round=(button<=PAD_Y||button==PAD_HOME||button==PAD_PLUS||button==PAD_MINUS);
+    const KeyCenter c=draw_keycap_state(x,y,w,round,colors,style,pressure);
+    const ControlSymbol symbol=input_symbol(style,button);
+    if(symbol!=CONTROL_TEXT)draw_pad_symbol(c.x,c.y,symbol,colors);
+    else if(button==PAD_HOME)action_icon(c.x-8,c.y-8,2,ICON_HOME,colors.legend);
+    else if(button==PAD_STYLUS)action_icon(c.x-8,c.y-8,2,ICON_STYLUS,colors.legend);
+    else if(button==PAD_PLUS||button==PAD_MINUS){
+        horizontal(c.x-5,c.y-1,10,colors.legend);horizontal(c.x-5,c.y,10,colors.legend);
+        if(button==PAD_PLUS)for(int row=c.y-5;row<c.y+5;++row)horizontal(c.x-1,row,2,colors.legend);
+    }else key_centered_legend(c,w-6,13,colors,input_legend(style,button));
+}
+static void draw_pad_preview_as(int x,int y,PadButton key,PadColors colors,ControllerStyle style){
+    const bool previous=render_pad_preview;render_pad_preview=true;
+    draw_pad_button_as(x,y,key,colors,style);render_pad_preview=previous;
+}
 
 static bool visible_pad_button(PadButton button)
 {
-    return !render_wiimote || input_remote_has_button(button)||(render_nunchuk&&(button==PAD_ZL||button==PAD_ZR));
+    return !render_wiimote || input_remote_has_button(button)||(render_nunchuk&&(button==PAD_ZL||(button==PAD_ZR&&!render_nunchuk_c_alias)));
 }
 static void draw_wiimote_dpad(int x,int y,PadButton direction,PadColors colors)
 {
@@ -5567,29 +6483,30 @@ static void draw_touch_chevron(int x,int y,bool forward,uint32_t color)
 }
 static void draw_pad_button(int x,int y,PadButton button,PadColors colors)
 {
-    if(!render_wiimote) {
-        draw_pad_button_as(x,y,button,colors,control_prefs.style);
-        return;
-    }
+    if(!render_wiimote){draw_pad_button_as(x,y,button,colors,control_prefs.style);return;}
     if(!visible_pad_button(button))return;
-    if(render_nunchuk&&(button==PAD_ZL||button==PAD_ZR)){
-        const char *legend=button==PAD_ZL?"Z":"C";const int w=pad_width(button),radius=control_prefs.style==CONTROL_XBOX?5:control_prefs.style==CONTROL_PS4?10:7;
-        pill((Rect){x,y,w,22},radius,colors.outline);pill((Rect){x+1,y+1,w-2,20},radius-1,colors.surface);
-        if(!draw_pad_legend(x+w/2,y+11,14,13,colors.legend,legend))label(x+(w-9)/2,y+4,12,2,colors.legend,legend);
-    }else if(button==PAD_X || button==PAD_Y) {
-        const char *legend=button==PAD_X?"1":"2";
-        pill((Rect){x,y,22,22},11,colors.outline);
-        pill((Rect){x+1,y+1,20,20},10,colors.surface);
-        if(!draw_pad_legend(x+11,y+11,14,13,colors.legend,legend)){
-            int w=9;
-            if(body_font)TTF_SizeUTF8(body_font,legend,&w,NULL);
-            label(x+(22-w)/2,y+4,w+2,2,colors.legend,legend);
-        }
-    } else if(render_nunchuk&&button>=PAD_LEFT&&button<=PAD_DOWN){
+    const PadButton physical=cc_remote_live_hint(render_press,button,render_nunchuk,render_nunchuk_c_alias);
+    unsigned pressure=pad_pressure(physical);
+    if(render_nunchuk&&(physical==PAD_ZL||physical==PAD_ZR)){
+        const char *legend=physical==PAD_ZL?"Z":"C";const int w=pad_width(button);
+        const int cap=physical==PAD_ZR?22:w;
+        const KeyCenter c=draw_keycap_state(x+(w-cap)/2,y,cap,physical==PAD_ZR,colors,control_prefs.style,pressure);
+        key_centered_legend(c,14,13,colors,legend);
+    }else if(physical==PAD_X||physical==PAD_Y){
+        const KeyCenter c=draw_keycap_state(x,y,22,true,colors,CONTROL_WIIU,pressure);
+        key_centered_legend(c,14,13,colors,physical==PAD_X?"1":"2");
+    }else if(physical==PAD_PLUS||physical==PAD_MINUS){
+        const KeyCenter c=draw_keycap_state(x,y,22,true,colors,CONTROL_WIIU,pressure);
+        horizontal(c.x-5,c.y-1,10,colors.legend);horizontal(c.x-5,c.y,10,colors.legend);
+        if(physical==PAD_PLUS)for(int row=c.y-5;row<c.y+5;++row)horizontal(c.x-1,row,2,colors.legend);
+    }else if(button==PAD_B){
+        const KeyCenter c=draw_keycap_state(x,y,22,false,colors,CONTROL_WIIU,pressure);
+        key_centered_legend(c,14,13,colors,"B");
+    }else if(render_nunchuk&&button>=PAD_LEFT&&button<=PAD_DOWN&&stick_pressure(button)>pad_pressure(button)){
         const int dx=button==PAD_LEFT?-4:button==PAD_RIGHT?4:0,dy=button==PAD_UP?-4:button==PAD_DOWN?4:0;
-        const int w=pad_width(button);pill((Rect){x+(w-22)/2,y,22,22},11,colors.outline);
-        pill((Rect){x+(w-22)/2+2,y+2,18,18},9,colors.surface);
-        pill((Rect){x+w/2-4+dx,y+7+dy,8,8},4,colors.legend);
+        const KeyCenter c=draw_keycap_state(x,y,22,true,colors,control_prefs.style,stick_pressure(button));
+        pill((Rect){c.x-7,c.y-7,14,14},7,colors.outline);
+        pill((Rect){c.x-4+dx/2,c.y-4+dy/2,8,8},4,colors.legend);
     }else if(button>=PAD_LEFT && button<=PAD_DOWN)draw_wiimote_dpad(x,y,button,colors);
     else draw_pad_button_as(x,y,button,colors,CONTROL_WIIU);
 }
@@ -5712,6 +6629,10 @@ static int draw_pad_hint_id(int x,int y,int width,CcTextId id,bool focused)
 
 /* A single fixed cross. Both arrowheads stay visible with reduced motion. */
 static void draw_vertical_pad(int x,int y){
+    if(render_nunchuk&&(stick_pressure(PAD_UP)>pad_pressure(PAD_UP)||stick_pressure(PAD_DOWN)>pad_pressure(PAD_DOWN))){
+        PadButton direction=stick_pressure(PAD_UP)>=stick_pressure(PAD_DOWN)?PAD_UP:PAD_DOWN;
+        draw_pad_button(x,y,direction,pad_colors(false));return;
+    }
     ControllerStyle style=render_wiimote?CONTROL_WIIU:control_prefs.style;
     if((unsigned)style>=CONTROL_STYLE_COUNT)style=CONTROL_WIIU;
     PadColors up=pad_colors(false),down=up;
@@ -5901,7 +6822,8 @@ static void save_icon(int x, int y, const SaveItem *item, bool profile, uint32_t
 enum { KEY_PULSE_MS=100 };
 static uint64_t key_pulse_painted;static bool key_pulse_live;
 static bool keyboard_motion_due(const UiView *v,OSTime now){
-    if(!v->save_search&&!v->lan_ip_open&&!v->drive_rename_open&&!v->upload_prompt_step)return false;
+    if(!v->save_search&&!v->lan_ip_open&&!v->drive_rename_open&&!v->upload_prompt_step&&
+        !(v->settings_open&&v->settings_page==UI_HELP_PAGE&&v->help.keyboard))return false;
     if((notch_options&NOTCH_REDUCE_MOTION)||!v->key_pulse_at)return false;
     const bool active=now>=v->key_pulse_at&&OSTicksToMilliseconds(now-v->key_pulse_at)<KEY_PULSE_MS;
     return active||key_pulse_painted!=v->key_pulse_at||key_pulse_live;
@@ -5912,13 +6834,14 @@ static void draw_search(const UiView *view)
     const unsigned pulse=!(notch_options&NOTCH_REDUCE_MOTION)&&view->key_pulse_at&&now>=view->key_pulse_at?
         (unsigned)OSTicksToMilliseconds(now-view->key_pulse_at):KEY_PULSE_MS;
     key_pulse_painted=view->key_pulse_at;key_pulse_live=pulse<KEY_PULSE_MS;
-    const char *title = view->lan_ip_open ? cc_text(CC_TX_CONNECT_BY_IP_0295) : view->upload_prompt_step == 1 ? cc_text(CC_TX_SLOT_NAME_0705) :
+    const bool faq=view->settings_open&&view->settings_page==UI_HELP_PAGE&&view->help.keyboard;
+    const char *title = faq?cc_text(CC_TX_HELP_SEARCH):view->lan_ip_open ? cc_text(CC_TX_CONNECT_BY_IP_0295) : view->upload_prompt_step == 1 ? cc_text(CC_TX_SLOT_NAME_0705) :
         view->upload_prompt_step == 2 ? cc_text(CC_TX_GOOGLE_DRIVE_NOTE_0708) :
         view->drive_rename_open ? cc_text(CC_TX_RENAME_SLOT_0246) : cc_text(CC_TX_FIND_GAME_0233);
     label(36,85,782,3,ink,title);
-    const char *query = view->lan_ip_open ? view->lan_ip : view->drive_rename_open ? view->rename : view->query;
+    const char *query = faq?view->help.draft:view->lan_ip_open ? view->lan_ip : view->drive_rename_open ? view->rename : view->query;
     card((Rect){36,117,782,44},accent,theme_fill(0xD7EBE3FF,green));
-    const char *hint = view->lan_ip_open ? cc_text(CC_TX_DEVICE_IPV4_ADDRESS_0370) : view->upload_prompt_step == 1 ? cc_text(CC_TX_LEAVE_BLANK_TO_GENERATE_A_NAME_1042) :
+    const char *hint = faq?cc_text(CC_TX_HELP_SEARCH_HINT):view->lan_ip_open ? cc_text(CC_TX_DEVICE_IPV4_ADDRESS_0370) : view->upload_prompt_step == 1 ? cc_text(CC_TX_LEAVE_BLANK_TO_GENERATE_A_NAME_1042) :
         view->upload_prompt_step == 2 ? cc_text(CC_TX_SLOT_NOTE_OPTIONAL) :
         view->drive_rename_open ? cc_text(CC_TX_ENTER_THE_SLOT_NAME_0430) : cc_text(CC_TX_ENTER_THE_GAME_NAME_0429);
     size_t length = strlen(query);
@@ -6162,10 +7085,11 @@ static void draw_cache_settings(const UiView *v)
 
 size_t ui_settings_count(const UiView *v)
 {
+    if(v->settings_page==UI_MUSIC_CUSTOM_PAGE)return MC_FIELDS;
     if (v->settings_page==1) return APPEARANCE_END;
     if (v->settings_page==UI_LANGUAGE_PAGE || v->settings_page==UI_MOVEMENT_PAGE) return 3;
     if (v->settings_page==UI_UPDATE_PAGE) return 1;
-    if (v->settings_page==11) return 10;
+    if (v->settings_page==11) return UI_NOTCH_MUSIC_OPTION+1;
     if(v->settings_page==UI_NOTCH_PREVIEW_PAGE)return 1;
     if (v->settings_page==5) return CONNECTION_OPTIONS;
     if (v->settings_page==12) return 1;
@@ -6178,8 +7102,9 @@ size_t ui_settings_count(const UiView *v)
     if (v->settings_page == 3) return audio_picker_count();
     /* Acerca de / Créditos / Licencia / Términos: solo lectura. */
     if (v->settings_page == 8) return CC_CREDITS_COUNT;
-    if (v->settings_page == 7 ||
-        v->settings_page == 9 || v->settings_page == 10) return 1;
+    if(v->settings_page==7)return 2; /* FAQ and support are explicit focusable entries. */
+    if(v->settings_page==UI_SUPPORT_PAGE||v->settings_page==UI_HELP_PAGE)return 0;
+    if (v->settings_page == 9 || v->settings_page == 10) return 1;
     return sizeof(proto_settings_order)/sizeof(proto_settings_order[0]);
 }
 
@@ -6499,7 +7424,7 @@ static void draw_speed_settings(const UiView *view)
 #include "workspace_end.inc"
 }
 
-static const Rect rest_music_art={72,368,47,35};
+static const Rect rest_music_art={43,368,47,35};
 static bool settings_music_meter(const UiView *view)
 {
     return view && !view->queue_open && !view->offer_open &&
@@ -6570,6 +7495,7 @@ static void draw_music_picker(const UiView *view)
         const MusicPickerKind kind=audio_picker_kind(index);
         const bool selected=index==view->settings_selected;
         const Rect area=sc_box(music_pick_row(row));
+        if(!sc_row_visible(area))continue;
         card(area,selected?accent:border,selected?beige:cream);
         action_icon(area.x+14,area.y+11,2,kind==MUSIC_PICK_FOLDER?ICON_FOLDER:ICON_SPEAKER,accent);
         fit_label(area.x+47,area.y+10,555,2,ink,audio_picker_name(index));
@@ -6606,6 +7532,7 @@ static void draw_input_hand_preview(int cx,int cy,unsigned size)
         hud_pixel(cx-w/2+x,cy-h/2+y,c,c&255u);
     }
 }
+static void draw_value_steps(Rect,const Palette*,unsigned,unsigned,unsigned);
 static void draw_input_sample(Rect tile,unsigned option,unsigned value)
 {
     const Rect saved=sc_clip;
@@ -6638,8 +7565,8 @@ static void draw_input_sample(Rect tile,unsigned option,unsigned value)
     } else if(option==CONTROL_POINTER_TRAIL || option==CONTROL_TOUCH_TRAIL) {
         if(value)hud_round_stroke(NULL,x-28,y+7,x-3,y-5,glow,input_effect_alpha(value,210),2+(int)value);
     } else {
-        for(unsigned i=0;i<3;++i)
-            pill((Rect){x-24+(int)i*8,y+5-(int)i*5,5,7+(int)i*5},2,i<value?accent:border);
+        const Palette effective={.surface=cream,.outline=border,.primary=accent,.text=ink};
+        draw_value_steps((Rect){x-24,y-3,28,6},&effective,solid_style,value,3);
     }
     sc_clip=saved;
 }
@@ -6671,6 +7598,35 @@ static void draw_drive_account_card(Rect r,bool offline,bool interactive){
     fit_label(lx,r.y+r.h-19,r.x+r.w-lx-tail,1,offline?muted:accent,
               cc_text(offline?CC_TX_OFFLINE_0940:CC_TX_SETUP_30));
     if(interactive)action_icon(r.x+r.w-29,r.y+(r.h-18)/2,2,ICON_INFO,accent);
+}
+#include "value_material.h"
+#include "lan_fx_material.h"
+/* Both retained GPU progress and CPU settings use the same material layers,
+ * clipped by the existing canvas/scroll viewport. No change to hit geometry. */
+static unsigned shared_scroll_layer(SDL_Renderer *,CcScrollLayer,bool);
+static unsigned draw_value_layers(SDL_Renderer *out,const CcScrollPlan *p,unsigned opacity){
+    unsigned calls=0;if(!opacity)return 0;if(opacity>255)opacity=255;
+    for(unsigned i=0;i<p->count;i++){
+        CcScrollLayer layer=p->layers[i];
+        if(out)layer.color=(layer.color&0xffffff00u)|((layer.color&255u)*opacity/255u);
+        calls+=shared_scroll_layer(out,layer,true);
+    }
+    return calls;
+}
+static CcValuePlan live_value_plan(Rect track,int at,bool focus,bool compact,bool knob,uint32_t ref,uint32_t tone){
+    return cc_value_plan(solid_style,cream,ref,tone,ink,track,at,focus,compact,knob);
+}
+/* Discrete presets remain discrete: the existing row cycles the options.
+ * Three separate material-aware meter segments don't imply an analog drag. */
+static void draw_value_steps(Rect bounds,const Palette *p,unsigned material,unsigned filled,unsigned total){
+    if(!total||total>4)return;
+    const int gap=3,w=(bounds.w-gap*(int)(total-1))/(int)total;
+    if(w<3)return;
+    for(unsigned i=0;i<total;i++){
+        Rect track={bounds.x+(w+gap)*(int)i,bounds.y,w,bounds.h};
+        CcValuePlan plan=cc_value_plan(material,p->surface,p->outline,p->primary,p->text,track,i<filled?w:0,false,true,false);
+        draw_value_layers(NULL,&plan.rail,255);draw_value_layers(NULL,&plan.value,255);
+    }
 }
 #include "setup_ui.inc"
 
@@ -6706,7 +7662,7 @@ static void draw_controller_settings(const UiView *view)
     if(!sc_partial_rows){
     draw_proto_shell(view,7);draw_notch(view);
     label(168,78,670,1,muted,cc_text(CC_TX_SETTINGS_INPUT_0106));
-    action_icon(170,97,3,ICON_GAMEPAD,accent);
+    action_icon(170,97,3,ICON_CONTROLLER,accent);
     label(208,96,608,3,ink,cc_text(CC_TX_CONTROLS_0314));
     fit_label(168,126,650,1,muted,cc_text(CC_TX_CONTROL_SETTINGS_DETAIL));
     }
@@ -6760,7 +7716,6 @@ static void draw_controller_settings(const UiView *view)
     fit_label(284,459,550,1,muted,private_hand_kind==1?cc_text(CC_TX_LOCAL_PNG_POINTER_0816):
         private_hand_kind==2?cc_text(CC_TX_PRIVATE_TEST_REFERENCE_0867):cc_text(CC_TX_INCLUDED_ALTERNATE_POINTER_0817));
 #include "workspace_end.inc"
-    if(view->rest_controller_menu)draw_rest_controllers(view);
 }
 
 /* Physical drawing rectangles are shared with input. Use pane_rect once so
@@ -6774,20 +7729,10 @@ static const char *music_order_label(MusicOrder order)
     return cc_text(labels[(unsigned)order%MUSIC_ORDER_COUNT]);
 }
 static const char *music_order_caption(void){return music_order_label(audio_music_order());}
-static void order_arrow_head(int x,int y,uint32_t tone){for(int i=0;i<=6;++i){horizontal(x-i,y-i,3,tone);horizontal(x-i,y+i,3,tone);}}
 static void music_order_icon(int x,int y,MusicOrder order,uint32_t tone)
 {
-    if(order==MUSIC_ORDER_SEQUENTIAL){
-        for(int j=-1;j<=1;++j)horizontal(x-12,y+j,22,tone);order_arrow_head(x+10,y,tone);
-    }else if(order==MUSIC_ORDER_SHUFFLE){
-        for(int j=-1;j<=1;j++){horizontal(x-13,y-7+j,7,tone);horizontal(x-13,y+7+j,7,tone);
-            horizontal(x+6,y-7+j,6,tone);horizontal(x+6,y+7+j,6,tone);}
-        for(int i=-6;i<=6;i++){horizontal(x+i,y+i*7/6,3,tone);horizontal(x+i,y-i*7/6,3,tone);}
-        order_arrow_head(x+10,y-7,tone);order_arrow_head(x+10,y+7,tone);
-    }else{
-        for(int j=-1;j<=1;++j)horizontal(x-12,y+j,18,tone);order_arrow_head(x+6,y,tone);
-        for(int i=-8;i<=8;++i)horizontal(x+11,y+i,3,tone);
-    }
+    const Icon glyph=order==MUSIC_ORDER_SHUFFLE?ICON_SHUFFLE:order==MUSIC_ORDER_SEQUENTIAL?ICON_IN_ORDER:ICON_MANUAL;
+    action_icon(x-12,y-12,3,glyph,tone);
 }
 static void music_order_glyph(int x,int y,uint32_t tone){music_order_icon(x,y,audio_music_order(),tone);}
 static const char *remote_sample_hint(void)
@@ -6804,12 +7749,23 @@ static const char *remote_sample_hint(void)
 /* Shared slider geometry; focus enlarges its grab knob without changing outer
  * touch range. Physical coordinates keep the wide retráctil variant aligned. */
 static void draw_audio_slider(Rect track,unsigned level,bool focus,uint32_t tone){
-    if(level>100)level=100;
-    const int cy=track.y+track.h/2,knob=focus?18:13,h=focus?9:6;
-    const int x=track.x+track.w*(int)level/100;
-    pill((Rect){track.x,cy-h/2,track.w,h},h/2,border);
-    if(level)pill((Rect){track.x,cy-h/2,x-track.x,h},h/2,tone);
-    pill((Rect){x-knob/2,cy-knob/2,knob,knob},knob/2,tone);
+    const CcValuePlan plan=live_value_plan(track,cc_value_at(track,level,100),focus,false,true,border,tone);
+    draw_value_layers(NULL,&plan.rail,255);draw_value_layers(NULL,&plan.value,255);
+}
+/* Real time/position only. The visible player is redrawn when its elapsed
+ * second or the widest rail's pixel changes; no decoder/audio work, and no
+ * dependence on steam or cosmetic motion being enabled. */
+static uint64_t music_time_painted=UINT64_MAX;
+static uint64_t music_time_key(uint32_t pos,uint32_t duration){
+    uint32_t pixel=duration?(pos>=duration?389u:(uint32_t)((uint64_t)pos*389u/duration)):0;
+    return ((uint64_t)(pos/1000u)<<32)|((uint64_t)(duration/1000u&0x7fffffu)<<9)|pixel;
+}
+static void draw_media_timeline(Rect track,uint32_t pos,uint32_t duration,uint32_t ref,uint32_t tone)
+{
+    if(track.w<=0||!duration)return;
+    if(!capture)music_time_painted=music_time_key(pos,duration);
+    const CcValuePlan plan=live_value_plan(track,cc_value_at(track,pos,duration),false,true,true,ref,tone);
+    draw_value_layers(NULL,&plan.rail,255);draw_value_layers(NULL,&plan.value,255);
 }
 static void draw_sound_settings(const UiView *view){
 #include "workspace_begin.inc"
@@ -6843,7 +7799,14 @@ static void draw_sound_settings(const UiView *view){
         draw_music_identity(pane_rect(pane_wide,sound_display(player_art,sy)));
         fit_label(282,209-sy,334,1,muted,cc_text(CC_TX_CURRENT_TRACK_0738));
         const char *track=audio_current();
-        fit_label(282,235-sy,525,2,ink,*track?track:has_music?cc_text(CC_TX_CHOOSE_A_TRACK_0399):cc_text(CC_TX_NO_MUSIC_0956));
+        uint32_t at=0,duration=0;const bool timeline=!audio_loop_music()&&audio_music_timeline(&at,&duration);
+        fit_label(282,(timeline?226:235)-sy,525,2,ink,*track?track:has_music?cc_text(CC_TX_CHOOSE_A_TRACK_0399):cc_text(CC_TX_NO_MUSIC_0956));
+        if(timeline){
+            char elapsed[24],total[24];music_time_text(elapsed,at);music_time_text(total,duration);
+            fit_label(282,249-sy,60,1,muted,elapsed);
+            fit_label(748,249-sy,61,1,muted,total);
+            draw_media_timeline(pane_rect(pane_wide,(Rect){348,252-sy,389,4}),at,duration,border,accent);
+        }
         Rect badge={644,206-sy,163,24};
         pill(badge,8,beige);
         fit_label(badge.x+9,badge.y+5,badge.w-18,1,ink,!output?cc_text(CC_TX_AUDIO_UNAVAILABLE_0192):!has_music?cc_text(CC_TX_LIBRARY_EMPTY_0213):
@@ -6891,13 +7854,8 @@ static void draw_sound_settings(const UiView *view){
             action_icon(r.x+15,r.y+20,2,ICON_SPEAKER,accent);
             fit_label(r.x+46,r.y+7,r.w-124,2,ink,cc_text(CC_TX_SOUND_SHARED_TITLE));
             fit_label(r.x+46,r.y+33,r.w-124,1,muted,cc_text(audio_shared_playback()?CC_TX_AUDIO_SHARED_ON:CC_TX_AUDIO_SHARED_OFF));
-            setting_switch_keyed((Rect){actual.x+actual.w-66,actual.y+(actual.h-28)/2,52,28},p,audio_shared_playback(),true,0);
-        }else if(i==13){
-            settings_panel_row(actual,p,focus,false);
-            action_icon(r.x+15,r.y+18,2,ICON_BELL,accent);
-            fit_label(r.x+46,r.y+6,r.w-124,2,ink,cc_text(CC_TX_NOW_TOAST_TITLE));
-            fit_label(r.x+46,r.y+28,r.w-124,1,muted,cc_text(CC_TX_NOW_TOAST_HINT));
-            setting_switch_keyed((Rect){actual.x+actual.w-66,actual.y+(actual.h-28)/2,52,28},p,audio_now_playing_enabled(),true,0);
+            /* Never borrow the notification switch's target/animation. */
+            setting_switch_keyed((Rect){actual.x+actual.w-66,actual.y+(actual.h-28)/2,52,28},p,audio_shared_playback(),true,11);
         }else if(i==9){
             settings_panel_tile(actual,p,focus,ICON_GEAR,cc_text(CC_TX_EFFECTS_CUSTOMIZE),bank_names[audio_effect_bank()%4]);
         }else if(i==12){
@@ -6955,6 +7913,7 @@ static void draw_effect_settings(const UiView *view)
     const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
     for(size_t i=0;i<EFFECT_SETTINGS_ROWS+sc_extra && first+i<EFFECT_SETTINGS_COUNT;++i){
         size_t index=first+i;Rect row=sc_box(effects_row(i));bool focus=index==view->settings_selected;
+        if(!sc_row_visible(row))continue;
         settings_panel_row(pane_rect(pane_wide,row),p,focus,index+1<EFFECT_SETTINGS_COUNT);
         pill((Rect){row.x+8,row.y+7,34,34},8,beige);
         static const Icon actions[SOUND_REST_POUR]={ICON_STYLUS,ICON_MOTION,ICON_CHECK,ICON_BACK,ICON_PLAY,ICON_CHECK,ICON_STOP,
@@ -7595,6 +8554,7 @@ static void draw_music_library(const UiView *view)
     for(size_t row=0;row<(ROWS_SHOWN+sc_extra) && first+row<view->music_count;++row) {
         const size_t i=first+row;
         const Rect area=sc_box(library_row(row));
+        if(!sc_row_visible(area))continue;
         const bool focused=i==view->settings_selected,playing=audio_library_current(i);
         card(area,focused?accent:border,focused?beige:cream);
         action_icon(area.x+13,area.y+14,2,playing?ICON_PLAY:ICON_SPEAKER,playing?accent:muted);
@@ -7719,6 +8679,7 @@ static void draw_movements(const UiView *v){
     for(unsigned i=0;i<(unsigned)(MOVEMENT_VISIBLE+sc_extra)&&first+i<count;++i){
         MovementReceipt m;if(!movement_read_filtered(v->movement_filter,v->movement_errors,first+i,&m))continue;
         Rect r=sc_box(movement_row(i));const bool focus=first+i==selected&&v->movement_filter_focus<0;
+        if(!sc_row_visible(r))continue;
         semantic_status_card(r,m.failed,focus,focus?beige:cream);
         movement_type_icon(r,&m);
         char route[256],from[100],to[100],stamp[36],elapsed[32],size[40],meta[126];
@@ -7754,13 +8715,15 @@ static void appearance_heading(int y,CcTextId caption)
 }
 static void notch_option_panel_row(Rect logical,const Palette *p,bool focus,unsigned i,const char *name){
     Rect r=pane_rect(pane_wide,logical);
-    const bool on=i==UI_NOTCH_POPUPS_OPTION?update_notification_popups():i<6?!(notch_options&(1u<<i)):!!(notch_options&NOTCH_REDUCE_MOTION);
+    const bool on=i==UI_NOTCH_MUSIC_OPTION?audio_now_playing_enabled():i==UI_NOTCH_POPUPS_OPTION?update_notification_popups():i<6?!(notch_options&(1u<<i)):!!(notch_options&NOTCH_REDUCE_MOTION);
     settings_panel_row(r,p,focus,(i%2)==0 || i<6);
     setup_copy((Rect){r.x+12,r.y+3,r.w-86,r.h-6},2,p->text,name,false);
-    if(i<7||i==UI_NOTCH_POPUPS_OPTION)setting_switch_keyed((Rect){r.x+r.w-65,r.y+(r.h-28)/2,52,28},p,on,true,i);
+    if(i<7||i==UI_NOTCH_POPUPS_OPTION||i==UI_NOTCH_MUSIC_OPTION)setting_switch_keyed((Rect){r.x+r.w-65,r.y+(r.h-28)/2,52,28},p,on,true,i);
     else draw_pad_button_as(r.x+r.w-39,r.y+(r.h-24)/2,PAD_A,(PadColors){p->panel,p->primary,p->text},render_wiimote?CONTROL_WIIU:control_prefs.style);
 }
 #include "online_export_settings.inc"
+#include "music_customization_ui.inc"
+#include "help_ui.inc"
 
 static void draw_settings(const UiView *view)
 {
@@ -7780,6 +8743,8 @@ static void draw_settings(const UiView *view)
     if(page==UI_SAVE_LAYOUT_PAGE){draw_saved_layout(view);return;}
     if(page==2){draw_sound_settings(view);return;}
     if(page==UI_EFFECTS_PAGE){draw_effect_settings(view);return;}
+    if(page==UI_MUSIC_CUSTOM_PAGE){draw_music_custom_settings(view);return;}
+    if(page==UI_SUPPORT_PAGE||page==UI_HELP_PAGE){draw_help(view);return;}
     if(page==3){draw_music_picker(view);return;}
     if(page==4){draw_music_library(view);return;}
     if(!page || page==1 || page==11) {
@@ -7797,7 +8762,7 @@ static void draw_settings(const UiView *view)
                 cc_text(CC_TX_VOLUME_EFFECTS_AND_MUSIC_LIBRARY_1087),cc_text(CC_TX_LAN_RECEPTION_PERMISSIONS_0763),
                 cc_text(CC_TX_CONSOLE_TOOLS_0493),cc_text(CC_TX_CREDITS_LICENSES_AND_TERMS_0328),cc_text(CC_TX_STAGES_INDICATORS_AND_DEVICES_0453),cc_text(CC_TX_ICON_STYLE_AND_TOUCHSCREEN_0452),
                 cc_text(CC_TX_SETTINGS_BUILD_NOTES),cc_language_caption(),cc_text(CC_TX_MOVEMENT_OLD),cc_text(1801),cc_text(2001)};
-            const Icon icons[]={ICON_PALETTE,ICON_SAVE,ICON_SPEAKER,ICON_LAN,ICON_NETWORK,ICON_INFO,ICON_NOTCH,ICON_GAMEPAD,ICON_UPDATE,ICON_LANGUAGE,ICON_TRAY,ICON_INFO,ICON_CHECK};
+            const Icon icons[]={ICON_PALETTE,ICON_SAVE,ICON_SPEAKER,ICON_LAN,ICON_NETWORK,ICON_INFO,ICON_NOTCH,ICON_CONTROLLER,ICON_UPDATE,ICON_LANGUAGE,ICON_TRAY,ICON_INFO,ICON_CHECK};
             const Rect panel=settings_root_viewport();
             const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
             if(!sc_partial_rows)card(panel,border,cream); /* one parent for all three groups */
@@ -7824,12 +8789,13 @@ static void draw_settings(const UiView *view)
         } else if(page==1) {
 /* Scroll only the document. Fixed heading, sidebar handle and footer stay interactive. */
             if(appearance_last!=view->settings_selected){
-                appearance_pos=app_reveal(appearance_pos,app_choice(view->settings_selected));
+                if(view->settings_selected<APPEARANCE_END)appearance_pos=app_reveal_material(appearance_pos,app_choice(view->settings_selected),solid_style);
                 appearance_last=view->settings_selected;
             }
             const Rect viewport={168,APP_DOC_TOP,672,APP_DOC_HEIGHT};
             if(!sc_partial_rows)card(viewport,border,cream); /* one scrolling appearance document */
-            appearance_pos=(int)sc_open(SC_APPEARANCE,viewport,1,1,APP_DOC_HEIGHT,0,APP_DOC_HEIGHT+APP_DOC_RANGE,(size_t)appearance_pos);
+            if(appearance_pos>app_document_range(solid_style))appearance_pos=app_document_range(solid_style);
+            appearance_pos=(int)sc_open(SC_APPEARANCE,viewport,1,1,APP_DOC_HEIGHT,0,app_document_end(solid_style)-APP_DOC_TOP,(size_t)appearance_pos);
             if(!sc_paint)sc_clip=pane_rect(pane_wide,viewport);
             const unsigned panel_clip=material_content_begin(pane_rect(pane_wide,viewport),solid_style,false,false,0);
             appearance_heading(APP_COLOR_HEADING-appearance_pos,CC_TX_STYLE_COLORS);
@@ -7854,17 +8820,28 @@ static void draw_settings(const UiView *view)
                 fit_label(sample.x+119,sample.y+37,sample.w-130,2,p->text,cc_text(p->name));
             }
             appearance_heading(APP_MATERIAL_HEADING-appearance_pos,CC_TX_STYLE_MATERIAL);
-            const Rect materials[]={appearance_aero,appearance_style,appearance_enamel};
-            const size_t material_ids[]={APPEARANCE_AERO,APPEARANCE_SOLID,APPEARANCE_ENAMEL};
+            const Rect materials[]={appearance_aero,appearance_style,appearance_enamel,appearance_grafito,appearance_serigrafia,appearance_musica};
+            const size_t material_ids[]={APPEARANCE_AERO,APPEARANCE_SOLID,APPEARANCE_ENAMEL,APPEARANCE_GRAFITO,APPEARANCE_SERIGRAFIA,APPEARANCE_MUSICA};
                   for(unsigned i=0;i<MATERIAL_COUNT;i++){
                 Rect r=app_display(materials[i],appearance_pos);
                 if(!settings_document_visible(r,APP_DOC_TOP,APP_DOC_HEIGHT))continue;
                 const bool selected=solid_style==i;const unsigned saved=solid_style;
                 SetupOptions staged=ui_setup_current(false,false);staged.solid=i;
                 solid_style=i;
-                shared_appearance_choice(pane_rect(pane_wide,r),appearance_material_palette(current_theme,dark_mode,solid_style),view->settings_selected==material_ids[i],1,&staged,cc_language_mode());
+                shared_appearance_choice(pane_rect(pane_wide,r),appearance_material_palette(appearance_effective_theme(i,staged.theme,staged.music_theme),appearance_effective_dark(i,staged.dark!=0),i),view->settings_selected==material_ids[i],1,&staged,cc_language_mode());
                 solid_style=saved;
                 if(selected)action_icon(r.x+r.w-26,r.y+8,2,ICON_CHECK,accent);
+            }
+            const Palette *package_palette=appearance_material_palette(current_theme,dark_mode,solid_style);
+            Rect package_note=app_display((Rect){180,APP_PACKAGE_NOTE_TOP,appearance_music(solid_style)?410:648,APP_PACKAGE_NOTE_H},appearance_pos);
+            if(settings_document_visible(package_note,APP_DOC_TOP,APP_DOC_HEIGHT))
+                shared_package_note(pane_rect(pane_wide,package_note),package_palette,shared_package_info(solid_style),cc_language_mode(),false);
+            Rect custom=app_display(appearance_music_custom,appearance_pos);
+            if(appearance_music(solid_style)&&settings_document_visible(custom,APP_DOC_TOP,APP_DOC_HEIGHT)){
+                Rect row=pane_rect(pane_wide,custom);
+                settings_panel_choice(row,package_palette,view->settings_selected==APPEARANCE_MUSIC_CUSTOM,false,true);
+                setup_copy((Rect){row.x+5,row.y+3,row.w-10,25},1,package_palette->primary,cc_text(CC_TX_MC_TITLE),true);
+                setup_copy((Rect){row.x+5,row.y+28,row.w-10,25},1,package_palette->secondary,cc_text(CC_TX_MC_CUSTOM_HINT),true);
             }
             appearance_heading(APP_MODE_HEADING-appearance_pos,CC_TX_STYLE_COLOR_MODE);
             for(unsigned mode=0;mode<2;mode++){
@@ -7872,6 +8849,11 @@ static void draw_settings(const UiView *view)
                 if(!settings_document_visible(r,APP_DOC_TOP,APP_DOC_HEIGHT))continue;
                 const Palette *p=appearance_material_palette(current_theme,dark,solid_style);
                 SetupOptions staged=ui_setup_current(false,false);staged.dark=dark;
+                if(!dark&&appearance_music(solid_style)){
+                    shared_package_note(pane_rect(pane_wide,r),p,CC_TX_PACKAGE_DARK_LOCKED,cc_language_mode(),true);
+                    continue;
+                }
+                if(appearance_music(solid_style))staged.solid=MATERIAL_SOLID; /* only the value label; paint still Music */
                 shared_appearance_choice(pane_rect(pane_wide,r),p,view->settings_selected==(dark?APPEARANCE_DARK:APPEARANCE_LIGHT),0,&staged,cc_language_mode());
                 if(dark==dark_mode)action_icon(r.x+r.w-24,r.y+8,2,ICON_CHECK,p->success);
             }
@@ -7888,26 +8870,37 @@ static void draw_settings(const UiView *view)
             SetupOptions staged=ui_setup_current(false,false);
             if(settings_document_visible(r,APP_DOC_TOP,APP_DOC_HEIGHT))
                 shared_appearance_choice(pane_rect(pane_wide,r),appearance_material_palette(current_theme,dark_mode,solid_style),view->settings_selected==APPEARANCE_DRAWER,2,&staged,cc_language_mode());
+            const Rect rail_option=app_display(appearance_package_scroll,appearance_pos);
+            if(settings_document_visible(rail_option,APP_DOC_TOP,APP_DOC_HEIGHT)){
+                const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
+                const Rect row=pane_rect(pane_wide,rail_option);
+                const bool chosen=view->settings_selected==APPEARANCE_PACKAGE_SCROLL;
+                settings_panel_choice(row,p,chosen,false,true);
+                const unsigned clip=material_content_begin(row,solid_style,true,chosen,1);
+                setup_copy(app_scroll_title(row),2,p->text,cc_text(CC_TX_PACKAGE_SCROLL_TITLE),false);
+                setup_copy(app_scroll_value(row),1,p->secondary,cc_text(neutral_package_scroll?CC_TX_PACKAGE_SCROLL_OFF:CC_TX_PACKAGE_SCROLL_ON),false);
+                setting_switch_keyed(app_scroll_switch(row),p,!neutral_package_scroll,true,CC_SWITCH_PACKAGE_SCROLL);
+                material_content_end(clip);
+            }
             appearance_heading(APP_WALLPAPER_HEADING-appearance_pos,CC_TX_WALLPAPER_SECTION);
             const Palette *wall_palette=appearance_material_palette(current_theme,dark_mode,solid_style);
-            Rect intensity=app_display(app_intensity_card(false),appearance_pos);
-            if(settings_document_visible(intensity,APP_DOC_TOP,APP_DOC_HEIGHT))
-                shared_decor_intensity(pane_rect(pane_wide,intensity),wall_palette,view->settings_selected==APPEARANCE_WALLPAPER_INTENSITY,false,current_wallpaper_intensity,cc_language_mode());
-            for(unsigned i=0;i<WALLPAPER_COUNT;i++){
-                Rect tile=app_display(app_wallpaper_card(i),appearance_pos);
-                if(!settings_document_visible(tile,APP_DOC_TOP,APP_DOC_HEIGHT))continue;
-                shared_wallpaper_tile(pane_rect(pane_wide,tile),wall_palette,solid_style,i,i==current_wallpaper,
-                    view->settings_selected==APPEARANCE_WALLPAPER_FIRST+i,cc_language_mode());
-            }
-            appearance_heading(APP_PATTERN_HEADING-appearance_pos,CC_TX_PANEL_PATTERN_SECTION);
-            intensity=app_display(app_intensity_card(true),appearance_pos);
-            if(settings_document_visible(intensity,APP_DOC_TOP,APP_DOC_HEIGHT))
-                shared_decor_intensity(pane_rect(pane_wide,intensity),wall_palette,view->settings_selected==APPEARANCE_PATTERN_INTENSITY,true,current_pattern_intensity,cc_language_mode());
-            for(unsigned i=0;i<PANEL_PATTERN_COUNT;++i){
-                Rect tile=app_display(app_pattern_card(i),appearance_pos);
-                if(!settings_document_visible(tile,APP_DOC_TOP,APP_DOC_HEIGHT))continue;
-                shared_pattern_tile(pane_rect(pane_wide,tile),wall_palette,solid_style,i,i==current_pattern,
-                    view->settings_selected==APPEARANCE_PATTERN_FIRST+i,cc_language_mode());
+            Rect intensity=app_display(app_intensity_card_material(false,solid_style),appearance_pos);
+            const Palette *underlying=appearance_material_palette(preferred_theme,preferred_dark,MATERIAL_SOLID);
+            for(unsigned pattern=0;pattern<2;pattern++){
+                const bool locked=pattern?appearance_patterns_locked(solid_style):appearance_wallpaper_locked(solid_style);
+                if(pattern){appearance_heading(app_pattern_heading_for_material(solid_style)-appearance_pos,CC_TX_PANEL_PATTERN_SECTION);intensity=app_display(app_intensity_card_material(true,solid_style),appearance_pos);}
+                if(settings_document_visible(intensity,APP_DOC_TOP,APP_DOC_HEIGHT)){
+                    if(locked)shared_package_decoration(pane_rect(pane_wide,intensity),wall_palette,appearance_package_decoration(solid_style,pattern!=0),cc_language_mode());
+                    else shared_decor_intensity(pane_rect(pane_wide,intensity),wall_palette,view->settings_selected==(pattern?APPEARANCE_PATTERN_INTENSITY:APPEARANCE_WALLPAPER_INTENSITY),pattern!=0,pattern?current_pattern_intensity:current_wallpaper_intensity,cc_language_mode());
+                }
+                for(unsigned i=0;i<(pattern?PANEL_PATTERN_COUNT:WALLPAPER_COUNT);i++){
+                    Rect tile=app_display(pattern?app_pattern_card_material(i,solid_style):app_wallpaper_card_material(i,solid_style),appearance_pos);
+                    if(!settings_document_visible(tile,APP_DOC_TOP,APP_DOC_HEIGHT))continue;
+                    Rect drawn=pane_rect(pane_wide,tile);
+                    if(locked)shared_locked_tile(drawn,wall_palette,underlying,i,pattern!=0,cc_language_mode());
+                    else if(pattern)shared_pattern_tile(drawn,wall_palette,solid_style,i,i==current_pattern,view->settings_selected==APPEARANCE_PATTERN_FIRST+i,cc_language_mode());
+                    else shared_wallpaper_tile(drawn,wall_palette,solid_style,i,i==current_wallpaper,view->settings_selected==APPEARANCE_WALLPAPER_FIRST+i,cc_language_mode());
+                }
             }
             material_content_end(panel_clip);
             sc_close();
@@ -7917,16 +8910,16 @@ static void draw_settings(const UiView *view)
                 cc_text(CC_TX_COUNT_UPLOADS_AND_DOWNLOADS_0313),cc_text(CC_TX_SHOW_PINNED_TRANSFER_0612),cc_text(CC_TX_REDUCE_MOTION_0866),cc_text(CC_TX_RESET_NOTCH_0900)};
             const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
             if(notch_doc_last!=view->settings_selected){
-                notch_doc_pos=settings_document_reveal(notch_doc_pos,notch_setting_row(view->settings_selected<=UI_NOTCH_POPUPS_OPTION?view->settings_selected:0),NOTCH_DOC_TOP,NOTCH_DOC_H,NOTCH_DOC_RANGE);
+                notch_doc_pos=settings_document_reveal(notch_doc_pos,notch_setting_row(view->settings_selected<=UI_NOTCH_MUSIC_OPTION?view->settings_selected:0),NOTCH_DOC_TOP,NOTCH_DOC_H,NOTCH_DOC_RANGE);
                 notch_doc_last=view->settings_selected;
             }
             if(!sc_partial_rows)card(notch_doc_viewport,border,cream);
             notch_doc_pos=(int)sc_open(SC_SETTINGS_OTHER,notch_doc_viewport,1,1,NOTCH_DOC_H,0,NOTCH_DOC_H+NOTCH_DOC_RANGE,(size_t)notch_doc_pos);
             if(!sc_paint)sc_clip=pane_rect(pane_wide,notch_doc_viewport);
             const unsigned panel_clip=material_content_begin(pane_rect(pane_wide,notch_doc_viewport),solid_style,false,false,0);
-            const int heads[]={NOTCH_HEAD_A,NOTCH_HEAD_B};
-            const CcTextId captions[]={CC_TX_STAGES_INDICATORS_AND_DEVICES_0453,CC_TX_CONTROLS_GENERAL};
-            for(unsigned h=0;h<2;h++){
+            const int heads[]={NOTCH_HEAD_A,NOTCH_HEAD_B,NOTCH_HEAD_C};
+            const CcTextId captions[]={CC_TX_STAGES_INDICATORS_AND_DEVICES_0453,CC_TX_CONTROLS_GENERAL,CC_TX_NOTIFICATIONS_0710};
+            for(unsigned h=0;h<sizeof(heads)/sizeof(heads[0]);h++){
                 int y=heads[h]-notch_doc_pos;
                 if(y>=NOTCH_DOC_TOP&&y+SETTINGS_SECTION_H<=NOTCH_DOC_TOP+NOTCH_DOC_H)
                     settings_panel_heading(pane_x(pane_wide,180),y,pane_x(pane_wide,810)-pane_x(pane_wide,180),p,cc_text(captions[h]));
@@ -7937,6 +8930,8 @@ static void draw_settings(const UiView *view)
             }
             Rect popups=settings_document_row(notch_setting_row(UI_NOTCH_POPUPS_OPTION),notch_doc_pos);
             if(settings_document_visible(popups,NOTCH_DOC_TOP,NOTCH_DOC_H))notch_option_panel_row(popups,p,view->settings_selected==UI_NOTCH_POPUPS_OPTION,UI_NOTCH_POPUPS_OPTION,cc_text(CC_TX_NOTICE_POPUPS));
+            Rect music=settings_document_row(notch_setting_row(UI_NOTCH_MUSIC_OPTION),notch_doc_pos);
+            if(settings_document_visible(music,NOTCH_DOC_TOP,NOTCH_DOC_H))notch_option_panel_row(music,p,view->settings_selected==UI_NOTCH_MUSIC_OPTION,UI_NOTCH_MUSIC_OPTION,cc_text(CC_TX_NOW_TOAST_TITLE));
             Rect sim=settings_document_row(notch_setting_row(UI_NOTCH_PREVIEW_OPTION),notch_doc_pos);
             if(settings_document_visible(sim,NOTCH_DOC_TOP,NOTCH_DOC_H)){
                 settings_panel_choice(pane_rect(pane_wide,sim),p,view->settings_selected==UI_NOTCH_PREVIEW_OPTION,false,true);
@@ -8002,9 +8997,19 @@ static void draw_settings(const UiView *view)
         }
         const CcTextId next[]={CC_TX_ACKNOWLEDGEMENTS_0148,CC_TX_LICENSE_0573,CC_TX_TERMS_OF_USE_1037,CC_TX_ABOUT_CREAM_CLOUD_0133};
         shortcut_id(about_back,CC_TX_B_BACK_0208);
-        draw_direction_caption(282,453,240,PAD_LEFT,PAD_RIGHT,cc_text(CC_TX_CREDIT_PAGES),muted);
-        card(about_next,border,beige);action_icon(about_next.x+9,about_next.y+8,2,ICON_PLAY,accent);
-        fit_label(about_next.x+37,about_next.y+8,about_next.w-49,1,ink,cc_text(next[page-7]));
+        if(page==7){
+            const bool help=view->settings_selected==0;
+            card(about_help,help?accent:border,help?beige:cream);if(help)focus_line(about_help);
+            fit_label(about_help.x+8,about_help.y+7,about_help.w-16,1,ink,cc_text(CC_TX_HELP_TITLE));
+            card(about_support,!help?accent:border,!help?beige:cream);if(!help)focus_line(about_support);
+            fit_label(about_support.x+8,about_support.y+7,about_support.w-16,1,ink,cc_text(CC_TX_HELP_SUPPORT));
+            card(about_advance,border,beige);action_icon(about_advance.x+8,about_advance.y+8,2,ICON_PLAY,accent);
+            fit_label(about_advance.x+34,about_advance.y+7,about_advance.w-41,1,ink,cc_text(next[0]));
+        }else{
+            draw_direction_caption(282,453,240,PAD_LEFT,PAD_RIGHT,cc_text(CC_TX_CREDIT_PAGES),muted);
+            card(about_next,border,beige);action_icon(about_next.x+9,about_next.y+8,2,ICON_PLAY,accent);
+            fit_label(about_next.x+37,about_next.y+8,about_next.w-49,1,ink,cc_text(next[page-7]));
+        }
         return;
     }
     label(36,85,782,3,ink,titles[page]);
@@ -8134,6 +9139,7 @@ static void draw_save_accounts(const UiView *view)
         size_t idx=first+slot;
         const bool focused=idx==selected&&!view->workspace_nav;
         Rect r=sc_box(saved_library_card(slot,false));
+        if(!sc_row_visible(r))continue;
         uint32_t fill=focused?beige:cream;
         const bool favorite=idx<total && ids[idx]==saves_favorite_account();
         if(sc_card_copy(r,idx,focused?accent:border,fill)){
@@ -8219,6 +9225,11 @@ static void draw_favorite_star(int x,int y)
     for(int row=0;row<20;++row)for(int col=0;col<20;++col) {
         unsigned cover=coverage[row][col];
         int dx=x+col,dy=y+row;
+        if(solid_style==MATERIAL_GRAFITO){
+            cover=graphite_mask_coverage(&coverage[0][0],20,20,(unsigned)col,(unsigned)row,16);
+            if(cover)paint_glyph_pixel(dx,dy,accent,cover*255u/16u);
+            continue;
+        }
         if (!cover || dx<0 || dx>=WIDTH || dy<0 || dy>=HEIGHT) continue;
         uint32_t color=accent;
         if(canvas && !capture && cover<16)color=icon_mix(canvas[dy*WIDTH+dx],accent,cover*255/16);
@@ -8230,13 +9241,7 @@ static void draw_game_context(const UiView *view)
     const SaveItem *game=saves_game(view->game_selected);
     if(!game)return;
     unsigned layer=view->save_panel_layer%SAVE_CONTEXT_LAYERS;
-    const char *levels[]={cc_text(CC_TX_BACKUP_AND_SEND_0898),cc_text(CC_TX_PROFILES_AND_DESTINATION_0761),cc_text(CC_TX_ORGANIZE_0728)};
-    const char *labels[SAVE_CONTEXT_LAYERS][4]={
-        {cc_text(CC_TX_BACK_UP_TO_SD_0491),cc_text(CC_TX_CHOOSE_LAN_DESTINATION_0394),cc_text(CC_TX_UPLOAD_TO_CLOUD_1004)},
-        {cc_text(CC_TX_COPY_AND_SEND_0322),cc_text(CC_TX_VIEW_PROFILES_AND_DESTINATION_1051)},
-        {cc_text(CC_TX_REVIEW_RESTORATION_0906),cc_text(CC_TX_VERSION_HISTORY_0494),
-          saves_game_favorite(view->game_selected)?cc_text(CC_TX_REMOVE_FROM_FAVORITES_0823):cc_text(CC_TX_ADD_TO_FAVORITES_0487)}
-    };
+    const char *levels[]={cc_text(CC_TX_BACKUP_AND_SEND_0898),cc_text(CC_TX_ORGANIZE_0728)};
     card(pane_rect(compact_drawer,proto_save_modal),border,cream);
     pill((Rect){pane_x(compact_drawer,proto_save_modal.x)+12,proto_save_modal.y+8,48,3},2,accent);
     const Rect feature=pane_rect(compact_drawer,proto_save_feature);
@@ -8248,21 +9253,21 @@ static void draw_game_context(const UiView *view)
     direction_button(pane_rect(compact_drawer,save_layer_previous),false);
     direction_button(pane_rect(compact_drawer,save_layer_button),true);
     char caption[90];
-    snprintf(caption,sizeof(caption),"%u / 3 · %s",layer+1,levels[layer]);
+    snprintf(caption,sizeof(caption),"%u / %u · %s",layer+1,SAVE_CONTEXT_LAYERS,levels[layer]);
     fit_label(pane_x(compact_drawer,558),148,compact_drawer?195:163,1,ink,caption);
     const int *ids;unsigned n=ui_save_actions(layer,&ids);
     for(unsigned i=0;i<n;++i) {
         Rect action=pane_rect(compact_drawer,proto_action_row(i));
-        const bool focused=i==view->save_panel_choice;
+        const UiSaveAction entry=ui_save_action(view->game_selected,ids[i],view->account_games);
+        const bool focused=entry.enabled&&i==view->save_panel_choice;
         card(action,focused?accent:border,focused?beige:cream);
-        Icon action_icons[3][3]={{ICON_COPY,ICON_DESKTOP,ICON_CLOUD},{ICON_SEND,ICON_MII},{ICON_INFO,ICON_TRAY,ICON_INFO}};
-        if(ids[i]==UI_SAVE_FAVORITE)draw_favorite_star(action.x+8,action.y+(action.h-16)/2);
-        else action_icon(action.x+8,action.y+(action.h-16)/2,2,action_icons[layer][i],ink);
-        if(layer==0 && i==1)action_icon(action.x+18,action.y+action.h/2,1,ICON_SEND,accent);
-        cloud_top_label(action.x+36,action.y+(action.h-19)/2,action.w-46,2,ink,labels[layer][i]);
+        save_action_icon(action.x+8,action.y+(action.h-16)/2,2,entry.glyph,entry.enabled?ink:muted);
+        cloud_top_label(action.x+36,action.y+(action.h-19)/2,action.w-46,2,entry.enabled?ink:muted,cc_text((CcTextId)entry.label));
     }
     snprintf(caption,sizeof(caption),"%02u / %u",(unsigned)view->game_selected+1,(unsigned)saves_game_count());
-    fit_label(pane_x(compact_drawer,331),369,compact_drawer?122:102,1,ink,caption);
+    Rect position={feature.x+(feature.w-118)/2,proto_save_modal.y+5,118,20};
+    pill(position,8,icon_mix(cream,accent,24));
+    centered_notch_label(position.x+position.w/2,position.x+7,position.x+position.w-7,position.y+6,1,ink,caption);
     save_game_shoulder(pane_rect(compact_drawer,save_panel_prev),false,view->game_selected!=0);
     save_game_shoulder(pane_rect(compact_drawer,save_panel_next),true,view->game_selected+1<saves_game_count());
     shortcut_id(pane_rect(compact_drawer,proto_save_back),CC_TX_B_BACK_0208);
@@ -8346,6 +9351,7 @@ static void draw_proto_saves(const UiView *view)
         const bool focused=index==view->game_selected && !view->save_control;
         if(!game && !busy)continue;
         Rect box=sc_box(saved_library_card(i,grid));
+        if(!sc_row_visible(box))continue;
         const uint32_t fill=focused?beige:cream;
         if(game && !game->pending_icon && sc_card_copy(box,index,focused?accent:border,fill))continue;
         draw_saved_shelf_card(box,grid,game,focused,game&&saves_game_favorite(index),NULL,ICON_NONE);
@@ -8502,14 +9508,136 @@ static bool add_motion(Rect area, uint32_t color, MotionKind kind)
 }
 #endif
 
+/* All LAN indicators share effective material/palette and ordinary cached
+ * overlays. No statistics, protocol state or timings originate in this UI. */
+static uint32_t lan_fx_tone(CcLanFxRole role){return cc_lan_fx_tone(role,accent,muted,green,theme_error());}
+static unsigned lan_fx_paint(SDL_Renderer *out,const CcScrollPlan *plan,unsigned opacity){
+    if(!opacity)return 0;
+    if(out)return draw_value_layers(out,plan,opacity);
+    unsigned calls=0;for(unsigned i=0;i<plan->count;i++){
+        CcScrollLayer layer=plan->layers[i];
+        unsigned blend=(layer.color&255u)*opacity/255u;
+        layer.color=icon_mix(cream,layer.color,blend);
+        calls+=shared_scroll_layer(NULL,layer,true);
+    }return calls;
+}
+static unsigned lan_fx_activity_draw(SDL_Renderer *out,Rect r,unsigned ms,bool receive,uint32_t tone){
+    const CcScrollPlan plan=cc_lan_fx_activity(solid_style,r,ms,receive,tone,cream);
+    return lan_fx_paint(out,&plan,255);
+}
+static unsigned lan_fx_handshake_draw(SDL_Renderer *out,Rect r,unsigned ms,uint32_t tone){
+    const CcScrollPlan plan=cc_lan_fx_handshake(solid_style,r,ms,tone,cream);
+    return lan_fx_paint(out,&plan,255);
+}
+static void lan_handshake(Rect r,uint32_t tone){
+    if(notch_options&NOTCH_REDUCE_MOTION)return;
+    if(!add_motion(r,tone,MOTION_HANDSHAKE))lan_fx_handshake_draw(NULL,r,(unsigned)OSTicksToMilliseconds(OSGetSystemTime()),tone);
+}
+static unsigned lan_verify_packet_draw(SDL_Renderer *out,Rect area,unsigned ms,bool back,uint32_t tone){
+    const CcScrollPlan plan=cc_lan_fx_verify_packet(solid_style,area,ms,back,tone,cream);
+    return lan_fx_paint(out,&plan,255);
+}
+static void lan_verify_packet(Rect area,bool back){
+    if(notch_options&NOTCH_REDUCE_MOTION)return;
+    const uint32_t tone=lan_fx_tone(CC_LAN_PROBE);
+    if(!add_motion(area,tone,back?MOTION_PACKET_BACK:MOTION_PACKET_OUT))
+        lan_verify_packet_draw(NULL,area,(unsigned)OSTicksToMilliseconds(OSGetSystemTime()),back,tone);
+}
+static void lan_meter(Rect track,int percent,bool moving,CcLanFxRole role){
+    const uint32_t tone=lan_fx_tone(role);
+    const int at=percent<0?0:cc_value_at(track,(unsigned)percent,100);
+    const CcValuePlan plan=live_value_plan(track,at,false,true,false,border,tone);
+    draw_value_layers(NULL,&plan.rail,255);draw_value_layers(NULL,&plan.value,255);
+    if(!moving||(notch_options&NOTCH_REDUCE_MOTION))return;
+    Rect socket=track;socket.h=2;socket.y=track.y+(track.h-2)/2;
+    if(percent>=0)socket.w=at; /* activity never extends beyond measured bytes */
+    if(socket.w<8)return;
+    const uint32_t highlight=icon_mix(tone,ink,145);
+    const bool receive=role==CC_LAN_RECEIVE;
+    if(!add_motion(socket,highlight,receive?MOTION_LAN_ACTIVITY_IN:MOTION_LAN_ACTIVITY_OUT))
+        lan_fx_activity_draw(NULL,socket,(unsigned)OSTicksToMilliseconds(OSGetSystemTime()),receive,highlight);
+}
 static bool sending(SendState state);
 static bool notch_measured(const UiConnection *link);
 
 static const char *connection_type(const LanServer *device);
 static OSTime lan_arrival(const LanServer *peer,OSTime now);
+static void draw_local_copy(const UiView *view)
+{
+    const LocalCopyView *c=drive_local_copy_view();
+    label(54,76,764,3,ink,cc_text(CC_TX_LOCAL_COPY_ACTION));
+    fit_label(54,113,500,2,muted,c->game.game);
+    char storage[100];snprintf(storage,sizeof(storage),cc_text(CC_TX_LOCAL_COPY_STORAGE),c->game.usb?"USB":cc_text(CC_TX_CONSOLE_0309));
+    fit_label(556,114,262,1,muted,storage);
+    if(c->phase==LOCAL_COPY_SOURCE||c->phase==LOCAL_COPY_TARGET){
+        fit_label(54,138,764,1,accent,cc_text(c->phase==LOCAL_COPY_SOURCE?CC_TX_LOCAL_COPY_SOURCE:CC_TX_LOCAL_COPY_TARGET));
+        const size_t first=local_copy_first_row(c);
+        for(unsigned i=0;i<LOCAL_COPY_ROWS&&first+i<c->count;i++){
+            size_t index=first+i;const LocalCopyAccount *a=&c->accounts[index];Rect r=local_copy_row(i);
+            const bool enabled=local_copy_eligible(c,index),focus=enabled&&index==c->focus;
+            card(r,focus?accent:border,focus?beige:cream);if(focus)focus_line(r);
+            const uint32_t *avatar=saves_account_picture(a->id,a->name);
+            small_picture(r.x+10,r.y+7,40,avatar,ICON_MII);
+            char name[110];snprintf(name,sizeof(name),"%.64s  [%08X]",a->name,(unsigned)a->id);
+            fit_label(r.x+66,r.y+8,r.w-86,2,enabled?ink:muted,name);
+            char status[125],size[24];file_browser_size(size,sizeof(size),a->bytes);
+            if(c->phase==LOCAL_COPY_TARGET&&c->source<c->count&&c->accounts[c->source].id==a->id)
+                snprintf(status,sizeof(status),"%s",cc_text(CC_TX_LOCAL_COPY_SAME_ACCOUNT));
+            else if(a->ready)snprintf(status,sizeof(status),cc_text(CC_TX_LOCAL_COPY_READY),size);
+            else snprintf(status,sizeof(status),"%s",cc_text(CC_TX_LOCAL_COPY_UNAVAILABLE));
+            fit_label(r.x+66,r.y+32,r.w-86,1,enabled?accent:muted,status);
+        }
+        if(first)direction_button(local_copy_prev_box,false);
+        if(first+LOCAL_COPY_ROWS<c->count)direction_button(local_copy_next_box,true);
+        char pos[32];snprintf(pos,sizeof(pos),"%u/%u",(unsigned)(c->focus+1),(unsigned)c->count);
+        centered_notch_label(340,294,386,427,2,muted,pos);
+        if(c->count)draw_pad_hint_id(482,422,330,CC_TX_LOCAL_COPY_SELECT,false);
+    }else if(c->phase==LOCAL_COPY_REVIEW){
+        label(54,140,764,2,accent,cc_text(CC_TX_LOCAL_COPY_REVIEW));
+        const size_t indices[]={c->source,c->target};
+        for(unsigned i=0;i<2;i++)if(indices[i]<c->count){
+            const LocalCopyAccount *a=&c->accounts[indices[i]];Rect r={54+(int)i*387,170,377,96};
+            card(r,i?accent:border,cream);small_picture(r.x+12,r.y+15,66,saves_account_picture(a->id,a->name),ICON_MII);
+            char heading[120],size[24],id[20];file_browser_size(size,sizeof(size),a->bytes);
+            snprintf(heading,sizeof(heading),cc_text(i?CC_TX_LOCAL_COPY_TO:CC_TX_LOCAL_COPY_FROM),a->name);
+            cloud_wrap(r.x+90,r.y+10,r.w-102,2,ink,heading,2);
+            snprintf(id,sizeof(id),"%08X",(unsigned)a->id);
+            fit_label(r.x+90,r.y+56,r.w-104,1,muted,id);
+            fit_label(r.x+90,r.y+74,r.w-104,1,muted,size);
+        }
+        semantic_status_card((Rect){54,278,764,116},true,false,cream);
+        cloud_wrap(72,291,728,2,ink,cc_text(CC_TX_LOCAL_COPY_REPLACE),2);
+        cloud_wrap(72,346,728,1,muted,view->transfer.message[0]?view->transfer.message:cc_text(CC_TX_LOCAL_COPY_PRESERVE),2);
+        shortcut_id(local_copy_confirm_box,CC_TX_LOCAL_COPY_CONFIRM);
+    }else{
+        const bool result=c->phase==LOCAL_COPY_RESULT;
+        const Rect panel={54,161,764,229};
+        semantic_status_card(panel,result&&!c->success,false,cream);
+        const uint32_t color=result?(c->success?green:theme_error()):accent;
+        action_icon(78,183,4,result?(c->success?ICON_CHECK:ICON_INFO):ICON_COPY_SEND,color);
+        const CcTextId title=result?(c->success?CC_TX_LOCAL_COPY_OK:CC_TX_LOCAL_COPY_FAILED):
+            c->cancel_requested?CC_TX_LOCAL_COPY_CANCELLING:c->phase==LOCAL_COPY_SCAN?CC_TX_LOCAL_COPY_SCAN:
+            c->progress==101?CC_TX_LOCAL_COPY_ROLLBACK:c->stage>=2?CC_TX_LOCAL_COPY_APPLY:CC_TX_LOCAL_COPY_SNAPSHOT;
+        cloud_wrap(125,183,674,2,ink,cc_text(title),2);
+        if(result){
+            const char *description=c->error?cc_text((CcTextId)c->error):c->result[0]?cc_tr(c->result):cc_text(c->success?CC_TX_LOCAL_COPY_VERIFY_RESULT:CC_TX_LOCAL_COPY_FAILED);
+            cloud_wrap(75,239,714,2,ink,description,3);
+            if(c->backup[0]){char receipt[190];snprintf(receipt,sizeof(receipt),cc_text(CC_TX_LOCAL_COPY_BACKUP),c->backup);cloud_wrap(75,316,714,1,muted,receipt,2);}
+            if(drive_view()->restore.pending||drive_view()->restore.can_retry)
+                cloud_wrap(75,352,714,1,muted,cc_text(CC_TX_LOCAL_COPY_RECOVERY),2);
+        }else{
+            const int value=c->phase==LOCAL_COPY_RUNNING&&c->stage>=2&&c->progress<=100?(int)c->progress:-1;
+            progress_bar((Rect){77,267,718,8},value,color);
+            if(value>=0){char pct[24];snprintf(pct,sizeof(pct),"%d%%",value);centered_notch_label(436,77,795,284,2,color,pct);}
+            cloud_wrap(75,322,714,2,muted,cc_text(CC_TX_LOCAL_COPY_PRESERVE),2);
+        }
+    }
+    shortcut_id(local_copy_back_box,(c->phase==LOCAL_COPY_SCAN||c->phase==LOCAL_COPY_RUNNING)?CC_TX_B_CANCEL_0207:CC_TX_B_BACK_0206);
+}
 static void draw_transfer(const UiView *view)
 {
     const UiTransfer *t = &view->transfer;
+    if(t->page==TRANSFER_LOCAL_COPY){draw_local_copy(view);return;}
     const SaveItem *game = saves_game(view->game_selected);
     const SaveItem *profile = saves_profile(view->profile_selected);
     label(36, 96, 782, 3, ink, t->page==TRANSFER_LAN_REVIEW?cc_text(CC_TX_LAN_SLOT_REVIEW):t->multimedia ? cc_text(CC_TX_SEND_FILE_0416) : t->received ? cc_text(CC_TX_SEND_RECEIVED_BACKUP_0417) :
@@ -8684,7 +9812,7 @@ static void draw_transfer(const UiView *view)
                 char detail[118];
                 snprintf(detail,sizeof(detail),"%u%% · %.88s",tx->progress,tx->game);
                 fit_label(454,rect.y+4,293,2,ink,detail);
-                progress_bar((Rect){454,rect.y+23,292,4},tx->progress,accent);
+                lan_meter((Rect){454,rect.y+23,292,4},tx->progress,tx->state==UPLOADING&&!tx->paused&&!tx->pause_requested,CC_LAN_SEND);
             } else {
                 Rect state={rect.x+433,rect.y+5,283,32};
                 pill(state,8,icon_mix(fill,verified?green:accent,26));
@@ -8708,7 +9836,7 @@ static void draw_transfer(const UiView *view)
         if (!t->count)
             label(54, 221, 744, 2, muted, view->activity == UI_SCANNING ?
                   cc_text(CC_TX_SEARCHING_FOR_DEVICES_0226) : cc_text(CC_TX_OPEN_LAN_CONNECTION_ON_ANDROID_OR_PC_A_0110));
-        if (view->activity == UI_SCANNING) activity_line(36,371,782);
+        if(view->activity==UI_SCANNING)lan_meter((Rect){36,371,782,6},-1,true,CC_LAN_SEARCH);
         shortcut_id(host_button,view->wiimote_control?
             (view->activity==UI_SCANNING?CC_TX_LAN_Y_CANCEL_SEARCH_3052:CC_TX_LAN_Y_SEARCH_3053):
             (view->activity==UI_SCANNING?CC_TX_LAN_X_CANCEL_SEARCH_3051:CC_TX_X_FIND_DEVICES_1103));
@@ -8810,11 +9938,11 @@ static unsigned connection_bars(const UiConnection *link)
 static void draw_connection_bars(int x,int y,unsigned bars)
 {
     const uint32_t quality=bars>=3?green:bars==2?theme_warning():theme_error();
-    for(unsigned i=0;i<4;++i) {
-        int h=4+3*(int)i;
-        Rect bar={x+7*(int)i,y-h,5,h};
-        pill(bar,1,i<bars?quality:icon_mix(cream,ink,130));
-        if(i>=bars && h>4)pill((Rect){bar.x+1,bar.y+1,bar.w-2,bar.h-2},0,cream);
+    for(unsigned i=0;i<4;++i){
+        int h=4+3*(int)i;Rect bar={x+7*(int)i,y-h,5,h};
+        CcScrollPlan plan={0};cc_lan_fx_mark(&plan,solid_style,bar,i<bars?quality:icon_mix(cream,ink,130),cream);
+        if(i>=bars&&h>4)cc_scroll_add(&plan,(Rect){bar.x+1,bar.y+1,bar.w-2,bar.h-2},cream,cc_lan_fx_shape(solid_style),0);
+        lan_fx_paint(NULL,&plan,255);
     }
 }
 /* A neutral travelling highlight means measuring, not a signal reading. */
@@ -8822,15 +9950,21 @@ static unsigned signal_scan_weight(unsigned ms,unsigned bar){
     unsigned t=(ms%1000u+1000u-(bar%4u)*155u)%1000u;
     return t<175?255u*t/175u:t<350?255u*(350u-t)/175u:0u;
 }
+static unsigned lan_signal_draw(SDL_Renderer *out,Rect area,unsigned ms,uint32_t tone){
+    unsigned calls=0;for(unsigned i=0;i<4;i++){
+        int h=4+3*(int)i;uint32_t color=icon_mix(border,tone,signal_scan_weight(ms,i));
+        CcScrollPlan plan={0};cc_lan_fx_mark(&plan,solid_style,(Rect){area.x+(int)i*7,area.y+area.h-h,5,h},color,cream);
+        calls+=lan_fx_paint(out,&plan,255);
+    }return calls;
+}
 static void draw_link_strength(int x,int y,unsigned bars,bool checking){
     if(!checking){draw_connection_bars(x,y,bars);return;}
     if(notch_options&NOTCH_REDUCE_MOTION){draw_connection_bars(x,y,0);return;}
 #ifndef CREAM_PERF_BASELINE
-    if(add_motion((Rect){x,y-13,26,13},accent,MOTION_SIGNAL_SCAN))return;
+    if(add_motion((Rect){x,y-13,26,13},lan_fx_tone(CC_LAN_PROBE),MOTION_SIGNAL_SCAN))return;
 #endif
     unsigned ms=(unsigned)OSTicksToMilliseconds(OSGetSystemTime());
-    for(unsigned i=0;i<4;++i){int h=4+3*i;uint32_t c=icon_mix(border,accent,signal_scan_weight(ms,i));
-        pill((Rect){x+(int)i*7,y-h,5,h},1,c);}
+    lan_signal_draw(NULL,(Rect){x,y-13,26,13},ms,lan_fx_tone(CC_LAN_PROBE));
 }
 static const char *connection_type(const LanServer *device)
 {
@@ -9285,7 +10419,7 @@ static void draw_notch_controls(const UiView *view)
             transfer.local_copy&&!transfer.waiting?cc_text(CC_TX_UP_SD_STAGE):
             transfer.percent<0?cc_text(CC_TX_QUEUED_0405):transfer.tab==DOCK_DOWNLOADS?cc_text(CC_TX_RECEIVING_0853):cc_text(CC_TX_SENDING_0413);
         if(transfer.reconnecting && !(notch_options&NOTCH_REDUCE_MOTION))
-            add_motion((Rect){x+10,38,50,4},accent,MOTION_HANDSHAKE);
+            lan_handshake((Rect){x+10,38,50,4},lan_fx_tone(CC_LAN_PROBE));
         int glyphw=transfer.cloud||transfer.local_copy?28:0;
         if(transfer.local_copy)sd_backup_cue((Rect){x+3,7,24,32},!transfer.paused&&!transfer.pause_requested&&!transfer.waiting,accent);
         else if(transfer.cloud)cloud_cue((Rect){x+3,7,24,32},transfer.tab==DOCK_DOWNLOADS,!transfer.paused&&!transfer.waiting,accent);
@@ -9536,9 +10670,10 @@ static void draw_queue(const UiView *view)
         } else if (!item) {
             action_icon(row.x+12,row.y+12,2,ICON_LAN,accent);
             fit_label(row.x+46,row.y+8,510,2,ink,view->notch_demo?cc_text(CC_TX_SAMPLE_SCREENSHOT_PNG_1163):lan_incoming_name());
-            unsigned progress = view->lan_receive_progress < 0 ? 0 : (unsigned)view->lan_receive_progress;
-            snprintf(text,sizeof(text),cc_text(CC_TX_RECEIVING_U_0856),progress);
+            if(view->lan_receive_progress>=0)snprintf(text,sizeof(text),cc_text(CC_TX_RECEIVING_U_0856),(unsigned)view->lan_receive_progress);
+            else snprintf(text,sizeof(text),"%s",cc_text(CC_TX_RECEIVING_0853));
             label(row.x+568,row.y+8,177,2,ink,text);
+            lan_meter((Rect){row.x+568,row.y+35,177,5},view->lan_receive_progress,true,CC_LAN_RECEIVE);
         } else {
             device_icon(48,row.y+16,"wiiu",accent,cream);
             if(item->local_copy)sd_backup_cue((Rect){78,row.y+7,54,39},sd_backup_active(item),accent);
@@ -9557,7 +10692,10 @@ static void draw_queue(const UiView *view)
             if (item->state == UPLOADING || item->state == RECONNECTING) snprintf(text,sizeof(text),"%s · %u%%",send_row_state(item),item->progress);
             else snprintf(text,sizeof(text),"%s",send_row_state(item));
             label(604,row.y+10,185,2,item->state == SENT ? green : ink,text);
-            if (item->state == PACKING) activity_line(604,row.y+36,178);
+            if(item->local_copy&&item->state==PACKING)activity_line(604,row.y+36,178);
+            else if(!item->local_copy&&item->state==PACKING)lan_meter((Rect){604,row.y+36,178,6},-1,!item->paused&&!item->pause_requested,CC_LAN_SEND);
+            else if(!item->local_copy&&item->state==UPLOADING)lan_meter((Rect){604,row.y+36,178,6},item->progress,!item->paused&&!item->pause_requested,CC_LAN_SEND);
+            else if(!item->local_copy&&item->state==RECONNECTING)lan_handshake((Rect){604,row.y+36,178,5},lan_fx_tone(CC_LAN_PROBE));
         }
     }
     sc_close();
@@ -9603,7 +10741,7 @@ static void draw_perf(void)
 }
 #endif
 
-typedef struct { int cable, sweep; bool flash, failed, active; unsigned opacity; } LanMapPulse;
+typedef struct { int cable, sweep; bool flash, failed, active, returning; unsigned opacity; } LanMapPulse;
 static LanMapPulse lan_map_pulse(const UiConnection *link, OSTime now)
 {
     LanMapPulse pulse = { .cable = -1, .sweep = -1 };
@@ -9629,6 +10767,7 @@ static LanMapPulse lan_map_pulse(const UiConnection *link, OSTime now)
         if (elapsed-out < OSMillisecondsToTicks(PROBE_HOLD_MS))
             pulse.sweep = (int)((elapsed-out)*1000/hold);
     } else if (link->probe_ok) {
+        pulse.returning=true;
         int u=now>=turn+out?1000:(int)((now-turn)*1000/out);
         pulse.cable = 1000-(int)((int64_t)u*u*(3000-2*u)/1000000);
         pulse.flash = now >= turn+out*9/10;
@@ -9670,22 +10809,27 @@ static OSTime lan_arrival(const LanServer *peer,OSTime now)
 static bool lan_gpu_motion(void)
 {
 #ifndef CREAM_PERF_BASELINE
-    return renderer && gpu_paint_notch && !capture;
+    return renderer && gpu_paint_notch && !capture && !(notch_options&NOTCH_REDUCE_MOTION);
 #else
     return false;
 #endif
 }
 
-static void lan_packet_dot(int x, int y, int t, bool failed);
+static void lan_packet_dot(int x,int y,int t,bool failed,bool returning,unsigned opacity);
+static unsigned lan_row_packet(SDL_Renderer *out,Rect track,const LanMapPulse *pulse){
+    CcScrollPlan plan=cc_lan_fx_row_packet(solid_style,track,pulse->cable,lan_fx_tone(pulse->failed?CC_LAN_ERROR:pulse->returning?CC_LAN_REPLY:CC_LAN_PROBE),cream);
+    return lan_fx_paint(out,&plan,pulse->opacity);
+}
 static void lan_draw_row_motion(const UiConnection *link, const LanMapPulse *pulse, Rect track)
 {
     pill(track,1,border);
-    if (lan_gpu_motion()) {
+    if(notch_options&NOTCH_REDUCE_MOTION)return;
+    if(lan_gpu_motion()&&(!sc_paint||(sc_point(track.x,track.y)&&sc_point(track.x+track.w-1,track.y+track.h-1)))) {
         lan_motion.kind=LAN_MOTION_ROW;
         lan_motion.link=*link;
         lan_motion.target=track;
     } else {
-        lan_packet_dot(track.x+pulse->cable*(track.w-2)/1000,track.y+1,pulse->cable,pulse->failed);
+        lan_row_packet(NULL,track,pulse);
     }
 }
 
@@ -9746,36 +10890,56 @@ static bool lan_gpu_ring(SDL_Renderer *out,const LanSearchWave *ring,uint32_t to
     }
     return SDL_RenderGeometry(out,NULL,v,N*4,indices,N*18)==0;
 }
+static unsigned lan_material_outline(SDL_Renderer *out,Rect rect,int radius,uint32_t color,unsigned opacity){
+    CcLanFxPoint points[25];unsigned n=cc_lan_fx_outline(solid_style,rect,radius,points);
+    if(n<2||!opacity)return 0;
+    const unsigned style=cc_scroll_style(solid_style,false);
+    const uint32_t tone=out?color:icon_mix(cream,color,opacity);
+    if(style==CC_SCROLL_PENCIL||style==CC_SCROLL_PRINT){
+        SDL_Rect marks[512];unsigned used=0;
+        /* Stable pencil/spot-ink marks, not random noise per frame. */
+        for(unsigned i=1;i<n;i++){
+            const int dx=points[i].x-points[i-1].x,dy=points[i].y-points[i-1].y;
+            int span=abs(dx)>abs(dy)?abs(dx):abs(dy);
+            if(!span)continue;
+            for(int t=0;t<span;t+=5){
+                int x=points[i-1].x+dx*t/span,y=points[i-1].y+dy*t/span;
+                if(out){if(used<sizeof(marks)/sizeof(marks[0]))marks[used++]=(SDL_Rect){x,y,2,style==CC_SCROLL_PRINT?2:1};}
+                else pill((Rect){x,y,2,style==CC_SCROLL_PRINT?2:1},0,tone);
+            }
+        }
+        if(out&&used){SDL_SetRenderDrawColor(out,tone>>24,tone>>16,tone>>8,(Uint8)opacity);SDL_RenderFillRects(out,marks,(int)used);return 1;}
+        return 0;
+    }
+    if(out){SDL_Point line[25];for(unsigned i=0;i<n;i++)line[i]=(SDL_Point){points[i].x,points[i].y};
+        SDL_SetRenderDrawColor(out,tone>>24,tone>>16,tone>>8,(Uint8)opacity);SDL_RenderDrawLines(out,line,(int)n);return 1;}
+    for(unsigned i=1;i<n;i++){
+        int x=points[i-1].x,y=points[i-1].y,bx=points[i].x,by=points[i].y;
+        int dx=abs(bx-x),dy=-abs(by-y),sx=x<bx?1:-1,sy=y<by?1:-1,err=dx+dy;
+        for(;;){horizontal(x,y,1,tone);if(x==bx&&y==by)break;int twice=2*err;
+            if(twice>=dy){err+=dy;x+=sx;}if(twice<=dx){err+=dx;y+=sy;}}
+    }
+    return 0;
+}
 static unsigned lan_draw_waves(SDL_Renderer *output,Rect own,OSTime now,bool discovery)
 {
     if(notch_options&NOTCH_REDUCE_MOTION)return 0;
     unsigned calls=0;
-    /* Steady inner teal outline keeps server status legible throughout its
-       cycle; scanning uses two brighter gold pulses, even while hosting. */
-    const bool dark=dark_mode;
-    const uint32_t flat=discovery?(dark?0xFFC45BFF:0xA3470CFF):(dark?0x53E9CAFF:0x087F72FF);
+    const unsigned style=cc_scroll_style(solid_style,false);
+    const uint32_t flat=lan_fx_tone(discovery?CC_LAN_SEARCH:CC_LAN_HOST);
     for(unsigned wave=0;wave<2u;++wave) {
         const unsigned elapsed=(unsigned)OSTicksToMilliseconds(now);
         LanSearchWave ring=discovery?lan_search_wave(own,elapsed,wave):lan_server_wave(own,elapsed);
         if(!discovery&&wave==0)ring=(LanSearchWave){{own.x-2,own.y-2,own.w+4,own.h+4},180,14,0};
         if(!ring.opacity)continue;
-        const Rect r=ring.bounds;
-        int x=r.x,y=r.y,w=r.w-1,h=r.h-1,rad=ring.radius;
-        int a=rad*3/10;
-        SDL_Point points[]={
-            {x+rad,y},{x+w-rad,y},{x+w-a,y+a},{x+w,y+rad},
-            {x+w,y+h-rad},{x+w-a,y+h-a},{x+w-rad,y+h},
-            {x+rad,y+h},{x+a,y+h-a},{x,y+h-rad},
-            {x,y+rad},{x+a,y+a},{x+rad,y}
-        };
-        const uint32_t tone=icon_mix(cream,flat,ring.opacity);
-        if(output) {
-            if(lan_gpu_ring(output,&ring,flat,discovery?1.8f:1.35f)){++calls;continue;}
-            SDL_SetRenderDrawColor(output,(tone>>24)&255,(tone>>16)&255,(tone>>8)&255,255);
-            SDL_RenderDrawLines(output,points,sizeof(points)/sizeof(points[0]));
-            ++calls;
-        } else for(size_t i=1;i<sizeof(points)/sizeof(points[0]);++i)
-            lan_wire_stroke(points[i-1].x,points[i-1].y,points[i].x,points[i].y,tone);
+        if(output&&(style==CC_SCROLL_AERO||style==CC_SCROLL_MUSIC)){
+            if(lan_gpu_ring(output,&ring,flat,discovery?1.8f:1.35f)){
+                ++calls;
+                if(style==CC_SCROLL_MUSIC&&lan_gpu_ring(output,&ring,icon_mix(flat,ink,108),.55f))++calls;
+                continue;
+            }
+        }
+        calls+=lan_material_outline(output,ring.bounds,ring.radius,flat,ring.opacity);
     }
     return calls;
 }
@@ -9783,13 +10947,10 @@ static unsigned lan_draw_waves(SDL_Renderer *output,Rect own,OSTime now,bool dis
 static unsigned lan_draw_search_waves(SDL_Renderer *output,Rect own,OSTime now)
 {return lan_draw_waves(output,own,now,true);}
 
-static void lan_packet_dot(int x, int y, int t, bool failed)
+static void lan_packet_dot(int x,int y,int t,bool failed,bool returning,unsigned opacity)
 {
-    const unsigned peak = (unsigned)(t < 500 ? t : 1000-t);
-    const int halo = 5 + (int)(peak*10/500), core = 3 + (int)(peak*5/500);
-    pill((Rect){x-halo,y-halo,2*halo,2*halo},halo,failed ? 0xD3837868 : 0xF4A74D73);
-    pill((Rect){x-core-1,y-core-1,2*core+2,2*core+2},core+1,0xFFF9EEFF);
-    pill((Rect){x-core,y-core,2*core,2*core},core,failed ? 0xA44338FF : 0x8F4E15FF);
+    CcScrollPlan plan=cc_lan_fx_packet(solid_style,x,y,t,lan_fx_tone(failed?CC_LAN_ERROR:returning?CC_LAN_REPLY:CC_LAN_PROBE),cream,ink);
+    lan_fx_paint(NULL,&plan,opacity);
 }
 static void proto_image(Rect area,const uint32_t *art,unsigned side,uint32_t bg)
 {
@@ -9836,10 +10997,12 @@ static void draw_notch(const UiView *view)
 
 /* One die-cut ticket and one hit rectangle, carried by the drawer while it moves. */
 static void draw_rail_ticket(const UiView *v,Rect r,bool open){
-    const uint32_t edge=icon_mix(ink,accent,115);
+    const bool printed=solid_style==MATERIAL_SERIGRAFIA;
+    const uint32_t rail_ink=printed&&!dark_mode?cream:ink;
+    const uint32_t edge=printed?rail_ink:icon_mix(ink,accent,115);
     /* Same paper as the rail: blend the left shoulder into the card instead
        of layering a second tinted handle over it. A perforated seam remains. */
-    const uint32_t rail_fill=solid_style==MATERIAL_ENAMEL?beige:cream;
+    const uint32_t rail_fill=printed?(dark_mode?icon_mix(background,0x000000FF,35):icon_mix(ink,accent,14)):solid_style==MATERIAL_ENAMEL?beige:cream;
     const Rect face={r.x-6,r.y,r.w+6,r.h};
     const int radius=material_radius(face,solid_style,true);
     if(open){
@@ -9854,7 +11017,7 @@ static void draw_rail_ticket(const UiView *v,Rect r,bool open){
             surface_shadow_profile(join,radius,false,dark_mode,solid_style);
             material_face(join,v->workspace_nav?accent:border,rail_fill,beige,solid_style,dark_mode,true,v->workspace_nav);
             sc_clip=old;
-            const int rim=(solid_style==MATERIAL_AERO?2:solid_style==MATERIAL_ENAMEL?3:1)+(v->workspace_nav?1:0);
+            const int rim=(solid_style==MATERIAL_AERO||solid_style==MATERIAL_GRAFITO||solid_style==MATERIAL_SERIGRAFIA?2:solid_style==MATERIAL_ENAMEL?3:1)+(v->workspace_nav?1:0);
             for(int y=r.y+rim;y<r.y+r.h-rim;y++){
                 /* Opaque bridge erases the rail's former exterior rim.
                  * Sample the real rail face so Aero's fill remains continuous. */
@@ -9865,7 +11028,10 @@ static void draw_rail_ticket(const UiView *v,Rect r,bool open){
                 const int right=r.x+r.w-rim-trim;
                 uint32_t paper=source>=0&&source<WIDTH?notch_under_pixel(source,y):rail_fill;
                 int start=source>=0?source:r.x-rim;
-                horizontal(start,y,right-start,paper);
+                if(solid_style==MATERIAL_GRAFITO){
+                    const Rect paper_origin={r.x-175+rim,70+rim,0,0};
+                    graphite_span(graphite_tile(rail_fill),paper_origin,0,start,right,y);
+                }else horizontal(start,y,right-start,paper);
             }
         }
     }else{
@@ -9891,14 +11057,14 @@ static void draw_rail_ticket(const UiView *v,Rect r,bool open){
             hud_pixel(x-1,cy+i,edge,88);hud_pixel(x+3,cy+i,edge,88);
         }
     }
-    const PadButton key=v->wiimote_control?PAD_PLUS:PAD_ZL;
+    const PadButton key=v->nunchuk_control?PAD_ZL:v->wiimote_control?PAD_PLUS:PAD_ZL;
     draw_pad_button(r.x+(r.w-pad_width(key))/2,r.y+r.h/2-11,key,pad_colors(open));
     material_content_end(clip);
 }
 #include "elastic_rail.h"
 static NavMark nav_selection,nav_cursor;
 static bool nav_cursor_owned;
-static unsigned nav_dark_alpha(void){return dark_mode?82u:47u;}
+static unsigned nav_dark_alpha(void){return solid_style==MATERIAL_SERIGRAFIA?(dark_mode?62u:94u):(dark_mode?82u:47u);}
 static void nav_sync(const UiView *view,unsigned active,uint64_t ms,bool visible){
     bool reduced=(notch_options&NOTCH_REDUCE_MOTION)||!visible;
     nav_mark_update(&nav_selection,(int)active,ms,NAV_SELECTION_MS,reduced);
@@ -9943,19 +11109,26 @@ static void draw_workspace_rail(const UiView *view,unsigned active)
     sc_rail_ready=false;
     const int slide=compact_drawer?rail_motion.px-DRAWER_TRAVEL:0;
     const uint64_t ms=OSTicksToMilliseconds(OSGetSystemTime());
-    const bool retro=solid_style==MATERIAL_ENAMEL;
-    const uint32_t rail_fill=retro?beige:cream;
+    const bool retro=solid_style==MATERIAL_ENAMEL,printed=solid_style==MATERIAL_SERIGRAFIA;
+    const uint32_t rail_fill=printed?(dark_mode?icon_mix(background,0x000000FF,35):icon_mix(ink,accent,14)):retro?beige:cream;
+    const uint32_t rail_ink=printed&&!dark_mode?cream:ink;
     /* The classic surface meets the screen's left and bottom edges.
        Its hidden rounded caps and shadow cannot intrude on other cards. */
     const Rect rail=compact_drawer?(Rect){slide-13,70,175,408}:(Rect){-24,70,186,HEIGHT-70+24};
     card(rail,view->workspace_nav?accent:border,rail_fill);
+    if(printed){
+        const unsigned screen=material_content_begin(rail,solid_style,false,view->workspace_nav,2);
+        serigraphy_screen((Rect){rail.x+6,rail.y+6,40,18},rail_ink,88u,false);
+        serigraphy_screen((Rect){rail.x+6,rail.y+rail.h-32,48,26},rail_ink,86u,true);
+        material_content_end(screen);
+    }
     /* GPU draws just one selected fill on the already painted neutral rail.
        Software and captures draw the same mark beneath the row ink. */
     if(!renderer||capture){
         if(!capture)nav_sync(view,active,ms,true);
         ElasticRail mark=capture?nav_mark_target((int)active):nav_mark_frame(&nav_selection,ms,NAV_SELECTION_MS);
         Rect r=nav_mark_rect(mark,slide);
-        uint32_t fill=icon_mix(rail_fill,0x000000FF,nav_dark_alpha());
+        uint32_t fill=icon_mix(rail_fill,printed?accent:0x000000FF,nav_dark_alpha());
         const int radius=material_radius(r,solid_style,true);
         if(retro)retro_fill(r,radius,fill);else pill(r,radius,fill);
     }
@@ -9964,11 +11137,11 @@ static void draw_workspace_rail(const UiView *view,unsigned active)
         Rect rect=proto_nav_row(i);rect.x+=slide;
         /* One optical centerline for all eight entries; SD is not a smaller text row. */
         const unsigned clip=material_content_begin(rect,solid_style,true,false,0);
-        proto_glyph((Rect){rect.x+6,rect.y+(rect.h-23)/2,23,23},proto_icons[i],24,ink);
+        proto_glyph((Rect){rect.x+6,rect.y+(rect.h-23)/2,23,23},proto_icons[i],24,rail_ink);
         const int tx=rect.x+34,tw=rect.w-41;
-        if(!draw_font_mode(body_font,tx,rect.y,tw,rect.h,ink,names[i],false,true)){
+        if(!draw_font_mode(body_font,tx,rect.y,tw,rect.h,rail_ink,names[i],false,true)){
             const int fs=strlen(names[i])*12u>(unsigned)tw?1:2;
-            label(tx,rect.y+(rect.h-7*fs)/2,tw,fs,ink,names[i]);
+            label(tx,rect.y+(rect.h-7*fs)/2,tw,fs,rail_ink,names[i]);
         }
         material_content_end(clip);
     }
@@ -9980,12 +11153,12 @@ static void draw_workspace_rail(const UiView *view,unsigned active)
         Rect toggle=proto_nav_toggle;toggle.x+=slide;
         card(toggle,view->workspace_nav?accent:border,view->workspace_nav?beige:cream);
         const unsigned clip=material_content_begin(toggle,solid_style,false,view->workspace_nav,0);
-        draw_pad_button(toggle.x+7,448,view->wiimote_control?PAD_PLUS:PAD_ZL,pad_colors(view->workspace_nav));
+        draw_pad_button(toggle.x+7,448,view->nunchuk_control?PAD_ZL:view->wiimote_control?PAD_PLUS:PAD_ZL,pad_colors(view->workspace_nav));
         fit_label(toggle.x+45,452,toggle.w-52,1,ink,cc_text(CC_TX_NAVIGATION_0625));
         material_content_end(clip);
     }
     if(compact_drawer){
-        centered_notch_label(slide+81,slide+12,slide+150,454,1,muted,CREAM_UPDATE_VERSION);
+        centered_notch_label(slide+81,slide+12,slide+150,454,1,printed?rail_ink:muted,CREAM_UPDATE_VERSION);
         draw_rail_ticket(view,rail_tab(),true);
     }
     if(view->notch_demo)draw_sim_lock(view);
@@ -10150,9 +11323,9 @@ static void draw_connections(const UiView *view)
         const Rect target=lan_visible_card(slot);
         const UiConnection *link=index<view->connection_count ? &view->connections[index] : NULL;
         const LanMapPulse pulse=link ? lan_map_pulse(link,now) : (LanMapPulse){.cable=-1,.sweep=-1};
-        if(pulse.active) { active=pulse; active_slot=slot; }
+        if(pulse.active&&!(notch_options&NOTCH_REDUCE_MOTION)) { active=pulse; active_slot=slot; }
         const bool failed=link&&(pulse.failed||!strcmp(link->status,"Sin respuesta")||!strcmp(link->status,"Desconectado"));
-        const uint32_t cable=failed?theme_error():pulse.active?theme_warning():
+        const uint32_t cable=failed?theme_error():pulse.active?lan_fx_tone(pulse.returning?CC_LAN_REPLY:CC_LAN_PROBE):
             link?icon_mix(border,accent,142):icon_mix(cream,accent,113);
         int px,py;lan_point(own,target,slot,0,&px,&py);
         for(int t=40;t<=1000;t+=40) {
@@ -10171,13 +11344,13 @@ static void draw_connections(const UiView *view)
         const bool server=receiving || (!sending && view->hosting);
         const uint32_t tone=server?green:accent;
         const uint32_t fill=server?theme_fill(0xE3EFE5FF,green):cream;
-        card(own,!gpu_motion && active.flash?0xF4A74DFF:tone,fill);
+        card(own,!gpu_motion && active.flash?lan_fx_tone(CC_LAN_REPLY):tone,fill);
         pill((Rect){own.x+10,own.y+17,own.w-20,35},8,icon_mix(fill,tone,36));
         action_icon(own.x+18,own.y+27,2,ICON_LAN,ink);
         fit_label(own.x+42,own.y+30,own.w-48,1,ink,
             receiving&&sending?cc_text(CC_TX_SERVER_AND_CLIENT_0929):server?cc_text(CC_TX_LAN_SERVER_0927):sending?cc_text(CC_TX_LAN_CLIENT_0283):cc_text(CC_TX_WII_U_ON_LAN_1097));
         if((view->activity==UI_VERIFYING || view->activity==UI_RECONNECTING) && !(notch_options&NOTCH_REDUCE_MOTION))
-            add_motion((Rect){own.x+22,own.y+own.h-45,own.w-44,5},tone,MOTION_HANDSHAKE);
+            lan_handshake((Rect){own.x+22,own.y+own.h-45,own.w-44,5},lan_fx_tone(CC_LAN_PROBE));
         const int cx=own.x+own.w/2,y=own.y+55;
         pill((Rect){cx-40,y,80,70},15,icon_mix(fill,tone,42));
         /* Console and GamePad silhouette, distinct from the remote device badges. */
@@ -10199,15 +11372,16 @@ static void draw_connections(const UiView *view)
         const OSTime arrival=lan_arrival(peer,now);
         lan_motion.arrivals[slot]=arrival;
         const unsigned elapsed=(unsigned)OSTicksToMilliseconds(now-arrival);
-        const uint32_t edge=(!(notch_options&NOTCH_REDUCE_MOTION)&&!gpu_motion&&elapsed<440)?
+        uint32_t edge=(!(notch_options&NOTCH_REDUCE_MOTION)&&!gpu_motion&&elapsed<440)?
             icon_mix(selected?accent:border,accent,(440-elapsed)*180/440):selected?accent:border;
+        if(!gpu_motion&&slot==active_slot&&active.failed)edge=icon_mix(edge,lan_fx_tone(CC_LAN_ERROR),active.opacity);
         card(target,edge,fill);
         if(selected)focus_line(target);
         if(!gpu_motion&&slot==active_slot&&active.sweep>=0) {
             const int n=active.sweep*(target.w-16)/1000;
             const int x=slot%2?target.x+8+n:target.x+target.w-8-n;
             const int left=x-16<target.x+2?target.x+2:x-16,right=x+16>target.x+target.w-2?target.x+target.w-2:x+16;
-            if(right>left)pill((Rect){left,target.y+3,right-left,target.h-6},5,theme_fill(0xF8D58EFF,theme_warning()));
+            if(right>left){CcScrollPlan plan={0};cc_lan_fx_mark(&plan,solid_style,(Rect){left,target.y+2,right-left,3},lan_fx_tone(CC_LAN_PROBE),cream);lan_fx_paint(NULL,&plan,180);}
         }
         const unsigned bars=link?connection_bars(link):0;
         const uint32_t tone=bars>=3?green:bars==2?theme_warning():bars==1?theme_error():accent;
@@ -10219,7 +11393,7 @@ static void draw_connections(const UiView *view)
         if(link)connection_detail(link,status,sizeof(status));
         else snprintf(status,sizeof(status),"%s",connection_type(peer));
         fit_label(target.x+43,target.y+30,target.w-(link?77:51),1,ink,ip_open?peer->host:status);
-        if(link)draw_link_strength(target.x+target.w-34,target.y+45,bars,slot==active_slot&&active.cable>=0);
+        if(link)draw_link_strength(target.x+target.w-34,target.y+45,bars,!strcmp(link->status,"Probando."));
         else if(!ip_open) fit_label(target.x+43,target.y+43,target.w-51,1,muted,cc_text(CC_TX_NOT_MEASURED_0953));
         Rect ip=lan_map_peer_ip(target),action=lan_map_action_for(target,view->lan_private_ips);
         pill((Rect){target.x+6,action.y-4,target.w-12,32},8,icon_mix(fill,tone,24));
@@ -10243,7 +11417,7 @@ static void draw_connections(const UiView *view)
         }
     } else if(active_slot<LAN_MAP_CARDS&&active.cable>=0) {
         int x,y;lan_point(own,lan_visible_card(active_slot),active_slot,active.cable,&x,&y);
-        lan_packet_dot(x,y,active.cable,active.failed);
+        lan_packet_dot(x,y,active.cable,active.failed,active.returning,active.opacity);
     }
     {
         char peers[64];snprintf(peers,sizeof(peers),cc_text(CC_TX_LAN_FOUND_COUNT),(unsigned)total);
@@ -10417,17 +11591,15 @@ static void draw_gallery_film(bool full)
 
 static void player_pause_glyph(int x,int y,uint32_t color)
 {
-    pill((Rect){x-5,y-7,4,14},2,color);
-    pill((Rect){x+2,y-7,4,14},2,color);
+    action_icon(x-8,y-8,2,ICON_PAUSE,color);
 }
 static void player_skip_glyph(int x,int y,bool forward,uint32_t color)
 {
-    const int dir=forward?1:-1;
-    for(int i=-6;i<=6;++i) {
-        const int span=11-(i<0?-i:i)*11/7;
-        horizontal(forward?x-7:x+7-span,y+i,span,color);
-    }
-    pill((Rect){x+(forward?5:-7),y-7,3,14},1,color);
+    action_icon(x-8,y-8,2,forward?ICON_SKIP_NEXT:ICON_SKIP_PREV,color);
+}
+static void player_seek_glyph(int x,int y,bool forward,uint32_t color)
+{
+    action_icon(x-8,y-8,2,forward?ICON_SEEK_FWD:ICON_SEEK_BACK,color);
 }
 static void draw_video_controls(bool full)
 {
@@ -10455,13 +11627,14 @@ static void draw_video_controls(bool full)
     if(ready) {
         pill(layout.back,13,icon_mix(rail,tone,44));
         pill(layout.forward,13,icon_mix(rail,tone,44));
-        player_skip_glyph(layout.back.x+15,cy,false,pale);
-        player_skip_glyph(layout.forward.x+83,cy,true,pale);
+        player_seek_glyph(layout.back.x+15,cy,false,pale);
+        player_seek_glyph(layout.forward.x+83,cy,true,pale);
         fit_label(layout.back.x+28,cy-8,62,2,pale,cc_text(CC_TX_10S_1244));
         fit_label(layout.forward.x+9,cy-8,64,2,pale,cc_text(CC_TX_10S_1245));
     }
     int pos=video_position(),length=video_duration();
     if(pos<0)pos=0;
+    if(length>0&&pos>length)pos=length;
     char elapsed[16],total[16];
     snprintf(elapsed,sizeof(elapsed),"%d:%02d",pos/60000,(pos/1000)%60);
     if(length>0)snprintf(total,sizeof(total),"%d:%02d",length/60000,(length/1000)%60);
@@ -10469,16 +11642,13 @@ static void draw_video_controls(bool full)
     const Rect track=gallery_video_progress_track(layout);
     fit_label(track.x,layout.bar.y+3,90,2,pale,elapsed);
     fit_label(track.x+track.w-80,layout.bar.y+3,80,2,pale,total);
-    pill(track,2,icon_mix(rail,tone,61));
+    const CcValuePlan progress=live_value_plan(track,cc_value_at(track,pos,length>0?(uint64_t)length:0),false,true,length>0,rail,tone);
+    draw_value_layers(NULL,&progress.rail,255);
     bool overlay_progress=false;
 #ifndef CREAM_PERF_BASELINE
     overlay_progress=gpu_clip_build && gpu_clip_picture.w && status==VIDEO_PLAYING;
 #endif
-    if(length>0 && !overlay_progress) {
-        int w=pos>=length?track.w:(int)((int64_t)pos*track.w/length);
-        if(w>0)pill((Rect){track.x,track.y,w,track.h},2,tone);
-        pill((Rect){track.x+w-4,track.y-2,8,8},4,tone);
-    }
+    if(length>0&&!overlay_progress)draw_value_layers(NULL,&progress.value,255);
 }
 
 static const char *video_caption(void)
@@ -10514,7 +11684,8 @@ static void draw_clip_audio(Rect area,bool full,VideoStatus state)
     const int column=full?300:246,span=full?90:56;
     unsigned levels[AUDIO_SPECTRUM_BARS]={0};
     if(state==VIDEO_PLAYING)audio_music_spectrum(levels);
-    fit_label(x,slot.y+7,column,full?3:2,text,state==VIDEO_PAUSED?cc_text(CC_TX_PAUSED_0408):state==VIDEO_END?cc_text(CC_TX_AUDIO_FINISHED_0195):cc_text(CC_TX_PLAYING_AUDIO_0886));
+    fit_label(x,slot.y+7,column,full?3:2,text,state==VIDEO_PAUSED?cc_text(CC_TX_PAUSED_0408):state==VIDEO_END?cc_text(CC_TX_AUDIO_FINISHED_0195):
+        state==VIDEO_IDLE||state==VIDEO_LOADING?cc_text(CC_TX_LOADING_AUDIO_0264):cc_text(CC_TX_PLAYING_AUDIO_0886));
     const MediaItem *item=media_item(media_selected());
     if(full && item)fit_label(x,slot.y+34,column,1,muted,item->name);
     pill((Rect){x-7,y-span-4,column+4,span+20},10,icon_mix(base,tone,20));
@@ -10527,7 +11698,8 @@ static void draw_clip_audio(Rect area,bool full,VideoStatus state)
 
 static bool clip_audio_ready(VideoStatus state)
 {
-    return state==VIDEO_PLAYING || state==VIDEO_PAUSED || state==VIDEO_END;
+    return state==VIDEO_PLAYING || state==VIDEO_PAUSED || state==VIDEO_END ||
+        ((state==VIDEO_IDLE||state==VIDEO_LOADING)&&audio_preview_art(false,NULL,NULL));
 }
 
 static bool defer_clip_picture(Rect area,unsigned w,unsigned h)
@@ -10920,7 +12092,7 @@ static void draw_proto_gallery(const UiView *view)
             i==filter && (i!=MEDIA_ANY || src==MEDIA_SOURCE_ALL),view->gallery_filter_nav && i==view->gallery_filter_cursor,
             i==MEDIA_ANY?MEDIA_SOURCE_ALL:src,i);
     gallery_filter_button(proto_media_filter(MEDIA_FILTER_COUNT),cc_text(CC_TX_RECEIVED_0850),ICON_TRAY,src==MEDIA_SOURCE_RECEIVED,view->gallery_filter_nav&&view->gallery_filter_cursor==MEDIA_FILTER_COUNT,MEDIA_SOURCE_RECEIVED,filter);
-    gallery_filter_button(proto_media_filter(MEDIA_FILTER_COUNT+1),cc_text(CC_TX_SCREENSHOTS_0262),ICON_GAMEPAD,src==MEDIA_SOURCE_CAPTURES,view->gallery_filter_nav&&view->gallery_filter_cursor==MEDIA_FILTER_COUNT+1,MEDIA_SOURCE_CAPTURES,filter);
+    gallery_filter_button(proto_media_filter(MEDIA_FILTER_COUNT+1),cc_text(CC_TX_SCREENSHOTS_0262),ICON_CAMERA,src==MEDIA_SOURCE_CAPTURES,view->gallery_filter_nav&&view->gallery_filter_cursor==MEDIA_FILTER_COUNT+1,MEDIA_SOURCE_CAPTURES,filter);
     }
     gallery_apply_bookmark(view,SC_GALLERY,120);
     const size_t first=sc_open(SC_GALLERY,(Rect){compact_drawer?48:167,164,compact_drawer?797:673,234},120,3,2,0,media_count(),media_first_visible()),count=media_count(),current=media_selected();
@@ -10930,6 +12102,7 @@ static void draw_proto_gallery(const UiView *view)
         const MediaItem *item=media_item(index);
         if(!item)continue;
         Rect box=sc_box(proto_media_cell(slot));
+        if(!sc_row_visible(box))continue;
         bool selected=index==current,marked=media_marked(index);
         if(!selected && sc_card_copy(box,index,marked?green:border,cream))continue;
         card(box,marked?green:selected?accent:border,selected?beige:cream);
@@ -11347,6 +12520,7 @@ static void draw_activity(const UiView *view)
     const DriveView *drive=drive_view();
     for(size_t i=0;i<(size_t)(HISTORY_VISIBLE+sc_extra) && first+i<count;++i){
         size_t ordinal=ui_activity_ordinal(view,first+i);Rect box=sc_box(history_card_rect((unsigned)i));
+        if(!sc_row_visible(box))continue;
         const bool focused=first+i==selected&&view->activity_filter_focus<0;
         const bool failed=activity_row_state(view,ordinal)==ACT_ISSUE;
         const uint32_t fill=failed?error_surface(focused?beige:cream,focused):focused?beige:cream;
@@ -11776,15 +12950,20 @@ static void draw_touch_fx(SDL_Renderer *out,const TouchFx *fx,uint64_t now)
 {
     const bool reduce=(notch_options&NOTCH_REDUCE_MOTION)!=0;
     if(!touch_fx_visual(fx,now,reduce))return;
-    const uint32_t inked=icon_mix(ink,accent,115),glow=icon_mix(cream,accent,168);
+    const OSTime tick=OSGetSystemTime();
+    const unsigned live=music_input_strength(CC_MUSIC_INPUT_TOUCH,tick,reduce),
+        trail_live=music_input_strength(CC_MUSIC_INPUT_TRAIL,tick,reduce);
+    const uint32_t inked=music_input_tone(icon_mix(ink,accent,115),live,tick,3),
+        glow=music_input_tone(icon_mix(cream,accent,168),live,tick,3),
+        trail_glow=music_input_tone(icon_mix(cream,accent,168),trail_live,tick,2);
     if(!reduce && control_prefs.touch_click && fx->has_press && !fx->dragged && now-fx->down_at<TOUCH_PULSE_MS) {
         const unsigned left=TOUCH_PULSE_MS-(unsigned)(now-fx->down_at);
         const unsigned opacity=input_effect_alpha(control_prefs.touch_click,
             left*left*175u/(TOUCH_PULSE_MS*TOUCH_PULSE_MS));
         const int radius=7+(int)(17*(TOUCH_PULSE_MS*TOUCH_PULSE_MS-left*left)/(TOUCH_PULSE_MS*TOUCH_PULSE_MS));
         hud_ring(out,fx->start_x,fx->start_y,radius-1,24,inked,opacity/2);
-        hud_ring(out,fx->start_x,fx->start_y,radius,24,glow,opacity);
-        if(dark_mode)hud_spotlight(out,fx->start_x,fx->start_y,icon_mix(0xffffffffu,accent,112),opacity/2,19);
+        hud_ring(out,fx->start_x,fx->start_y,radius,24,glow,cc_music_input_alpha(opacity,live));
+        if(dark_mode)hud_spotlight(out,fx->start_x,fx->start_y,music_input_tone(icon_mix(0xffffffffu,accent,112),live,tick,3),cc_music_input_alpha(opacity/2,live),19);
     }
     if(!reduce && control_prefs.touch_trail && fx->dragged && fx->count) {
         const unsigned first=(fx->next+TOUCH_TRAIL_LIMIT-fx->count)%TOUCH_TRAIL_LIMIT;
@@ -11795,18 +12974,20 @@ static void draw_touch_fx(SDL_Renderer *out,const TouchFx *fx,uint64_t now)
                touch_fx_distance(b->x-a->x,b->y-a->y)>180)continue;
             const unsigned left=TOUCH_TRAIL_MS-age,opacity=input_effect_alpha(control_prefs.touch_trail,
                 left*left*192/(TOUCH_TRAIL_MS*TOUCH_TRAIL_MS));
-            hud_round_stroke(out,a->x,a->y,b->x,b->y,glow,opacity,2+(int)control_prefs.touch_trail);
+            hud_round_stroke(out,a->x,a->y,b->x,b->y,trail_glow,cc_music_input_alpha(opacity,trail_live),2+(int)control_prefs.touch_trail);
         }
         const TouchPoint *tip=&fx->trail[(fx->next+TOUCH_TRAIL_LIMIT-1)%TOUCH_TRAIL_LIMIT];
         if(fx->accepted && now-tip->at<100 && touch_fx_distance(tip->x-fx->x,tip->y-fx->y)<90)
-            hud_round_stroke(out,tip->x,tip->y,fx->x,fx->y,glow,
-                input_effect_alpha(control_prefs.touch_trail,180),2+(int)control_prefs.touch_trail);
+            hud_round_stroke(out,tip->x,tip->y,fx->x,fx->y,trail_glow,
+                cc_music_input_alpha(input_effect_alpha(control_prefs.touch_trail,180),trail_live),2+(int)control_prefs.touch_trail);
     }
     if(fx->accepted) {
         const uint64_t age=now-fx->down_at;
         const bool hold=!reduce && control_prefs.touch_hold && !fx->dragged && age>=80;
         const int radius=hold?4:3;
-        const unsigned click_alpha=input_effect_alpha(control_prefs.touch_click,221);
+        const unsigned click_alpha=cc_music_input_alpha(input_effect_alpha(control_prefs.touch_click,221),live);
+        if(live&&control_prefs.touch_click)hud_spotlight(out,fx->x,fx->y,music_frame_tint(tick,3),
+            input_effect_alpha(control_prefs.touch_click,live*48u/100u),12+(int)live/12);
         if(hold && dark_mode) {
             const unsigned grow=age>=700?700:(unsigned)age;
             hud_spotlight(out,fx->x,fx->y,icon_mix(0xffffffffu,accent,112),
@@ -11906,29 +13087,41 @@ static unsigned rest_plus_shape(int x,int y,unsigned style)
     }
     return y>68 || px*px+dy*dy>31*31?2:1;
 }
-static uint32_t rest_plus_pixel(int x,int y,unsigned style,uint32_t face,uint32_t edge,uint32_t legend)
+static uint32_t rest_plus_pixel(int x,int y,unsigned style,unsigned material,unsigned pressure,uint32_t face,uint32_t edge,uint32_t legend)
 {
     unsigned r=0,g=0,b=0,n=0;
-    const uint32_t gloss=icon_mix(face,0xffffffffu,y<7?(unsigned)(7-y)*7:0);
+    const unsigned family=style>=10?(style-10)/2:style==3?CONTROL_WIIU:style;
+    const CcKeyFace actual=cc_key_face(material,REST_PLUS_W,REST_PLUS_H,pressure);
+    const int move_x=(actual.l+actual.r)/4-REST_PLUS_W*2,move_y=(actual.t+actual.b)/4-REST_PLUS_H*2;
+    uint32_t paint=icon_mix(face,0xffffffffu,material==CC_KEY_AERO&&y<7?(unsigned)(7-y)*9:0);
+    uint32_t rim=edge,shadow=icon_mix(face,edge,material==CC_KEY_RETRO?192:128);
+    if(material==CC_KEY_GRAPHITE){paint=graphite_paper_pixel(face,x,y,1);rim=graphite_paper_pixel(edge,x,y,2);}
+    else if(material==CC_KEY_PRINT&&x%4==1&&y%4==1)paint=icon_mix(face,edge,36);
     for(int sy=0;sy<4;++sy)for(int sx=0;sx<4;++sx) {
-        const unsigned part=rest_plus_shape(x*4+sx,y*4+sy,style);
+        const unsigned part=cc_key_part_state(material,family,family==CONTROL_WIIU,REST_PLUS_W,REST_PLUS_H,x*8+2*sx+1,y*8+2*sy+1,pressure);
         if(!part)continue;
-        const uint32_t c=part==1?gloss:part==2?edge:legend;
+        const bool symbol=part==CC_KEY_FACE&&rest_plus_shape(x*4+sx-move_x,y*4+sy-move_y,style)==3;
+        const uint32_t c=symbol?legend:part==CC_KEY_FACE?paint:part==CC_KEY_RIM?rim:shadow;
         ++n;r+=c>>24;g+=(c>>16)&255;b+=(c>>8)&255;
     }
     return n?((r/n)<<24)|((g/n)<<16)|((b/n)<<8)|(n*255/16):0;
 }
-static void draw_rest_key(SDL_Renderer *out,Rect area,bool resting,bool held,bool allowed,bool minus)
+static void draw_rest_key(SDL_Renderer *out,Rect area,const UiView *view,bool allowed,bool minus)
 {
-    const unsigned style=render_nunchuk?10+2*ui_controller_style()+(minus?1:0):minus?3:render_wiimote?CONTROL_WIIU:ui_controller_style();
+    const bool resting=view->resting;
+    const unsigned style=view->nunchuk_control?10+2*ui_controller_style()+(minus?1:0):minus?3:view->wiimote_control?CONTROL_WIIU:ui_controller_style();
+    const PadButton key=view->nunchuk_control?(minus?PAD_ZL:PAD_ZR):(minus?PAD_MINUS:PAD_PLUS);
+    const unsigned step=(view->controller_press[key]+15u)/32u,pressure=step>=8?255:step*32;
+    const unsigned material=key_material(),cache_key=style|(material<<8)|(step<<16);
     const unsigned slot=(out && out==pad_renderer)+(minus?2:0);
-    const uint32_t face=resting?icon_mix(0x26202aff,accent,82):held?icon_mix(cream,accent,80):cream;
-    const uint32_t edge=resting?icon_mix(accent,0xddbb9aff,66):icon_mix(ink,accent,158);
+    const uint32_t base=resting?icon_mix(0x26202aff,accent,82):cream;
+    const uint32_t face=icon_mix(base,accent,pressure*80u/255u);
+    const uint32_t edge=material==CC_KEY_MUSIC?accent:resting?icon_mix(accent,0xddbb9aff,66):icon_mix(ink,accent,158);
     const uint32_t normal_legend=resting?0xfff0dcff:ink;
     const uint32_t legend=allowed?normal_legend:icon_mix(face,normal_legend,126);
     if(!out) {
         for(int y=0;y<area.h;++y)for(int x=0;x<area.w;++x) {
-            uint32_t pixel=rest_plus_pixel((2*x+1)*REST_PLUS_W/(2*area.w),(2*y+1)*REST_PLUS_H/(2*area.h),style,face,edge,legend);
+            uint32_t pixel=rest_plus_pixel((2*x+1)*REST_PLUS_W/(2*area.w),(2*y+1)*REST_PLUS_H/(2*area.h),style,material,pressure,face,edge,legend);
             if(pixel&255)hud_pixel(area.x+x,area.y+y,pixel|255u,pixel&255);
         }
         return;
@@ -11941,13 +13134,13 @@ static void draw_rest_key(SDL_Renderer *out,Rect area,bool resting,bool held,boo
         SDL_SetTextureBlendMode(rest_plus[slot].surface,SDL_BLENDMODE_BLEND);
         SDL_SetTextureScaleMode(rest_plus[slot].surface,SDL_ScaleModeLinear);
     }
-    if(rest_plus[slot].style!=style || rest_plus[slot].face!=face ||
+    if(rest_plus[slot].style!=cache_key || rest_plus[slot].face!=face ||
        rest_plus[slot].edge!=edge || rest_plus[slot].legend!=legend) {
         uint32_t pixels[REST_PLUS_W*REST_PLUS_H];
         for(int y=0;y<REST_PLUS_H;++y)for(int x=0;x<REST_PLUS_W;++x)
-            pixels[y*REST_PLUS_W+x]=rest_plus_pixel(x,y,style,face,edge,legend);
+            pixels[y*REST_PLUS_W+x]=rest_plus_pixel(x,y,style,material,pressure,face,edge,legend);
         if(SDL_UpdateTexture(rest_plus[slot].surface,NULL,pixels,REST_PLUS_W*4)!=0)return;
-        rest_plus[slot].style=style;rest_plus[slot].face=face;
+        rest_plus[slot].style=cache_key;rest_plus[slot].face=face;
         rest_plus[slot].edge=edge;rest_plus[slot].legend=legend;
     }
     SDL_Rect target={area.x,area.y,area.w,area.h};
@@ -12185,24 +13378,24 @@ static void draw_rest_controls_layer(SDL_Renderer *out,const UiView *view,OSTime
         key.w=20;
         key.x=rest_hold_button.x+(rest_hold_button.w-43)/2;
     }
-    draw_rest_key(out,key,view->resting,view->rest_progress!=0,view->controller_kind<4,false);
+    draw_rest_key(out,key,view,view->controller_kind<4,false);
     if(chord){
         int joint=key.x+key.w;
         hud_line(out,joint-1,key.y+key.h/2,joint+4,key.y+key.h/2,ink,240);
         key.x+=key.w+3;
-        draw_rest_key(out,key,view->resting,view->rest_progress!=0,true,true);
+        draw_rest_key(out,key,view,true,true);
     }
     if(view->notch_demo){
         if(out){SDL_SetRenderDrawColor(out,background>>24,background>>16,background>>8,142);
             SDL_Rect r={rest_hold_button.x,rest_hold_button.y,rest_hold_button.w,rest_hold_button.h};SDL_RenderFillRect(out,&r);}
         else dim_zone(rest_hold_button,background,142);
     }
-    if(view->resting && !view->queue_open && !view->offer_open) {
+    if(rest_eye_visible(view)) {
         unsigned cover=rest_lid_coverage(view,now);
         rest_gpu_lid=cover;
         if(out)
             rest_glyph_draw(out,true,rest_lcd_button.x+(rest_lcd_button.w-EYE_MASK_W)/2,
-                rest_lcd_button.y+(rest_lcd_button.h-EYE_MASK_H)/2,cover,0xfff4e6ff,0,0);
+                rest_lcd_button.y+(REST_LCD_EYE_H-EYE_MASK_H)/2,cover,0xfff4e6ff,0,0);
     }
     if(!capture) {
         hud_touch_visible=touch_fx_visual(&view->touch_fx,ms,(notch_options&NOTCH_REDUCE_MOTION)!=0);
@@ -12390,8 +13583,71 @@ static void draw_sd_scan_progress(const BrowserView *files)
     }
 }
 
+static void draw_system_inventory(const UiView *view,const SystemInventory *sys)
+{
+    draw_proto_shell(view,4);
+    draw_notch(view);
+    const int x=pane_x(compact_drawer,168),w=840-x;
+    const bool backups=sys->pane==SYS_PANE_BACKUPS;
+    fit_label(x,80,w,1,muted,cc_text(backups?CC_TX_SD_CARD_1009:CC_TX_SYSTEM_NAND_TITLE));
+    fit_label(x,98,w,3,ink,cc_text(backups?CC_TX_SYSTEM_BACKUPS:CC_TX_SYSTEM_NAND));
+    fit_label(x,131,w,1,muted,cc_text(backups?CC_TX_SYSTEM_SD_SCOPE:CC_TX_SYSTEM_NAND_SCOPE));
+    card((Rect){x,151,w,28},border,cream);
+    fit_label(x+10,158,w-20,1,ink,sys->path[0]?sys->path:cc_text(CC_TX_SYMBOL_1252));
+    const unsigned count=sys->count;
+    const unsigned selected=view->system_entry<count?view->system_entry:count?count-1:0;
+    const unsigned first=selected/SYS_LIST_ROWS*SYS_LIST_ROWS;
+    if(sys->state==SYS_READY && count){
+        for(unsigned i=0;i<SYS_LIST_ROWS&&first+i<count;++i){
+            const SystemInventoryEntry *e=&sys->entries[first+i];
+            const Rect r=system_inventory_row(i);
+            const bool focus=!view->workspace_nav&&first+i==selected,folder=system_inventory_folder(e);
+            const bool app=e->kind==SYS_APP_FOLDER||e->kind==SYS_APP_ARCHIVE;
+            card(r,focus?accent:border,focus?beige:cream);
+            action_icon(r.x+10,r.y+11,2,folder?ICON_FOLDER:ICON_FILE,app?muted:accent);
+            const char *name=e->name;
+            if(e->kind==SYS_NAND_USER_ROOT)name=cc_text(CC_TX_SYSTEM_USER_TITLES);
+            else if(e->kind==SYS_NAND_CORE_ROOT)name=cc_text(CC_TX_SYSTEM_CORE_TITLES);
+            else if(e->kind==SYS_APP_FOLDER)name=cc_text(CC_TX_SYSTEM_APP_GROUP);
+            fit_label(r.x+39,r.y+4,r.w-165,2,ink,name);
+            fit_label(r.x+39,r.y+22,r.w-165,1,muted,e->path);
+            char size[40];
+            if(e->size_known)file_browser_size(size,sizeof(size),e->bytes);
+            else snprintf(size,sizeof(size),"%s",cc_text(folder?CC_TX_FOLDER_0274:CC_TX_SYMBOL_1252));
+            const int right=r.x+r.w-117;
+            fit_label(right,r.y+4,109,1,ink,size);
+            if(app || e->kind==SYS_BACKUP_FILE)
+                fit_label(right,r.y+22,109,1,muted,cc_text(app?CC_TX_SYSTEM_APP_SHORT:CC_TX_SYSTEM_DUMP_SHORT));
+        }
+    }else{
+        card((Rect){x,185,w,167},border,cream);
+        const CcTextId state=sys->state==SYS_LOADING?CC_TX_SYSTEM_READ_WAIT:
+            sys->state==SYS_DENIED?(backups?CC_TX_SYSTEM_SD_NO_PERM:CC_TX_SYSTEM_NO_NAND):
+            sys->state==SYS_MISSING?(backups?CC_TX_SYSTEM_NO_SD:CC_TX_SYSTEM_NO_NAND):
+            sys->state==SYS_FAILED?CC_TX_SYSTEM_FAILED:backups?CC_TX_SYSTEM_EMPTY_BACKUPS:CC_TX_SYSTEM_EMPTY_NAND;
+        fit_label(x+20,220,w-40,2,ink,cc_text(state));
+        if(sys->state==SYS_LOADING && !(notch_options&NOTCH_REDUCE_MOTION))activity_line(x+20,268,w-40);
+    }
+    if(sys->partial)fit_label(x,411,w,1,muted,cc_text(CC_TX_SYSTEM_PARTIAL));
+    else if(backups&&!count&&sys->state!=SYS_LOADING)
+        fit_label(x,411,w,1,muted,cc_text(CC_TX_SYSTEM_APP_HELP));
+    Rect back=pane_rect(compact_drawer,sd_proto_back);back.w=70;
+    shortcut_id(back,CC_TX_B_BACK_0208);
+    if(first)shortcut_id(pane_rect(compact_drawer,system_prev),CC_TX_SYMBOL_1263);
+    if(first+SYS_LIST_ROWS<count)shortcut_id(pane_rect(compact_drawer,system_next),CC_TX_SYMBOL_1264);
+    if(count>SYS_LIST_ROWS){
+        char page[30];
+        snprintf(page,sizeof(page),cc_text(CC_TX_U_OF_U_0024),first/SYS_LIST_ROWS+1,(count+SYS_LIST_ROWS-1)/SYS_LIST_ROWS);
+        fit_label(pane_x(compact_drawer,355),425,99,1,muted,page);
+    }
+    if(backups)shortcut_id(pane_rect(compact_drawer,system_app),CC_TX_SYSTEM_APP_UPDATES);
+    if(sys->state!=SYS_LOADING)shortcut_id(pane_rect(compact_drawer,system_reload),CC_TX_SYSTEM_RELOAD);
+}
+
 static void draw_sd_overview(const UiView *view,const BrowserView *files)
 {
+    const SystemInventory *sys=system_inventory_view();
+    if(sys->pane!=SYS_PANE_CLOSED){draw_system_inventory(view,sys);return;}
     draw_proto_shell(view,4);
     draw_notch(view);
     label(pane_x(compact_drawer,169),83,580,1,muted,cc_text(CC_TX_SD_CARD_1009));
@@ -12471,6 +13727,18 @@ static void draw_sd_overview(const UiView *view,const BrowserView *files)
             fit_label(row.x+row.w-106,row.y+8,96,2,icon_mix(ink,muted,blend),files->total?local:cc_text(CC_TX_SYMBOL_1252));
         }
     }
+    const Rect backup_row=sd_proto_row(7);
+    const bool backup_focus=!view->workspace_nav&&view->storage_action==5;
+    card(backup_row,backup_focus?accent:border,backup_focus?beige:cream);
+    action_icon(backup_row.x+8,backup_row.y+8,2,ICON_SAVE,accent);
+    fit_label(backup_row.x+32,backup_row.y+2,backup_row.w-44,1,ink,cc_text(CC_TX_SYSTEM_BACKUPS));
+    uint64_t backup_bytes=0;
+    if(system_inventory_sd_stats(&backup_bytes)){
+        char size[40];file_browser_size(size,sizeof(size),backup_bytes);
+        snprintf(line,sizeof(line),cc_text(CC_TX_SYSTEM_BYTES_FOUND),size);
+    }else snprintf(line,sizeof(line),"%s",cc_text(CC_TX_SYSTEM_ON_SD));
+    fit_label(backup_row.x+32,backup_row.y+17,backup_row.w-44,1,muted,line);
+    shortcut_state_id(pane_rect(compact_drawer,sd_proto_nand),CC_TX_SYSTEM_NAND,!view->workspace_nav&&view->storage_action==6);
     shortcut_state_id(pane_rect(compact_drawer,sd_proto_back),CC_TX_B_BACK_0208,!view->workspace_nav&&view->storage_action==1);
     shortcut_state_id(pane_rect(compact_drawer,sd_proto_files),CC_TX_R_FILES_0826,!view->workspace_nav&&view->storage_action==3);
     const char *scan_action=files->scan_cancelling?cc_text(CC_TX_CANCELING_0253):
@@ -12586,6 +13854,7 @@ static void draw_files(const UiView *view)
     for (size_t i = 0; i < (ROWS_SHOWN+sc_extra) && first+i < files->count; ++i) {
         const BrowserEntry *item = &files->entries[first+i];
         Rect row = sc_box(files_row_rect(i));
+        if(!sc_row_visible(row))continue;
         bool focus = !view->file_storage_focus && first+i == selected;
         uint32_t tone = colors[item->kind];
         card(row,focus ? tone : border,item->kind == FILE_EXTERNAL ? theme_fill(0xE6E3DEFF,border) : cream);
@@ -12828,7 +14097,15 @@ static void draw_cloud_mii_picture(const uint8_t *rgba,int x,int y,int side,uint
         unsigned alpha=p[3];if(dx&&dy){int d=dx*dx+dy*dy;if(d>(radius+1)*(radius+1))continue;
             if(d>radius*radius)alpha=(alpha*(unsigned)((radius+1)*(radius+1)-d))/(unsigned)(2*radius+1);}
         uint32_t color=((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8)|255;
-        horizontal(x+col,y+row,1,icon_mix(background,color,alpha));
+        int xx=x+col,yy=y+row;
+        if(xx<0||xx>=WIDTH||yy<0||yy>=HEIGHT)continue;
+        uint32_t under=background;
+        if(alpha<255){
+            if(capture){const uint8_t *bgr=capture+(HEIGHT-1-yy)*CAPTURE_STRIDE+xx*3;
+                under=((uint32_t)bgr[2]<<24)|((uint32_t)bgr[1]<<16)|((uint32_t)bgr[0]<<8)|255;
+            }else under=canvas[yy*WIDTH+xx];
+        }
+        horizontal(xx,yy,1,alpha==255?color:icon_mix(under,color,alpha));
     }
 }
 static void draw_cloud_mii_row(const uint8_t *rgba,Rect area,uint32_t background){
@@ -13147,6 +14424,7 @@ static void draw_cloud_library(const UiView *view,const DriveView *d)
         for (size_t row=0;row<(ROWS_SHOWN+sc_extra) && first+row<d->count;++row) {
             size_t i=first+row;
             Rect area=sc_box(cloud_library_row(row));
+        if(!sc_row_visible(area))continue;
             bool folder=d->kinds[i]==DRIVE_FOLDER || d->kinds[i]==DRIVE_SAVE_FOLDER;
             card(area,i==d->selected?accent:border,i==d->selected?beige:cream);
             const uint8_t *avatar=drive_cloud_mii(i,40);
@@ -13223,7 +14501,67 @@ static const struct { CcTextId kind,text; int key; } rest_hints[]={
     {CC_TX_TIP_0237,CC_TX_NEXT_TRACK_USE_THE_OTHER_SHOULDER_BUTT_0772,PAD_R},
     {CC_TX_TIP_0237,CC_TX_LCD_CHORD_WAKE,-1},
     {CC_TX_FUN_FACT_0341,CC_TX_IMPORTED_MUSIC_STAYS_IN_CREAMCLOUD_EVE_0545,-1},
-    {CC_TX_JOKE_BREAK_0736,CC_TX_MY_EMERGENCY_BACKUP_IS_A_DOUBLE_ESPRES_0601,-1}
+    {CC_TX_JOKE_BREAK_0736,CC_TX_MY_EMERGENCY_BACKUP_IS_A_DOUBLE_ESPRES_0601,-1},
+    {CC_TX_TIP_0237,CC_TX_REST_EXTRA_TIP_CHECK_DEST,-1},
+    {CC_TX_JOKE_BREAK_0736,CC_TX_REST_EXTRA_JOKE_PING_CAFE,-1},
+    {CC_TX_TIP_0237,CC_TX_REST_EXTRA_TIP_CHOOSE_PROFILE,-1},
+    {CC_TX_JOKE_BREAK_0736,CC_TX_REST_EXTRA_JOKE_BALANCE,-1},
+    {CC_TX_REST_QUIET_KIND,CC_TX_REST_EXTRA_QUIET_NO_RUSH,-1},
+    {CC_TX_TIP_0237,CC_TX_REST_EXTRA_TIP_LOCAL_SD,-1},
+    {CC_TX_JOKE_BREAK_0736,CC_TX_REST_EXTRA_JOKE_COMPRESSION,-1},
+    {CC_TX_TIP_0237,CC_TX_REST_EXTRA_TIP_FAVORITE_PROFILE,-1},
+    {CC_TX_JOKE_BREAK_0736,CC_TX_REST_EXTRA_JOKE_SIESTA,-1},
+    {CC_TX_REST_QUIET_KIND,CC_TX_REST_EXTRA_QUIET_PART_OF_GAME,-1},
+    {CC_TX_TIP_0237,CC_TX_REST_EXTRA_TIP_LAN_NETWORK,-1},
+    {CC_TX_JOKE_BREAK_0736,CC_TX_REST_EXTRA_JOKE_WITHOUT_CUTS,-1},
+    {CC_TX_TIP_0237,CC_TX_REST_EXTRA_TIP_LAN_TEST,-1},
+    {CC_TX_JOKE_BREAK_0736,CC_TX_REST_EXTRA_JOKE_GAMEPAD_REST,-1},
+    {CC_TX_REST_QUIET_KIND,CC_TX_REST_EXTRA_QUIET_BREATHE,-1},
+    {CC_TX_TIP_0237,CC_TX_REST_EXTRA_TIP_LAN_RECONNECT,-1},
+    {CC_TX_JOKE_BREAK_0736,CC_TX_REST_EXTRA_JOKE_ESPRESSO_ZIP,-1},
+    {CC_TX_TIP_0237,CC_TX_REST_EXTRA_TIP_LINK_DRIVE,-1},
+    {CC_TX_JOKE_BREAK_0736,CC_TX_REST_EXTRA_JOKE_FULL_CARD,-1},
+    {CC_TX_REST_QUIET_KIND,CC_TX_REST_EXTRA_QUIET_SIP,-1},
+    {CC_TX_TIP_0237,CC_TX_REST_EXTRA_TIP_SPACE,-1},
+    {CC_TX_JOKE_BREAK_0736,CC_TX_REST_EXTRA_JOKE_AIRPLANE,-1},
+    {CC_TX_TIP_0237,CC_TX_REST_EXTRA_TIP_ANALYSIS,-1},
+    {CC_TX_JOKE_BREAK_0736,CC_TX_REST_EXTRA_JOKE_SIPS,-1},
+    {CC_TX_REST_QUIET_KIND,CC_TX_REST_EXTRA_QUIET_MINUTE,-1},
+    {CC_TX_TIP_0237,CC_TX_REST_EXTRA_TIP_UPLOAD_BACKGROUND,-1},
+    {CC_TX_JOKE_BREAK_0736,CC_TX_REST_EXTRA_JOKE_COFFEE_BREAK,-1},
+    {CC_TX_TIP_0237,CC_TX_REST_EXTRA_TIP_UPLOAD_CANCEL,-1},
+    {CC_TX_JOKE_BREAK_0736,CC_TX_REST_EXTRA_JOKE_POINT_COFFEE,-1},
+    {CC_TX_REST_QUIET_KIND,CC_TX_REST_EXTRA_QUIET_YOUR_PACE,-1},
+    {CC_TX_TIP_0237,CC_TX_REST_EXTRA_TIP_ACTIVITY,-1},
+    {CC_TX_JOKE_BREAK_0736,CC_TX_REST_EXTRA_JOKE_STEAM_CLOUD,-1},
+    {CC_TX_TIP_0237,CC_TX_REST_EXTRA_TIP_CACHE,-1},
+    {CC_TX_JOKE_BREAK_0736,CC_TX_REST_EXTRA_JOKE_SPOON,-1},
+    {CC_TX_REST_QUIET_KIND,CC_TX_REST_EXTRA_QUIET_CONTROLLER,-1},
+    {CC_TX_TIP_0237,CC_TX_REST_EXTRA_TIP_FILES_MEDIA,-1},
+    {CC_TX_JOKE_BREAK_0736,CC_TX_REST_EXTRA_JOKE_SIT_DOWN,-1},
+    {CC_TX_TIP_0237,CC_TX_REST_EXTRA_TIP_GALLERY_FILTER,-1},
+    {CC_TX_JOKE_BREAK_0736,CC_TX_REST_EXTRA_JOKE_HARD_MODE,-1},
+    {CC_TX_REST_QUIET_KIND,CC_TX_REST_EXTRA_QUIET_LITTLE_THINGS,-1},
+    {CC_TX_TIP_0237,CC_TX_REST_EXTRA_TIP_PLAY_ORDER,-1},
+    {CC_TX_JOKE_BREAK_0736,CC_TX_REST_EXTRA_JOKE_MIX,-1},
+    {CC_TX_TIP_0237,CC_TX_REST_EXTRA_TIP_FAVORITE_MUSIC,-1},
+    {CC_TX_JOKE_BREAK_0736,CC_TX_REST_EXTRA_JOKE_RECHARGE,-1},
+    {CC_TX_REST_QUIET_KIND,CC_TX_REST_EXTRA_QUIET_READY,-1},
+    {CC_TX_TIP_0237,CC_TX_REST_EXTRA_TIP_EXCLUDE_MUSIC,-1},
+    {CC_TX_JOKE_BREAK_0736,CC_TX_REST_EXTRA_JOKE_COMPATIBLE,-1},
+    {CC_TX_TIP_0237,CC_TX_REST_EXTRA_TIP_SEPARATE_VOLUME,-1},
+    {CC_TX_JOKE_BREAK_0736,CC_TX_REST_EXTRA_JOKE_REPEAT_CUP,-1},
+    {CC_TX_REST_QUIET_KIND,CC_TX_REST_EXTRA_QUIET_BREAK,-1},
+    {CC_TX_TIP_0237,CC_TX_REST_EXTRA_TIP_MOTION,-1},
+    {CC_TX_JOKE_BREAK_0736,CC_TX_REST_EXTRA_JOKE_NAP_SCORE,-1},
+    {CC_TX_TIP_0237,CC_TX_REST_EXTRA_TIP_APPEARANCE,-1},
+    {CC_TX_JOKE_BREAK_0736,CC_TX_REST_EXTRA_JOKE_SYNC,-1},
+    {CC_TX_TIP_0237,CC_TX_REST_EXTRA_TIP_UPDATE_NOTES,-1},
+    {CC_TX_JOKE_BREAK_0736,CC_TX_REST_EXTRA_JOKE_MII_COFFEE,-1},
+    {CC_TX_TIP_0237,CC_TX_REST_EXTRA_TIP_SD_SAFE,-1},
+    {CC_TX_JOKE_BREAK_0736,CC_TX_REST_EXTRA_JOKE_NO_LAG,-1},
+    {CC_TX_TIP_0237,CC_TX_REST_EXTRA_TIP_DRIVE_PERMISSIONS,-1},
+    {CC_TX_TIP_0237,CC_TX_REST_EXTRA_TIP_ONLINE_SCOPE,-1}
 };
 
 static void rest_phase(uint64_t elapsed,bool reduce,unsigned *frame,unsigned *hint)
@@ -13231,7 +14569,7 @@ static void rest_phase(uint64_t elapsed,bool reduce,unsigned *frame,unsigned *hi
     const unsigned frame_count=REST_ART_COLS*REST_ART_ROWS;
     unsigned n=(unsigned)(elapsed%REST_HINT_MS)/REST_ART_FRAME_MS;
     *frame=reduce||n>=frame_count?frame_count-1:n;
-    *hint=(unsigned)(elapsed/REST_HINT_MS)%(sizeof(rest_hints)/sizeof(rest_hints[0]));
+    *hint=(unsigned)((elapsed/REST_HINT_MS)%(sizeof(rest_hints)/sizeof(rest_hints[0])));
 }
 
 static void rest_center(int y,int max,int size,uint32_t color,const char *text)
@@ -13266,7 +14604,7 @@ static void rest_sprite(unsigned frame,int x,int y)
 
 static void draw_rest_lcd_control(const UiView *view,uint32_t base,uint32_t halo,uint32_t light)
 {
-    if(view->queue_open)return;
+    if(!rest_eye_visible(view))return;
     const unsigned cover=rest_lid_coverage(view,OSGetSystemTime());
     if(!capture)rest_last_lid=cover;
     const Rect r=rest_lcd_button;
@@ -13274,51 +14612,97 @@ static void draw_rest_lcd_control(const UiView *view,uint32_t base,uint32_t halo
     pill(r,13,rim);
     pill((Rect){r.x+1,r.y+1,r.w-2,r.h-2},12,base);
     if(!renderer || capture)
-        rest_glyph_draw(NULL,true,r.x+(r.w-EYE_MASK_W)/2,r.y+(r.h-EYE_MASK_H)/2,cover,light,0,0);
+        rest_glyph_draw(NULL,true,r.x+(r.w-EYE_MASK_W)/2,r.y+(REST_LCD_EYE_H-EYE_MASK_H)/2,cover,light,0,0);
     if(view->wiimote_control){
-        fit_label(765,92,84,1,light,cc_text(CC_TX_GAMEPAD_ONLY_0983));
-    }else{
-    const int left=pad_width(PAD_L3),right=pad_width(PAD_R3),legend_w=left+right+8;
-    const int x=r.x+r.w-legend_w;
-    const PadColors colors=pad_colors(false);
-    draw_pad_button_as(x,r.y+r.h+3,PAD_L3,colors,ui_controller_style());
-    fit_label(x+left,r.y+r.h+5,8,1,light,"+");
-    draw_pad_button_as(x+left+8,r.y+r.h+3,PAD_R3,colors,ui_controller_style());
+        centered_notch_label(r.x+r.w/2,r.x+4,r.x+r.w-4,r.y+41,1,light,cc_text(CC_TX_GAMEPAD_1246));
+    }else if(view->controller_kind==CC_PAD_GAMEPAD||view->controller_kind==CC_PAD_PRO){
+        const int left=pad_width(PAD_L3),right=pad_width(PAD_R3),legend_w=left+right+8;
+        const int x=r.x+(r.w-legend_w)/2,y=r.y+REST_LCD_EYE_H+3;
+        const PadColors colors=pad_colors(false);
+        draw_pad_button_as(x,y,PAD_L3,colors,ui_controller_style());
+        fit_label(x+left,y+3,8,1,light,"+");
+        draw_pad_button_as(x+left+8,y,PAD_R3,colors,ui_controller_style());
     }
     if(view->rest_display.phase==REST_DISPLAY_ASLEEP && !view->rest_display.wake_hint_until_ms)
         fit_label(460,94,290,1,light,cc_text(CC_TX_LCD_CHORD_WAKE));
 }
 
-static void rest_hint_button(int y,PadButton key,CcTextId id,uint32_t light)
-{
-    const char *text=cc_text(id);
+/* The tip card now contains a much longer catalogue. Keep the exact
+ * translated copy intact: wrap at actual UTF-8 word boundaries, center both
+ * lines and the physical key together, and reserve the whole message area. */
+typedef struct {char line[2][192];unsigned count;int width[2],longest;} RestHintFlow;
+static RestHintFlow rest_hint_flow(const char *text,int max){
+    RestHintFlow f={0};if(!text||!*text||max<=0)return f;
+    size_t take=0;
+    if(cloud_measure(text,2)>max)take=cloud_line(f.line[0],text,max,2);
+    if(!take)snprintf(f.line[0],sizeof f.line[0],"%s",text);
+    f.count=1;
+    if(take&&text[take]){
+        snprintf(f.line[1],sizeof f.line[1],"%s",text+take);
+        f.count=2;
+    }
+    for(unsigned i=0;i<f.count;++i){
+        int measured=cloud_measure(f.line[i],2);
+        f.width[i]=measured<max?measured:max;
+        if(f.width[i]>f.longest)f.longest=f.width[i];
+    }
+    return f;
+}
+static void rest_hint_copy(int y,int key,const char *text,uint32_t light){
+    const Rect body={121,y,612,38};
+    const bool both=key==PAD_LEFT;
+    const int badge=key>=0?pad_width((PadButton)key)+(both?pad_width(PAD_RIGHT)+5:0):0;
+    const int gap=badge?10:0,max=body.w-badge-gap;
+    const RestHintFlow flow=rest_hint_flow(text,max);
+    if(!flow.count)return;
+    int row=cloud_font_height(2);
+    if(row>body.h/(int)flow.count)row=body.h/(int)flow.count;
+    const int x=body.x+(body.w-badge-gap-flow.longest)/2;
+    const int top=body.y+(body.h-row*(int)flow.count)/2;
+    const Rect old=sc_clip;
+    /* Custom fonts and physical key glyphs stay inside the card even on
+       unusual font metrics. Condense only if a very wide font requires it. */
+    int left=old.x>body.x?old.x:body.x,right=old.x+old.w<body.x+body.w?old.x+old.w:body.x+body.w;
+    int above=old.y>body.y?old.y:body.y,below=old.y+old.h<body.y+body.h?old.y+old.h:body.y+body.h;
+    if(right<=left||below<=above)return;
+    sc_clip=(Rect){left,above,right-left,below-above};
+    if(key>=0){
+        const int by=body.y+(body.h-22)/2;
+        if(key==PAD_Y)draw_pad_button_as(x,by,PAD_Y,pad_colors(false),CONTROL_WIIU);
+        else draw_pad_button(x,by,(PadButton)key,pad_colors(false));
+        if(both)draw_pad_button(x+pad_width((PadButton)key)+5,by,PAD_RIGHT,pad_colors(false));
+    }
+    for(unsigned i=0;i<flow.count;++i){
+        int w=flow.width[i],lx=x+badge+gap+(flow.longest-w)/2,ly=top+(int)i*row;
+        if(!draw_font_mode(body_font,lx,ly,w,row,light,flow.line[i],false,true))
+            label(lx,ly+(row-14)/2,w,2,light,flow.line[i]);
+    }
+    sc_clip=old;
+}
+static void rest_hint_button(int y,PadButton key,CcTextId id,uint32_t light){
     if(key!=PAD_Y && !visible_pad_button(key)) {
         const char *tip=key==PAD_R?cc_text(CC_TX_TAP_NEXT_OR_PREVIOUS_TO_CHANGE_TRACKS_1025):
             (id==CC_TX_IN_THE_JUKEBOX_RETURN_TO_THE_LIBRARY_W_0409 || id==CC_TX_THE_JUKEBOX_PLAYS_SD_TRACKS_WITHOUT_IM_0551)?cc_text(CC_TX_TAP_RETURN_TO_LIBRARY_IN_THE_JUKEBOX_1026):
             cc_text(CC_TX_TAP_REPEAT_TO_HEAR_THE_SAME_TRACK_AGAI_1027);
-        rest_center(y+3,610,2,light,tip);return;
+        rest_hint_copy(y,-1,tip,light);return;
     }
-    const bool both=key==PAD_LEFT;
-    const int badge=pad_width(key)+(both?pad_width(PAD_RIGHT)+5:0);
-    int measured=(int)strlen(text)*10;
-    if(body_font)TTF_SizeUTF8(body_font,text,&measured,NULL);
-    if(measured>608-badge-10)measured=608-badge-10;
-    const int x=(WIDTH-(badge+10+measured))/2;
-    if(key==PAD_Y)draw_pad_button_as(x,y,key,pad_colors(false),CONTROL_WIIU);
-    else draw_pad_button(x,y,key,pad_colors(false));
-    if(both)draw_pad_button(x+pad_width(key)+5,y,PAD_RIGHT,pad_colors(false));
-    /* Tips sit on a dark surface in both app themes. */
-    fit_label(x+badge+10,y+3,measured+2,2,light,text);
+    rest_hint_copy(y,(int)key,cc_text(id),light);
+}
+static Rect rest_hint_progress(unsigned hint,unsigned count){
+    const int lane=150,thumb=8;
+    if(!count)count=1;if(hint>=count)hint=count-1;
+    const unsigned offset=count>1?(unsigned)((uint64_t)hint*(lane-thumb)/(count-1)):0;
+    return (Rect){(WIDTH-lane)/2+(int)offset,346,thumb,4};
 }
 
 static void player_repeat_glyph(int x,int y,uint32_t tone)
 {
     action_icon(x-12,y-12,3,ICON_REPEAT,tone);
 }
-static void rest_player_button(Rect r,PadButton key,const char *caption,bool active)
+static void draw_player_control(Rect r,PadButton key,const char *caption,bool active,bool selected,bool hints)
 {
-    card(r,active?accent:border,active?beige:cream);
-    const bool badge=visible_pad_button(key);
+    card(r,active||selected?accent:border,active||selected?beige:cream);
+    const bool badge=hints&&visible_pad_button(key);
     if(badge)draw_pad_button(r.x+8,r.y+8,key,pad_colors(active));
     const int pad=badge?pad_width(key)+18:9, left=r.x+pad;
     const int cx=(left+r.x+r.w)/2-1,cy=r.y+r.h/2;
@@ -13328,11 +14712,11 @@ static void rest_player_button(Rect r,PadButton key,const char *caption,bool act
         if(audio_paused_music())action_icon(cx-8,cy-8,2,ICON_PLAY,ink);
         else player_pause_glyph(cx,cy,ink);
     } else if(key==PAD_A) {
-        action_icon(left+12,cy-8,2,ICON_SPEAKER,ink);
-        if(badge)fit_label(left-3,cy-6,17,1,accent,"2x");
-        char vol[12];snprintf(vol,sizeof(vol),"%d%%",audio_level(0));
-        fit_label(left+34,cy-7,r.x+r.w-left-37,1,ink,active?cc_text(CC_TX_0_1258):vol);
-        if(active)for(int i=-7;i<=7;++i)horizontal(left+20+i,cy+i,2,accent);
+        const int icon_x=left+2;
+        action_icon(icon_x,cy-8,2,ICON_SPEAKER,ink);
+        char vol[12];snprintf(vol,sizeof(vol),"%d%%",active?0:audio_level(0));
+        fit_label(icon_x+25,cy-7,r.x+r.w-icon_x-30,1,ink,vol);
+        if(active)for(int i=-7;i<=7;++i)horizontal(icon_x+8+i,cy+i,2,accent);
     } else if(key==PAD_ZR) {
         const uint32_t tone=active?accent:ink;
         player_repeat_glyph(cx,cy,tone);
@@ -13342,6 +14726,17 @@ static void rest_player_button(Rect r,PadButton key,const char *caption,bool act
         fit_label(left+22,cy-7,r.x+r.w-left-24,1,ink,cc_text(CC_TX_JUKEBOX_0907));
     }
     (void)caption;
+}
+static void rest_player_button(Rect r,PadButton key,const char *caption,bool active){
+    draw_player_control(r,key,caption,active,false,true);
+}
+static void player_order_button(Rect r,const UiView *view,bool opened,bool selected){
+    card(r,selected||opened?accent:border,opened||selected?beige:cream);
+    const PadButton key=view->nunchuk_control?PAD_ZL:view->wiimote_control?PAD_Y:PAD_ZL;
+    const int badge=visible_pad_button(key)?pad_width(key)+7:0;
+    music_order_glyph(r.x+20,r.y+r.h/2,accent);
+    fit_label(r.x+34,r.y+(r.h-16)/2,r.w-40-badge,1,ink,music_order_caption());
+    if(badge)draw_pad_button(r.x+r.w-badge,r.y+(r.h-22)/2,key,pad_colors(selected));
 }
 
 static void rockola_cup_icon(Rect icon){
@@ -13368,8 +14763,31 @@ static int rockola_meter_height(unsigned i,const unsigned levels[AUDIO_SPECTRUM_
 static void rockola_meter_cpu(Rect r){unsigned lv[AUDIO_SPECTRUM_BARS];audio_music_spectrum(lv);
     for(unsigned i=0;i<5;++i){int h=rockola_meter_height(i,lv);pill((Rect){r.x+5+(int)i*6,r.y+r.h-3-h,4,h},2,accent);}
 }
+static struct {
+    bool valid,remote,paused,has_parent;
+    unsigned appearance,order,language,art_revision,music_revision;
+    uint64_t rest_started;size_t count;
+    char folder[800],notice[sizeof(((UiView*)0)->rest_music_notice)];
+} rockola_chrome;
+static bool rockola_chrome_matches(const UiView *v){
+    return rockola_chrome.valid&&v->resting&&v->rest_rockola&&!v->rest_controller_menu&&
+        !v->rest_order_phase&&!v->rest_volume_open&&!v->rest_seek_open&&!v->rest_sleep_prompt&&
+        !audio_picker_busy()&&!v->queue_open&&!v->alerts_modal&&!v->offer_open&&!v->drop_plan&&
+        !v->concentration.target.kind&&!v->now_playing&&!v->update_layer&&
+        rockola_chrome.remote==v->wiimote_control&&rockola_chrome.paused==audio_paused_music()&&
+        rockola_chrome.has_parent==audio_picker_has_parent()&&rockola_chrome.appearance==appearance_rev&&
+        rockola_chrome.order==audio_music_order()&&rockola_chrome.language==(unsigned)cc_language_mode()&&
+        rockola_chrome.art_revision==v->now_music.art_revision&&rockola_chrome.music_revision==audio_music_revision()&&
+        rockola_chrome.rest_started==v->rest_started&&rockola_chrome.count==audio_rockola_count()&&
+        !strcmp(rockola_chrome.folder,audio_picker_folder())&&!strcmp(rockola_chrome.notice,v->rest_music_notice);
+}
 static void draw_rockola(const UiView *view)
 {
+    if(!sc_partial_rows){
+    if(rockola_chrome.art_revision!=view->now_music.art_revision||
+       rockola_chrome.music_revision!=audio_music_revision())sc_card_clear(false);
+    rockola_chrome.art_revision=view->now_music.art_revision;rockola_chrome.music_revision=audio_music_revision();
+
     card(rockola_frame,icon_mix(border,accent,90),cream);
     pill((Rect){50,82,754,52},12,icon_mix(cream,accent,29));
     action_icon(64,96,3,ICON_SPEAKER,accent);
@@ -13382,17 +14800,38 @@ static void draw_rockola(const UiView *view)
     card(rockola_order_badge,border,beige);
     music_order_glyph(rockola_order_badge.x+18,rockola_order_badge.y+15,accent);
     fit_label(rockola_order_badge.x+35,rockola_order_badge.y+8,rockola_order_badge.w-41,1,ink,music_order_caption());
+    rockola_chrome.valid=!audio_picker_busy();
+    rockola_chrome.remote=view->wiimote_control;rockola_chrome.paused=audio_paused_music();
+    rockola_chrome.has_parent=audio_picker_has_parent();rockola_chrome.appearance=appearance_rev;
+    rockola_chrome.order=audio_music_order();rockola_chrome.language=(unsigned)cc_language_mode();
+    rockola_chrome.rest_started=view->rest_started;rockola_chrome.count=audio_rockola_count();
+    snprintf(rockola_chrome.folder,sizeof rockola_chrome.folder,"%s",folder);
+    snprintf(rockola_chrome.notice,sizeof rockola_chrome.notice,"%s",view->rest_music_notice);
+    }
     size_t count=audio_rockola_count(), first=sc_open(SC_ROCKOLA,rockola_viewport,49,1,UI_ROCKOLA_ROWS,0,count,ui_rockola_first(view->rest_rockola_cursor,count));
+    /* Even a static initial view can provide a clean row backdrop for
+       the first D-pad focus change, before any scroll owner exists. */
+    if(!sc_partial_rows&&renderer&&!capture&&!sc_paint&&rockola_chrome.valid&&sc_scrollable(SC_ROCKOLA))
+        scroll_tile_capture(SC_ROCKOLA,rockola_viewport,count,sc_context(view));
     for(size_t i=0;i<UI_ROCKOLA_ROWS+sc_extra && first+i<count;++i){
         size_t index=first+i;Rect row=sc_box(rockola_row(i));bool focus=index==view->rest_rockola_cursor;
+        if(!sc_row_visible(row))continue;
         MusicPickerKind kind=audio_rockola_kind(index);
         bool system=audio_rockola_is_builtin(index),directory=kind==MUSIC_PICK_FOLDER;
         unsigned flags=audio_rockola_flags(index);
         bool favorite=(flags&AUDIO_ROCKOLA_FAVORITE)!=0,excluded=(flags&AUDIO_ROCKOLA_EXCLUDED)!=0;
         const bool current=audio_rockola_current(index);
-        card(row,focus?accent:border,focus?beige:background);
+        const uint32_t edge=focus?accent:border,fill=focus?beige:background;
+        if(sc_card_copy(row,index,edge,fill))continue;
+        card(row,edge,fill);
         int start=row.x+12;
-        if(system||directory){
+        if(current&&!directory){
+            unsigned aw=0,ah=0;const uint32_t *art=audio_music_art(true,&aw,&ah);
+            Rect icon={row.x+8,row.y+(row.h-35)/2,47,35};pill(icon,7,icon_mix(cream,accent,25));
+            if(art)album_blit(icon,art,aw,ah);
+            else action_icon(icon.x+(icon.w-24)/2,icon.y+(icon.h-24)/2,3,ICON_SPEAKER,accent);
+            start=icon.x+icon.w+9;
+        }else if(system||directory){
             Rect icon={row.x+8,row.y+(row.h-28)/2,28,28};pill(icon,7,icon_mix(cream,accent,25));
             if(directory)action_icon(icon.x+5,icon.y+6,2,ICON_FOLDER,accent);
             else rockola_cup_icon(icon);
@@ -13412,8 +14851,10 @@ static void draw_rockola(const UiView *view)
             action_icon(excl.x+10,excl.y+8,2,excluded?ICON_CHECK:ICON_STOP,excluded?accent:muted);
             fit_label(excl.x+34,excl.y+10,excl.w-42,1,ink,excluded?cc_text(CC_TX_INCLUDE_0509):cc_text(CC_TX_EXCLUDE_0455));
         }
+        sc_card_store(row,index);
     }
     sc_close();
+    if(sc_partial_rows)return;
     if(!count)fit_label(68,186,724,2,muted,cc_text(CC_TX_NO_COMPATIBLE_TRACKS_0638));
     if(audio_picker_busy()){
         if(audio_picker_scanning())fit_label(56,392,734,1,muted,cc_text(CC_TX_READING_SD_FOLDER_0568));
@@ -13429,10 +14870,7 @@ static void draw_rest_order(const UiView *view)
 {
     int dy=rest_order_offset(view,OSTicksToMilliseconds(OSGetSystemTime()),(notch_options&NOTCH_REDUCE_MOTION)!=0);
     Rect panel=rest_order_panel;panel.y+=dy;card(panel,accent,cream);
-    fit_label(panel.x+17,panel.y+9,panel.w-116,2,ink,cc_text(CC_TX_MUSIC_ORDER_TITLE));
-    const int keys=pad_width(PAD_A)+pad_width(PAD_B)+6;
-    draw_pad_button(panel.x+panel.w-14-keys,panel.y+7,PAD_A,pad_colors(false));
-    draw_pad_button(panel.x+panel.w-14-pad_width(PAD_B),panel.y+7,PAD_B,pad_colors(false));
+    fit_label(panel.x+17,panel.y+9,panel.w-34,2,ink,cc_text(CC_TX_MUSIC_ORDER_TITLE));
     for(unsigned i=0;i<MUSIC_ORDER_COUNT;++i){
         Rect row=rest_order_row(i,dy);bool focus=i==view->rest_order_selected,current=i==(unsigned)audio_music_order();
         card(row,focus?accent:border,focus?beige:background);
@@ -13440,25 +14878,12 @@ static void draw_rest_order(const UiView *view)
         fit_label(row.x+49,row.y+10,row.w-85,2,ink,music_order_label((MusicOrder)i));
         if(current)action_icon(row.x+row.w-27,row.y+10,2,ICON_CHECK,accent);
     }
+    pill((Rect){panel.x+16,panel.y+156,panel.w-32,1},0,border);
+    draw_pad_hint_id(panel.x+17,panel.y+166,panel.w-34,CC_TX_A_SELECT_0085,false);
 }
 static void draw_pro_family_icon(Rect r,ControllerStyle style)
 {
-    int x=r.x,y=r.y,w=r.w,h=r.h;
-    pill((Rect){x+1,y+3,w-2,h-6},h/3,ink);
-    pill((Rect){x+2,y+4,w-4,h-8},h/3>0?h/3-1:0,cream);
-    pill((Rect){x+1,y+h/2,w/3,h/2},w/5,ink);
-    pill((Rect){x+w-w/3-1,y+h/2,w/3,h/2},w/5,ink);
-    const int d=w/7>3?w/7:3;
-    int lx=x+w/4,ly=y+h/3,rx=x+3*w/5,ry=y+2*h/3;
-    if(style==CONTROL_PS4){lx=x+w/3;ly=y+2*h/3;rx=x+2*w/3;ry=ly;pill((Rect){x+w/3,y+5,w/3,h/4},2,muted);}
-    else if(style==CONTROL_WIIU){rx=x+3*w/4;ry=y+h/3;}
-    pill((Rect){lx-d/2,ly-d/2,d,d},d/2,muted);
-    pill((Rect){rx-d/2,ry-d/2,d,d},d/2,muted);
-    int dx=style==CONTROL_XBOX?x+w/3:x+w/6,dy=style==CONTROL_PS4?y+h/3:y+h/2;
-    pill((Rect){dx-1,dy-3,3,7},0,accent);pill((Rect){dx-3,dy-1,7,3},0,accent);
-    int bx=x+4*w/5,by=style==CONTROL_WIIU?y+2*h/3:y+h/3;
-    pill((Rect){bx-3,by,2,2},1,accent);pill((Rect){bx+3,by,2,2},1,accent);
-    pill((Rect){bx,by-3,2,2},1,accent);pill((Rect){bx,by+3,2,2},1,accent);
+    draw_controller_art(r,cc_controller_depiction(CC_PAD_PRO,style,false),ink);
 }
 static const char *rest_controller_name(unsigned kind)
 {
@@ -13469,41 +14894,90 @@ static const char *rest_controller_name(unsigned kind)
     switch(kind){case 1:return cc_text(CC_TX_WII_REMOTE_1283);case 2:return cc_text(CC_TX_WII_U_PRO_CONTROLLER_1284);
         case 3:return cc_text(CC_TX_CLASSIC_CONTROLLER_0591);default:return cc_text(CC_TX_CONTROLLER_0590);}
 }
+static void rest_named_controller(const UiView *view,unsigned ch,Rect r,uint32_t tone){
+    const bool enabled=(view->rest_controller_mask&(1u<<ch))!=0,nunchuk=(view->rest_nunchuk_mask&(1u<<ch))!=0;
+    const CcControllerArtKind kind=enabled?cc_controller_depiction(view->rest_controller_kinds[ch],(ControllerStyle)ui_controller_style(),nunchuk):CC_ART_NONE;
+    if(kind!=CC_ART_NONE)draw_controller_art((Rect){r.x,r.y+3,44,r.h-6},kind,tone);
+    else action_icon(r.x+13,r.y+(r.h-16)/2,2,ICON_INFO,muted);
+    char name[120];snprintf(name,sizeof name,"%u · %s",ch+1,enabled?(nunchuk?cc_text(CC_TX_REMOTE_NUNCHUK_NAME):rest_controller_name(view->rest_controller_kinds[ch])):cc_text(CC_TX_REST_CONTROLLER_UNCONNECTED));
+    fit_label(r.x+52,r.y+(r.h-20)/2,r.w-52,2,tone,name);
+}
 static void draw_rest_controllers(const UiView *view)
 {
-    dim_zone((Rect){0,0,WIDTH,HEIGHT},background,132);
+    const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
     card(rest_controller_panel,accent,cream);
-    fit_label(119,81,616,3,ink,cc_text(CC_TX_POWER_MANAGEMENT));
-    fit_label(119,107,616,1,muted,cc_text(CC_TX_REST_CONTROLLER_HINT));
+    pill((Rect){48,62,40,40},10,beige);action_icon(56,70,3,ICON_CONTROLLER,accent);
+    fit_label(102,61,690,3,ink,cc_text(CC_TX_POWER_MANAGEMENT));
+    fit_label(102,90,690,1,muted,cc_text(CC_TX_REST_CONTROLLER_HINT));
     for(unsigned i=0;i<5;++i){
         Rect row=rest_controller_row(i);bool enabled=!i||(view->rest_controller_mask&(1u<<(i-1)));
         bool focus=view->rest_controller_cursor==i&&enabled;
         card(row,focus?accent:border,focus?beige:background);
+        if(focus)focus_line(row);
         if(!i){
-            fit_label(row.x+12,row.y+5,row.w-112,2,ink,cc_text(CC_TX_REST_AUTO_DISCONNECT));
-            fit_label(row.x+12,row.y+27,row.w-112,1,muted,cc_text(CC_TX_REST_AUTO_DISCONNECT_HINT));
-            setting_switch((Rect){row.x+row.w-66,row.y+6,52,28},appearance_material_palette(current_theme,dark_mode,solid_style),view->rest_disconnect_on_sleep,true);
-        }else {
-            char name[120];snprintf(name,sizeof name,"%u · %s",i,enabled?((view->rest_nunchuk_mask&(1u<<(i-1)))?cc_text(CC_TX_REMOTE_NUNCHUK_NAME):rest_controller_name(view->rest_controller_kinds[i-1])):cc_text(CC_TX_REST_CONTROLLER_UNCONNECTED));
-            if(enabled&&view->rest_controller_kinds[i-1]==CC_PAD_PRO)draw_pro_family_icon((Rect){row.x+8,row.y+10,28,26},(ControllerStyle)ui_controller_style());
-            else action_icon(row.x+10,row.y+12,2,ICON_GAMEPAD,enabled?accent:muted);
-            fit_label(row.x+37,row.y+11,row.w-180,2,enabled?ink:muted,name);
-            if(enabled)fit_label(row.x+row.w-143,row.y+11,128,1,muted,cc_text(CC_TX_REST_DISCONNECT));
+            fit_label(row.x+14,row.y+6,row.w-98,2,ink,cc_text(CC_TX_POWER_AUTO_SHORT));
+            fit_label(row.x+14,row.y+30,row.w-98,1,muted,cc_text(CC_TX_POWER_AUTO_DETAIL));
+            setting_switch((Rect){row.x+row.w-66,row.y+12,52,28},p,view->rest_disconnect_on_sleep,true);
+        }else{
+            rest_named_controller(view,i-1,(Rect){row.x+9,row.y+4,row.w-(enabled?135:20),row.h-8},enabled?ink:muted);
+            if(enabled){
+                const Rect action={row.x+row.w-122,row.y+10,110,32};
+                pill(action,8,focus?accent:beige);
+                fit_label(action.x+8,action.y+8,action.w-16,1,focus?p->surface:ink,cc_text(CC_TX_DROP_YES));
+            }
         }
     }
+    const CcTextId titles[]={CC_TX_POWER_ALL,CC_TX_POWER_KEEP,CC_TX_SLEEP_KEEP_CONTROLLERS};
+    const CcTextId details[]={CC_TX_POWER_ALL_DETAIL,CC_TX_POWER_KEEP_DETAIL,CC_TX_POWER_LCD_DETAIL};
+    const Icon icons[]={ICON_STOP,ICON_CONTROLLER,ICON_EYE_OFF};
+    const bool allowed[]={view->rest_gamepad_live&&view->rest_controller_mask,
+        (view->rest_controller_mask&(view->rest_controller_mask-1u))!=0,view->rest_gamepad_live};
+    for(unsigned i=0;i<3;i++){
+        Rect r=rest_power_row(i+REST_POWER_ALL);bool focus=view->rest_controller_cursor==i+REST_POWER_ALL&&allowed[i];
+        card(r,focus?accent:border,focus?beige:background);
+        if(focus)focus_line(r);
+        const uint32_t tone=allowed[i]?ink:muted;
+        pill((Rect){r.x+12,r.y+9,32,32},8,allowed[i]?beige:background);
+        action_icon(r.x+20,r.y+17,2,icons[i],tone);
+        fit_label(r.x+53,r.y+11,r.w-65,2,tone,cc_text(titles[i]));
+        cloud_wrap(r.x+14,r.y+46,r.w-28,1,muted,cc_text(details[i]),2);
+    }
+    pill((Rect){48,398,435,24},8,beige);
+    action_icon(58,402,2,ICON_GAMEPAD,view->rest_gamepad_live?accent:muted);
+    fit_label(82,402,385,1,muted,cc_text(view->rest_gamepad_live?CC_TX_POWER_GAMEPAD:CC_TX_POWER_GAMEPAD_OFFLINE));
     shortcut_id(rest_controller_back,CC_TX_B_BACK_0208);
-    if(view->settings_notice[0])fit_label(269,412,461,1,muted,cc_tr(view->settings_notice));
-    else if(view->rest_nunchuk_mask)fit_label(269,412,461,1,muted,cc_text(CC_TX_NUNCHUK_HINT));
+    if(view->settings_notice[0])fit_label(206,437,596,1,muted,cc_tr(view->settings_notice));
+    else if(view->wiimote_control)fit_label(206,437,596,1,muted,cc_text(view->nunchuk_control?CC_TX_NUNCHUK_HINT:CC_TX_POWER_REMOTE_HINT));
     if(view->rest_disconnect_target){
-        dim_zone((Rect){0,0,WIDTH,HEIGHT},background,125);
-        card((Rect){125,142,604,210},accent,cream);
-        fit_label(148,160,558,3,ink,cc_text(CC_TX_REST_DISCONNECT_ASK));
-        cloud_wrap(148,199,558,2,muted,cc_text(CC_TX_REST_DISCONNECT_HINT),2);
-        char name[120];snprintf(name,sizeof name,"%u · %s",view->rest_disconnect_target,rest_controller_name(view->rest_controller_kinds[view->rest_disconnect_target-1]));
-        fit_label(148,257,558,2,accent,name);
+        dim_zone((Rect){0,0,WIDTH,HEIGHT},background,132);
+        card(rest_disconnect_panel,accent,cream);
+        if(view->rest_power_stage==1){
+            fit_label(114,130,626,3,ink,cc_text(CC_TX_POWER_KEEP_PICK));
+            for(unsigned i=0;i<4;i++){
+                Rect k=rest_keep_row(i);bool enabled=(view->rest_controller_mask&(1u<<i))!=0,focus=enabled&&view->rest_power_keep==i;
+                card(k,focus?accent:border,focus?beige:background);
+                if(focus)focus_line(k);
+                rest_named_controller(view,i,(Rect){k.x+8,k.y+3,k.w-38,k.h-6},enabled?ink:muted);
+                if(focus)action_icon(k.x+k.w-24,k.y+20,2,ICON_CHECK,accent);
+            }
+            shortcut_id(rest_disconnect_no,CC_TX_B_CANCEL_0207);return;
+        }
+        const unsigned action=view->rest_disconnect_target;
+        const CcTextId title=action==REST_POWER_ALL?CC_TX_POWER_ALL_ASK:action==REST_POWER_KEEP?CC_TX_POWER_KEEP_ASK:action==REST_POWER_LCD?CC_TX_POWER_LCD_ASK:CC_TX_REST_DISCONNECT_ASK;
+        fit_label(114,130,626,3,ink,cc_text(title));
+        cloud_wrap(114,177,626,2,muted,cc_text(action==REST_POWER_LCD?CC_TX_POWER_LCD_CONFIRM:CC_TX_REST_DISCONNECT_HINT),2);
+        unsigned drop=0;bool permitted=rest_controller_plan(action,view->rest_controller_mask,(int)view->rest_power_keep,view->rest_gamepad_live,true,&drop);
+        if(action!=REST_POWER_LCD){
+            card((Rect){114,239,626,70},border,beige);
+            if(action<REST_POWER_ALL)rest_named_controller(view,action-1,(Rect){126,250,368,44},accent);
+            else if(action==REST_POWER_KEEP)rest_named_controller(view,view->rest_power_keep,(Rect){126,250,368,44},accent);
+            unsigned count=0;for(unsigned i=0;i<4;++i)count+=(drop>>i)&1u;
+            char n[96];snprintf(n,sizeof n,cc_text(CC_TX_POWER_COUNT),count);
+            fit_label(action==REST_POWER_ALL?130:506,265,action==REST_POWER_ALL?590:218,2,accent,n);
+        }
         shortcut_id(rest_disconnect_no,CC_TX_B_CANCEL_0207);
-        card(rest_disconnect_yes,accent,beige);
-        fit_label(rest_disconnect_yes.x+12,rest_disconnect_yes.y+12,rest_disconnect_yes.w-24,1,ink,cc_text(CC_TX_REST_DISCONNECT));
+        card(rest_disconnect_yes,permitted?accent:border,permitted?beige:background);
+        fit_label(rest_disconnect_yes.x+14,rest_disconnect_yes.y+12,rest_disconnect_yes.w-28,2,permitted?ink:muted,cc_text(action==REST_POWER_LCD?CC_TX_SLEEP_KEEP_CONTROLLERS:CC_TX_REST_DISCONNECT));
     }
 }
 static void draw_rest_sleep_prompt(const UiView *view)
@@ -13537,10 +15011,11 @@ static void music_time_text(char text[24],uint32_t ms){unsigned sec=ms/1000u;snp
 static void draw_rest_seek(const UiView *view){
     uint32_t pos=0,duration=0;if(!audio_music_timeline(&pos,&duration)||audio_loop_music())return;
     if(view->audio_slider_active==5)pos=(uint32_t)((uint64_t)duration*view->rest_seek_preview/100u);
-    card(rest_seek_panel,accent,cream);char a[24],b[24],text[74];music_time_text(a,pos);music_time_text(b,duration);
-    snprintf(text,sizeof text,"%s / %s",a,b);fit_label(rest_seek_panel.x+17,rest_seek_panel.y+8,220,2,ink,text);
-    fit_label(rest_seek_panel.x+235,rest_seek_panel.y+8,267,1,muted,cc_text(CC_TX_MUSIC_SEEK));
-    draw_audio_slider(rest_seek_track,(unsigned)((uint64_t)pos*100u/duration),true,accent);
+    card(rest_seek_panel,accent,cream);char a[24],b[24];music_time_text(a,pos);music_time_text(b,duration);
+    fit_label(rest_seek_panel.x+17,rest_seek_panel.y+8,220,2,ink,a);
+    fit_label(rest_seek_panel.x+235,rest_seek_panel.y+8,190,1,muted,cc_text(CC_TX_MUSIC_SEEK));
+    fit_label(rest_seek_panel.x+435,rest_seek_panel.y+8,70,2,ink,b);
+    draw_media_timeline(rest_seek_track,pos,duration,border,accent);
     draw_direction_caption(rest_seek_panel.x+17,rest_seek_panel.y+51,rest_seek_panel.w-34,PAD_LEFT,PAD_RIGHT,cc_text(CC_TX_MUSIC_SEEK_HINT),muted);
 }
 static void draw_rest_battery(const UiView *view)
@@ -13552,35 +15027,13 @@ static void draw_rest_battery(const UiView *view)
 
     const Rect r=rest_battery_badge;
     card(r,border,cream);
-    // Wii Remote silhouette uses a tall rounded handle with D-pad; horizontal pads remain distinct.
-    if(kind==1) {
-        /* Upright Wii Remote: beveled shell, power lamp, actual cross,
-           colored A, speaker perforations, two lower buttons and a player LED. */
-        const int x=r.x+8,y=r.y+2;
-        pill((Rect){x,y,16,31},4,ink);
-        pill((Rect){x+1,y+1,14,29},3,cream);
-        pill((Rect){x+3,y+3,3,2},1,theme_error());
-        pill((Rect){x+6,y+5,3,7},1,ink);
-        pill((Rect){x+4,y+7,7,3},1,ink);
-        pill((Rect){x+5,y+13,5,5},2,accent);
-        for(int i=0;i<3;++i)pill((Rect){x+4+3*i,y+19,1,2},0,muted);
-        pill((Rect){x+5,y+22,3,3},1,ink);pill((Rect){x+9,y+22,3,3},1,ink);
-        pill((Rect){x+4,y+27,3,2},1,accent);
-    } else if(kind==CC_PAD_PRO)draw_pro_family_icon((Rect){r.x+5,r.y+5,30,25},(ControllerStyle)ui_controller_style());
-    else if(kind==3) {
-        pill((Rect){r.x+6,r.y+10,24,17},7,ink);
-        pill((Rect){r.x+9,r.y+15,8,3},1,cream);
-        pill((Rect){r.x+12,r.y+12,3,9},1,cream);
-        pill((Rect){r.x+22,r.y+15,4,4},2,cream);
-    } else action_icon(r.x+5,r.y+8,2,kind==0?ICON_GAMEPAD:ICON_INFO,ink);
-    if(view->nunchuk_control&&kind==CC_PAD_REMOTE){
-        pill((Rect){r.x+27,r.y+5,17,27},7,ink);pill((Rect){r.x+28,r.y+6,15,25},6,cream);
-        pill((Rect){r.x+31,r.y+9,9,9},4,muted);pill((Rect){r.x+33,r.y+19,5,2},1,accent);
-        pill((Rect){r.x+32,r.y+23,7,3},1,ink);
-    }
-    const Rect cell={r.x+(view->nunchuk_control?49:39),r.y+9,37,18};
-    fit_label(r.x+(view->nunchuk_control?97:87),r.y+9,r.w-(view->nunchuk_control?106:96),2,ink,
-        view->nunchuk_control?cc_text(CC_TX_REMOTE_NUNCHUK_NAME):kind==CC_PAD_PRO?rest_controller_name(kind):names[kind]);
+    const Rect icon={r.x+6,r.y+4,45,27};
+    if(kind==CC_PAD_PRO)draw_pro_family_icon(icon,(ControllerStyle)ui_controller_style());
+    else if(kind==CC_PAD_UNKNOWN)action_icon(icon.x+13,icon.y+5,2,ICON_INFO,muted);
+    else draw_controller_art(icon,cc_controller_depiction(kind,(ControllerStyle)ui_controller_style(),view->nunchuk_control),ink);
+    const Rect cell={r.x+57,r.y+9,37,18};
+    fit_label(r.x+105,r.y+9,r.w-114,2,ink,
+        view->nunchuk_control&&kind==CC_PAD_REMOTE?cc_text(CC_TX_REMOTE_NUNCHUK_NAME):kind==CC_PAD_PRO?rest_controller_name(kind):names[kind]);
     pill(cell,3,muted);
     pill((Rect){cell.x+2,cell.y+2,cell.w-4,cell.h-4},1,cream);
     pill((Rect){cell.x+cell.w,cell.y+5,3,6},1,muted);
@@ -13598,6 +15051,25 @@ static void draw_rest_battery(const UiView *view)
     /* Status only; controller management is in Settings. */
 }
 
+static bool rest_rhythm_visible(const UiView *view){
+    return view->resting&&!view->queue_open&&!view->offer_open&&!view->alerts_modal&&!view->rest_sleep_prompt&&
+        !view->rest_controller_menu&&!view->concentration.target.kind&&audio_has_tracks()&&
+        !audio_paused_music()&&!audio_music_silenced()&&!(notch_options&NOTCH_REDUCE_MOTION);
+}
+static unsigned rest_rhythm_rects(const UiView *view,RestRhythmSegment bars[REST_RHYTHM_SEG_MAX]){
+    static RestRhythmState state;
+    if(!rest_rhythm_visible(view)){if(!capture)state.ready=false;return 0;}
+    unsigned levels[AUDIO_SPECTRUM_BARS];audio_music_spectrum(levels);
+    RestRhythmState shot=state,*live=capture?&shot:&state;
+    rest_rhythm_sample(live,levels,AUDIO_SPECTRUM_BARS,audio_music_revision(),OSTicksToMilliseconds(OSGetSystemTime()));
+    return rest_rhythm_segments(live,view->rest_rockola,bars);
+}
+static uint32_t rest_rhythm_tone(unsigned tone){
+    const uint32_t night=icon_mix(0x161319FF,accent,46),glow=icon_mix(night,accent,70);
+    const uint32_t light=icon_mix(cream,accent,100);
+    static const unsigned amount[]={112,164,218,245};
+    return icon_mix(glow,light,amount[tone<REST_RHYTHM_TONES?tone:0]);
+}
 static void draw_rest(const UiView *view)
 {
     const uint32_t night=icon_mix(0x161319FF,accent,46),glow=icon_mix(night,accent,70);
@@ -13606,6 +15078,15 @@ static void draw_rest(const UiView *view)
         const int distance=abs(y-187);
         const unsigned amount=distance>=256?0u:256u-(unsigned)distance;
         horizontal(0,y,WIDTH,icon_mix(night,glow,amount*amount/257));
+    }
+    /* CPU/capture path: paint rhythm before all other Rest content. GPU
+     * draws the same clipped, exposed geometry in a single batch later. */
+    if(!renderer||capture){
+        RestRhythmSegment bars[REST_RHYTHM_SEG_MAX];unsigned n=rest_rhythm_rects(view,bars);
+        for(unsigned i=0;i<n;++i){
+            RestRhythmRect r=bars[i].rect;
+            pill((Rect){r.x,r.y,r.w,r.h},1,rest_rhythm_tone(bars[i].tone));
+        }
     }
     draw_rest_lcd_control(view,night,glow,light);
     draw_rest_battery(view);
@@ -13630,40 +15111,42 @@ static void draw_rest(const UiView *view)
     const unsigned tips=(unsigned)(sizeof(rest_hints)/sizeof(rest_hints[0]));
     snprintf(sequence,sizeof(sequence),"%02u / %02u",hint+1,tips);
     fit_label(663,283,76,1,light,sequence);
-    if(rest_hints[hint].key>=0)rest_hint_button(306,(PadButton)rest_hints[hint].key,rest_hints[hint].text,light);
-    else rest_center(309,610,2,light,cc_text(rest_hints[hint].text));
-    const int lane=150,start=(WIDTH-lane)/2;
-    if(!view->rest_volume_open&&!view->rest_seek_open)for(unsigned i=0;i<tips;++i) {
-        const int x=start+(int)i*lane/(int)tips;
-        const int width=start+(int)(i+1)*lane/(int)tips-x-3;
-        pill((Rect){x,346,width,4},2,i==hint?light:glow);
+    if(rest_hints[hint].key>=0)rest_hint_button(300,(PadButton)rest_hints[hint].key,rest_hints[hint].text,light);
+    else rest_hint_copy(300,-1,cc_text(rest_hints[hint].text),light);
+    /* A continuous rail stays readable even with dozens of translated tips.
+       The exact current/total counter is still visible above the message. */
+    if(!view->rest_volume_open&&!view->rest_seek_open){
+        pill((Rect){(WIDTH-150)/2,346,150,4},2,glow);
+        pill(rest_hint_progress(hint,tips),2,light);
     }
 
-    const char *song=audio_current();
+    const char *song=audio_music_title();
     const bool silent=audio_music_silenced(),loop=audio_loop_music(),output=audio_music_output_available(),has_music=audio_has_tracks() && output;
     pill((Rect){rest_player.x,rest_player.y+3,rest_player.w,rest_player.h},13,night);
     card(rest_player,icon_mix(border,accent,80),cream);
     pill((Rect){rest_player.x+7,rest_player.y+6,rest_player.w-14,45},9,icon_mix(cream,accent,17));
     pill((Rect){rest_player.x+18,rest_player.y+55,rest_player.w-36,1},0,border);
     draw_music_identity(rest_music_art);
-    fit_label(133,367,318,1,muted,view->rest_music_notice[0]?cc_tr(view->rest_music_notice):audio_rockola_active()?(audio_rockola_builtin_active()?cc_text(CC_TX_JUKEBOX_SYSTEM_0909):cc_text(CC_TX_JUKEBOX_SD_0908)):cc_text(CC_TX_BACKGROUND_MUSIC_0622));
+    /* Playback state on its own line, followed by source. The title and
+     * seek control are peers with equal vertical centers, never nested. */
+    pill((Rect){102,361,236,20},10,icon_mix(cream,accent,35));
+    pill((Rect){112,367,7,7},3,silent || audio_paused_music()?muted:accent);
+    fit_label(126,364,204,1,ink,!output?cc_text(CC_TX_AUDIO_UNAVAILABLE_0193):!has_music?cc_text(CC_TX_NO_TRACKS_0961):silent?cc_text(CC_TX_MUTED_0933):audio_paused_music()?cc_text(CC_TX_PAUSED_0408):audio_music_read_waiting()?cc_text(CC_TX_RETRYING_SD_0870):audio_music_buffering()?cc_text(CC_TX_REFILLING_AUDIO_0842):cc_text(CC_TX_PLAYING_MUSIC_0888));
+    fit_label(351,365,451,1,muted,view->rest_music_notice[0]?cc_tr(view->rest_music_notice):audio_rockola_active()?(audio_rockola_builtin_active()?cc_text(CC_TX_JUKEBOX_SYSTEM_0909):cc_text(CC_TX_JUKEBOX_SD_0908)):cc_text(CC_TX_BACKGROUND_MUSIC_0622));
     uint32_t song_at=0,song_duration=0;const bool timeline=!loop&&audio_music_timeline(&song_at,&song_duration);
-    fit_label(133,385,timeline?411:653,2,ink,song && *song?song:
+    fit_label(rest_title_lane.x,rest_title_lane.y+1,timeline?rest_title_lane.w:707,2,ink,song && *song?song:
         has_music?cc_text(CC_TX_NO_TRACK_SELECTED_0960):cc_text(CC_TX_LIBRARY_EMPTY_OPEN_THE_JUKEBOX_0214));
-    pill((Rect){568,361,216,23},10,icon_mix(cream,accent,35));
-    pill((Rect){579,369,7,7},3,silent || audio_paused_music()?muted:accent);
-    fit_label(594,365,182,1,ink,!output?cc_text(CC_TX_AUDIO_UNAVAILABLE_0193):!has_music?cc_text(CC_TX_NO_TRACKS_0961):silent?cc_text(CC_TX_MUTED_0933):audio_paused_music()?cc_text(CC_TX_PAUSED_0408):audio_music_read_waiting()?cc_text(CC_TX_RETRYING_SD_0870):audio_music_buffering()?cc_text(CC_TX_REFILLING_AUDIO_0842):cc_text(CC_TX_PLAYING_MUSIC_0888));
-    if(!renderer&&!audio_paused_music()&&!silent&&has_music){
-        unsigned lv[AUDIO_SPECTRUM_BARS];audio_music_spectrum(lv);
-        for(unsigned i=0;i<AUDIO_SPECTRUM_BARS;++i){int h=2+(int)lv[i]*10/100;if(h>12)h=12;pill((Rect){462+(int)i*10,377-h,7,h},2,accent);}
-    }
     if(timeline){
-        char remain[24],time[64];music_time_text(remain,song_at<song_duration?song_duration-song_at:0);
-        snprintf(time,sizeof time,"-%s",remain);
+        char elapsed[24],total[24];music_time_text(elapsed,song_at);music_time_text(total,song_duration);
         pill(rest_seek_summary,8,icon_mix(cream,accent,25));
-        fit_label(rest_seek_summary.x+12,rest_seek_summary.y+5,70,1,ink,time);
-        if(visible_pad_button(PAD_Y)&&!view->wiimote_control)draw_pad_button(rest_seek_summary.x+73,rest_seek_summary.y+1,PAD_Y,pad_colors(false));
-        progress_bar((Rect){rest_seek_summary.x+112,rest_seek_summary.y+9,110,6},(int)((uint64_t)song_at*100u/song_duration),accent);
+        const int l=rest_seek_summary.x+10,r=rest_seek_summary.x+rest_seek_summary.w-10;
+        const int lw=cloud_measure(elapsed,1)+6,rw=cloud_measure(total,1)+6;
+        fit_label(l,rest_seek_summary.y+7,lw,1,ink,elapsed);
+        fit_label(r-rw,rest_seek_summary.y+7,rw,1,ink,total);
+        const bool key=visible_pad_button(PAD_Y)&&!view->wiimote_control;
+        int start=l+lw+6;
+        if(key){draw_pad_button(start,rest_seek_summary.y+(rest_seek_summary.h-22)/2,PAD_Y,pad_colors(false));start+=pad_width(PAD_Y)+7;}
+        draw_media_timeline((Rect){start,rest_seek_summary.y+11,r-rw-8-start,5},song_at,song_duration,border,accent);
     }
     if(has_music) {
         rest_player_button(rest_music_prev,PAD_L,NULL,false);
@@ -13671,14 +15154,9 @@ static void draw_rest(const UiView *view)
         rest_player_button(rest_music_next,PAD_R,NULL,false);
         rest_player_button(rest_music_mute,PAD_A,NULL,silent);
         rest_player_button(rest_music_loop,PAD_ZR,NULL,loop);
-        card(rest_music_order,border,view->rest_order_phase?beige:cream);
-        const PadButton order_key=view->nunchuk_control?PAD_ZL:view->wiimote_control?PAD_Y:PAD_ZL;
-        const int badge=visible_pad_button(order_key)?pad_width(order_key)+7:0;
-        music_order_glyph(rest_music_order.x+20,rest_music_order.y+20,accent);
-        fit_label(rest_music_order.x+34,rest_music_order.y+12,rest_music_order.w-40-badge,1,ink,music_order_caption());
-        if(badge)draw_pad_button(rest_music_order.x+rest_music_order.w-badge,rest_music_order.y+9,order_key,pad_colors(false));
+        player_order_button(rest_music_order,view,view->rest_order_phase!=0,false);
     } else {
-        const Rect controls={55,414,589,40};
+        const Rect controls={36,416,620,40};
         card(controls,border,icon_mix(cream,border,49));
         action_icon(83,424,2,ICON_SPEAKER,muted);
         fit_label(111,425,516,1,muted,!output?cc_text(CC_TX_AUDIO_UNAVAILABLE_RESTART_CREAMCLOUD_0194):cc_text(CC_TX_LIBRARY_EMPTY_OPEN_THE_JUKEBOX_TO_LIST_0215));
@@ -13818,6 +15296,27 @@ static void draw_page(const UiView *view)
     if (view->cloud) {
         if (view->drive_rename_open) { draw_search(view); return; }
         const DriveView *d = drive_view();
+        const bool scoped=d->page==DRIVE_HISTORY&&d->history_scope.title;
+        if(scoped&&d->history_recovery_review){
+            const RestoreRecoveryReview *r=&d->history_recovery;
+            semantic_status_card((Rect){54,93,764,299},true,false,cream);
+            label(75,110,724,3,ink,cc_text(CC_TX_GAME_BACKUP_RECOVERY_TITLE));
+            char scope[220];snprintf(scope,sizeof(scope),cc_text(CC_TX_GAME_BACKUP_SCOPE),d->history_game_name,r->usb?"USB":cc_text(CC_TX_CONSOLE_0309));
+            fit_label(75,146,724,2,ink,scope);
+            cloud_wrap(75,174,724,2,muted,cc_text(CC_TX_GAME_BACKUP_RECOVERY_HINT),2);
+            const size_t start=view->game_backup_recovery_first;
+            for(size_t i=start;i<r->count&&i<start+4;i++){
+                char map[90];snprintf(map,sizeof(map),"%08X   →   %08X",(unsigned)r->maps[i].source,(unsigned)r->maps[i].target);
+                Rect row={76,224+(int)(i-start)*38,720,33};card(row,border,cream);fit_label(row.x+14,row.y+8,row.w-28,2,ink,map);
+            }
+            shortcut_id(saved_button,CC_TX_B_CANCEL_0202);
+            if(start>0)direction_button((Rect){236,408,44,44},false);
+            if(start+4<r->count)direction_button((Rect){384,408,44,44},true);
+            char count[30];snprintf(count,sizeof(count),"%u-%u/%u",(unsigned)(start+1),(unsigned)(r->count<start+4?r->count:start+4),(unsigned)r->count);
+            centered_notch_label(332,285,380,425,1,muted,count);
+            shortcut_id(search_button,r->pending?CC_TX_A_RECOVER_0080:CC_TX_A_RETRY_0081);
+            return;
+        }
         Rect drive_panel=d->detail ? (Rect){36,133,782,242} : (Rect){36,128,782,266};
         card(drive_panel,border,cream);
         if (!d->pending && !d->detail) {
@@ -13828,18 +15327,21 @@ static void draw_page(const UiView *view)
         if (d->detail) {
             const SaveItem *game = saves_game_by_title(d->backup.title_id);
             small_picture(54, 143, 46, game && game->has_icon ? game->pixels : NULL, ICON_SAVE);
-            fit_label(111, 145, 620, 3, ink, d->backup.title);
+            fit_label(111, 145, 620, 3, ink, scoped?d->history_game_name:d->backup.title);
             char profiles[48];
             snprintf(profiles,sizeof(profiles),"%u %s",(unsigned)d->backup.count,
                      d->backup.count == 1 ? cc_text(CC_TX_PROFILE_1179) : cc_text(CC_TX_PROFILES_1180));
             label(111, 170, 220, 2, muted, profiles);
             if(d->review){
                 fit_label(330,170,449,2,accent,d->storage_summary);
-                fit_label(54,191,732,1,muted,cc_text(CC_TX_RESTORE_PATH_HINT));
+                fit_label(54,191,732,1,muted,scoped?cc_text(CC_TX_GAME_BACKUP_REVIEW_OVERWRITE):cc_text(CC_TX_RESTORE_PATH_HINT));
+            }else if(scoped){
+                char fixed[128];snprintf(fixed,sizeof(fixed),cc_text(CC_TX_GAME_BACKUP_SCOPE),d->files[d->selected],d->history_scope.usb?"USB":cc_text(CC_TX_CONSOLE_0309));
+                fit_label(330,170,449,1,accent,fixed);
             }
         } else {
             label(54, 143, drive_name_available() || drive_can_browse_save() ? 240 : 535, 3, ink,
-                  d->pending ? cc_text(CC_TX_LINK_GOOGLE_DRIVE_1078) :
+                  scoped&&d->history_scope.recovery?cc_text(CC_TX_GAME_BACKUP_TITLE):d->pending ? cc_text(CC_TX_LINK_GOOGLE_DRIVE_1078) :
                   d->page == DRIVE_CLOUD && d->linked ? (d->folder[0] ? d->folder : drive_cloud_library() == DRIVE_LIB_ACCOUNTS ? cc_text(CC_TX_ACCOUNTS_ON_DRIVE_0338) :
                       drive_cloud_media() ? cc_text(CC_TX_DRIVE_GALLERY_0472) : cc_text(CC_TX_CLOUD_SAVE_0480)) : pages[d->page]);
         }
@@ -13852,7 +15354,12 @@ static void draw_page(const UiView *view)
             snprintf(pending,sizeof(pending),cc_text(CC_TX_PENDING_65S_85S_0756),view->offer.device,view->offer.file);
             label(54,185,732,2,accent,pending);
         }
-        if (d->page == DRIVE_INCIDENTS && d->count && !d->busy && !d->review) {
+        if(scoped&&!d->detail){
+            char scope[230];snprintf(scope,sizeof(scope),cc_text(CC_TX_GAME_BACKUP_SCOPE),d->history_game_name,d->history_scope.usb?"USB":cc_text(CC_TX_CONSOLE_0309));
+            fit_label(54,174,730,2,accent,scope);
+            fit_label(54,196,730,1,muted,d->history_recovery_ready?cc_text(CC_TX_GAME_BACKUP_RECOVERY):
+                d->restore.pending||d->restore.can_retry?cc_text(CC_TX_GAME_BACKUP_RECOVERY_OTHER):cc_tr(d->status));
+        } else if (d->page == DRIVE_INCIDENTS && d->count && !d->busy && !d->review) {
             const char *detail = d->restore.message[0] && !d->selected ? d->restore.message : d->details[d->selected];
             label(54,185,732,2,muted,detail);
         } else if (d->page == DRIVE_RECEIVED && !d->detail && d->transfer && !d->downloading && !view->offer_pending) {
@@ -13916,7 +15423,10 @@ static void draw_page(const UiView *view)
                     const uint32_t *face=saves_account_picture(d->backup.profiles[i].id,d->backup.profiles[i].name);
                     small_picture(62,entry.y+4,34,face,ICON_INFO);
                     fit_label(104,entry.y+7,676,2,ink,d->backup.profiles[i].name);
-                    char map[130];snprintf(map,sizeof(map),"%s%s",d->include[i]?cc_text(CC_TX_DESTINATION_0363):cc_text(CC_TX_SKIP_0725),
+                    char map[130];
+                    if(scoped)snprintf(map,sizeof(map),"%08X  ·  %s%s",(unsigned)d->backup.profiles[i].id,
+                        d->include[i]?cc_text(CC_TX_DESTINATION_0363):"",d->target_labels[i][0]?d->target_labels[i]:cc_text(CC_TX_NO_DESTINATION_0945));
+                    else snprintf(map,sizeof(map),"%s%s",d->include[i]?cc_text(CC_TX_DESTINATION_0363):cc_text(CC_TX_SKIP_0725),
                         d->target_labels[i][0]?d->target_labels[i]:cc_text(CC_TX_NO_DESTINATION_0945));
                     fit_label(104,entry.y+25,676,1,muted,map);
                 }
@@ -13935,9 +15445,13 @@ static void draw_page(const UiView *view)
                 } else if (folder) {
                     pill((Rect){65,entry.y+8,16,9},3,accent);
                     pill((Rect){65,entry.y+14,33,19},4,accent);
-                } else small_picture(65,entry.y+4,32,game && game->has_icon ? game->pixels : NULL,
+                } else if(scoped&&(d->history_origin[i]==BACKUP_ORIGIN_SAFETY_USB||d->history_origin[i]==BACKUP_ORIGIN_SAFETY_MLC))
+                    action_icon(65,entry.y+9,3,ICON_RESTORE,accent);
+                else small_picture(65,entry.y+4,32,game && game->has_icon ? game->pixels : NULL,
                                       d->kinds[i]==DRIVE_MEDIA && (d->page==DRIVE_CLOUD || d->page==DRIVE_RECEIVED) ? ICON_PHOTO : ICON_SAVE);
-                fit_label(116,entry.y+(d->details[i][0] ? 6 : 16),660,2,ink,d->files[i]);
+                const bool safety=scoped&&(d->history_origin[i]==BACKUP_ORIGIN_SAFETY_USB||d->history_origin[i]==BACKUP_ORIGIN_SAFETY_MLC);
+                const char *row_title=safety?cc_text(d->history_origin[i]==BACKUP_ORIGIN_SAFETY_USB?CC_TX_GAME_BACKUP_SAFETY_USB:CC_TX_GAME_BACKUP_SAFETY_MLC):d->files[i];
+                fit_label(116,entry.y+(d->details[i][0] ? 6 : 16),660,2,ink,row_title);
                 if (d->details[i][0]) fit_label(116, entry.y + 23, 660, d->page==DRIVE_HISTORY?1:2, muted, d->details[i]);
             }
     sc_close();
@@ -13957,6 +15471,8 @@ static void draw_page(const UiView *view)
                                 !d->linked ? cc_text(CC_TX_LINK_YOUR_ACCOUNT_TO_ACCESS_DRIVE_1073) :
                                 media ? cc_text(CC_TX_IMAGES_AND_SCREENSHOTS_YOU_UPLOAD_WILL_0175) :
                                 accounts ? cc_text(CC_TX_UPLOAD_A_BACKUP_FROM_SD_SAVES_ACCOUNTS_0993) : cc_text(CC_TX_UPLOAD_A_BACKUP_TO_CREATE_A_SLOT_0994));
+                } else if(scoped){
+                    empty_panel((Rect){54,216,746,129},MASK(pattern_saves),MASK(empty_saves_local),cc_text(CC_TX_GAME_BACKUP_EMPTY),cc_text(CC_TX_GAME_BACKUP_EMPTY_HINT));
                 } else {
                     bool received=d->page==DRIVE_RECEIVED;
                     bool incidents=d->page==DRIVE_INCIDENTS;
@@ -13972,8 +15488,14 @@ static void draw_page(const UiView *view)
             else {
                 shortcut_id(saved_button,d->review ? CC_TX_B_CANCEL_0202 : CC_TX_B_BACK_0206);
                 if (!d->busy && d->backup.count)
-                    shortcut(search_button,d->review ? cc_text(CC_TX_A_RESTORE_0083) : cc_text(CC_TX_A_ACTIONS_0056));
+                    shortcut(search_button,d->review?cc_text(CC_TX_A_RESTORE_0083):
+                        scoped?cc_text(!d->backup.profiles[d->profile].id?CC_TX_GAME_BACKUP_COMMON:CC_TX_GAME_BACKUP_ACCOUNT_PICK):cc_text(CC_TX_A_ACTIONS_0056));
             }
+        } else if(scoped){
+            shortcut_id(saved_button,CC_TX_B_BACK_0206);
+            if(!d->busy){if(d->count)shortcut_id(drive_primary,CC_TX_A_VIEW_VERSION_0088);
+                if(d->history_recovery_ready)shortcut_id(drive_extra,CC_TX_GAME_BACKUP_RECOVERY);
+                shortcut_id(search_button,CC_TX_X_REFRESH_1099);}
         } else if (!d->pending) {
             shortcut_id(saved_button,CC_TX_B_BACK_0206);
             const char *actions[] = {cc_text(CC_TX_A_UPLOAD_ZIP_0086), cc_text(CC_TX_A_DOWNLOAD_0070), cc_text(CC_TX_A_OPEN_0051), cc_text(CC_TX_A_RETRY_0081), cc_text(CC_TX_A_VIEW_VERSION_0088)};
@@ -14021,17 +15543,10 @@ static void draw_page(const UiView *view)
                 label(245,199,400,2,muted,phase[view->verification_phase]);
             }
             if (!view->verification && !(notch_options&NOTCH_REDUCE_MOTION)) {
-            add_motion((Rect){390,257,70,4},accent,MOTION_HANDSHAKE);
-            unsigned phase = view->animation_ms % 1600;
-            int progress = (int)((phase % 800) * 502 / 800);
-#ifndef CREAM_PERF_BASELINE
-            if (!add_motion((Rect){171, 231, 511, 9}, accent, MOTION_PACKET_OUT))
-#endif
-                if (phase < 800) pill((Rect){171 + progress, 231, 9, 9}, 4, accent);
-#ifndef CREAM_PERF_BASELINE
-            if (!add_motion((Rect){163, 242, 511, 9}, green, MOTION_PACKET_BACK))
-#endif
-                if (phase >= 800) pill((Rect){665 - progress, 242, 9, 9}, 4, green);
+            lan_handshake((Rect){390,257,70,4},lan_fx_tone(CC_LAN_PROBE));
+            lan_verify_packet((Rect){171,231,511,9},false);
+            /* A return is shown only after the real ping stage advanced. */
+            if(view->verification_phase!=LAN_VERIFY_PING)lan_verify_packet((Rect){163,242,511,9},true);
             } else if(view->verification) pill((Rect){349, 220, 151, 29}, 14, state_color);
             if (view->verification) label(371, 227, 119, 2, cream, view->verification == 1 ? cc_text(CC_TX_SHA_256_OK_1265) : cc_text(CC_TX_REVIEW_LINK_0905));
             label(106, 270, 180, 2, ink, cc_text(CC_TX_WII_U_1217));
@@ -14072,8 +15587,7 @@ static void draw_page(const UiView *view)
         }
 
         if (view->notice && *view->notice) label(36, 382, 782, 2, muted, cc_tr(view->notice));
-        if (view->activity == UI_SCANNING && !view->target)
-            activity_line(641, 396, 177);
+        if(view->activity==UI_SCANNING&&!view->target)lan_meter((Rect){641,396,177,6},-1,true,CC_LAN_SEARCH);
         if (active(view))
             shortcut_id(stop_button, CC_TX_STOP_CONNECTION_0043);
         else
@@ -14138,7 +15652,18 @@ static void draw_pointer_os(OSScreenID screen,const UiView *view,uint32_t *work,
         wii_fx_update(&pointer_fx,cursor,now);
         pointer_fx_live_presented=!reduce && pointer_pending_animation(&pointer_fx,now);
     }
-    if(!cursor.visible || (!tv && view->rest_display.phase!=REST_DISPLAY_LIVE))return;
+    if(!tv && view->rest_display.phase!=REST_DISPLAY_LIVE)return;
+    const OSTime tick=OSGetSystemTime();
+    const unsigned button_strength=music_input_button_strength(view,tick);
+    if(button_strength){
+        const uint32_t rim_tone=music_frame_tint(tick,0);
+        for(unsigned i=0;i<music_input_count;++i){
+            const MusicInputRim r=music_input_rims[i];
+            for(int dx=0;dx<r.r.w;++dx)if(canvas[r.r.y*WIDTH+r.r.x+dx]==r.expected)
+                pointer_os_pixel(screen,work,stride,r.r.x+dx,r.r.y,rim_tone,button_strength*150u/100u);
+        }
+    }
+    if(!cursor.visible)return;
     hover_phase_painted=hc_effect_phase(solid_style,control_prefs.hover,hover_started,now,reduce);
     if(hover_id!=UI_NONE && hover_box.w>=5 && hover_box.h>=5){
         HcStroke strokes[4];const int count=hc_hover_strokes(solid_style,control_prefs.hover,hover_phase_painted,strokes);
@@ -14175,7 +15700,15 @@ static void draw_pointer_os(OSScreenID screen,const UiView *view,uint32_t *work,
             }
         }
     }
-    const uint32_t glow=icon_mix(cream,accent,168);
+    const unsigned live=music_input_strength(CC_MUSIC_INPUT_POINTER,tick,reduce),
+        trail_live=music_input_strength(CC_MUSIC_INPUT_TRAIL,tick,reduce);
+    const uint32_t glow=music_input_tone(icon_mix(cream,accent,168),live,tick,1);
+    const uint32_t trail_glow=music_input_tone(icon_mix(cream,accent,168),trail_live,tick,2);
+    if(live&&control_prefs.pointer_light){
+        int px,py;pose_palm_offset(cursor.grabbing,pointer_scale(now,reduce),&px,&py);
+        pointer_os_ring(screen,work,stride,cursor.x+px,cursor.y+py,14+(int)live/12,music_frame_tint(tick,1),
+            input_effect_alpha(control_prefs.pointer_light,live*52u/100u));
+    }
     if(!reduce) {
         const unsigned size=input_pointer_scale(control_prefs.pointer_size);
         if(control_prefs.pointer_trail && pointer_fx.count>1) {
@@ -14186,14 +15719,14 @@ static void draw_pointer_os(OSScreenID screen,const UiView *view,uint32_t *work,
                 const uint64_t age=now-b->at;
                 if(age>=WII_FX_TRAIL_MS)continue;
                 int ax,ay,bx,by;trail_palm_offset(a,size,&ax,&ay);trail_palm_offset(b,size,&bx,&by);
-                pointer_os_trail(screen,work,stride,a->x+ax,a->y+ay,b->x+bx,b->y+by,glow,
-                    input_effect_alpha(control_prefs.pointer_trail,(WII_FX_TRAIL_MS-(unsigned)age)*150/WII_FX_TRAIL_MS),3);
+                pointer_os_trail(screen,work,stride,a->x+ax,a->y+ay,b->x+bx,b->y+by,trail_glow,
+                    cc_music_input_alpha(input_effect_alpha(control_prefs.pointer_trail,(WII_FX_TRAIL_MS-(unsigned)age)*150/WII_FX_TRAIL_MS),trail_live),3);
             }
         }
         if(pointer_fx.have_press && now-pointer_fx.pressed_at<WII_FX_CLICK_MS) {
             const unsigned age=(unsigned)(now-pointer_fx.pressed_at);
             pointer_os_ring(screen,work,stride,pointer_fx.press_x,pointer_fx.press_y,
-                6+(int)(age*21/WII_FX_CLICK_MS),glow,(WII_FX_CLICK_MS-age)*205/WII_FX_CLICK_MS);
+                6+(int)(age*21/WII_FX_CLICK_MS),glow,cc_music_input_alpha((WII_FX_CLICK_MS-age)*205/WII_FX_CLICK_MS,live));
         }
         if(pointer_fx.held && pointer_fx.have_press && now-pointer_fx.pressed_at>=80){
             pointer_os_ring(screen,work,stride,cursor.x,cursor.y,14,hand_ink(),95);
@@ -14334,6 +15867,7 @@ static void draw_downloads(const UiView *view)
         if (view->lan_receive_progress >= 0) snprintf(info,sizeof(info),cc_text(CC_TX_RECEIVING_D_0854),view->lan_receive_progress);
         else snprintf(info,sizeof(info),cc_text(CC_TX_RECEIVING_0853));
         label(row.x+576,row.y+8,165,2,muted,info);
+        lan_meter((Rect){row.x+576,row.y+35,165,5},view->lan_receive_progress,true,CC_LAN_RECEIVE);
     }
     if (drive_download) {
         Rect row = transfer_row(count++);
@@ -14815,8 +16349,14 @@ static void draw_dock_transfers(const UiView *view){
         fit_label(r.x+55,r.y+26,r.w-70,1,muted,device?device:"");
         int pct=item.percent<0?-1:item.percent>100?100:item.percent;
         Rect track={r.x+55,r.y+52,r.w-179,6};
-        pill(track,3,icon_mix(fill,muted,58));
-        if(pct>0)pill((Rect){track.x,track.y,track.w*pct/100,track.h},3,accent);
+        if(!item.local_copy&&!item.cloud){
+            lan_meter(track,pct,!item.paused&&!item.pause_requested&&!item.waiting&&!item.reconnecting,
+                item.tab==DOCK_DOWNLOADS?CC_LAN_RECEIVE:CC_LAN_SEND);
+            if(item.reconnecting)lan_handshake((Rect){track.x,track.y,track.w,5},lan_fx_tone(CC_LAN_PROBE));
+        }else{
+            pill(track,3,icon_mix(fill,muted,58));
+            if(pct>0)pill((Rect){track.x,track.y,track.w*pct/100,track.h},3,accent);
+        }
         char meta[256],size[32],speed[48],elapsed[32];
         if(pct>=0)snprintf(meta,sizeof(meta),"%d%%",pct);else snprintf(meta,sizeof(meta),"%s",cc_text(CC_TX_SYMBOL_1252));
         notch_badge_text((Rect){track.x+track.w+3,track.y-9,64,24},ink,meta);
@@ -15166,7 +16706,10 @@ static void dim_zone(Rect r,uint32_t tone,unsigned alpha){
         if(capture){uint8_t *q=capture+(HEIGHT-1-y)*CAPTURE_STRIDE+x*3;
             unsigned c=over_text(((unsigned)q[2]<<24)|(q[1]<<16)|(q[0]<<8)|255,tone,alpha);
             q[0]=c>>8;q[1]=c>>16;q[2]=c>>24;
-        }else{uint32_t *q=canvas+y*WIDTH+x;*q=over_text(*q,tone,alpha);}
+        }else{uint32_t *q=canvas+y*WIDTH+x;uint32_t under=*q;
+            *q=over_text(under,tone,alpha);
+            if(solid_style==CC_MUSIC_STYLE)*q=cc_music_dim_retain(cc_music_marker_class(under),*q);
+        }
     }
 }
 /* The veil fills the entire rail, not just its selected entry. Draw all
@@ -15201,12 +16744,21 @@ static void blur_backdrop(uint32_t **pixels,bool *ready,unsigned shade){
             const uint8_t *p=capture+(HEIGHT-1-y)*CAPTURE_STRIDE+x*3;
             canvas[y*WIDTH+x]=((unsigned)p[2]<<24)|(p[1]<<16)|(p[0]<<8)|255;
         }
+        /* Retain only originally marked, still-black glass pixels in the
+           cached modal/drawer blur. Never make ordinary foreground portions
+           transparent or rerun a blur for each audio tick. */
+        static uint8_t *music_blur_class;
+        bool tagged=!capture&&solid_style==CC_MUSIC_STYLE;
+        if(tagged&&!music_blur_class)music_blur_class=malloc(WIDTH*HEIGHT);
+        tagged=tagged&&music_blur_class;
+        if(tagged)for(size_t i=0;i<WIDTH*HEIGHT;++i)music_blur_class[i]=(uint8_t)cc_music_marker_class(canvas[i]);
         /* As in the save dialog, take one smooth, full-resolution backdrop
            per opening. The old sparse kernel produced visible grid ghosts. */
         cc_blur_pass(canvas,WIDTH,(*pixels),WIDTH,WIDTH,HEIGHT,0,256);
         cc_blur_pass((*pixels),WIDTH,canvas,WIDTH,WIDTH,HEIGHT,0,256);
         cc_blur_pass(canvas,WIDTH,(*pixels),WIDTH,WIDTH,HEIGHT,1,256);
         cc_blur_pass((*pixels),WIDTH,canvas,WIDTH,WIDTH,HEIGHT,1,shade);
+        if(tagged)for(size_t i=0;i<WIDTH*HEIGHT;++i)canvas[i]=cc_music_dim_retain(music_blur_class[i],canvas[i]);
         memcpy((*pixels),canvas,sizeof(canvas));(*ready)=true;
     }else memcpy(canvas,(*pixels),sizeof(canvas));
     if(capture)for(int y=0;y<HEIGHT;++y){uint8_t *q=capture+(HEIGHT-1-y)*CAPTURE_STRIDE;
@@ -15268,14 +16820,7 @@ static void draw_notice_probe(const UiView *view){
     action_icon(193,215,3,ICON_WIIU_CONSOLE,ink);
     device_icon(623,212,peer->type,ink,cream);
     pill(notice_probe_track,2,icon_mix(cream,tone,70));
-    if(working && !(notch_options&NOTCH_REDUCE_MOTION)){
-        /* Ongoing work is a pulse, never a guessed percentage or strength. */
-        if(!add_motion(notice_probe_track,tone,MOTION_HANDSHAKE)){
-            unsigned phase=(unsigned)OSTicksToMilliseconds(OSGetSystemTime())%1350u;
-            int x=notice_probe_track.x+(int)(phase<=675?phase:1350-phase)*(notice_probe_track.w-13)/675;
-            pill((Rect){x,notice_probe_track.y-1,13,7},3,tone);
-        }
-    }
+    if(working)lan_handshake(notice_probe_track,lan_fx_tone(CC_LAN_PROBE));
     CcTextId state=p->state==NPR_WAIT?CC_TX_WAITING_0406:p->state==NPR_RUN?CC_TX_MEASURING_RESPONSE_0602:
         p->state==NPR_OK?CC_TX_MEASUREMENT_COMPLETE_0596:CC_TX_NO_RESPONSE_0969;
     fit_label(183,252,335,2,tone,cc_text(state));
@@ -15586,7 +17131,7 @@ static void draw_restore_feedback(const UiView *view,const DriveView *d)
             fit_label(92,363,670,1,muted,where);
         }
         shortcut_id(restore_leave,CC_TX_B_BACK_0208);
-        if(failed&&!d->restore.pending&&(d->detail||d->restore.can_retry))
+        if(failed&&!d->history_scope.title&&!d->restore.pending&&(d->detail||d->restore.can_retry))
             shortcut_id(restore_retry_button,CC_TX_A_RETRY_0081);
     }
 }
@@ -15609,6 +17154,7 @@ static bool switch_paint_due(const UiView *view,OSTime now){
 static bool concentration_underlay;
 static void draw_screen_base(const UiView *view)
 {
+    if(!capture)music_input_count=0;
     /* Every full scene starts without an inherited content mask. A scoped
        clip is balanced locally after the surface and all its contents. */
     content_clip.count=0;
@@ -15624,6 +17170,8 @@ static void draw_screen_base(const UiView *view)
     if(!capture&&!sc_frame_only && ++hover_surfaces.generation==0)++hover_surfaces.generation;
 #endif
     render_wiimote=view->wiimote_control;render_nunchuk=view->nunchuk_control;
+    render_nunchuk_c_alias=cc_nunchuk_c_alias(view->resting||view->now_playing,view->queue_open,view->notch_preview_level);
+    render_press=view->controller_press;render_stick_press=view->controller_stick_press;
     pane_wide=legacy_pane(view);
     if(!capture&&!sc_frame_only)memset(sc_z,0,sizeof(sc_z));
     if(view->online_exporting){
@@ -15684,9 +17232,10 @@ static void draw_screen_base(const UiView *view)
     if(!capture) lan_motion.kind=LAN_MOTION_NONE;
     const unsigned sheet=ui_update_sheet(view);
     const bool detected=view->update_layer==UPDATE_LAYER_OFFER;
-    const bool modal=view->drop_plan||((view->alerts_modal||view->alerts_motion_closing)&&!view->offer_open)||sheet||detected;
+    const bool power=view->rest_controller_menu;
+    const bool modal=power||view->drop_plan||((view->alerts_modal||view->alerts_motion_closing)&&!view->offer_open)||sheet||detected;
     const bool drawer=!modal && !view->queue_open && !view->notch_demo && compact_drawer && (view->workspace_nav || rail_motion.px) && ui_workspace_section(view)>=0;
-    static unsigned last_overlay;unsigned overlay=detected?6:sheet?2u+sheet:modal?1:drawer?2:0;
+    static unsigned last_overlay;unsigned overlay=power?7:detected?6:sheet?2u+sheet:modal?1:drawer?2:0;
     static int last_section=-1;int section=drawer?ui_workspace_section(view):-1;
     static unsigned last_media_revision, last_appearance;
     static size_t last_count, last_cursor;
@@ -15732,7 +17281,8 @@ static void draw_screen_base(const UiView *view)
 #ifndef CREAM_PERF_BASELINE
         motion_count=0;
 #endif
-        if(detected){sc_close();alerts_blur_level(87);draw_detected_update(view);}
+        if(power){sc_close();alerts_blur();draw_rest_controllers(view);}
+        else if(detected){sc_close();alerts_blur_level(87);draw_detected_update(view);}
         else if(sheet){alerts_blur_level(87);draw_update_sheet(view);}
         else{alerts_blur();if(view->drop_plan)draw_drop(view->drop_plan);else{draw_alerts_modal(view);notice_sheet_fade(view);}}
         if(!capture)lan_motion.kind=LAN_MOTION_NONE;
@@ -15804,6 +17354,7 @@ static void draw_screen_base(const UiView *view)
 }
 
 static void draw_screen(const UiView *view){
+    if(!capture){music_preview_box=(Rect){0};music_preview_palette=NULL;music_preview_interaction=false;}
     if(view->concentration.target.kind){
         if(focus_blur_owner!=1||!focus_blur_ready||capture){
             concentration_underlay=true;draw_screen_base(view);concentration_underlay=false;concentration_capture(&view->concentration);
@@ -15842,6 +17393,8 @@ static bool media_grid_page_id(int page){return page>=90 && page<90+3*MEDIA_FILT
 static int page_id(const UiView *view)
 {
     if(view->resting)return 80;
+    if(view->settings_open&&view->settings_page==UI_SUPPORT_PAGE)return 161;
+    if(view->settings_open&&view->settings_page==UI_HELP_PAGE)return view->help.keyboard?164:view->help.article?163:162;
     if (view->settings_open) return view->cache_page?79:
         view->settings_page>=13?68+(int)view->settings_page:67+(int)view->settings_page;
     if (view->home) return 50;
@@ -15849,6 +17402,7 @@ static int page_id(const UiView *view)
     if (view->sent_open) return 52;
     if (view->files_open) return view->file_preview ? 56 : view->file_storage ? 55 : 53;
     if (view->issues_open) return 54;
+    if(view->transfer.page==TRANSFER_LOCAL_COPY)return 15;
     if (view->transfer.page != TRANSFER_NONE) return 6 + view->transfer.page;
     if (view->saved) {
         if (view->save_search) return 5;
@@ -15899,6 +17453,9 @@ bool ui_cloud_entrance_active(const UiView *view)
 
 static size_t page_focus(const UiView *view, int page)
 {
+    if(page==164)return view->key_selected;
+    if(page==163)return view->help.article*2+view->help.step_page;
+    if(page==162)return view->help.page*8+view->help.focus;
     if(view->update_layer)return 13000u+4*view->update_layer+view->update_choice;
     /* The rail cursor is not document focus and cannot page its content. */
     if(view->settings_open && view->settings_page==UI_UPDATE_PAGE && !view->cache_page)
@@ -15984,6 +17541,7 @@ static bool sd_reveal_due(const UiView *view,OSTime now){
         storage_values_revealed!=view->storage_reveal&&now-last_present>=OSMillisecondsToTicks(40);
 }
 
+#include "music_visualizer_ui.inc"
 bool ui_animating(const UiView *view)
 {
     if(save_rail_glow.active&&sc_scope(view)==SC_SAVES)return true;
@@ -16001,12 +17559,24 @@ bool ui_animating(const UiView *view)
         (view->gallery && media_loading()) || (view->target && !view->verification) || view->activity == UI_SCANNING);
     OSTime now = OSGetSystemTime();
     rest_repaint=false;
-    if(view->resting && !view->queue_open && !view->offer_open) {
+    if(view->resting && !view->queue_open && !view->offer_open && !view->rest_rockola) {
+        /* The full Rockola obscures the animated cup and tip. Do not repaint
+         * five list rows on every hidden sprite frame. Its meter and side
+         * rhythm are composited from actual levels. */
         unsigned frame,hint;
         rest_phase((uint64_t)OSTicksToMilliseconds(now-view->rest_started),
             !rest_art || (notch_options&NOTCH_REDUCE_MOTION),&frame,&hint);
         rest_repaint=frame!=rest_last_frame || hint!=rest_last_hint ||
             (!renderer && rest_lid_coverage(view,now)!=rest_last_lid);
+    }
+    const bool music_time_visible=!view->queue_open&&!view->offer_open&&!view->alerts_modal&&
+        ((view->resting&&!view->rest_rockola&&!view->rest_controller_menu&&!view->rest_sleep_prompt&&!view->rest_order_phase)||
+         (!view->resting&&view->settings_open&&view->settings_page==2&&!view->cache_page&&!view->rest_controller_menu&&sound_visible(sound_display(player_card,sound_pos))));
+    if(music_time_visible&&view->audio_slider_active!=5&&!audio_loop_music()&&!audio_paused_music()&&
+       now-last_present>=OSMillisecondsToTicks(48)){
+        uint32_t at,duration;
+        if(audio_music_timeline(&at,&duration)&&music_time_key(at,duration)!=music_time_painted)
+            rest_repaint=true; /* one existing scene repaint, independent of animation preference */
     }
     const bool reduce_hud=(notch_options&NOTCH_REDUCE_MOTION)!=0;
 #ifdef CREAM_PERF_BASELINE
@@ -16036,12 +17606,12 @@ bool ui_animating(const UiView *view)
             now-last_present>=OSMillisecondsToTicks(renderer?32:48);
     if(update_motion_due(view) && now-last_present>=OSMillisecondsToTicks(renderer?32:48))return true;
     const uint64_t hud_ms=OSTicksToMilliseconds(now);
-    if(view->resting&&view->rest_order_phase && !reduce_hud && hud_ms-view->rest_order_since<160u &&
-        now-last_present>=OSMillisecondsToTicks(renderer?17:32))return true;
+    if(view->resting&&view->rest_order_phase && !reduce_hud && hud_ms-view->rest_order_since<REST_ORDER_MOTION_MS &&
+        now-last_present>=OSMillisecondsToTicks(renderer?17:32)){rest_repaint=true;return true;}
     const bool touch_active=touch_fx_visual(&view->touch_fx,hud_ms,reduce_hud);
     const bool warning=touch_fx_warning(&view->touch_fx,hud_ms);
     const bool rest_skin_moving=renderer &&
-        (rest_gpu_progress!=view->rest_progress || rest_gpu_arc!=view->rest_arc_progress || (view->resting && !view->queue_open && !view->offer_open &&
+        (rest_gpu_progress!=view->rest_progress || rest_gpu_arc!=view->rest_arc_progress || (rest_eye_visible(view) &&
                                                rest_gpu_lid!=rest_lid_coverage(view,now)));
     const bool touch_moving=touch_active && (hud_x!=view->touch_fx.x || hud_y!=view->touch_fx.y ||
         (!reduce_hud && (touch_fx_animating(&view->touch_fx,hud_ms) ||
@@ -16049,8 +17619,7 @@ bool ui_animating(const UiView *view)
          hold_over_cup(view->touch_fx.start_x,view->touch_fx.start_y) &&
          hud_ms-view->touch_fx.down_at<3000))));
     const bool hud_changed=(touch_active!=hud_touch_visible || warning!=hud_warning_visible);
-    const bool rest_meter_due=view->resting && !view->queue_open && !view->offer_open &&
-        audio_has_tracks() && !audio_paused_music() && !audio_music_silenced() && !reduce_hud;
+    const bool rest_meter_due=rest_rhythm_visible(view);
     const bool steam_due=view->resting && !view->rest_progress && !view->rest_pour_started && !reduce_hud && !view->gallery_full && !view->setup.active && !view->update_layer && !view->alerts_modal && !(compact_drawer&&view->workspace_nav) && now-last_present>=OSMillisecondsToTicks(renderer?33u:(view->resting?72u:100u));
     const bool meter_due=(settings_music_meter(view) || rest_meter_due) &&
         !audio_paused_music() && now-last_present>=OSMillisecondsToTicks(48);
@@ -16081,7 +17650,7 @@ bool ui_animating(const UiView *view)
     bool lan_probe_motion = !reduce_hud && view->settings_open && view->settings_page==UI_NOTCH_PREVIEW_PAGE &&
         view->notch_preview_level && view->notch_preview_tab==DOCK_LINKS && view->notch_preview_probe &&
         now-view->notch_preview_probe<OSMillisecondsToTicks(PROBE_LEG_MS*2+PROBE_HOLD_MS+PROBE_TAIL_MS);
-    if (!view->target && !view->settings_open &&
+    if (!reduce_hud && !view->target && !view->settings_open &&
         ((!view->resting && view->connections_open && !view->queue_open) || (view->queue_open && view->dock_tab==DOCK_LINKS))) {
         for (size_t i = 0; i < view->connection_count; ++i)
             if (lan_probe_phase(&view->connections[i], now) >= 0) { lan_probe_motion = true; break; }
@@ -16125,7 +17694,7 @@ bool ui_animating(const UiView *view)
     unsigned interval = (renderer && (lan_probe_motion || (lan_motion.kind==LAN_MOTION_MAP && (lan_motion.scanning || lan_motion.hosting || lan_arrival_motion)))) || live_motion || transition_start || dock_started || gpu_notch_started || gpu_dock_tab_started || gpu_dock_exit_started || gpu_lan_close_exit_started ? 16 : busy ? 24 : rest_repaint || lan_probe_motion ? 34 : 65;
     bool transfer_animation = view->queue_open && view->dock_tab == DOCK_TRANSFERS &&
         (view->queue->active || (drive_view()->transfer && !drive_view()->percent));
-    return steam_due || meter_due || (notch_demo_motion&&now-last_present>=OSMillisecondsToTicks(250)) || ((busy || transition_start || dock_started || transfer_animation ||
+    return music_visual_due(view,now) || steam_due || meter_due || (notch_demo_motion&&now-last_present>=OSMillisecondsToTicks(250)) || ((busy || transition_start || dock_started || transfer_animation ||
         live_motion || lan_probe_motion || lan_scan_motion || lan_arrival_motion || notch_motion_repaint || gpu_notch_started || gpu_dock_tab_started || gpu_dock_exit_started || gpu_lan_close_exit_started || rest_repaint) &&
         now-last_present >= (OSTime)OSMillisecondsToTicks(interval));
 }
@@ -16306,6 +17875,7 @@ static void draw_frame(const UiView *view, bool redraw)
 {
     OSTime start = OSGetSystemTime();
     if (!ProcUIInForeground()) return;
+    music_frame_begin(start);
     if (needs_buffers && renderer) {
         needs_buffers = false;
         have_frame = false;
@@ -16402,6 +17972,7 @@ static void draw_frame(const UiView *view, bool redraw)
         present(SCREEN_TV,view);
         last_tv_present = now;
     }
+    np_restore_overlay_cpu(); /* retain the clean software scene, never leave a moving toast in it */
     perf_frame(start, before_present, 0, 0);
     have_frame = true;
     last_present = OSGetSystemTime();
@@ -16512,15 +18083,9 @@ static unsigned draw_motions(SDL_Renderer *renderer, OSTime now)
             }
             continue;
         }
-        if(m->kind==MOTION_HANDSHAKE){
-            float p=(ms%1350)/1350.f;float f=p<.5f?p*2.f:(1.f-p)*2.f;
-            f=f*f*(3.f-2.f*f);
-            SDL_Rect points[3];int span=r.w/2-4;
-            points[0]=(SDL_Rect){r.x+(int)(f*span),r.y,5,3};
-            points[1]=(SDL_Rect){r.x+r.w-5-(int)(f*span),r.y,5,3};
-            points[2]=(SDL_Rect){r.x+r.w/2-1,r.y-1,3,5};
-            SDL_SetRenderDrawColor(renderer,m->color>>24,m->color>>16,m->color>>8,235);
-            SDL_RenderFillRects(renderer,points,f>.85f?3:2);++draws;continue;
+        if(m->kind==MOTION_HANDSHAKE){draws+=lan_fx_handshake_draw(renderer,m->area,ms,m->color);continue;}
+        if(m->kind==MOTION_LAN_ACTIVITY_OUT||m->kind==MOTION_LAN_ACTIVITY_IN){
+            draws+=lan_fx_activity_draw(renderer,m->area,ms,m->kind==MOTION_LAN_ACTIVITY_IN,m->color);continue;
         }
         if(m->kind==MOTION_SD_DOWN){
             /* A small highlight travels down the SD arrow shaft. The static
@@ -16585,14 +18150,7 @@ static unsigned draw_motions(SDL_Renderer *renderer, OSTime now)
             }
             continue;
         }
-        if(m->kind==MOTION_SIGNAL_SCAN){
-            for(unsigned i=0;i<4;++i){
-                int h=4+3*(int)i;SDL_Rect bar={r.x+(int)i*7,r.y+r.h-h,5,h};
-                uint32_t c=icon_mix(border,m->color,signal_scan_weight(ms,i));
-                SDL_SetRenderDrawColor(renderer,c>>24,c>>16,c>>8,255);SDL_RenderFillRect(renderer,&bar);
-            }
-            draws+=4;continue;
-        }
+        if(m->kind==MOTION_SIGNAL_SCAN){draws+=lan_signal_draw(renderer,m->area,ms,m->color);continue;}
         if(m->kind==MOTION_UPDATE_ICON){
             /* One antialiased white glyph per output, tinted/rotated by the
                renderer. If a GPU allocation fails the static icon remains. */
@@ -16655,15 +18213,9 @@ static unsigned draw_motions(SDL_Renderer *renderer, OSTime now)
             r.x += (full - r.w) / 2;
         } else if (m->kind == MOTION_BAR) {
             progress_segment(&r.x,&r.w,ms);
-        } else {
-            unsigned phase = ms % 1600;
-            if ((m->kind == MOTION_PACKET_BACK) != (phase >= 800)) continue;
-            phase %= 800;
-            if (m->kind == MOTION_PACKET_BACK) phase = 799 - phase;
-            float t=phase/799.f;t=t*t*(3.f-2.f*t);
-            r.x += (int)(t*(r.w-9));
-            r.w = 9;
-        }
+        } else if(m->kind==MOTION_PACKET_OUT||m->kind==MOTION_PACKET_BACK){
+            draws+=lan_verify_packet_draw(renderer,m->area,ms,m->kind==MOTION_PACKET_BACK,m->color);continue;
+        }else continue;
         SDL_SetRenderDrawColor(renderer, m->color >> 24, m->color >> 16, m->color >> 8, 255);
         if (r.h >= 7) {
             SDL_Rect body = {r.x + 2, r.y, r.w - 4, r.h};
@@ -16687,25 +18239,10 @@ static void lan_render_fill(SDL_Renderer *output,Rect rect,uint32_t color)
     SDL_SetRenderDrawColor(output,color>>24,color>>16,color>>8,color);
     SDL_RenderFillRect(output,&r);
 }
-static unsigned lan_render_dot(SDL_Renderer *output,int x,int y,int t,bool failed,unsigned opacity)
+static unsigned lan_render_dot(SDL_Renderer *output,int x,int y,int t,bool failed,bool returning,unsigned opacity)
 {
-    const unsigned peak=(unsigned)(t<500?t:1000-t);
-    const int halo=5+(int)(peak*10/500),core=3+(int)(peak*5/500);
-    unsigned calls=0;
-    const int radii[]={halo,core+1,core};
-    const uint32_t colors[]={failed?0xD3837868:0xF4A74D73,0xFFF9EEFF,failed?0xA44338FF:0x8F4E15FF};
-    for(unsigned stage=0;stage<3;++stage) {
-        SDL_SetRenderDrawColor(output,colors[stage]>>24,colors[stage]>>16,colors[stage]>>8,(colors[stage]&255)*opacity/255u);
-        const int r=radii[stage];
-        SDL_Rect spans[32];int n=0;
-        for(int dy=-r,dx=0;dy<=0;++dy) {
-            while((dx+1)*(dx+1)+dy*dy<=r*r)++dx;
-            spans[n++]=(SDL_Rect){x-dx,y+dy,2*dx+1,1};
-            if(dy)spans[n++]=(SDL_Rect){x-dx,y-dy,2*dx+1,1};
-        }
-        SDL_RenderFillRects(output,spans,n);++calls;
-    }
-    return calls;
+    CcScrollPlan plan=cc_lan_fx_packet(solid_style,x,y,t,lan_fx_tone(failed?CC_LAN_ERROR:returning?CC_LAN_REPLY:CC_LAN_PROBE),cream,ink);
+    return lan_fx_paint(output,&plan,opacity);
 }
 static unsigned nav_fill_gpu(SDL_Renderer *out,Rect r,unsigned alpha){
     if(r.h<=0)return 0;
@@ -16718,7 +18255,8 @@ static unsigned nav_fill_gpu(SDL_Renderer *out,Rect r,unsigned alpha){
         if(r.h-1-y!=y)spans[n++]=(SDL_Rect){r.x+x,r.y+r.h-1-y,r.w-2*x,1};
     }
     if(r.h>2*radius)spans[n++]=(SDL_Rect){r.x,r.y+radius,r.w,r.h-2*radius};
-    SDL_SetRenderDrawColor(out,0,0,0,(Uint8)alpha);
+    const uint32_t tone=solid_style==MATERIAL_SERIGRAFIA?accent:0x000000FF;
+    SDL_SetRenderDrawColor(out,tone>>24,tone>>16,tone>>8,(Uint8)alpha);
     SDL_RenderFillRects(out,spans,n);return 1;
 }
 static unsigned draw_nav_led(SDL_Renderer *out,const UiView *v,OSTime now)
@@ -16749,6 +18287,46 @@ static void shared_scroll_capsule(SDL_Renderer *out,Rect r,uint32_t color)
     const int radius=(r.w<r.h?r.w:r.h)/2;
     if(out)capture_fill_gpu(out,r,radius,color);else pill(r,radius,color);
 }
+static unsigned shared_graphite_scroll(SDL_Renderer *out,Rect r,uint32_t color){
+    shared_scroll_capsule(out,r,color);
+    if(r.w<=2||r.h<=2)return 1;
+    /* The rail and grip retain their real hit geometry. Sparse pencil marks
+       are batched by one color, with no allocation or per-pixel GPU calls. */
+    const uint32_t pencil=(graphite_paper_tone(color,58u)&0xffffff00u)|(color&255u);
+    static SDL_Rect marks[4096];unsigned count=0;
+    for(int y=0;y<r.h;y++)for(int x=0;x<r.w;x++)if(graphite_rail_mark(x,y,r.w,r.h)){
+        if(out){if(count<sizeof marks/sizeof marks[0])marks[count++]=(SDL_Rect){r.x+x,r.y+y,1,1};}
+        else horizontal(r.x+x,r.y+y,1,pencil);
+    }
+    if(out&&count){SDL_SetRenderDrawColor(out,pencil>>24,pencil>>16,pencil>>8,(uint8_t)pencil);SDL_RenderFillRects(out,marks,(int)count);}
+    return out&&count?2:1;
+}
+#include "scroll_material.h"
+static unsigned shared_scroll_layer(SDL_Renderer *out,CcScrollLayer layer,bool horizontal_axis){
+    Rect r=layer.box;const uint32_t color=layer.color;
+    if(layer.shape==CC_SCROLL_GRAIN)return shared_graphite_scroll(out,r,color);
+    if(layer.shape==CC_SCROLL_STEP){
+        Rect pieces[3];const unsigned n=cc_scroll_step(r,horizontal_axis,pieces);
+        if(out){
+            SDL_Rect rows[3];for(unsigned i=0;i<n;i++)rows[i]=(SDL_Rect){pieces[i].x,pieces[i].y,pieces[i].w,pieces[i].h};
+            SDL_SetRenderDrawColor(out,color>>24,color>>16,color>>8,(uint8_t)color);SDL_RenderFillRects(out,rows,(int)n);
+        }else for(unsigned i=0;i<n;i++)pill(pieces[i],0,color);
+        return 1;
+    }
+    if(layer.shape==CC_SCROLL_DOTS){
+        static SDL_Rect dots[4096];unsigned count=0;
+        for(int y=1;y<r.h-1;y++)for(int x=1;x<r.w-1;x++)if(cc_scroll_print_mark(x,y,r.w,r.h,horizontal_axis)){
+            if(out){if(count<sizeof dots/sizeof dots[0])dots[count++]=(SDL_Rect){r.x+x,r.y+y,1,1};}
+            else {horizontal(r.x+x,r.y+y,1,color);++count;}
+        }
+        if(out&&count){SDL_SetRenderDrawColor(out,color>>24,color>>16,color>>8,(uint8_t)color);SDL_RenderFillRects(out,dots,(int)count);}
+        return count?1:0;
+    }
+    if(layer.shape==CC_SCROLL_ROUND)shared_scroll_capsule(out,r,color);
+    else if(out)capture_fill_gpu(out,r,layer.radius,color);
+    else pill(r,layer.radius,color);
+    return 1;
+}
 static unsigned save_rail_width(unsigned target,uint64_t ms,int scope){
     if(save_rail_glow.scope!=scope){save_rail_glow.scope=scope;save_rail_glow.active=false;save_rail_glow.from=save_rail_glow.to=0;}
     uint64_t elapsed=ms>=save_rail_glow.began?ms-save_rail_glow.began:120;
@@ -16776,11 +18354,15 @@ static unsigned draw_shared_scroll(SDL_Renderer *out,const UiView *v)
     }else {save_rail_glow.scope=0;save_rail_glow.active=false;}
     if(!hot && sc_owner!=k && (k==SC_GALLERY||k==SC_RECEIVED) && gallery_scroll_visible(v))
         thumb.y=gallery_scroll_interpolated(OSGetSystemTime());
-    /* Same rounded rail and grip in the GPU and software paths, for both
-       vertical/horizontal and narrow/wide states. No baked second track. */
-    const Palette *staged=v->setup.active?appearance_material_palette(v->setup.prefs.theme,v->setup.prefs.dark!=0,v->setup.prefs.solid):NULL;
-    const uint32_t track_tone=staged?icon_mix(staged->surface,staged->outline,146):icon_mix(cream,border,146);
-    const uint32_t handle=staged?staged->primary:accent,grip=staged?staged->text:ink;
+    /* Same style plan and original geometry in GPU and software paths.
+       Wizard previews use their staged material; preference is global. */
+    const Palette *staged=v->setup.active?appearance_material_palette(
+        appearance_effective_theme(v->setup.prefs.solid,v->setup.prefs.theme,v->setup.prefs.music_theme),
+        appearance_effective_dark(v->setup.prefs.solid,v->setup.prefs.dark!=0),v->setup.prefs.solid):NULL;
+    const unsigned material=staged?v->setup.prefs.solid:solid_style;
+    const CcScrollPlan plan=cc_scroll_plan(material,neutral_package_scroll,
+        staged?staged->surface:cream,staged?staged->outline:border,staged?staged->primary:accent,staged?staged->text:ink,
+        track,thumb,z->horiz,hot&&(!shelf||glow>=3));
     /* The light under the growing grip softens only the neighboring bottom
        shadow. Small translucent rounded bands taper out into the document. */
     if(shelf&&glow){
@@ -16794,40 +18376,46 @@ static unsigned draw_shared_scroll(SDL_Renderer *out,const UiView *v)
         }
         SDL_SetRenderDrawBlendMode(out,old);
     }
-    shared_scroll_capsule(out,track,track_tone);shared_scroll_capsule(out,thumb,handle);
-    if(hot&&(!shelf||glow>=3)){
-        if(z->horiz)shared_scroll_capsule(out,(Rect){thumb.x+thumb.w/2-1,thumb.y+3,2,thumb.h-6},grip);
-        else shared_scroll_capsule(out,(Rect){thumb.x+3,thumb.y+thumb.h/2-1,thumb.w-6,2},grip);
-    }
-    return 2u+(hot&&(!shelf||glow>=3))+(shelf&&glow?3u:0u);
+    unsigned rails=0;
+    for(unsigned i=0;i<plan.count;i++)rails+=shared_scroll_layer(out,plan.layers[i],z->horiz);
+    return rails+(shelf&&glow?3u:0u);
 }
 static unsigned draw_rest_wave(SDL_Renderer *output,const UiView *view)
 {
-    if(!view->resting||view->rest_seek_open||view->rest_volume_open||view->queue_open||view->offer_open||transition_start||gpu_notch_started||!audio_has_tracks()||
-       audio_paused_music()||audio_music_silenced()||(notch_options&NOTCH_REDUCE_MOTION))return 0;
-    unsigned levels[AUDIO_SPECTRUM_BARS];audio_music_spectrum(levels);
-    if(view->rest_rockola){
-        size_t count=audio_rockola_count(),first=sc_owner==SC_ROCKOLA?(size_t)sc_pos()/49:ui_rockola_first(view->rest_rockola_cursor,count);
-        int offset=sc_owner==SC_ROCKOLA?sc_pos()%49:0;
-        for(size_t i=0;i<UI_ROCKOLA_ROWS+1&&first+i<count;++i)if(audio_rockola_current(first+i)){
-            Rect row=rockola_row(i);row.y-=offset;Rect fav=rockola_favorite(row),meter={fav.x-47,row.y+9,39,25};
-            SDL_Rect bars[5];unsigned n=0;
-            for(unsigned j=0;j<5;++j){int h=rockola_meter_height(j,levels);int y=meter.y+meter.h-3-h,y2=y+h;
-                if(y<rockola_viewport.y)y=rockola_viewport.y;if(y2>rockola_viewport.y+rockola_viewport.h)y2=rockola_viewport.y+rockola_viewport.h;
-                if(y2>y)bars[n++]=(SDL_Rect){meter.x+5+(int)j*6,y,4,y2-y};}
-            if(n){SDL_SetRenderDrawColor(output,accent>>24,accent>>16,accent>>8,255);SDL_RenderFillRects(output,bars,n);return 1;}
-        }return 0;
+    if(transition_start||gpu_notch_started||!rest_rhythm_visible(view))return 0;
+    RestRhythmSegment rhythm[REST_RHYTHM_SEG_MAX];unsigned n=rest_rhythm_rects(view,rhythm),calls=0;
+    /* Up to four GPU batches regardless of the number of glowing segments;
+     * no textures, per-frame allocation, blur or full-scene redraw. */
+    for(unsigned tone=0;n&&tone<REST_RHYTHM_TONES;++tone){
+        SDL_Rect bars[REST_RHYTHM_SEG_MAX];unsigned used=0;
+        for(unsigned i=0;i<n;++i)if(rhythm[i].tone==tone){
+            RestRhythmRect r=rhythm[i].rect;bars[used++]=(SDL_Rect){r.x,r.y,r.w,r.h};
+        }
+        if(used){uint32_t color=rest_rhythm_tone(tone);SDL_SetRenderDrawColor(output,color>>24,color>>16,color>>8,255);SDL_RenderFillRects(output,bars,used);calls++;}
     }
-    SDL_Rect bars[AUDIO_SPECTRUM_BARS];
-    for(unsigned i=0;i<AUDIO_SPECTRUM_BARS;++i){int h=2+(int)(levels[i]>100?100:levels[i])*10/100;bars[i]=(SDL_Rect){462+(int)i*10,377-h,7,h};}
-    const uint32_t tone=icon_mix(cream,accent,170);SDL_SetRenderDrawColor(output,tone>>24,tone>>16,tone>>8,255);
-    SDL_RenderFillRects(output,bars,AUDIO_SPECTRUM_BARS);return 1;
+    /* Keep the current-track row meter in its own clipped socket. The
+     * selector covers the rows while open, so don't composite over it. */
+    if(!view->rest_rockola||view->rest_order_phase)return calls;
+    unsigned levels[AUDIO_SPECTRUM_BARS];audio_music_spectrum(levels);
+    size_t count=audio_rockola_count(),first=sc_owner==SC_ROCKOLA?(size_t)sc_pos()/49:ui_rockola_first(view->rest_rockola_cursor,count);
+    int offset=sc_owner==SC_ROCKOLA?sc_pos()%49:0;
+    for(size_t i=0;i<UI_ROCKOLA_ROWS+1&&first+i<count;++i)if(audio_rockola_current(first+i)){
+        Rect row=rockola_row(i);row.y-=offset;Rect fav=rockola_favorite(row),meter={fav.x-47,row.y+9,39,25};
+        SDL_Rect bars[5];unsigned count_bars=0;
+        for(unsigned j=0;j<5;++j){int h=rockola_meter_height(j,levels);int y=meter.y+meter.h-3-h,y2=y+h;
+            if(y<rockola_viewport.y)y=rockola_viewport.y;if(y2>rockola_viewport.y+rockola_viewport.h)y2=rockola_viewport.y+rockola_viewport.h;
+            if(y2>y)bars[count_bars++]=(SDL_Rect){meter.x+5+(int)j*6,y,4,y2-y};}
+        if(count_bars){SDL_SetRenderDrawColor(output,accent>>24,accent>>16,accent>>8,255);SDL_RenderFillRects(output,bars,count_bars);calls++;}
+        break;
+    }
+    return calls;
 }
 static unsigned draw_settings_music_meter(SDL_Renderer *output,const UiView *view)
 {
     if(!settings_music_meter(view) || audio_paused_music())return 0;
     unsigned level[AUDIO_SPECTRUM_BARS];
-    audio_music_spectrum(level);
+    if(solid_style==CC_MUSIC_STYLE&&!view->resting)memcpy(level,music_smoothed,sizeof level);
+    else audio_music_spectrum(level);
     const Rect area=view->resting?rest_music_art:pane_rect(legacy_pane(view),sound_display(player_art,sound_pos));
     if(!view->resting && (area.y<sound_viewport.y || area.y+area.h>sound_viewport.y+sound_viewport.h))return 0;
     for(unsigned i=0;i<AUDIO_SPECTRUM_BARS;++i)
@@ -16837,7 +18425,7 @@ static unsigned draw_settings_music_meter(SDL_Renderer *output,const UiView *vie
 
 static unsigned draw_lan_motion(SDL_Renderer *output,OSTime now)
 {
-    if(!lan_motion.kind || transition_start || gpu_notch_started)return 0;
+    if(!lan_motion.kind||transition_start||gpu_notch_started||(notch_options&NOTCH_REDUCE_MOTION))return 0;
     SDL_BlendMode blend=SDL_BLENDMODE_NONE;
     SDL_GetRenderDrawBlendMode(output,&blend);
     SDL_SetRenderDrawBlendMode(output,SDL_BLENDMODE_BLEND);
@@ -16852,41 +18440,41 @@ static unsigned draw_lan_motion(SDL_Renderer *output,OSTime now)
             unsigned elapsed=(unsigned)OSTicksToMilliseconds(now-began);
             Rect card=lan_visible_card(slot);
             int inset=(int)((440-elapsed)*5/440);
-            SDL_Rect pulse={card.x+inset,card.y+inset,card.w-inset*2,card.h-inset*2};
-            SDL_SetRenderDrawColor(output,(accent>>24)&255,(accent>>16)&255,(accent>>8)&255,(440-elapsed)*185/440);
-            SDL_RenderDrawRect(output,&pulse);++calls;
+            Rect pulse={card.x+inset,card.y+inset,card.w-inset*2,card.h-inset*2};
+            calls+=lan_material_outline(output,pulse,8,lan_fx_tone(CC_LAN_SEARCH),(440-elapsed)*185/440);
         }
     }
     if(lan_motion.kind==LAN_MOTION_ROW || lan_motion.slot<LAN_MAP_CARDS) {
         const LanMapPulse pulse=lan_map_pulse(&lan_motion.link,now);
         if(pulse.active) {
+            if(lan_motion.kind==LAN_MOTION_MAP&&pulse.failed)calls+=lan_material_outline(output,(Rect){r.x+1,r.y+1,r.w-2,r.h-2},9,lan_fx_tone(CC_LAN_ERROR),pulse.opacity);
             if(lan_motion.kind==LAN_MOTION_MAP && pulse.flash) {
-                SDL_SetRenderDrawColor(output,0xF4,0xA7,0x4D,0xFF);
-                const SDL_Rect outline={own.x+1,own.y+1,own.w-2,own.h-2};
-                SDL_RenderDrawRect(output,&outline);
-                ++calls;
+                const Rect outline={own.x+1,own.y+1,own.w-2,own.h-2};
+                calls+=lan_material_outline(output,outline,12,lan_fx_tone(CC_LAN_REPLY),pulse.opacity);
             }
             if(lan_motion.kind==LAN_MOTION_MAP && pulse.sweep>=0) {
                 const int n=pulse.sweep*(r.w-16)/1000;
                 const int x=lan_motion.slot%2?r.x+8+n:r.x+r.w-8-n;
                 const int left=x-16<r.x+2?r.x+2:x-16,right=x+16>r.x+r.w-2?r.x+r.w-2:x+16;
                 if(right>left) {
-                    lan_render_fill(output,(Rect){left,r.y+4,right-left,r.h-8},dark_mode?0xFFC96637:0xFFC96672);
-                    ++calls;
+                    CcScrollPlan plan={0};cc_lan_fx_mark(&plan,solid_style,(Rect){left,r.y+2,right-left,3},lan_fx_tone(CC_LAN_PROBE),cream);
+                    calls+=lan_fx_paint(output,&plan,180);
                 }
             }
-            if(pulse.cable>=0) {
+            if(lan_motion.kind==LAN_MOTION_ROW)calls+=lan_row_packet(output,r,&pulse);
+            else if(pulse.cable>=0) {
                 int x=r.x+pulse.cable*(r.w-2)/1000,y=r.y+1;
                 if(lan_motion.kind==LAN_MOTION_MAP)lan_point(own,r,lan_motion.slot,pulse.cable,&x,&y);
                 /* A short travelling trail makes direction legible on both the map
                    and notch, without repainting the full scene. */
-                int prev=pulse.cable+((lan_motion.link.probe_ended && pulse.flash)?55:-55);
+                int prev=pulse.cable+(pulse.returning?55:-55);
                 if(prev>0 && prev<1000){int px=r.x+prev*(r.w-2)/1000,py=r.y+1;
                     if(lan_motion.kind==LAN_MOTION_MAP)lan_point(own,r,lan_motion.slot,prev,&px,&py);
-                    SDL_SetRenderDrawColor(output,accent>>24,accent>>16,accent>>8,pulse.opacity/2);
+                    uint32_t trail=lan_fx_tone(pulse.returning?CC_LAN_REPLY:CC_LAN_PROBE);
+                    SDL_SetRenderDrawColor(output,trail>>24,trail>>16,trail>>8,pulse.opacity/2);
                     SDL_RenderDrawLine(output,px,py,x,y);++calls;
                 }
-                calls+=lan_render_dot(output,x,y,pulse.cable,pulse.failed,pulse.opacity);
+                calls+=lan_render_dot(output,x,y,pulse.cable,pulse.failed,pulse.returning,pulse.opacity);
             }
         }
     }
@@ -16898,7 +18486,7 @@ static const WsRect player_chrome_bands[]={{0,DOCK_TOP,WIDTH,99-DOCK_TOP},{0,369
 static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Texture *previous_texture, OSTime now)
 {
     if (!transition_start || !previous_texture) {
-        SDL_RenderCopy(renderer, texture, NULL, NULL);
+        music_scene_copy(renderer, texture, NULL, NULL);
         return 1;
     }
     unsigned elapsed = (unsigned)OSTicksToMilliseconds(now - transition_start);
@@ -16908,12 +18496,12 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
         transition_local==10 || transition_local==11 ? 180u : transition_cards || transition_panel ? 165u : 240u;
     if (elapsed >= duration) {
         transition_start = 0;
-        SDL_RenderCopy(renderer, texture, NULL, NULL);
+        music_scene_copy(renderer, texture, NULL, NULL);
         return 1;
     }
     float t = (float)(duration - elapsed) / duration;
     int shift = (int)((transition_cards ? 86 : 34) * t * t * t);
-    if (!shift && transition_local!=2 && transition_local!=3 && transition_local!=4 && transition_local!=10 && transition_local!=5 && transition_local!=6 && transition_local!=7 && transition_local!=8 && transition_local!=9 && transition_local!=11 && transition_local!=12 && transition_local!=14 && transition_local!=15 && transition_local!=17 && transition_local!=CLOUD_ENTRANCE_TRANSITION) { SDL_RenderCopy(renderer, texture, NULL, NULL); return 1; }
+    if (!shift && transition_local!=2 && transition_local!=3 && transition_local!=4 && transition_local!=10 && transition_local!=5 && transition_local!=6 && transition_local!=7 && transition_local!=8 && transition_local!=9 && transition_local!=11 && transition_local!=12 && transition_local!=14 && transition_local!=15 && transition_local!=17 && transition_local!=CLOUD_ENTRANCE_TRANSITION) { music_scene_copy(renderer, texture, NULL, NULL); return 1; }
     SDL_Rect zone = {transition_cards ? 94 : 0, transition_cards ? CAROUSEL_Y : transition_panel ? 115 : 84,
                      transition_cards ? 664 : WIDTH, transition_cards ? CAROUSEL_H : transition_panel ? 283 : HEIGHT - 84};
     if(transition_local==10)zone=(SDL_Rect){0,70,WIDTH,HEIGHT-70};
@@ -16936,21 +18524,21 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
             ws_slide_frame(workspace_transition_zone,transition_direction,elapsed);
         /* The rail and left edge are the last scan-out until both endpoints
            settle; never expose a stripe of the incoming page first. */
-        SDL_RenderCopy(renderer,previous_texture,NULL,NULL);
+        music_scene_copy(renderer,previous_texture,NULL,NULL);
         if(f.old_dst.h>0&&f.old_dst.w>0){
             SDL_Rect src={f.old_src.x,f.old_src.y,f.old_src.w,f.old_src.h},dst={f.old_dst.x,f.old_dst.y,f.old_dst.w,f.old_dst.h};
-            SDL_RenderCopy(renderer,previous_texture,&src,&dst);
+            music_scene_copy(renderer,previous_texture,&src,&dst);
         }
         if(f.new_dst.h>0&&f.new_dst.w>0){
             SDL_Rect src={f.new_src.x,f.new_src.y,f.new_src.w,f.new_src.h},dst={f.new_dst.x,f.new_dst.y,f.new_dst.w,f.new_dst.h};
-            SDL_RenderCopy(renderer,texture,&src,&dst);
+            music_scene_copy(renderer,texture,&src,&dst);
         }
         return 1+(f.old_dst.h>0&&f.old_dst.w>0)+(f.new_dst.h>0&&f.new_dst.w>0);
     }
     if(transition_local==10){
         /* Move only the disappearing/appearing classic rail and crossfade
            the reflowed scene at native text size. No stretched fonts. */
-        SDL_RenderCopy(renderer,texture,NULL,NULL);
+        music_scene_copy(renderer,texture,NULL,NULL);
         SDL_BlendMode blend;Uint8 alpha;
         SDL_GetTextureBlendMode(previous_texture,&blend);SDL_GetTextureAlphaMod(previous_texture,&alpha);
         SDL_SetTextureBlendMode(previous_texture,SDL_BLENDMODE_BLEND);
@@ -16959,11 +18547,11 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
         if(compact_drawer){
             const SDL_Rect rail={0,70,164,378},body={164,70,690,HEIGHT-70};
             SDL_Rect rd=rail;rd.x-=delta;SDL_Rect bd=body;bd.x-=delta;
-            SDL_RenderCopy(renderer,previous_texture,&rail,&rd);
-            SDL_RenderCopy(renderer,previous_texture,&body,&bd);
+            music_scene_copy(renderer,previous_texture,&rail,&rd);
+            music_scene_copy(renderer,previous_texture,&body,&bd);
         }else{
             const SDL_Rect body={40,70,814,HEIGHT-70};
-            SDL_Rect bd=body;bd.x+=delta;SDL_RenderCopy(renderer,previous_texture,&body,&bd);
+            SDL_Rect bd=body;bd.x+=delta;music_scene_copy(renderer,previous_texture,&body,&bd);
         }
         SDL_SetTextureBlendMode(previous_texture,blend);SDL_SetTextureAlphaMod(previous_texture,alpha);
         return 3;
@@ -16972,26 +18560,26 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
         /* Same exact contiguous native-size slices as workspace navigation,
            transposed across the image/carousel viewport. */
         WsSlideFrame f=gs_slide_frame(gallery_transition_zone,transition_direction,elapsed);
-        SDL_RenderCopy(renderer,texture,NULL,NULL);
+        music_scene_copy(renderer,texture,NULL,NULL);
         if(f.old_dst.w>0){
             SDL_Rect src={f.old_src.x,f.old_src.y,f.old_src.w,f.old_src.h},dst={f.old_dst.x,f.old_dst.y,f.old_dst.w,f.old_dst.h};
-            SDL_RenderCopy(renderer,previous_texture,&src,&dst);
+            music_scene_copy(renderer,previous_texture,&src,&dst);
         }
         if(f.new_dst.w>0){
             SDL_Rect src={f.new_src.x,f.new_src.y,f.new_src.w,f.new_src.h},dst={f.new_dst.x,f.new_dst.y,f.new_dst.w,f.new_dst.h};
-            SDL_RenderCopy(renderer,texture,&src,&dst);
+            music_scene_copy(renderer,texture,&src,&dst);
         }
         return 1+(f.old_dst.w>0)+(f.new_dst.w>0);
     }
     if(transition_local==17){
-        SDL_RenderCopy(renderer,texture,NULL,NULL);
+        music_scene_copy(renderer,texture,NULL,NULL);
         SDL_BlendMode blend;Uint8 alpha;
         SDL_GetTextureBlendMode(previous_texture,&blend);SDL_GetTextureAlphaMod(previous_texture,&alpha);
         SDL_SetTextureBlendMode(previous_texture,SDL_BLENDMODE_BLEND);
         SDL_SetTextureAlphaMod(previous_texture,(Uint8)gs_reveal_alpha(elapsed));
         for(unsigned i=0;i<sizeof(player_chrome_bands)/sizeof(player_chrome_bands[0]);++i){
             const WsRect b=player_chrome_bands[i];SDL_Rect band={b.x,b.y,b.w,b.h};
-            SDL_RenderCopy(renderer,previous_texture,&band,&band);
+            music_scene_copy(renderer,previous_texture,&band,&band);
         }
         SDL_SetTextureAlphaMod(previous_texture,alpha);SDL_SetTextureBlendMode(previous_texture,blend);
         return 3;
@@ -16999,30 +18587,30 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
     if(transition_local==12||transition_local==14){
         /* Genuine decoded image replaces its placeholder; never blend a live
            video frame or redraw controls over moving endpoints. */
-        SDL_RenderCopy(renderer,texture,NULL,NULL);
+        music_scene_copy(renderer,texture,NULL,NULL);
         SDL_BlendMode blend;Uint8 alpha;
         SDL_GetTextureBlendMode(previous_texture,&blend);SDL_GetTextureAlphaMod(previous_texture,&alpha);
         SDL_SetTextureBlendMode(previous_texture,SDL_BLENDMODE_BLEND);
         SDL_SetTextureAlphaMod(previous_texture,(Uint8)gs_reveal_alpha(elapsed));
         SDL_Rect body={gallery_transition_zone.x,gallery_transition_zone.y,
             gallery_transition_zone.w,gallery_transition_zone.h};
-        SDL_RenderCopy(renderer,previous_texture,&body,&body);
+        music_scene_copy(renderer,previous_texture,&body,&body);
         SDL_SetTextureAlphaMod(previous_texture,alpha);SDL_SetTextureBlendMode(previous_texture,blend);
         return 2;
     }
     if(transition_local==9) {
-        SDL_RenderCopy(renderer,texture,NULL,NULL);
+        music_scene_copy(renderer,texture,NULL,NULL);
         int travel=(int)(44*t*t*t);
         SDL_Rect dest=zone;dest.y+=transition_direction*travel;
         SDL_RenderSetClipRect(renderer,&zone);
-        SDL_RenderCopy(renderer,texture,&zone,&dest);
+        music_scene_copy(renderer,texture,&zone,&dest);
         SDL_BlendMode blend=SDL_BLENDMODE_NONE;Uint8 alpha=255;
         SDL_GetTextureBlendMode(previous_texture,&blend);
         SDL_GetTextureAlphaMod(previous_texture,&alpha);
         SDL_SetTextureBlendMode(previous_texture,SDL_BLENDMODE_BLEND);
         SDL_SetTextureAlphaMod(previous_texture,(Uint8)(255.f*t*t));
         dest=zone;dest.y-=transition_direction*(44-travel);
-        SDL_RenderCopy(renderer,previous_texture,&zone,&dest);
+        music_scene_copy(renderer,previous_texture,&zone,&dest);
         SDL_SetTextureAlphaMod(previous_texture,alpha);SDL_SetTextureBlendMode(previous_texture,blend);
         SDL_RenderSetClipRect(renderer,NULL);
         return 3;
@@ -17030,14 +18618,14 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
     if(transition_local==2 || transition_local==4 || transition_local==5 ||
        transition_local==7 || transition_local==8 || transition_local==10 || transition_local==11) {
         /* Keep the panels and text at native size throughout these transitions. */
-        SDL_RenderCopy(renderer,texture,NULL,NULL);
+        music_scene_copy(renderer,texture,NULL,NULL);
         SDL_BlendMode blend=SDL_BLENDMODE_NONE;
         Uint8 alpha=255;
         SDL_GetTextureBlendMode(previous_texture,&blend);
         SDL_GetTextureAlphaMod(previous_texture,&alpha);
         SDL_SetTextureBlendMode(previous_texture,SDL_BLENDMODE_BLEND);
         SDL_SetTextureAlphaMod(previous_texture,(Uint8)(255.f*t*t*(3.f-2.f*t)));
-        SDL_RenderCopy(renderer,previous_texture,&zone,&zone);
+        music_scene_copy(renderer,previous_texture,&zone,&zone);
         SDL_SetTextureAlphaMod(previous_texture,alpha);
         SDL_SetTextureBlendMode(previous_texture,blend);
         return 2;
@@ -17050,7 +18638,7 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
     unsigned draws = 2;
     for (size_t i = 0; i < sizeof(edges) / sizeof(edges[0]); ++i) {
         if (!edges[i].w || !edges[i].h) continue;
-        SDL_RenderCopy(renderer, texture, &edges[i], &edges[i]);
+        music_scene_copy(renderer, texture, &edges[i], &edges[i]);
         ++draws;
     }
     SDL_Rect current = zone, current_dst = zone, old = zone, old_dst = zone;
@@ -17064,8 +18652,8 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
         old_dst.x += zone.w - shift;
     }
     if(transition_local){current=zone;}
-    SDL_RenderCopy(renderer, texture, &current, &current_dst);
-    SDL_RenderCopy(renderer, previous_texture, &old, &old_dst);
+    music_scene_copy(renderer, texture, &current, &current_dst);
+    music_scene_copy(renderer, previous_texture, &old, &old_dst);
     return draws;
 }
 
@@ -17370,7 +18958,7 @@ static unsigned dock_exit_layer(SDL_Renderer *out,SDL_Texture *front,SDL_Texture
     return calls;
 }
 static unsigned composite_dock_tab(SDL_Renderer *output,SDL_Texture *front,SDL_Texture *back,OSTime now){
-    SDL_RenderCopy(output,front,NULL,NULL);
+    music_scene_copy(output,front,NULL,NULL);
     if(!back||!gpu_dock_tab_started)return 1;
     const unsigned ms=(unsigned)OSTicksToMilliseconds(now-gpu_dock_tab_started);
     const SDL_Rect region={36,101,782,gpu_notch_goal+DOCK_TOP-147}; /* leave footer anchored */
@@ -17383,8 +18971,8 @@ static unsigned composite_dock_tab(SDL_Renderer *output,SDL_Texture *front,SDL_T
     old_source.w=old_dest.w=remain;new_source.w=new_dest.w=fresh;
     if(gpu_dock_tab_direction>0){old_source.x+=fresh;new_dest.x+=remain;}
     else {old_dest.x+=fresh;new_source.x+=remain;}
-    SDL_RenderCopy(output,back,&old_source,&old_dest);
-    if(fresh)SDL_RenderCopy(output,front,&new_source,&new_dest);
+    music_scene_copy(output,back,&old_source,&old_dest);
+    if(fresh)music_scene_copy(output,front,&new_source,&new_dest);
     return fresh?3:2;
 }
 static unsigned notch_short_gpu(SDL_Renderer *out,SDL_Texture *under,int extent){
@@ -17392,7 +18980,7 @@ static unsigned notch_short_gpu(SDL_Renderer *out,SDL_Texture *under,int extent)
     const int height=DOCK_TOP+extent;const bool retro=solid_style==MATERIAL_ENAMEL;
     const uint32_t shell=notch_face_tone(retro),rim=notch_rim_tone(retro);
     SDL_Rect area={20,DOCK_TOP,WIDTH-40,extent};
-    SDL_RenderCopy(out,under,&area,&area);
+    music_scene_copy(out,under,&area,&area);
     /* Up to 47 rows. Batch the opaque rim/face; only AA edge pixels
        require coverage blends. No extra texture uploads during animation. */
     SDL_Rect rims[96],faces[48];unsigned nr=0,nf=0,calls=1;
@@ -17436,10 +19024,10 @@ static unsigned notch_short_gpu(SDL_Renderer *out,SDL_Texture *under,int extent)
 static unsigned composite_notch(SDL_Renderer *output,SDL_Texture *front,SDL_Texture *back,OSTime now)
 {
     if(!gpu_notch_started || !back){
-        SDL_RenderCopy(output,front,NULL,NULL);return 1;
+        music_scene_copy(output,front,NULL,NULL);return 1;
     }
     unsigned ms=(unsigned)OSTicksToMilliseconds(now-gpu_notch_started);
-    if(ms>=NOTCH_MOTION_MS){SDL_RenderCopy(output,front,NULL,NULL);return 1;}
+    if(ms>=NOTCH_MOTION_MS){music_scene_copy(output,front,NULL,NULL);return 1;}
     int h=notch_height_at(gpu_notch_from,gpu_notch_goal,ms);
     const bool opening=gpu_notch_goal>gpu_notch_from;
     /* On contraction conceal the destination footer until the moving footer
@@ -17447,21 +19035,21 @@ static unsigned composite_notch(SDL_Renderer *output,SDL_Texture *front,SDL_Text
     int floor=opening?h:gpu_notch_goal>=48?gpu_notch_goal-48:gpu_notch_goal;
     SDL_Rect patch={NOTCH_REGION_X,DOCK_TOP+floor,NOTCH_REGION_W,
                     opening?gpu_notch_goal-h:h-floor};
-    SDL_RenderCopy(output,front,NULL,NULL);
+    music_scene_copy(output,front,NULL,NULL);
     SDL_BlendMode backdrop_blend;Uint8 backdrop_alpha;
     SDL_GetTextureBlendMode(back,&backdrop_blend);SDL_GetTextureAlphaMod(back,&backdrop_alpha);
     SDL_SetTextureBlendMode(back,SDL_BLENDMODE_BLEND);
     SDL_SetTextureAlphaMod(back,(Uint8)((NOTCH_MOTION_MS-ms)*255/NOTCH_MOTION_MS));
     const SDL_Rect header={0,0,WIDTH,DOCK_TOP};
-    SDL_RenderCopy(output,back,&header,&header);
+    music_scene_copy(output,back,&header,&header);
     const int bottom=DOCK_TOP+(gpu_notch_goal>gpu_notch_from?gpu_notch_goal:gpu_notch_from);
     const int gutter=compact_drawer&&opening?DRAWER_GRIP_W:0;
     const SDL_Rect background_tail={gutter,bottom,WIDTH-gutter,HEIGHT-bottom};
-    if(background_tail.h>0)SDL_RenderCopy(output,back,&background_tail,&background_tail);
+    if(background_tail.h>0)music_scene_copy(output,back,&background_tail,&background_tail);
     SDL_SetTextureAlphaMod(back,backdrop_alpha);
     SDL_SetTextureBlendMode(back,backdrop_blend);
     if(patch.h>0){
-        if(opening)SDL_RenderCopy(output,back,&patch,&patch);
+        if(opening)music_scene_copy(output,back,&patch,&patch);
         else{
             SDL_BlendMode blend;Uint8 alpha;
             SDL_GetTextureBlendMode(back,&blend);SDL_GetTextureAlphaMod(back,&alpha);
@@ -17471,8 +19059,8 @@ static unsigned composite_notch(SDL_Renderer *output,SDL_Texture *front,SDL_Text
                bubbles. Stretch the clean inset here instead of drawing them twice. */
             if(gpu_dock_exit_started){
                 SDL_Rect empty={NOTCH_REGION_X+8,patch.y,2,patch.h};
-                SDL_RenderCopy(output,back,&empty,&patch);
-            }else SDL_RenderCopy(output,back,&patch,&patch);
+                music_scene_copy(output,back,&empty,&patch);
+            }else music_scene_copy(output,back,&patch,&patch);
             SDL_SetTextureAlphaMod(back,alpha);SDL_SetTextureBlendMode(back,blend);
         }
     }
@@ -17484,7 +19072,7 @@ static unsigned composite_notch(SDL_Renderer *output,SDL_Texture *front,SDL_Text
     if(!gpu_dock_exit_started && extent>=48 && h>=48 && h!=extent){
         SDL_Rect source={NOTCH_REGION_X,DOCK_TOP+extent-48,NOTCH_REGION_W,48};
         SDL_Rect dest=source;dest.y=DOCK_TOP+h-48;
-        SDL_RenderCopy(output,opening?front:back,&source,&dest);
+        music_scene_copy(output,opening?front:back,&source,&dest);
         footer=1;
     }
     if(h>0&&h<48&&(!gpu_notch_goal||!gpu_notch_from))
@@ -17603,19 +19191,15 @@ static unsigned draw_gpu_clip_progress(SDL_Renderer *out,const UiView *view,OSTi
     const Rect track=gallery_video_progress_track(gallery_video_layout(view->gallery_full));
     const int pos=video_position(),duration=video_duration();
     if(duration<=0 || track.w<=0 || pos<0)return 0;
-    const int at=pos>=duration?track.w:(int)((int64_t)pos*track.w/duration);
+    const CcValuePlan progress=live_value_plan(track,cc_value_at(track,pos,duration),false,true,true,border,accent);
     SDL_BlendMode blend;SDL_GetRenderDrawBlendMode(out,&blend);
     const unsigned old_alpha=fading?gs_reveal_alpha((unsigned)OSTicksToMilliseconds(now>=transition_start?now-transition_start:0)):0;
     const unsigned alpha=visible?255-old_alpha:old_alpha;
     if(!alpha)return 0;
     if(fading)SDL_SetRenderDrawBlendMode(out,SDL_BLENDMODE_BLEND);
-    SDL_SetRenderDrawColor(out,(Uint8)(accent>>24),(Uint8)(accent>>16),(Uint8)(accent>>8),(Uint8)alpha);
-    const SDL_Rect line={track.x,track.y,at,track.h};
-    if(at)SDL_RenderFillRect(out,&line);
-    const SDL_Rect knob={track.x+at-3,track.y-2,6,8};
-    SDL_RenderFillRect(out,&knob);
+    const unsigned calls=draw_value_layers(out,&progress.value,alpha);
     if(fading)SDL_SetRenderDrawBlendMode(out,blend);
-    return 1u+(at!=0);
+    return calls;
 }
 static bool scroll_tile_paint(const UiView *v,unsigned now,bool changing){
     const int k=sc_owner;
@@ -17624,8 +19208,8 @@ static bool scroll_tile_paint(const UiView *v,unsigned now,bool changing){
         /* Redraw timestamps and deferred UI updates periodically even on a
            perfectly steady long gesture. Never serve a cached modal. */
         now-scroll_tile.birth>=400u || capture || needs_buffers || !have_frame || v->save_panel ||
-        v->alerts_modal || v->offer_open || v->drop_plan || v->workspace_nav || v->resting ||
-        v->delete_dialog || v->transfer.page!=TRANSFER_NONE || v->setup.active || rail_motion.px ||
+        v->alerts_modal || v->offer_open || v->drop_plan || v->workspace_nav || (v->resting&&k!=SC_ROCKOLA) ||
+        (k==SC_ROCKOLA&&!rockola_chrome_matches(v)) || v->delete_dialog || v->transfer.page!=TRANSFER_NONE || v->setup.active || rail_motion.px ||
         gpu_notch_started || gpu_dock_tab_started || gpu_dock_exit_started || transition_start ||
         (v->toast_started && OSGetSystemTime()-(OSTime)v->toast_started<OSMillisecondsToTicks(UI_TOAST_MS)))return false;
 #ifdef CREAM_PERF
@@ -17642,6 +19226,7 @@ static bool scroll_tile_paint(const UiView *v,unsigned now,bool changing){
         case SC_SAVES:draw_proto_saves(v);break;
         case SC_ACCOUNTS:draw_save_accounts(v);break;
         case SC_GALLERY:draw_proto_gallery(v);break;
+        case SC_ROCKOLA:draw_rockola(v);break;
         case SC_SETTINGS:case SC_APPEARANCE:case SC_INPUT_SETTINGS:case SC_CONNECTION_SETTINGS:
         case SC_CACHE_SETTINGS:case SC_PRIVACY:case SC_SETTINGS_OTHER:draw_settings(v);break;
         case SC_DOCK_PEER:case SC_DOCK_TX:draw_dock_panel(v);break;
@@ -17650,10 +19235,21 @@ static bool scroll_tile_paint(const UiView *v,unsigned now,bool changing){
     sc_partial_rows=false;
     return true;
 }
+/* The native compositor retains ownership of every exact transition
+ * destination/source slice. Music's scoped copy only replaces the glass
+ * underlay, so moving list footers and the anchored wallpaper stay live. */
+static unsigned music_scene_or_default(SDL_Renderer *out,SDL_Texture *scene,SDL_Texture *prior,const UiView *v,OSTime now,OSTime notch_now,OSTime tab_now){
+    music_composition_begin(out,v,now);
+    unsigned draws=gpu_notch_started?composite_notch(out,scene,prior,notch_now):
+        gpu_dock_tab_started?composite_dock_tab(out,scene,prior,tab_now):copy_scene(out,scene,prior,now);
+    music_composition_end();
+    return draws;
+}
 static void gpu_frame(const UiView *view, bool redraw)
 {
     OSTime start = OSGetSystemTime();
     if (!ProcUIInForeground()) return;
+    music_frame_begin(start);
     static int last_layout=-1;static bool last_sim;
     const bool layout_change=last_layout>=0 && last_layout!=(int)compact_drawer;
     const bool fresh_sim=compact_drawer&&view->notch_demo&&!last_sim;
@@ -17673,9 +19269,29 @@ static void gpu_frame(const UiView *view, bool redraw)
         workspace_painted_ready=workspace_snapshot_valid=false;
         gallery_painted_safe=gallery_snapshot_valid=gallery_slide_pending=false;context_painted_ready=context_pending=false;
         workspace_entry_pending=cloud_entry_pending=false;transition_start=0;
-        /* No prior notch/scroll transitions or live movie layer over the modal. */
-        if(redraw || !have_frame || needs_buffers){draw_screen(view);update_scene();needs_buffers=false;}
-        else update_motion_partial(view);
+        /* Concentration keeps a single immutable backdrop and bounded atlas.
+           No full CPU card/blur raster or texture upload during motion. */
+        bool focus_accel=false;
+        if(view->concentration.target.kind&&!capture&&!view->alerts_motion_since){
+            const uint64_t opened=view->concentration.opened,signature=focus_signature(&view->concentration.target);
+            if(focus_gpu_open!=opened||focus_gpu_hash!=signature||needs_buffers||!focus_gpu_valid){
+                if(focus_gpu_failed!=opened||needs_buffers){
+                    if(focus_gpu_open!=opened||focus_blur_owner!=1||!focus_blur_ready||needs_buffers){
+                        focus_gpu_reset();focus_blur_ready=false;draw_screen(view);
+                    }
+                    if(!focus_gpu_build(view)){focus_gpu_valid=false;focus_gpu_failed=opened;}
+                }
+            }
+            focus_accel=focus_gpu_valid&&focus_gpu_open==opened;
+            if(focus_accel){needs_buffers=false;motion_count=0;lan_motion.kind=LAN_MOTION_NONE;cloud_skeleton_count=0;}
+        }
+        /* All other modals and any allocation/renderer failure retain the
+           original full CPU painting path. */
+        if(!focus_accel){
+            focus_gpu_valid=false;
+            if(redraw || !have_frame || needs_buffers){draw_screen(view);update_scene();music_scene_changed();needs_buffers=false;}
+            else update_motion_partial(view);
+        }
         const OSTime painted=OSGetSystemTime();
         present_flat(view);update_motion_presented(view);have_frame=true;last_present=last_tv_present=OSGetSystemTime();
         if(redraw&&sc_owner&&sc_moving()&&sc_pos()!=sc_output_px)
@@ -17883,7 +19499,7 @@ static void gpu_frame(const UiView *view, bool redraw)
     const Rect cp=pane_rect(compact_drawer,proto_save_feature);
     const Rect cr=pane_rect(compact_drawer,proto_action_row(0));
     const WsRect context_game_zone={cp.x+6,cp.y+8,cp.w-12,200};
-    const WsRect context_actions_zone={cr.x-4,cr.y-5,cr.w+8,3*48+2};
+    const WsRect context_actions_zone={cr.x-4,cr.y-5,cr.w+8,4*48+2};
     const bool context_game_changed=context_painted_game!=view->game_selected;
     const WsRect context_zone=context_game_changed?context_game_zone:context_actions_zone;
     const bool context_safe=view->save_panel&&have_frame&&previous_texture&&
@@ -17988,7 +19604,7 @@ static void gpu_frame(const UiView *view, bool redraw)
             cloud_entry_started=kind==CLOUD_ENTRANCE_TRANSITION;workspace_entry_started=transition_local==3||transition_local==4||transition_local==15||gallery_motion;
             const bool forward=body_motion?(folder||ws_direction(workspace_painted_route,route,last_page,page)>0):
                 context_move?(context_painted_game!=view->game_selected?view->game_selected>context_painted_game:
-                  (view->save_panel_layer+SAVE_CONTEXT_LAYERS-context_painted_layer)%SAVE_CONTEXT_LAYERS==1):
+                  !view->save_panel_backward):
                 (cards||media_page_move||saved_grid_move||film_move||saved_preview_change||credit_move?focus>last_focus:page>last_page);
             transition_direction=forward?1:-1;
         }else if(!have_frame || notch_changed || context_edge || rest_change || !same_route ||
@@ -18030,12 +19646,14 @@ static void gpu_frame(const UiView *view, bool redraw)
 #endif
         const OSTime upload_begin=OSGetSystemTime();
         if(retained_scroll){
+            music_input_count=0; /* retained moving rows never carry old key rims */
             /* Include adjacent progress/scroll rails. One lock per display,
                no full-canvas diff, no stale shelf mirror after a partial update. */
             Rect r=scroll_tile.r;SDL_Rect band={0,r.y,WIDTH,r.h};
             if(!upload_scene_part(&band,canvas+(size_t)r.y*WIDTH))(void)upload_scene_part(NULL,canvas);
             for(unsigned i=0;i<2;++i)if(shelf_scene[i].tv==texture)shelf_scene[i].valid=false;
         }else update_scene_saved(!workspace_entry_started&&(page==3 || page==4 || page==11 || page==12 || sc_frame_only));
+        music_scene_changed();
         scroll_upload_us=(unsigned)OSTicksToMicroseconds(OSGetSystemTime()-upload_begin);
         if(cloud_entry_started||workspace_entry_started)transition_start=OSGetSystemTime();
         if(ui_live_target(view))video_note_scene();
@@ -18059,9 +19677,8 @@ static void gpu_frame(const UiView *view, bool redraw)
     const bool body_moving=cloud_dissolving||body_sliding||gallery_moving;
     if(gallery_moving)gallery_presented_elapsed=(unsigned)OSTicksToMilliseconds(scene_now>=transition_start?scene_now-transition_start:0);
     if(body_moving)workspace_presented_elapsed=(unsigned)OSTicksToMilliseconds(scene_now>=transition_start?scene_now-transition_start:0);
-    unsigned draws = gpu_notch_started ? composite_notch(renderer,texture,previous_texture,notch_present) :
-                    gpu_dock_tab_started ? composite_dock_tab(renderer,texture,previous_texture,start):
-                                  copy_scene(renderer,texture,previous_texture,scene_now) + (body_moving?0:draw_motions(renderer,start));
+    unsigned draws=music_scene_or_default(renderer,texture,previous_texture,view,scene_now,notch_present,start);
+    if(!gpu_notch_started&&!gpu_dock_tab_started&&!body_moving)draws+=draw_motions(renderer,start);
     if(!gpu_notch_started&&!gpu_dock_tab_started){
         draws+=draw_cloud_skeletons(renderer,view,scene_now);
         if(!transition_start)draw_cloud_trash_motion(renderer,view,OSTicksToMilliseconds(notch_present));
@@ -18089,9 +19706,8 @@ static void gpu_frame(const UiView *view, bool redraw)
         SDL_RenderPresent(renderer);
         tv_swap=(unsigned)OSTicksToMicroseconds(OSGetSystemTime()-tv_submit);
         if (reset_output) clear_output(pad_renderer);
-        draws += gpu_notch_started ? composite_notch(pad_renderer,pad_texture,pad_previous,notch_present) :
-            gpu_dock_tab_started ? composite_dock_tab(pad_renderer,pad_texture,pad_previous,start):
-                              copy_scene(pad_renderer,pad_texture,pad_previous,scene_now) + (body_moving?0:draw_motions(pad_renderer,start));
+        draws+=music_scene_or_default(pad_renderer,pad_texture,pad_previous,view,scene_now,notch_present,start);
+        if(!gpu_notch_started&&!gpu_dock_tab_started&&!body_moving)draws+=draw_motions(pad_renderer,start);
         if(!gpu_notch_started&&!gpu_dock_tab_started){
             draws+=draw_cloud_skeletons(pad_renderer,view,scene_now);
             if(!transition_start)draw_cloud_trash_motion(pad_renderer,view,OSTicksToMilliseconds(notch_present));
@@ -18142,8 +19758,28 @@ static void gpu_frame(const UiView *view, bool redraw)
 
 void ui_draw(const UiView *view)
 {
-    if(!sc_frame_only)scroll_tile.valid=sc_under_ready=sc_rail_ready=sc_plane.valid=false;
-    sc_nav_validate(view,OSTicksToMilliseconds(OSGetSystemTime()));
+    const uint64_t draw_ms=OSTicksToMilliseconds(OSGetSystemTime());
+    sc_nav_validate(view,draw_ms);
+    const bool retain_rockola=renderer&&!sc_frame_only&&sc_nav.active&&sc_nav.kind==SC_ROCKOLA&&
+        scroll_tile.valid&&scroll_tile.owner==SC_ROCKOLA&&scroll_tile.ctx==sc_nav.key&&
+        scroll_tile.count==audio_rockola_count()&&draw_ms-scroll_tile.birth<400u&&rockola_chrome_matches(view);
+    if(!sc_frame_only){
+        sc_under_ready=sc_rail_ready=sc_plane.valid=false;
+        if(!retain_rockola)scroll_tile.valid=false;
+    }
+    if(retain_rockola){
+        /* Real logical target updates already happened in main. Prime the
+           same shared sc_open follow without painting a full Rest scene. */
+        const size_t count=audio_rockola_count(),first=ui_rockola_first(view->rest_rockola_cursor,count);
+        const int key=sc_nav.key;
+        (void)sc_open(SC_ROCKOLA,rockola_viewport,49,1,UI_ROCKOLA_ROWS,0,count,first);sc_close();
+        if(!sc_owner&&count>UI_ROCKOLA_ROWS){
+            sc_owner=SC_ROCKOLA;sc_key=key;sc_follow_owned=true;
+            sc_pan=(KineticScroll){.p=(float)first*49,.limit=(float)(count-UI_ROCKOLA_ROWS)*49};
+            sc_follow=(CcScrollFollow){.from=sc_pan.p,.to=sc_pan.p};sc_output_px=sc_pos();
+        }
+        sc_card_clear(false);sc_frame_only=sc_owner==SC_ROCKOLA;
+    }
     /* D-pad retarget starts with a genuine full repaint, but registers its
        clean tile and opaque rows on this very first frame, not one frame later.
        Invalidate old model/focus pixels before permitting caching. */
@@ -18152,7 +19788,7 @@ void ui_draw(const UiView *view)
     view=notch_preview_view(view);
     if (renderer) gpu_frame(view, true);
     else {sc_pacing.fast=false;video_present_picture();draw_frame(view,true);}
-    if(capture_nav)sc_frame_only=false;
+    if(capture_nav||retain_rockola)sc_frame_only=false;
     sc_nav.active=false;
 }
 
@@ -18260,7 +19896,7 @@ static int sc_scope(const UiView *v){
    case UI_INPUT_SETTINGS_PAGE:return SC_INPUT_SETTINGS;
    case UI_DEBUG_PAGE:return !v->debug.detail&&!v->debug.state?SC_DEBUG:SC_NONE;
    case 2:case 11:return SC_SETTINGS_OTHER;case UI_SAVE_LAYOUT_PAGE:return SC_SAVE_PREVIEW;
-   case 7:case 8:case 9:case 10:case 12:return SC_NONE;
+   case 7:case 8:case 9:case 10:case 12:case UI_SUPPORT_PAGE:case UI_HELP_PAGE:return SC_NONE;
    default:return SC_SETTINGS_OTHER;
   }
  }
@@ -18314,7 +19950,7 @@ void ui_setup_scroll_sync(UiView *v){
 bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
  sc_dock_target=false;
  if(!sc_owner){
-    if(controller&&!(notch_options&NOTCH_REDUCE_MOTION))sc_nav_capture(v,ms,-1.f);
+    if(controller&&!(notch_options&NOTCH_REDUCE_MOTION)){sc_nav_capture(v,ms,-1.f);if(renderer&&sc_nav.active&&!sc_pacing.cooldown)sc_pacing.fast=true;}
     return false;
  }
  if(!v->setup.active&&compact_drawer && (v->workspace_nav||rail_motion.px)){
@@ -18351,8 +19987,10 @@ bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
          default:break;
         }
         const CcScrollPacing measured=sc_pacing;
+        const uint64_t presented_ms=OSTicksToMilliseconds(last_present);
+        const float velocity=cc_scroll_follow_velocity(&sc_follow,presented_ms>ms?ms:presented_ms);
         sc_reset();sc_pacing=measured;
-        if(!(notch_options&NOTCH_REDUCE_MOTION))sc_nav_capture(v,ms,shown);
+        if(!(notch_options&NOTCH_REDUCE_MOTION)){sc_nav_capture(v,ms,shown);sc_nav.velocity=velocity;}
         return true;
     }
     if(sc_follow.active){
@@ -18374,8 +20012,10 @@ bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
      else if(v->notch_preview_tab==DOCK_LINKS){SC_SYNC(v->notch_preview_peer);v->notch_preview_focus=-1;}else{SC_SYNC(v->notch_preview_transfer);}break;
     case SC_APPEARANCE:{
          appearance_pos=sc_pos();
-         if(v->settings_selected>=APPEARANCE_END || !settings_document_fully_visible(app_choice(v->settings_selected),APP_DOC_TOP,APP_DOC_HEIGHT,appearance_pos))
-             for(unsigned i=0;i<APPEARANCE_END;i++)if(settings_document_fully_visible(app_choice(i),APP_DOC_TOP,APP_DOC_HEIGHT,appearance_pos)){v->settings_selected=i;break;}
+         if(!appearance_choice_enabled(solid_style,v->settings_selected) || !settings_document_fully_visible(app_choice(v->settings_selected),APP_DOC_TOP,APP_DOC_HEIGHT,appearance_pos)){
+             v->settings_selected=APPEARANCE_END;
+             for(unsigned i=0;i<APPEARANCE_END;i++)if(appearance_choice_enabled(solid_style,i)&&settings_document_fully_visible(app_choice(i),APP_DOC_TOP,APP_DOC_HEIGHT,appearance_pos)){v->settings_selected=i;break;}
+         }
          appearance_last=v->settings_selected;break;
      }
      case SC_INPUT_SETTINGS:{
@@ -18419,9 +20059,9 @@ bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
         sound_last=v->settings_selected;
     }else if(v->settings_page==11){
         notch_doc_pos=sc_pos();
-        if(v->settings_selected>UI_NOTCH_POPUPS_OPTION ||
+        if(v->settings_selected>UI_NOTCH_MUSIC_OPTION ||
            !settings_document_fully_visible(notch_setting_row(v->settings_selected),NOTCH_DOC_TOP,NOTCH_DOC_H,notch_doc_pos))
-            for(unsigned i=0;i<=UI_NOTCH_POPUPS_OPTION;++i)if(settings_document_fully_visible(notch_setting_row(i),NOTCH_DOC_TOP,NOTCH_DOC_H,notch_doc_pos)){v->settings_selected=i;break;}
+            for(unsigned i=0;i<=UI_NOTCH_MUSIC_OPTION;++i)if(settings_document_fully_visible(notch_setting_row(i),NOTCH_DOC_TOP,NOTCH_DOC_H,notch_doc_pos)){v->settings_selected=i;break;}
         notch_doc_last=v->settings_selected;
     }else if(v->settings_page==6){
         online_doc_pos=sc_pos();

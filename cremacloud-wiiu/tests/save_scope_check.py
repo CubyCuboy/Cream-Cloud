@@ -8,7 +8,7 @@ queue=(root/'send_queue.c').read_text(encoding='utf8')
 drive=(root/'drive.c').read_text(encoding='utf8')
 scope=main[main.index('static bool begin_save_scope('):main.index('/* Use the existing slot creation/verified upload path,')]
 # No direct-all branch: all contextual operations enter scope, and target SEND enters confirm.
-assert 'begin_save_scope(destination,action!=UI_SAVE_MANAGE)' in main
+assert 'begin_save_scope(destination,true)' in main
 assert '.page=TRANSFER_TARGETS,.all=true' not in main
 assert 'drive_upload_save(view.game_selected,0,true' not in main
 assert 't->action=1;t->page=TRANSFER_CONFIRM;' in main
@@ -17,7 +17,7 @@ assert 'drive_confirm_upload("","");' not in main and 'drive_slot_accept()' in m
 assert 'drive_transfer_control(TRANSFER_CANCEL)' in main and 'view.transfer_cancelling=true' in drive
 assert 'view.trash_state=trash_confirmed&&ok()?CLOUD_TRASH_OK:CLOUD_TRASH_FAILED;' in drive
 assert 'proto_save_date' not in ui
-assert '{UI_SAVE_REVIEW,UI_SAVE_VERSION_HISTORY,UI_SAVE_FAVORITE,UI_NONE}' in ui
+assert '{UI_SAVE_REVIEW,UI_SAVE_VERSION_HISTORY,UI_SAVE_FAVORITE,UI_MARK}' in ui
 source=r'''
 #include <stdbool.h>
 #include <stdint.h>

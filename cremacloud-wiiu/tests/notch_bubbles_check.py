@@ -58,7 +58,7 @@ static void SDL_RenderFillRect(SDL_Renderer*r,const Rect*b){}
 static void SDL_RenderFillRects(SDL_Renderer*r,Rect*b,unsigned n){assert(n==5);}
 static void SDL_RenderDrawLinesF(SDL_Renderer*r,SDL_FPoint*p,unsigned n){assert(n==9);++arcs;}
 static void SDL_RenderCopy(SDL_Renderer*r,SDL_Texture*t,Rect*src,Rect*dst){assert(src->w>0&&src->h>0&&dst->w>0&&dst->h>0);++copies;}
-"""+part('static uint64_t device_motion_key(','static void dock_mark_pixels(')+part('static bool dock_missing_area(','static void draw_dock_summary(')+part('enum { DOCK_EXIT_MS=','static unsigned composite_dock_tab(')+part('static unsigned signal_scan_weight(','static void draw_link_strength(')+r"""
+"""+part('static uint64_t device_motion_key(','static void dock_mark_pixels(')+part('static bool dock_missing_area(','static void draw_dock_summary(')+part('enum { DOCK_EXIT_MS=','static unsigned composite_dock_tab(')+part('static unsigned signal_scan_weight(','static unsigned lan_signal_draw(')+r"""
 int main(void){
  UiView v={.queue_open=true,.dock_tab=DOCK_DOWNLOADS,.nt=2,.ids={333,888}};
  DockTransferPixels old={.count=3,.row={{111,{37,104,775,48}},{333,{37,158,775,48}},{888,{37,212,775,48}}}},

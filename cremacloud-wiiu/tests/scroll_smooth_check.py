@@ -7,6 +7,8 @@ main=(root/'main.c').read_text('utf8')
 assert 'cc_scroll_observe(&sc_pacing,total>wait?total-wait:0,total)' in ui
 assert 'cc_scroll_advance(sc_deadline30,ms,cc_scroll_period(&sc_pacing))' in ui
 assert 'const float shown=(float)sc_output_px;' in ui and 'sc_nav_capture(v,ms,shown)' in ui
+assert 'sc_nav.velocity=velocity' in ui
+assert 'renderer&&sc_nav.active&&!sc_pacing.cooldown)sc_pacing.fast=true' in ui
 assert 'const int target=(int)(ks_clamp(sc_follow.to,sc_pan.limit)+.5f)' in ui
 assert 'case SC_SETTINGS:case SC_APPEARANCE:case SC_INPUT_SETTINGS:case SC_CONNECTION_SETTINGS:' in ui
 assert 'case SC_CACHE_SETTINGS:case SC_PRIVACY:case SC_SETTINGS_OTHER:draw_settings(v);break;' in ui
@@ -49,6 +51,20 @@ static void timing(void){
 }
 int main(void){
  timing();
+ /* Continuous held navigation inherits the previous derivative, preserving
+    real displayed position; both directions remain monotone and bounded. */
+ CcScrollFollow f={0};cc_scroll_follow_begin(&f,0,49,100);
+ float shownf=cc_scroll_follow_at(&f,145),vf=cc_scroll_follow_velocity(&f,145);
+ assert(shownf>0&&shownf<49&&vf>0);
+ cc_scroll_follow_retarget(&f,shownf,98,145,vf);
+ assert(cc_scroll_follow_at(&f,145)==shownf&&f.velocity>0);
+ float pp=shownf;
+ for(unsigned m=146;m<330;m++){float pos=cc_scroll_follow_at(&f,m);assert(pos>=pp-.001f&&pos<=98.001f);pp=pos;}
+ assert(!f.active&&fabsf(pp-98)<.001f);
+ cc_scroll_follow_retarget(&f,98,49,330,vf);
+ assert(f.velocity<0&&cc_scroll_follow_at(&f,330)==98);
+ pp=98;for(unsigned m=331;m<520;m++){float pos=cc_scroll_follow_at(&f,m);assert(pos<=pp+.001f&&pos>=48.999f);pp=pos;}
+ assert(!f.active&&fabsf(pp-49)<.001f);
  /* Direct finger contact remains exact. Reverse movement releases in the
     new direction and a pause before lift does not amplify a fling. */
  KineticScroll k={0};ks_begin(&k,100,1000,300,20,0);

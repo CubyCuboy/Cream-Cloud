@@ -32,6 +32,37 @@ static bool music_image_supported(const unsigned char *image,size_t count)
         (count>=8 && !memcmp(image,"\x89PNG\r\n\x1a\n",8));
 }
 
+/* An explicit local, same-track custom cover. Never follow a remote URL or
+ * infer a cover from an unrelated folder image. Accept track.ext.cover (the
+ * app's persisted sidecar), track.ext.png/jpg, or track.png/jpg/jpeg. */
+typedef bool (*MusicPictureConsumer)(MusicPicture picture,void *context);
+static bool music_sidecar_visit(const char *track,MusicPictureConsumer consume,void *context){
+    static const char *extensions[]={".cover",".png",".jpg",".jpeg"};
+    if(!track||!*track||!consume)return false;
+    size_t full=strlen(track);if(full>=874)return false;
+    const char *dot=strrchr(track,'.'),*slash=strrchr(track,'/'),*back=strrchr(track,'\\');
+    if(!slash||(back&&back>slash))slash=back;
+    size_t base=dot&&(!slash||dot>slash)?(size_t)(dot-track):full;
+    for(unsigned variant=0;variant<2;variant++)for(unsigned ext=variant?1u:0u;ext<4;++ext){
+        if(variant&&base==full)continue;
+        char path[880];size_t prefix=variant?base:full;
+        snprintf(path,sizeof path,"%.*s%s",(int)prefix,track,extensions[ext]);
+        FILE *f=fopen(path,"rb");if(!f)continue;
+        long len=fseek(f,0,SEEK_END)?-1:ftell(f);
+        unsigned char *buf=NULL;
+        if(len>=8&&len<=MUSIC_IMAGE_MAX&&!fseek(f,0,SEEK_SET)){
+            buf=malloc((size_t)len);
+            if(buf&&(fread(buf,1,(size_t)len,f)!=(size_t)len||!music_image_supported(buf,(size_t)len))){free(buf);buf=NULL;}
+        }
+        fclose(f);
+        if(buf){
+            bool accepted=consume((MusicPicture){buf,(size_t)len},context);
+            free(buf);if(accepted)return true;
+        }
+    }
+    return false;
+}
+
 /* Embedded PNG/JPEG only. Never follow the URL form of an APIC frame. */
 static MusicPicture music_id3_picture(const unsigned char *p,size_t n)
 {
@@ -375,5 +406,21 @@ static MusicPicture music_picture_file(FILE *file,unsigned char **storage)
     }
     free(buf);
     return none;
+}
+
+/* One source precedence for library ingestion, gallery thumbnails and every
+ * player. The consumer validates decoded image dimensions and contents; a
+ * broken first candidate never masks another authorized same-track cover. */
+static bool music_picture_visit(const char *track,MusicPictureConsumer consume,void *context)
+{
+    if(!track||!*track||!consume)return false;
+    FILE *f=fopen(track,"rb");
+    if(f){
+        unsigned char *storage=NULL;
+        const MusicPicture pic=music_picture_file(f,&storage);fclose(f);
+        bool accepted=pic.bytes&&consume(pic,context);free(storage);
+        if(accepted)return true;
+    }
+    return music_sidecar_visit(track,consume,context);
 }
 #endif

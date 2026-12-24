@@ -4,7 +4,7 @@
 /* Leading edge travels first, then the delayed trailing edge catches up.
  * All motion is relative to the two physical end stops. A visible stretch
  * (not a barely perceptible 1 px squash) is bounded within the track. */
-enum { CC_SWITCH_MS=320, CC_SWITCH_LEAD_MS=215, CC_SWITCH_DELAY_MS=70, CC_SWITCH_ONE=1024, CC_SWITCH_COUNT=12 };
+enum { CC_SWITCH_MS=320, CC_SWITCH_LEAD_MS=215, CC_SWITCH_DELAY_MS=70, CC_SWITCH_ONE=1024, CC_SWITCH_MUSIC_FIRST=12,CC_SWITCH_PACKAGE_SCROLL=17,CC_SWITCH_COUNT=18 };
 typedef struct { uint64_t started,seen; int from,left_from,right_from; bool ready,target,moving; } CcSwitchMotion;
 typedef struct { int progress; unsigned squash; int left,right; } CcSwitchPose;
 static inline CcSwitchPose cc_switch_rest(bool on){int p=on?CC_SWITCH_ONE:0;return(CcSwitchPose){p,0,p,p};}

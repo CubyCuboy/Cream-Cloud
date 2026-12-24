@@ -8,6 +8,10 @@ ui=(root/'ui.c').read_text('utf8')
 start=main.index('        if(remote_drawer.began&&!ir_grip')
 end=main.index('        if(gamepad_action||!ir.visible||ir_drawer||slider_ir){',start)
 dispatch=main[start:end]
+assert "bool ir_drawer_grip=false;" in main[main.index("static NpContact np_remote_contact;"):start]
+assert "if(!cup.held&&!nunchuk.held&&!track->grab.blocked&&!drawer->blocked)" in main
+assert "case CC_NC_RAIL:buttons|=VPAD_BUTTON_ZL;" in main
+assert "track->grab.blocked||drawer->blocked," in main
 ui_impl=ui[ui.index('bool ui_drawer_frame('):ui.index('static Rect action_card',ui.index('bool ui_drawer_frame('))]
 src=r"""
 #include <assert.h>
@@ -46,6 +50,7 @@ static void route(uint64_t controller_now,bool visible,bool gamepad_action){
     WiiPointerCursor ir={.visible=visible,.clicked=true,.held=true};
     WiiDrawerContact remote_drawer=wii_drawer_contact(&chord);
     unsigned buttons=VPAD_BUTTON_A|VPAD_BUTTON_B;
+    bool ir_drawer_grip=false; /* declared before the Now Playing ownership branch in production */
     ui_drawer_frame(&view,controller_now);
 """+dispatch+r"""
     if(ir_drawer && !gamepad_action){

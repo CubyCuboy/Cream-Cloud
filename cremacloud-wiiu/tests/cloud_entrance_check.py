@@ -24,8 +24,9 @@ assert 'if(!loading && view->cloud_inspect' in library
 assert 'const char *folder=!loading&&d->page==DRIVE_CLOUD' in library
 assert 'cloud_entry_pending' in ui and 'gpu_notch_pending_redraw|=cloud_entry_pending' in ui
 assert 'if(cloud_entry_started||workspace_entry_started)transition_start=OSGetSystemTime()' in ui
-assert 'copy_scene(renderer,texture,previous_texture,scene_now)' in ui
-assert 'copy_scene(pad_renderer,pad_texture,pad_previous,scene_now)' in ui
+assert 'music_scene_or_default(renderer,texture,previous_texture,view,scene_now,notch_present,start)' in ui
+assert 'music_scene_or_default(pad_renderer,pad_texture,pad_previous,view,scene_now,notch_present,start)' in ui
+assert 'gpu_dock_tab_started?composite_dock_tab(out,scene,prior,tab_now):copy_scene(out,scene,prior,now)' in ui
 assert 'draw_cloud_skeletons(renderer,view,scene_now)' in ui and 'draw_cloud_skeletons(pad_renderer,view,scene_now)' in ui
 assert 'section == UI_SAVED || section == UI_RECEIVED' in main
 assert 'saves_poll_icons() && save_catalog_visible' in main and 'saves_open();' in drive
@@ -73,6 +74,8 @@ static void SDL_RenderCopy(SDL_Renderer *r,SDL_Texture *t,const SDL_Rect*src,con
  else {assert(src&&dst);copied_src[copies]=*src;copied_dst[copies]=*dst;}
  copied[copies++]=t;
 }
+/* Same non-Music branch of the scoped actual compositor copy. */
+#define music_scene_copy SDL_RenderCopy
 static void SDL_GetTextureBlendMode(SDL_Texture*t,SDL_BlendMode*m){*m=t->blend;}
 static void SDL_GetTextureAlphaMod(SDL_Texture*t,Uint8*a){*a=t->alpha;}
 static void SDL_SetTextureBlendMode(SDL_Texture*t,SDL_BlendMode m){t->blend=m;}

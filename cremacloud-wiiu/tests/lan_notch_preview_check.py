@@ -18,7 +18,8 @@ source=r"""
 typedef struct{int x,y,w,h;}Rect;
 enum{WIDTH=854,HEIGHT=480};
 static const Rect saved_button={36,408,177,44};
-typedef struct{bool lan_ip_open,numeric_keys,drive_rename_open,save_search;char lan_ip[24],rename[241],query[41];unsigned upload_prompt_step,shift_mode;size_t key_selected;uint64_t last_shift;}UiView;
+typedef struct{bool lan_ip_open,numeric_keys,drive_rename_open,save_search;char lan_ip[24],rename[241],query[41];unsigned upload_prompt_step,shift_mode;size_t key_selected;uint64_t last_shift;bool settings_open;unsigned settings_page;struct {bool keyboard;char draft[64];} help;}UiView;
+enum {UI_HELP_PAGE=24};
 #define OSMillisecondsToTicks(x) (x)
 static uint64_t OSGetSystemTime(void){return 100;}
 """ + codes + cut(ui,'static bool key_visible(','static Rect queue_row') + r"""

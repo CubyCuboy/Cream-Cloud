@@ -17,7 +17,7 @@ assert "if(notch_options&NOTCH_REDUCE_MOTION)ms=0;" in ui
 assert "SDL_DestroyTexture(rest_steam_layers[output])" in ui
 panel=ui[ui.index("static void draw_rest_lcd_control("):ui.index("static void rest_hint_button(")]
 assert "draw_pad_button_as" in panel and "PAD_L3" in panel and "PAD_R3" in panel and "\"zZ\"" not in panel
-assert "CC_TX_LCD_CHORD_WAKE" in panel and "CC_TX_GAMEPAD_ONLY_0983" in panel
+assert "CC_TX_LCD_CHORD_WAKE" in panel and "CC_TX_GAMEPAD_1246" in panel and "r.y+REST_LCD_EYE_H+3" in panel
 assert "REST_DISPLAY_ASLEEP" in panel
 assert "rest_display_update_wake_hint(display,view.resting,vpad_plus_held || wiimote_plus_held,display_now)" in main
 

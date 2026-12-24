@@ -47,7 +47,7 @@ static void notch_test(void){
 }
 static void hover_test(void){
  Rect r={23,31,210,68};
- for(unsigned style=0;style<3;++style){
+ for(unsigned style=0;style<5;++style){
     HcStroke stroke[4];assert(hc_hover_strokes(style,0,2,stroke)==0);
     unsigned low=hc_hover_strokes(style,1,1,stroke);
     unsigned normal=hc_hover_strokes(style,2,1,stroke);
@@ -59,7 +59,7 @@ static void hover_test(void){
     if(style!=2){
         HcAA v[HC_AA_POINTS*HC_AA_LANES];int indices[HC_AA_INDEXES];
         for(int inset=0;inset<3;inset++){
-            int n=hc_aa_mesh(r,style==0?16:5,inset,v,indices);assert(n==HC_AA_INDEXES);
+            int n=hc_aa_mesh(r,style==0?16:style==3?12:5,inset,v,indices);assert(n==HC_AA_INDEXES);
             for(int i=0;i<n;i++)assert(indices[i]>=0&&indices[i]<HC_AA_POINTS*HC_AA_LANES);
             for(int i=0;i<HC_AA_POINTS*HC_AA_LANES;i++){
                 assert(v[i].x>=r.x-1&&v[i].x<=r.x+r.w+1&&v[i].y>=r.y-1&&v[i].y<=r.y+r.h+1);
@@ -80,8 +80,8 @@ with tempfile.TemporaryDirectory() as d:
  cmd=['cl','/nologo','/std:c11','/O2','/I'+str(root),'c.c'] if shutil.which('cl') else ['cc','-O2','-std=c11','-I',str(root),'c.c','-lm','-o',exe]
  subprocess.run(cmd,cwd=p,check=True);subprocess.run([str(p/exe)],cwd=p,check=True)
 assert 'hc_effect_phase(solid_style,control_prefs.hover,hover_started,pointer_ms,reduce_hud)' in s
-assert 'centered_notch_label(slide+81,slide+12,slide+150,454,1,muted,CREAM_UPDATE_VERSION)' in s
+assert 'centered_notch_label(slide+81,slide+12,slide+150,454,1,printed?rail_ink:muted,CREAM_UPDATE_VERSION)' in s
 assert 'heading_font_hd=open_font(custom_font,TITLE_FONT_PT*2)' in s and 'a+2)/4' in s
 assert 'clock_cache[slot].material!=solid_style' in s
-assert 'ICON_NETWORK,ICON_INFO,ICON_NOTCH,ICON_GAMEPAD' in s
+assert 'ICON_NETWORK,ICON_INFO,ICON_NOTCH,ICON_CONTROLLER' in s
 print('Real notch raster 363 heights/materials: mirrored, flush top, moving bottom, safe clock and cup. Hover exact three states, vector AA geometry and finite settle.')

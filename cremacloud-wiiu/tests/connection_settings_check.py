@@ -35,6 +35,7 @@ enum { UI_BACK=-8,UI_NONE=-4,ROWS_SHOWN=4,UI_LAN_PERMISSIONS_IP=-213,UI_LAN_SHOW
 static bool contains(Rect r,int x,int y){return x>=r.x&&y>=r.y&&x<r.x+r.w&&y<r.y+r.h;}
 static size_t permits;
 static bool connected;
+static unsigned solid_style=MATERIAL_AERO;
 static size_t controls_move(size_t current,int dx,int dy){assert(!"unexpected controller settings branch");return current;}
 static SpeedView speed;
 size_t lan_permission_groups(void){return permits;}

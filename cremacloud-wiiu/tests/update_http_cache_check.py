@@ -5,6 +5,10 @@ import os,shutil,subprocess,tempfile
 root=Path(__file__).resolve().parents[1]
 s=(root/'update.c').read_text('utf8')
 def cut(a,b): i=s.index(a);return s[i:s.index(b,i+1)]
+assert 'worker_retry_ms=0;worker_maintenance=!auto_job;' in s
+assert 'worker_retry_ms=0;worker_maintenance=!auto_job||' not in s
+assert 'if(!installing&&!recovery_job&&!auto_job&&foreground_seen&&!boot_target[0]&&!boot_backup[0]&&' in s
+assert 'mount_path[0]&&(running_app[0]||loader_destination())&&apply_file(running_app))retention_discover=true;' in s
 production=cut('static size_t metadata_cb(', 'static bool apply_verify(')+cut('static size_t update_header_cb(', '/* The SD devoptab')
 code=r"""
 #include <assert.h>
@@ -30,14 +34,16 @@ static UpdateCatalog worker_catalog;
 static UpdateView worker_view;
 static UpdateOffer recovery_current,worker_offer;
 static char worker_installed_notes[16384],recovery_candidate[768],running_app[352],staged_app[448];
-static bool recovery_job,recovery_ready,worker_maintenance,canceled;
+static bool recovery_job,recovery_ready,worker_maintenance,retention_discover,canceled;
+static char retention_anchor[128];
 static uint64_t worker_retry_ms;
-static unsigned maintenance_count,parsed_count;
+static unsigned maintenance_count,retention_count,discovery_count,parsed_count;
 #define atomic_load(p) (*(p))
 static void clear_metadata_cache(void){free(metadata_cache.data);metadata_cache=(Metadata){0};metadata_etag[0]=0;}
 const char *cc_text(CcTextId id){(void)id;return "synthetic response";}
 static void fail(const char *status){worker_view.phase=UPDATE_ERROR;snprintf(worker_view.status,sizeof(worker_view.status),"%s",status);}
 static void migrate_recovery(const UpdateCatalog *c){(void)c;++maintenance_count;}
+static void retain_recovery(const UpdateCatalog *c,const char *a,const char *b,const char *v){assert(c&&c->count&&(!a||a[0])&&!b&&v[0]);++retention_count;if(!a)++discovery_count;}
 static bool apply_verify(const char *a,void *b){(void)a;(void)b;return false;}
 static const char *json_text(const cJSON *o,const char *k){const cJSON *v=cJSON_GetObjectItemCaseSensitive(o,k);return cJSON_IsString(v)?v->valuestring:"";}
 static bool unique_stable_tag(const cJSON *o,const char *t){(void)o;(void)t;return false;}
@@ -112,10 +118,12 @@ static void run(long code,CURLcode rc,const char *body,const char *etag){
     check_release();
 }
 int main(void){
-    worker_maintenance=true;
+    /* First automatic probe: discovery must not hash/scan old archives. */
+    snprintf(retention_anchor,sizeof(retention_anchor),"fixture");
+    worker_maintenance=false;
     run(200,CURLE_OK,"[{\"version\":\"9.8.7\"}]","ETag: W/\"abc\"\r\n");
     assert(worker_view.phase==UPDATE_AVAILABLE&&!strcmp(worker_view.version,"9.8.7")&&metadata_cache.data&&!sent_condition[0]);
-    assert(!strcmp(metadata_etag,"W/\"abc\"")&&maintenance_count==2&&parsed_count==1);
+    assert(!strcmp(metadata_etag,"W/\"abc\"")&&maintenance_count==0&&retention_count==0&&parsed_count==1);
     char *cache=metadata_cache.data;
     worker_maintenance=false;
     CcUpdateHttp headers={0};
@@ -125,9 +133,12 @@ int main(void){
     assert(!headers.etag[0]);
     run(304,CURLE_OK,NULL,NULL);
     assert(!strcmp(sent_condition,"If-None-Match: W/\"abc\"")&&metadata_cache.data==cache&&
-        worker_view.phase==UPDATE_AVAILABLE&&!strcmp(worker_view.version,"9.8.7")&&parsed_count==2&&maintenance_count==2);
+        worker_view.phase==UPDATE_AVAILABLE&&!strcmp(worker_view.version,"9.8.7")&&parsed_count==2&&maintenance_count==0&&retention_count==0);
+    /* Explicit foreground check still migrates pre/post metadata and prunes with an anchor. */
+    worker_maintenance=true;
     run(200,CURLE_OK,"[{\"version\":\"9.8.7-fix2\"}]","etag: \"new\"\r\n");
-    assert(worker_view.phase==UPDATE_AVAILABLE&&!strcmp(worker_view.version,"9.8.7-fix2")&&!strcmp(metadata_etag,"\"new\""));
+    assert(worker_view.phase==UPDATE_AVAILABLE&&!strcmp(worker_view.version,"9.8.7-fix2")&&!strcmp(metadata_etag,"\"new\"")&&maintenance_count==2&&retention_count==1);
+    worker_maintenance=false;
     run(200,CURLE_OK,"[{}]","ETag: \"broken\"\r\n");
     assert(worker_view.phase==UPDATE_ERROR&&!metadata_cache.data&&!metadata_etag[0]);
     run(304,CURLE_OK,NULL,NULL);
@@ -142,6 +153,14 @@ int main(void){
     snprintf(reset,sizeof(reset),"X-RateLimit-Reset: %lld\r\n",(long long)time(NULL)+360);reset_header=reset;
     run(200,CURLE_OK,"[{\"version\":\"9.8.7-fix2\"}]","ETag: \"rate\"\r\n");
     assert(worker_view.phase==UPDATE_AVAILABLE&&worker_retry_ms>=359000);
+    /* Manual, healthy FTP install with no journal gets a discovery pass;
+       neither periodic discovery nor a missing healthy gate triggers it. */
+    rate_header=NULL;reset_header=NULL;retention_anchor[0]=0;retention_discover=true;worker_maintenance=false;
+    run(304,CURLE_OK,NULL,NULL);assert(retention_count==1&&discovery_count==0);
+    worker_maintenance=true;retention_discover=false;
+    run(304,CURLE_OK,NULL,NULL);assert(retention_count==1&&discovery_count==0);
+    retention_discover=true;
+    run(304,CURLE_OK,NULL,NULL);assert(retention_count==2&&discovery_count==1);
     clear_metadata_cache();
     puts("Production HTTP cache: validated 200, conditional 304, changed Fix, invalid response, unconditional retry, sanitized ETag, Retry-After and rate reset passed.");
 }

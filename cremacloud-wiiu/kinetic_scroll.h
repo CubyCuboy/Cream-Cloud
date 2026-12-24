@@ -38,19 +38,35 @@ static inline uint64_t cc_scroll_presented(uint64_t due,uint64_t ms){return cc_s
 /* A controller step moves directly to its next focus; only the viewport
  * follows over a short easing curve. A repeated step retargets from the
  * current position, and a drag interrupts without waiting for the curve. */
-typedef struct {float from,to;uint64_t at;unsigned duration;bool active;} CcScrollFollow;
+typedef struct {float from,to,velocity;uint64_t at;unsigned duration;bool active;} CcScrollFollow;
+/* Derivative of the actual previous follow at its displayed position; a
+ * same-direction hold keeps momentum instead of restarting from zero.
+ * Hermite monotonic bounds prevent overshoot in either direction. */
+static inline float cc_scroll_follow_velocity(const CcScrollFollow *f,uint64_t ms){
+ if(!f->active||!f->duration||ms<f->at||ms-f->at>=f->duration)return 0.f;
+ const float t=(float)(ms-f->at)/(float)f->duration,t2=t*t;
+ return (f->to-f->from)*(6.f*t-6.f*t2)/(float)f->duration+f->velocity*(3.f*t2-4.f*t+1.f);
+}
+static inline void cc_scroll_follow_retarget(CcScrollFollow *f,float from,float to,uint64_t ms,float retained){
+ const float delta=to-from,distance=fabsf(delta);
+ const unsigned duration=110u+(unsigned)(distance<120.f?distance/2.f:60.f);
+ const float sign=delta>=0?1.f:-1.f,pace=distance/(float)duration;
+ /* Fresh input/reversal responds immediately. A continuing same-direction
+  * step retains its real velocity, clamped to a monotone curve. */
+ const float inherited=retained*sign;
+ const float speed=inherited>0.001f?fminf(3.f*pace,fmaxf(.8f*pace,inherited)):2.f*pace;
+ *f=(CcScrollFollow){.from=from,.to=to,.velocity=sign*speed,.at=ms,.duration=duration,.active=from!=to};
+}
 static inline void cc_scroll_follow_begin(CcScrollFollow *f,float from,float to,uint64_t ms){
- float distance=fabsf(to-from);
- unsigned duration=120u+(unsigned)(distance<120.f?distance/2.f:60.f);
- *f=(CcScrollFollow){from,to,ms,duration,from!=to};
+ cc_scroll_follow_retarget(f,from,to,ms,0.f);
 }
 static inline float cc_scroll_follow_at(CcScrollFollow *f,uint64_t ms){
  if(!f->active)return f->to;
- uint64_t elapsed=ms>=f->at?ms-f->at:0;
+ const uint64_t elapsed=ms>=f->at?ms-f->at:0;
  if(elapsed>=f->duration){f->active=false;return f->to;}
- /* Time-based ease-out: immediate response, progressively smaller steps. */
- float u=1.f-(float)elapsed/(float)f->duration;
- return f->to+(f->from-f->to)*u*u;
+ const float t=(float)elapsed/(float)f->duration,t2=t*t,t3=t2*t;
+ const float p=f->from+(f->to-f->from)*(3.f*t2-2.f*t3)+f->velocity*(float)f->duration*(t3-2.f*t2+t);
+ return fmaxf(fminf(f->from,f->to),fminf(fmaxf(f->from,f->to),p));
 }
 static inline float ks_clamp(float p,float ceiling){return p<0?0:p>ceiling?ceiling:p;}
 static inline void ks_begin(KineticScroll *s,float position,float limit,int along,int across,uint64_t ms){

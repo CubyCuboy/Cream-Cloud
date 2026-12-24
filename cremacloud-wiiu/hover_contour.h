@@ -78,6 +78,11 @@ typedef struct {int inset;unsigned opacity;unsigned highlight;} HcStroke;
  * Retro stays a crisp stepped accent with no fuzzy ripple. */
 static inline int hc_strokes(unsigned style,unsigned strength,unsigned phase,HcStroke s[4]){
  bool soft=strength==1;
+ if(style==5){s[0]=(HcStroke){0,soft?200:255,0};s[1]=(HcStroke){1,soft?95:160,0};return 2;}
+ if(style==4){s[0]=(HcStroke){0,soft?232:255,0};s[1]=(HcStroke){1,soft?100:192,96};return 2;}
+ /* The painted graphite rim already has real irregular pressure. These
+    overlays reinforce focus without covering that second traced pass. */
+ if(style==3){s[0]=(HcStroke){0,soft?210:238,0};s[1]=(HcStroke){1,soft?120:150,0};return 2;}
  if(style==2){s[0]=(HcStroke){0,soft?220:255,0};s[1]=(HcStroke){1,soft?175:255,0};return 2;}
  if(style==1){s[0]=(HcStroke){0,soft?210:255,0};s[1]=(HcStroke){1,soft?128:190,0};
    if(phase)s[2]=(HcStroke){2+(int)(phase/3),(15-phase)*(soft?6u:10u),0};return phase?3:2;}
@@ -103,6 +108,13 @@ static inline unsigned hc_effect_phase(unsigned style,unsigned strength,uint64_t
 static inline int hc_hover_strokes(unsigned style,unsigned strength,unsigned phase,HcStroke s[4]){
  if(!strength)return 0;
  const unsigned flash=phase?(6-phase):0;
+ if(style==5){s[0]=(HcStroke){0,strength==1?200:255,0};if(strength==1)return 1;s[1]=(HcStroke){1,155,0};return 2;}
+ if(style==4){s[0]=(HcStroke){0,strength==1?200:255,0};if(strength==1)return 1;s[1]=(HcStroke){1,158+flash*8,96};return 2;}
+ if(style==3){
+    s[0]=(HcStroke){0,strength==1?204:238,0};
+    if(strength==1)return 1;
+    s[1]=(HcStroke){1,136+flash*10,0};return 2;
+ }
  if(style==2){
     s[0]=(HcStroke){0,strength==1?205:255,0};
     if(strength==1)return 1;

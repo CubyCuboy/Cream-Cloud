@@ -130,7 +130,7 @@ static inline size_t input_remote_shortcut(PadButton buttons[2],size_t count,cha
 }
 
 typedef enum { CONTROL_TEXT, CONTROL_CROSS, CONTROL_CIRCLE, CONTROL_SQUARE, CONTROL_TRIANGLE,
-    CONTROL_MENU, CONTROL_VIEW, CONTROL_SHARE } ControlSymbol;
+    CONTROL_MENU, CONTROL_VIEW, CONTROL_SHARE, CONTROL_GUIDE } ControlSymbol;
 static inline ControlSymbol input_symbol(ControllerStyle style,PadButton button)
 {
     if(style==CONTROL_PS4) {
@@ -138,6 +138,7 @@ static inline ControlSymbol input_symbol(ControllerStyle style,PadButton button)
         if(button==PAD_PLUS)return CONTROL_MENU;
         if(button==PAD_MINUS)return CONTROL_SHARE;
     } else if(style==CONTROL_XBOX) {
+        if(button==PAD_HOME)return CONTROL_GUIDE;
         if(button==PAD_PLUS)return CONTROL_MENU;
         if(button==PAD_MINUS)return CONTROL_VIEW;
     }

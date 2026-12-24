@@ -20,7 +20,9 @@ assert 'CC_TX_ONLINE_SECTION_RESULT' in base and 'if(view->online_plan_stage)dra
 assert page.count('sc_open(')==1 and 'sc_open(SC_SETTINGS_OTHER,online_settings_viewport' in page
 layout=cut(ui,'enum { CACHE_DOC_H=','/* Full-screen update wizard;')
 a=ui.index('        if(view->cache_page){',ui.index('if (view->settings_open && !view->queue_open) {',ui.index('static int ui_touch_at(int x,int y,const UiView *view)')))
-hit=ui[a:ui.index('        if(!view->cache_page && view->settings_page==UI_DEBUG_PAGE)',a)]
+# Capture the complete cache branch; the following Music page is independently
+# covered by music_customization_check.py and has a separate selection model.
+hit=ui[a:ui.index('        if(!view->cache_page && view->settings_page==UI_MUSIC_CUSTOM_PAGE)',a)]
 section_h=int(re.search(r'SETTINGS_SECTION_H=(\d+)',(root/'setup_wizard.h').read_text('utf8'))[1])
 fixture=r"""
 #include <assert.h>

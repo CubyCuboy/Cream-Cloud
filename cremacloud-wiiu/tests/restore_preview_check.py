@@ -93,7 +93,7 @@ int main(int argc,char**argv){
 }
 """
 assert "restore_describe(opened_path,preflight.title" in drive
-assert "restore_apply(mount_path, opened_path" in drive
+assert "restore_apply(mount_path,opened_path" in drive and "if(unchanged)restore_ok=restore_apply" in drive
 assert "view.sd_source) return;" in drive
 assert "drive_open_sd_backup(selected_zip)" in main
 assert "backup_verify_game(zip,title,running)" in restore

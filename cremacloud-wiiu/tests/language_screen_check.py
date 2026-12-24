@@ -16,6 +16,8 @@ source=r'''
 #include "audio.h"
 #include "credits_catalog.h"
 typedef struct {int x,y,w,h;} Rect;
+#include "music_customization.h"
+#include "music_customization_layout.h"
 #include "workspace_width.h"
 #include "appearance_theme.h"
 static bool pane_wide,dark_mode;static unsigned solid_style,current_theme;
@@ -54,13 +56,15 @@ static void setup_copy(Rect r,int size,uint32_t col,const char *val,bool center)
 # Exercise the production controller-count function, not its spelling or whether
 # the three-choice case happens to share a branch with another page.
 source+=r'''
-enum {UI_UPDATE_PAGE=15,UI_NOTCH_PREVIEW_PAGE=17,UI_INPUT_SETTINGS_PAGE=14,
+enum {UI_UPDATE_PAGE=15,UI_INPUT_SETTINGS_PAGE=14,
       CONNECTION_OPTIONS=6,CONTROL_OPTION_COUNT=8,CONTROL_SETTINGS_COUNT=CONTROL_OPTION_COUNT+2};
 static const int proto_settings_order[]={0};
 static size_t privacy_count(const UiView *v){(void)v;return 0;}
 static size_t audio_picker_count(void){return 0;}
 '''
+source+=line(header,'enum { UI_NOTCH_PREVIEW_PAGE=')+'\n'
 source+=line(header,'enum { UI_LANGUAGE_PAGE=')+'\n'
+source+=line(header,'enum { UI_SUPPORT_PAGE=')+'\n'
 source+=line(ui,'enum { SOUND_OPTION_COUNT=')+'\n'
 source+=line(ui,'enum { EFFECT_SETTINGS_COUNT=')+'\n'
 source+=cut(ui,'size_t ui_settings_count(', '\n}\n')+'\n}\n'

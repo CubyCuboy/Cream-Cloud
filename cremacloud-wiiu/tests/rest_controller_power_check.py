@@ -8,13 +8,13 @@ assert auto.index('display->phase=REST_DISPLAY_ASLEEP;')<auto.index('rest_contro
 assert 'WPADDisconnect' not in auto and 'rest_disconnect_controller(ch,gamepad_live)' in auto
 helper=m[m.index('static void rest_disconnect_controller('):m.index('static void external_plus_lost(')]
 assert 'WPADDisconnect((WPADChan)channel);' in helper and 'VPADSetLcdMode' not in helper and 'OSShutdown' not in helper
-assert 'rest_controller_single_allowed(mask,target,gamepad_live,!view.resting&&view.rest_display.phase==REST_DISPLAY_LIVE)' in m
+assert 'rest_controller_plan(action,mask,(int)view.rest_power_keep,gamepad_live,' in m and 'view.rest_power_signature==rest_controller_signature(mask,view.rest_nunchuk_mask,view.rest_controller_kinds)' in m
 assert "if(index==CONTROL_POWER_SETTINGS)" in m
 assert "if(index==CONTROL_SENSOR_BAR)" in m
 assert "VPADSetSensorBar(VPAD_CHAN_0,TRUE)" in m and "VPADSetSensorBar(VPAD_CHAN_0,FALSE)" not in m
 assert "view.settings_page!=UI_INPUT_SETTINGS_PAGE" in m
 assert "hit==UI_REST_CONTROLLERS" not in m
-assert 'view.rest_order_phase=2;view.rest_order_since=rest_now' in m
+assert 'view.rest_order_phase=before==1?2:1' in m and 'view.rest_order_since=rest_order_reverse_since' in m
 assert 'audio_set_music_order((MusicOrder)view.rest_order_selected)' in m
 assert 'UI_REST_ORDER_OPEN' in u and 'UI_REST_ORDER_0-(int)i' in u
 assert 'view->rest_order_phase' in u and 'rest_order_offset(view,' in u
@@ -33,8 +33,25 @@ for i,b in enumerate(bars):
     assert contains(outer,b)
     assert all(disjoint(b,a) for a in bars[:i])
 order=extract('rest_order_panel');controller=extract('rest_controller_panel')
-for i in range(3):assert contains(order,(473,268+43*i,318,36))
-for i in range(5):assert contains(controller,(117,126+52*i,620,46))
+row_policy=re.search(r'static Rect rest_order_row\(unsigned i,int dy\)\{return \(Rect\)\{(\d+),(\d+)\+\(int\)i\*(\d+)\+dy,(\d+),(\d+)\};\}',u)
+assert row_policy
+rx,ry,rstep,rw,rh=map(int,row_policy.groups())
+for i in range(3):assert contains(order,(rx,ry+rstep*i,rw,rh))
+assert controller[2]>=790 and controller[3]>=420 and contains((0,48,854,432),controller)
+def repeat_rect(name,anchor):
+    pattern=(r"static Rect "+name+r"\(unsigned i\)\{return \(Rect\)\{(\d+),(\d+)\+\(int\)"+anchor+r"\*(\d+),(\d+),(\d+)\};\}")
+    match=re.search(pattern,u);assert match,name
+    x,y,p,w,h=map(int,match.groups());return lambda i:(x,y+p*i,w,h)
+left=repeat_rect("rest_controller_row","i");right=repeat_rect("rest_power_row",r"\(i-REST_POWER_ALL\)")
+rows=[left(i) for i in range(5)]+[right(i) for i in range(3)]
+for i,r in enumerate(rows):
+    assert contains(controller,r) and r[3]>=50
+    assert all(disjoint(r,a) for a in rows[:i])
+confirm=extract("rest_disconnect_panel")
+assert contains(controller,confirm)
+assert contains(confirm,extract("rest_disconnect_no")) and contains(confirm,extract("rest_disconnect_yes"))
+assert disjoint(extract("rest_disconnect_no"),extract("rest_disconnect_yes"))
+assert 'if(power){sc_close();alerts_blur();draw_rest_controllers(view);}' in u
 assert 'view.rest_sleep_disconnect=view.rest_sleep_choice!=0;' in m
 assert 'rest_controller_auto_allowed(view.rest_sleep_disconnect,true,gamepad_live,' in m
 fixture=r"""

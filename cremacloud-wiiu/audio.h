@@ -103,12 +103,16 @@ bool audio_skip_track(int direction);
 enum { AUDIO_SPECTRUM_BARS=8 };
 const uint32_t *audio_music_art(bool rest,unsigned *width,unsigned *height);
 const uint32_t *audio_music_art_full(unsigned *width,unsigned *height);
+const uint32_t *audio_music_art_toast(unsigned *width,unsigned *height);
 const char *audio_music_title(void);
 const char *audio_music_artist(void);
 bool audio_now_playing_enabled(void);
 bool audio_set_now_playing_enabled(bool enabled);
 const uint32_t *audio_preview_art(bool full,unsigned *width,unsigned *height);
 void audio_update_preview_art(const char *path);
+void audio_update_preview_art_revision(const char *path,uint64_t bytes,int64_t modified);
+bool audio_music_art_pending(void);
+bool audio_music_art_available(void);
 /* Nonblocking completion of requested embedded-cover decoding. */
 bool audio_cover_tick(void);
 void audio_music_spectrum(unsigned levels[AUDIO_SPECTRUM_BARS]);

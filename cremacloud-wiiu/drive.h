@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "restore.h"
+#include "backup_history.h"
 #include "media.h"
 #include "lan.h"
 #include "account_export_choice.h"
@@ -14,6 +15,12 @@ enum { DRIVE_ENTRIES = 256 };
 enum { DRIVE_FILE, DRIVE_FOLDER, DRIVE_ZIP, DRIVE_SAVE_FOLDER, DRIVE_MEDIA };
 typedef struct {
     bool upload_prompt, restoring;
+    GameBackupScope history_scope;
+    char history_game_name[160];
+    unsigned char history_origin[DRIVE_ENTRIES];
+    bool history_recovery_ready,history_recovery_review;
+    RestoreRecoveryReview history_recovery;
+
     bool slot_chooser,slot_loading,slot_confirm,slot_choices_error,slot_choices_more;
     size_t slot_choice,slot_choice_count;
     struct {char label[41],name[160],note[241];} slot_choices[CC_SLOT_LIMIT];
@@ -110,7 +117,11 @@ void drive_refresh(void);
 void drive_invalidate_received(void);
 bool drive_take_received_media(void);
 void drive_show_page(unsigned page);
-void drive_history_game(uint64_t title);
+bool drive_history_game(uint64_t title,bool usb,bool recovery,const char *name);
+void drive_leave_game_history(void);
+bool drive_history_scoped(void);
+bool drive_history_recovery(void);
+bool drive_history_select_common(void);
 void drive_select(int direction);
 void drive_choose(size_t index);
 bool drive_open_received_identity(const MediaItem *item);
@@ -177,3 +188,13 @@ int drive_lan_received(const char *path, const char *filename, const char *diges
 bool drive_transfer_control(TransferControl action);
 void drive_shutdown(void);
 
+
+/* Shared local account copy workflow, no Cloud connection required. */
+const LocalCopyView *drive_local_copy_view(void);
+bool drive_local_copy_begin(const SaveExport *game);
+void drive_local_copy_unavailable(const SaveExport *game);
+void drive_local_copy_move(int direction);
+void drive_local_copy_page(int direction);
+bool drive_local_copy_choose(size_t row);
+bool drive_local_copy_confirm(void);
+bool drive_local_copy_back(void);

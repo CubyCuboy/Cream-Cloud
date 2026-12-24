@@ -39,6 +39,11 @@ static void audio_play_pitch(SoundCue cue,unsigned gain,unsigned pitch);
 #include <errno.h>
 #include <fcntl.h>
 #include "music_opus.h"
+#define CREAM_ALBUM_RECOVERY 1
+#include "album_recovery.h"
+#define TD_MAGIC_FOR(path) "CCALBM04"
+#include "thumb_disk.h"
+#undef TD_MAGIC_FOR
 #include <sys/stat.h>
 #include <unistd.h>
 #define DR_MP3_IMPLEMENTATION
@@ -187,13 +192,16 @@ bool audio_music_seek(uint32_t position_ms){
 #endif
 }
 
-typedef struct { uint32_t big[ALBUM_FULL*ALBUM_FULL],small[ALBUM_NORMAL*ALBUM_NORMAL],player[ALBUM_PLAYER_W*ALBUM_PLAYER_H]; } AlbumPlanes;
-static AlbumPlanes album_surfaces[3]; /* two live covers + one worker; <900 KiB, no frame-thread memcpy */
+typedef struct { uint32_t big[ALBUM_FULL*ALBUM_FULL],small[ALBUM_NORMAL*ALBUM_NORMAL],player[ALBUM_PLAYER_W*ALBUM_PLAYER_H],toast[ALBUM_TOAST*ALBUM_TOAST]; } AlbumPlanes;
+static AlbumPlanes album_surfaces[3]; /* two live covers + one worker; ~1 MiB, no frame-thread memcpy */
 typedef struct {
     AlbumPlanes *planes;bool preview;
     char path[880];
+    uint64_t identity;int64_t modified;
+    unsigned serial,worker_failures;
+    char hint[880];
     MusicTags tags;
-    unsigned width,height,small_w,small_h,player_w,player_h;
+    unsigned width,height,small_w,small_h,player_w,player_h,toast_w,toast_h;
     bool loaded;
 #ifdef __WIIU__
     bool requested;
@@ -202,62 +210,194 @@ typedef struct {
 static CoverCache track_cover={.planes=album_surfaces},preview_cover={.planes=album_surfaces+1,.preview=true};
 #ifdef __WIIU__
 static AlbumPlanes *album_spare=album_surfaces+2;
+/* Separate from audio mixing and source locks: only image workers can wait. */
+static pthread_mutex_t album_decode_lock=PTHREAD_MUTEX_INITIALIZER;
 #endif
 #ifdef __WIIU__
 static struct {
     pthread_t thread;
     bool active;
-    atomic_bool done;
+    atomic_bool done,cancel;
     CoverCache output;
     CoverCache *target;
 } cover_job;
 #endif
+#ifdef CREAM_ALBUM_RECOVERY
+static char album_root[192],gallery_album_hint[880];
+/* One authentic high-resolution source raster, private to the image worker.
+ * Uses the source's current size/mtime, never a song title or a previous
+ * player's selected index. Gallery-to-library commits can reuse it. */
+static struct {
+    char path[880];uint64_t bytes;int64_t modified;unsigned w,h;
+    uint32_t pixels[ALBUM_FULL*ALBUM_FULL];
+} last_album_source;
+static bool preserve_album_cover(const char *source,const char *destination,const atomic_bool *cancel);
+#endif
 static atomic_uint spectrum[AUDIO_SPECTRUM_BARS];
 static int band_filter[AUDIO_SPECTRUM_BARS-1];
 
-static void cover_set_path(CoverCache *cover,const char *path)
+static void cover_set_identity(CoverCache *cover,const char *path,uint64_t identity,int64_t modified)
 {
     if(!path || strlen(path)>=sizeof(cover->path))path="";
-    if (strcmp(cover->path,path)) {
+    if (strcmp(cover->path,path)||cover->identity!=identity||cover->modified!=modified) {
         snprintf(cover->path,sizeof(cover->path),"%s",path);
+        cover->identity=identity;cover->modified=modified;
+        ++cover->serial; /* reject stale A -> B -> A jobs, not merely different paths */
+        cover->worker_failures=0;
+#ifdef __WIIU__
+        if(cover_job.active&&cover_job.target==cover)atomic_store(&cover_job.cancel,true);
+#endif
         cover->loaded=false;
 #ifdef __WIIU__
-        cover->requested=false;
+        cover->requested=*cover->path!=0; /* preload before the first toast/view */
 #endif
-        cover->width=cover->height=cover->small_w=cover->small_h=cover->player_w=cover->player_h=0;
+        cover->width=cover->height=cover->small_w=cover->small_h=cover->player_w=cover->player_h=cover->toast_w=cover->toast_h=0;
         cover->tags=(MusicTags){0};
     }
 }
 
+static void cover_set_path(CoverCache *cover,const char *path){cover_set_identity(cover,path,0,0);}
+static void cover_select_track(const char *path){
+    /* Explicit track/session commits are a new source generation, even if an
+     * import recreated a track at the previous library filename. Loops and
+     * pause/resume do not call this and keep the predecoded rasters. */
+    cover_set_identity(&track_cover,path,track_cover.identity+1,0);
+#ifdef CREAM_ALBUM_RECOVERY
+    snprintf(track_cover.hint,sizeof(track_cover.hint),"%s",gallery_album_hint);
+#endif
+}
+static bool cover_rgba(CoverCache *cover,const uint8_t *pixels,unsigned w,unsigned h)
+{
+    if(!pixels||!music_image_dimensions(w,h))return false;
+    album_raster(pixels,w,h,ALBUM_FULL,ALBUM_FULL,cover->planes->big,&cover->width,&cover->height);
+    if(!cover->preview){
+        album_raster(pixels,w,h,ALBUM_PLAYER_W,ALBUM_PLAYER_H,cover->planes->player,&cover->player_w,&cover->player_h);
+        album_raster(pixels,w,h,ALBUM_TOAST,ALBUM_TOAST,cover->planes->toast,&cover->toast_w,&cover->toast_h);
+    }
+    album_raster(pixels,w,h,cover->preview?ALBUM_NORMAL:ALBUM_REST_W,cover->preview?ALBUM_NORMAL:ALBUM_REST_H,
+                  cover->planes->small,&cover->small_w,&cover->small_h);
+    return cover->width&&cover->height;
+}
+static bool cover_rasters(MusicPicture picture,void *context){
+    CoverCache *cover=context;
+    int w=0,h=0,ch=0;
+    if(!picture.bytes||!stbi_info_from_memory(picture.bytes,(int)picture.size,&w,&h,&ch)||!music_image_dimensions(w,h))return false;
+    unsigned char *pixels=stbi_load_from_memory(picture.bytes,(int)picture.size,&w,&h,&ch,4);
+    if(!pixels)return false;
+    bool ok=cover_rgba(cover,pixels,(unsigned)w,(unsigned)h);
+    stbi_image_free(pixels);return ok;
+}
+#ifdef CREAM_ALBUM_RECOVERY
+static bool cover_packed(CoverCache *cover,const uint32_t *pixels,unsigned w,unsigned h)
+{
+    if(!pixels||!w||!h||w>ALBUM_FULL||h>ALBUM_FULL)return false;
+    uint8_t *rgba=malloc((size_t)w*h*4);
+    if(!rgba)return false;
+    for(size_t i=0;i<(size_t)w*h;++i){
+        rgba[4*i]=pixels[i]>>24;rgba[4*i+1]=pixels[i]>>16;rgba[4*i+2]=pixels[i]>>8;rgba[4*i+3]=pixels[i];
+    }
+    bool ok=cover_rgba(cover,rgba,w,h);free(rgba);return ok;
+}
+static bool cover_load_path_unlocked(CoverCache *cover,const char *source,const atomic_bool *cancel)
+{
+    if(atomic_load(cancel)||!*source)return false;
+    struct stat st;
+    const bool identified=album_regular(source,&st);
+    if(identified&&!strcmp(last_album_source.path,source)&&last_album_source.bytes==(uint64_t)st.st_size&&
+       last_album_source.modified==(int64_t)st.st_mtime&&
+       cover_packed(cover,last_album_source.pixels,last_album_source.w,last_album_source.h))return true;
+    if(music_picture_visit(source,cover_rasters,cover)){
+        /* Never record a low-quality gallery-only fallback as a full master. */
+        struct stat after;
+        if(identified&&album_regular(source,&after)&&st.st_size==after.st_size&&st.st_mtime==after.st_mtime){
+            snprintf(last_album_source.path,sizeof(last_album_source.path),"%s",source);
+            last_album_source.bytes=(uint64_t)st.st_size;last_album_source.modified=st.st_mtime;
+            last_album_source.w=cover->width;last_album_source.h=cover->height;
+            memcpy(last_album_source.pixels,cover->planes->big,(size_t)cover->width*cover->height*4);
+        }
+        return true;
+    }
+    /* When Gallery already has a genuine album thumbnail, its bounded
+       disposable SD cache is a last-resort source. The entire path, size,
+       timestamp and cache checksum must match; no generic icons are cached. */
+    if(!identified||!*album_root||atomic_load(cancel))return false;
+    char dir[400];snprintf(dir,sizeof(dir),"%s" CREAM_CONFIG_DIR "/cache/media",album_root);
+    uint32_t *pixels=malloc(TD_MAX_W*TD_MAX_H*sizeof(uint32_t));
+    if(!pixels)return false;
+    unsigned w,h,duration,sw,sh;
+    bool ok=td_decode_info(dir,source,st.st_size,st.st_mtime,pixels,&w,&h,&duration,&sw,&sh)&&
+            w&&h&&cover_packed(cover,pixels,w,h);
+    free(pixels);return ok;
+}
+static bool cover_load_path(CoverCache *cover,const char *source,const atomic_bool *cancel)
+{
+#ifdef __WIIU__
+    pthread_mutex_lock(&album_decode_lock);
+#endif
+    const bool ok=cover_load_path_unlocked(cover,source,cancel);
+#ifdef __WIIU__
+    pthread_mutex_unlock(&album_decode_lock);
+#endif
+    return ok;
+}
+static bool cover_legacy_origin(CoverCache *cover,const atomic_bool *cancel)
+{
+    if(cover->preview||!album_from_library(cover->path,album_root)||atomic_load(cancel))return false;
+    char verified[880]="";
+    /* A just-viewed Gallery source is explicit local context, but still
+       requires the same complete-file or complete-PCM identity proof. */
+    if(cover->hint[0]&&album_music_filename(cover->hint)&&strcmp(cover->hint,cover->path)&&
+       album_same_stem(cover->path,strrchr(cover->hint,'/')?strrchr(cover->hint,'/')+1:cover->hint)&&
+       album_verified_source(cover->hint,cover->path,cancel))
+        snprintf(verified,sizeof(verified),"%s",cover->hint);
+    if(!verified[0]){
+        char directory[400];snprintf(directory,sizeof(directory),"%s" CREAM_MEDIA_DIR,album_root);
+        DIR *dir=opendir(directory);if(!dir)return false;
+        unsigned checked=0,visited=0;bool ambiguous=false;struct dirent *entry;
+        while(!atomic_load(cancel)&&(entry=readdir(dir))){
+            /* Bound recovery to app-received tracks and a few name candidates,
+               yield to the live audio ring. Never traverse the user's whole SD. */
+            if(++visited>2048){ambiguous=true;break;}
+#ifdef __WIIU__
+            if((visited&31u)==0)SDL_Delay(2);
+#endif
+            if(!music_picker_component(entry->d_name)||!album_music_filename(entry->d_name)||!album_same_stem(cover->path,entry->d_name))continue;
+            if(++checked>6){ambiguous=true;break;}
+            char source[880];int n=snprintf(source,sizeof(source),"%s/%s",directory,entry->d_name);
+            if(n<0||(size_t)n>=sizeof(source)||!album_verified_source(source,cover->path,cancel))continue;
+            if(verified[0]){ambiguous=true;break;} /* never guess between distinct editions */
+            snprintf(verified,sizeof(verified),"%s",source);
+        }
+        closedir(dir);
+        if(ambiguous)return false;
+    }
+    if(!verified[0]||atomic_load(cancel)||!cover_load_path(cover,verified,cancel))return false;
+    /* Save the original verified JPEG/PNG into the installed track's own
+       config library once, so subsequent playback does not reconvert it
+       for identification. If only a cached raster remains, keep it as-is;
+       never manufacture replacement encoded artwork. */
+    (void)preserve_album_cover(verified,cover->path,cancel);
+    return true;
+}
+#endif
+static void cover_decode_cancellable(CoverCache *cover,const atomic_bool *cancel)
+{
+    if(cover->loaded)return;
+    cover->loaded=true;
+    if(!cover->path[0])return;
+    if(!cover->preview){
+        FILE *file=fopen(cover->path,"rb");
+        if(file){cover->tags=music_tags_file(file);fclose(file);}
+    }
+#ifdef CREAM_ALBUM_RECOVERY
+    if(!cover_load_path(cover,cover->path,cancel))cover_legacy_origin(cover,cancel);
+#else
+    (void)cancel;(void)music_picture_visit(cover->path,cover_rasters,cover);
+#endif
+}
 static void cover_decode(CoverCache *cover)
 {
-    if(!cover->loaded){
-        cover->loaded=true;
-        FILE *file=cover->path[0]?fopen(cover->path,"rb"):NULL;
-        if(file){
-            unsigned char *storage;
-            if(!cover->preview)cover->tags=music_tags_file(file);
-            (void)fseek(file,0,SEEK_SET);
-            MusicPicture picture=music_picture_file(file,&storage);
-            fclose(file);
-            int w=0,h=0,ch=0;
-            if(picture.bytes && stbi_info_from_memory(picture.bytes,(int)picture.size,&w,&h,&ch) &&
-               music_image_dimensions(w,h)) {
-                unsigned char *pixels=stbi_load_from_memory(picture.bytes,(int)picture.size,&w,&h,&ch,4);
-                if(pixels){
-                    if(music_image_dimensions(w,h)){
-                        album_raster(pixels,w,h,ALBUM_FULL,ALBUM_FULL,
-                                     cover->planes->big,&cover->width,&cover->height);
-                        if(!cover->preview)album_raster(pixels,w,h,ALBUM_PLAYER_W,ALBUM_PLAYER_H,cover->planes->player,&cover->player_w,&cover->player_h);
-                        album_raster(pixels,w,h,cover->preview?ALBUM_NORMAL:ALBUM_REST_W,cover->preview?ALBUM_NORMAL:ALBUM_REST_H,
-                                     cover->planes->small,&cover->small_w,&cover->small_h);
-                    }
-                    stbi_image_free(pixels);
-                }
-            }
-            free(storage);
-        }
-    }
+    const atomic_bool cancel=false;cover_decode_cancellable(cover,&cancel);
 }
 #ifdef __WIIU__
 static void *cover_worker(void *context)
@@ -266,7 +406,13 @@ static void *cover_worker(void *context)
     OSThread *self=OSGetCurrentThread();
     OSSetThreadAffinity(self,OS_THREAD_ATTRIB_AFFINITY_CPU0|OS_THREAD_ATTRIB_AFFINITY_CPU2);
     if(OSGetThreadPriority(self)<23)OSSetThreadPriority(self,23);
-    cover_decode(&cover_job.output);
+#ifndef CREAM_ALBUM_RECOVERY
+    pthread_mutex_lock(&album_decode_lock);
+#endif
+    cover_decode_cancellable(&cover_job.output,&cover_job.cancel);
+#ifndef CREAM_ALBUM_RECOVERY
+    pthread_mutex_unlock(&album_decode_lock);
+#endif
     atomic_store_explicit(&cover_job.done,true,memory_order_release);
     return NULL;
 }
@@ -277,31 +423,34 @@ bool audio_cover_tick(void)
         pthread_join(cover_job.thread,NULL);
         cover_job.active=false;
         CoverCache *target=cover_job.target;
-        if(target && !strcmp(target->path,cover_job.output.path)) {
+        if(target && target->serial==cover_job.output.serial && !strcmp(target->path,cover_job.output.path)) {
             album_spare=target->planes;target->planes=cover_job.output.planes;
             target->small_w=cover_job.output.small_w;target->small_h=cover_job.output.small_h;
             target->width=cover_job.output.width;target->height=cover_job.output.height;
-            target->player_w=cover_job.output.player_w;target->player_h=cover_job.output.player_h;target->tags=cover_job.output.tags;
+            target->player_w=cover_job.output.player_w;target->player_h=cover_job.output.player_h;
+            target->toast_w=cover_job.output.toast_w;target->toast_h=cover_job.output.toast_h;target->tags=cover_job.output.tags;
             target->loaded=true;target->requested=false;
             changed=true;
         }
     }
     if(!cover_job.active) {
-        CoverCache *target=preview_cover.requested&&!preview_cover.loaded?&preview_cover:
-                           track_cover.requested&&!track_cover.loaded?&track_cover:NULL;
+        CoverCache *target=track_cover.requested&&!track_cover.loaded?&track_cover:
+                           preview_cover.requested&&!preview_cover.loaded?&preview_cover:NULL;
         if(target) {
             cover_job.target=target;
-            cover_job.output=(CoverCache){.planes=album_spare,.preview=target->preview};
+            cover_job.output=(CoverCache){.planes=album_spare,.preview=target->preview,.serial=target->serial};
             snprintf(cover_job.output.path,sizeof(cover_job.output.path),"%s",target->path);
-            atomic_store(&cover_job.done,false);
+            snprintf(cover_job.output.hint,sizeof(cover_job.output.hint),"%s",target->hint);
+            atomic_store(&cover_job.done,false);atomic_store(&cover_job.cancel,false);
             pthread_attr_t attr;
             if(!pthread_attr_init(&attr)) {
                 if(!pthread_attr_setstacksize(&attr,512*1024))
                     cover_job.active=pthread_create(&cover_job.thread,&attr,cover_worker,NULL)==0;
                 pthread_attr_destroy(&attr);
             }
-            /* Failed worker creation must not repeatedly spawn every frame. */
-            if(!cover_job.active){target->loaded=true;target->requested=false;changed=true;}
+            /* A transient resource failure during Gallery exit must not
+               permanently turn a track's cover into the note placeholder. */
+            if(!cover_job.active&&++target->worker_failures>=3){target->loaded=true;target->requested=false;changed=true;}
         }
     }
     return changed;
@@ -330,14 +479,94 @@ const uint32_t *audio_music_art(bool rest,unsigned *w,unsigned *h){
     return track_cover.player_w&&track_cover.player_h?track_cover.planes->player:NULL;
 }
 const uint32_t *audio_music_art_full(unsigned *w,unsigned *h){return cover_pixels(&track_cover,false,w,h);}
+const uint32_t *audio_music_art_toast(unsigned *w,unsigned *h){
+    (void)cover_pixels(&track_cover,false,NULL,NULL);
+    if(w)*w=track_cover.toast_w;if(h)*h=track_cover.toast_h;
+    return track_cover.toast_w&&track_cover.toast_h?track_cover.planes->toast:NULL;
+}
 const char *audio_music_title(void){(void)cover_pixels(&track_cover,false,NULL,NULL);return track_cover.tags.title[0]?track_cover.tags.title:audio_current();}
 const char *audio_music_artist(void){(void)cover_pixels(&track_cover,false,NULL,NULL);return track_cover.tags.artist;}
 const uint32_t *audio_preview_art(bool full,unsigned *w,unsigned *h){return cover_pixels(&preview_cover,!full,w,h);}
 void audio_update_preview_art(const char *path){cover_set_path(&preview_cover,path);}
+void audio_update_preview_art_revision(const char *path,uint64_t bytes,int64_t modified){
+#ifdef CREAM_ALBUM_RECOVERY
+    if(path&&*path&&strlen(path)<sizeof(gallery_album_hint))snprintf(gallery_album_hint,sizeof(gallery_album_hint),"%s",path);
+#endif
+    cover_set_identity(&preview_cover,path,bytes,modified);
+}
+bool audio_music_art_pending(void){return track_cover.path[0]&&!track_cover.loaded;}
+bool audio_music_art_available(void){return track_cover.loaded&&track_cover.width&&track_cover.height;}
 void audio_music_spectrum(unsigned levels[AUDIO_SPECTRUM_BARS])
 {
     for(unsigned i=0;i<AUDIO_SPECTRUM_BARS;++i)
         levels[i]=atomic_load_explicit(&spectrum[i],memory_order_relaxed);
+}
+
+/* Conversion to WAV necessarily loses embedded cover tags. Copy the exact
+ * supplied JPEG/PNG to a track-qualified .cover next to the imported
+ * audio; the normal reader uses the same source visitor on every screen.
+ * The source is never altered and an existing user cover is never replaced. */
+typedef struct {char dest[880];const atomic_bool *cancel;} AlbumImport;
+static bool persist_album_picture(MusicPicture picture,void *context)
+{
+    AlbumImport *import=context;
+    if(atomic_load(import->cancel))return false;
+    int w=0,h=0,ch=0;
+    if(!stbi_info_from_memory(picture.bytes,(int)picture.size,&w,&h,&ch)||!music_image_dimensions(w,h))return false;
+    unsigned char *rgba=stbi_load_from_memory(picture.bytes,(int)picture.size,&w,&h,&ch,4);
+    if(!rgba)return false;
+    stbi_image_free(rgba);
+    if(!music_image_dimensions(w,h)||atomic_load(import->cancel))return false;
+    char part[896];
+    int n=snprintf(part,sizeof(part),"%s.part",import->dest);
+    if(n<0||(size_t)n>=sizeof(part))return false;
+    struct stat st;
+    if(!stat(import->dest,&st)||errno!=ENOENT)return false;
+    int fd=open(part,O_WRONLY|O_CREAT|O_EXCL,0600);
+    if(fd<0)return false;
+    FILE *out=fdopen(fd,"wb");
+    if(!out){close(fd);remove(part);return false;}
+    bool copied=fwrite(picture.bytes,1,picture.size,out)==picture.size;
+    bool closed=fclose(out)==0;
+    if(!closed||!copied||atomic_load(import->cancel)||!stat(import->dest,&st)||errno!=ENOENT||rename(part,import->dest)){
+        remove(part);return false;
+    }
+    return true;
+}
+static bool preserve_album_cover_unlocked(const char *source,const char *destination,const atomic_bool *cancel)
+{
+    AlbumImport import={.cancel=cancel};
+    int n=snprintf(import.dest,sizeof(import.dest),"%s.cover",destination);
+    if(n<0||(size_t)n>=sizeof(import.dest))return false;
+    return music_picture_visit(source,persist_album_picture,&import);
+}
+static bool preserve_album_cover(const char *source,const char *destination,const atomic_bool *cancel)
+{
+#ifdef __WIIU__
+    pthread_mutex_lock(&album_decode_lock);
+#endif
+    bool ok=preserve_album_cover_unlocked(source,destination,cancel);
+#ifdef __WIIU__
+    pthread_mutex_unlock(&album_decode_lock);
+#endif
+    return ok;
+}
+/* Stage optional art before making the imported track visible. A cancel or
+ * collision during the potentially slow image read must not leave behind a
+ * track that the picker reports as cancelled. */
+static bool commit_track_with_cover(const char *source,const char *part,const char *dest,const atomic_bool *cancel)
+{
+    if(atomic_load(cancel)){remove(part);return false;}
+    const bool has_cover=preserve_album_cover(source,part,cancel);
+    char staged[900],final[900];struct stat st;
+    snprintf(staged,sizeof(staged),"%s.cover",part);
+    snprintf(final,sizeof(final),"%s.cover",dest);
+    if(atomic_load(cancel)||!stat(dest,&st)||errno!=ENOENT||
+       !stat(final,&st)||errno!=ENOENT||rename(part,dest)){
+        remove(part);if(has_cover)remove(staged);return false;
+    }
+    if(has_cover&&(!stat(final,&st)||errno!=ENOENT||rename(staged,final)))remove(staged);
+    return true;
 }
 
 static void spectrum_feed(unsigned sum[AUDIO_SPECTRUM_BARS],int pcm)
@@ -403,6 +632,7 @@ static RockolaRules rockola_rules;
 bool audio_rockola_active(void){return rockola.active;}
 bool audio_rockola_builtin_active(void){return rockola.active && rockola.builtin;}
 static FILE *open_builtin_music(void);
+static FILE *open_builtin_music_at(char *source,size_t capacity);
 static bool rockola_skip(int direction);
 static void music_order_load(void);
 static bool select_music(const char *name,bool off,bool persist);
@@ -1131,8 +1361,14 @@ bool audio_import(size_t index)
         if(i==1)snprintf(relative,sizeof(relative),"music/%s",name);
         else snprintf(relative,sizeof(relative),"music/%.*s (%u)%s",(int)(ext-name)>145?145:(int)(ext-name),name,i,ext);
         audio_path(dest,relative);
-        if(stat(dest,&st)!=0)break;
         if(!strcmp(dest,source))return true;
+        if(stat(dest,&st)!=0){
+            if(errno!=ENOENT)return false;
+            char cover[450];snprintf(cover,sizeof(cover),"%s.cover",dest);
+            if(!stat(cover,&st))continue;
+            if(errno!=ENOENT)return false;
+            break;
+        }
     }
     snprintf(part,sizeof(part),"%s.part",dest);
     FILE *in=fopen(source,"rb");
@@ -1143,8 +1379,9 @@ bool audio_import(size_t index)
     while((n=fread(block,1,sizeof(block),in))>0)
         if(fwrite(block,1,n,out)!=n){ok=false;break;}
     ok=ok && !ferror(in);fclose(in);
-    if(fclose(out) || !ok || rename(part,dest)){remove(part);return false;}
-    return true;
+    if(fclose(out) || !ok){remove(part);return false;}
+    const atomic_bool cancel=false;
+    return commit_track_with_cover(source,part,dest,&cancel);
 }
 
 const char *audio_track(size_t i) { return i < choice_count ? choices[i] : ""; }
@@ -1161,7 +1398,7 @@ static struct {
     atomic_bool cancel,done;
     int result;
     char source[880],name[160],folder[640],entry[256];
-    char temporary_output[440];
+    char temporary_output[440],builtin_cover_source[880];
     MusicPickerKind kind;
     bool temporary,builtin,automatic;
     FILE *prepared_file;
@@ -1421,7 +1658,14 @@ static bool picker_copy(void)
         else snprintf(relative,sizeof(relative),"music/%.*s (%u)%s",base,name,i,output_ext);
         audio_path(dest,relative);
         if(!strcmp(dest,source))return true; /* already installed */
-        if(stat(dest,&data)){vacant=errno==ENOENT;break;}
+        if(stat(dest,&data)){
+            if(errno!=ENOENT)break;
+            /* A remaining explicit sidecar belongs to a previous track, not
+             * the newly imported one. Choose a fresh filename instead. */
+            char cover[450];snprintf(cover,sizeof(cover),"%s.cover",dest);
+            if(!stat(cover,&data))continue;
+            vacant=errno==ENOENT;break;
+        }
     }
     if(!vacant)return false;
     snprintf(part,sizeof(part),"%s.pick.part",dest);
@@ -1442,12 +1686,8 @@ static bool picker_copy(void)
         copied=copied && feof(in) && !ferror(in);
     }
     fclose(in);
-    if(fclose(out) || !copied || atomic_load(&picker_import.cancel) ||
-       stat(dest,&data)==0 || errno!=ENOENT || rename(part,dest)){
-        remove(part);
-        return false;
-    }
-    return true;
+    if(fclose(out) || !copied){remove(part);return false;}
+    return commit_track_with_cover(source,part,dest,&picker_import.cancel);
 }
 static bool picker_prepare_rockola(void)
 {
@@ -1504,9 +1744,9 @@ static bool picker_warm_rockola(void)
     const char *path=picker_import.temporary_output[0]?picker_import.temporary_output:picker_import.source;
     const bool wave=picker_import.temporary_output[0] || picker_import.kind==MUSIC_PICK_WAV;
     picker_import.prepared_file=NULL;picker_import.prepared_mp3=NULL;
-    picker_import.prepared_wav=(MusicWav){0};picker_import.warm_count=0;
+    picker_import.prepared_wav=(MusicWav){0};picker_import.warm_count=0;picker_import.builtin_cover_source[0]=0;
     if(picker_import.builtin && !picker_import.source[0]){
-        picker_import.prepared_file=open_builtin_music();
+        picker_import.prepared_file=open_builtin_music_at(picker_import.builtin_cover_source,sizeof(picker_import.builtin_cover_source));
         return picker_import.prepared_file!=NULL;
     }
     if(wave){
@@ -1763,7 +2003,7 @@ void audio_rest_mode(bool entering)
         if(device)SDL_LockAudioDevice(device);
         muted=old->paused;
         if(device)SDL_UnlockAudioDevice(device);
-    }else cover_set_path(&track_cover,next->library_cover);
+    }else cover_select_track(next->library_cover);
 }
 static bool rockola_play_prepared(void)
 {
@@ -1825,7 +2065,7 @@ static bool rockola_play_prepared(void)
             recent_conversion.length=old_length;recent_conversion.mtime=old_mtime;
         }else remove(old_owned);
     }
-    cover_set_path(&track_cover,picker_import.source[0]?picker_import.source:*path?path:NULL);
+    cover_select_track(picker_import.source[0]?picker_import.source:picker_import.builtin_cover_source[0]?picker_import.builtin_cover_source:*path?path:NULL);
     /* Persist a bundled song exactly as if it had been selected in Sonido.
      * A raw SD track has no library ID and never replaces the library preference. */
     if(rockola.builtin && !music_session)save_music_preference();
@@ -1869,7 +2109,7 @@ void audio_rockola_stop(void)
     close_track(old_file,old_mp3);
     if(rockola.owned[0])remove(rockola.owned);
     rockola.owned[0]=0;
-    cover_set_path(&track_cover,rockola.library_cover);
+    cover_select_track(rockola.library_cover);
 }
 /* direction==2 identifies an automatic advance through an asynchronous
  * folder scan. An order change to manual while scanning cancels that advance. */
@@ -1939,15 +2179,20 @@ const char *audio_current(void)
     return !music && !decoder ? "" : rockola.active ? rockola.name : audio_track_label(selected_track);
 }
 
-static FILE *open_builtin_music(void)
+static FILE *open_builtin_music_at(char *source,size_t capacity)
 {
-    FILE *file=fopen("fs:/vol/content/background.pcm","rb");
+    const char *bundled="fs:/vol/content/background.pcm";
+    char path[440];
+    FILE *file=fopen(bundled,"rb");
+    const char *used=bundled;
     if(!file && mount_path[0]) {
-        char path[440];audio_path(path,"background.pcm");
-        file=fopen(path,"rb");
+        audio_path(path,"background.pcm");
+        file=fopen(path,"rb");used=path;
     }
+    if(source&&capacity)snprintf(source,capacity,"%s",file?used:"");
     return file;
 }
+static FILE *open_builtin_music(void){return open_builtin_music_at(NULL,0);}
 
 static bool library_path(const char *name,char path[440])
 {
@@ -2003,7 +2248,7 @@ static bool select_music(const char *name, bool off, bool persist)
         }
     } else if (!off) {
         if(!builtin_available())return false;
-        built_in=open_builtin_music();
+        built_in=open_builtin_music_at(path,sizeof(path));
         if(!built_in)return false;
     }
 #ifdef CREAM_MUSIC_PREFETCH
@@ -2038,7 +2283,7 @@ static bool select_music(const char *name, bool off, bool persist)
         free(old);
     }
     if (old_music) fclose(old_music);
-    cover_set_path(&track_cover,(!off && name && *name)?path:NULL);
+    cover_select_track(!off?path:NULL);
     if(persist)save_music_preference();
     return true;
 }
@@ -2328,6 +2573,9 @@ void audio_init(const char *sd_mount)
     const bool output_ready=SDL_InitSubSystem(SDL_INIT_AUDIO)==0;
     if (sd_mount) {
         snprintf(mount_path, sizeof(mount_path), "%s", sd_mount);
+#ifdef CREAM_ALBUM_RECOVERY
+        snprintf(album_root,sizeof(album_root),"%s",sd_mount);
+#endif
         char folder[440];
         audio_path(folder, "");
         size_t n = strlen(folder);
@@ -2532,7 +2780,7 @@ void audio_shutdown(void)
 {
     remote_audio_stop();
 #ifdef __WIIU__
-    if(cover_job.active){pthread_join(cover_job.thread,NULL);cover_job.active=false;}
+    if(cover_job.active){atomic_store(&cover_job.cancel,true);pthread_join(cover_job.thread,NULL);cover_job.active=false;}
 #endif
 #ifdef CREAM_MUSIC_PREFETCH
     atomic_store(&music_worker_stop,true);

@@ -10,11 +10,11 @@ source=r"""
 #include <stdbool.h>
 #include <math.h>
 #include <assert.h>
-enum { ICON_REPEAT, ICON_VIBRATE, ICON_MII };
+enum { ICON_REPEAT, ICON_VIBRATE, ICON_MII, ICON_CONTROLLER, ICON_SPEAKER, ICON_SPEAKER_OFF };
 """+part("static bool icon_circle(","static bool action_glyph(")+r"""
 static bool glyph(int icon,float x,float y) {
     switch(icon) {
-"""+part("    case ICON_REPEAT:","    case ICON_SUN:")+part("    case ICON_MII:","    case ICON_WIIU_CONSOLE:")+r"""
+"""+part("    case ICON_REPEAT:","    case ICON_SUN:")+part("    case ICON_CONTROLLER:","    case ICON_GAMEPAD:")+part("    case ICON_MII:","    case ICON_WIIU_CONSOLE:")+part("    case ICON_SPEAKER:","    case ICON_INFO:")+r"""
     default:return false;
     }
 }
@@ -27,10 +27,39 @@ int main(void) {
     assert(glyph(ICON_REPEAT,.10f,.50f));
     assert(glyph(ICON_REPEAT,.90f,.50f));
     assert(!glyph(ICON_REPEAT,.50f,.50f));
-    assert(glyph(ICON_VIBRATE,.50f,.34f));
-    assert(glyph(ICON_VIBRATE,.055f,.41f));
-    assert(glyph(ICON_VIBRATE,.945f,.41f));
-    assert(!glyph(ICON_VIBRATE,.50f,.5f));
+    // Each group has three thin, separated curved strokes. Validate a
+    // centerline intersection finer than the 4x icon supersample.
+    for(int side=0;side<2;++side){
+        unsigned runs=0,width=0;bool old=false;
+        for(int k=0;k<=1000;++k){
+            float x=k/1000.f,y=side?.420f:.560f;
+            bool hit=(side?x>.5f:x<.5f)&&vibration_lines(x,y);
+            if(hit){++width;if(!old)++runs;}
+            old=hit;
+        }
+        assert(runs==3&&width<110&&width>85);
+    }
+    // The approved tilted controller never intersects the lines (even
+    // partially), and all marks have safe blank padding around the icon.
+    for(int y=0;y<=400;++y)for(int x=0;x<=400;++x){
+        float u=x/400.f,v=y/400.f,dx=(u-.5f)/.72f,dy=(v-.5f)/.72f;
+        bool body=controller_glyph(.50f+.978148f*dx-.207912f*dy,.50f+.207912f*dx+.978148f*dy);
+        bool lines=vibration_lines(u,v);
+        assert(!body||!lines);
+        assert(glyph(ICON_VIBRATE,u,v)==(body||lines));
+        if(u<.015f||u>.985f||v<.015f||v>.985f)assert(!lines&&!body);
+    }
+    assert(glyph(ICON_SPEAKER,.49f,.5f)&&glyph(ICON_SPEAKER_OFF,.49f,.5f));
+    assert(!glyph(ICON_SPEAKER,.71f,.44f)&&glyph(ICON_SPEAKER_OFF,.71f,.44f));
+    assert(glyph(ICON_VIBRATE,.50f,.5f)&&!glyph(ICON_VIBRATE,.50f,.1f));
+    // Compare all interior samples of both real glyphs after the forward
+    // rotation. This also checks the two button holes and D-pad cutout.
+    for(int b=4;b<21;++b)for(int a=3;a<21;++a){
+        float u=(a+.5f)/24,v=(b+.5f)/24;
+        float x=.5f+.72f*(.978148f*(u-.5f)+.207912f*(v-.5f));
+        float y=.5f+.72f*(-.207912f*(u-.5f)+.978148f*(v-.5f));
+        if(x>.22f&&x<.78f)assert(glyph(ICON_CONTROLLER,u,v)==glyph(ICON_VIBRATE,x,y));
+    }
     /* Portrait not gallery placeholder: fringe, two eyes, open cheeks, smile */
     assert(glyph(ICON_MII,.35f,.29f) && glyph(ICON_MII,.628f,.513f));
     assert(glyph(ICON_MII,.372f,.513f) && !glyph(ICON_MII,.47f,.57f));

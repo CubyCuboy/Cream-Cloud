@@ -48,6 +48,10 @@ static CloudMiiRaster source_image;
 static bool saves_cloud_avatar(uint32_t id,CloudMiiRaster *raster){
     assert(id==0x80000001);*raster=source_image;return true;
 }
+static bool saves_cloud_avatar_for_preview(uint32_t id,CloudMiiRaster *out,const uint8_t *low){
+    if(!saves_cloud_avatar(id,out))return false;
+    return cloud_mii_source_matches(out->rgba,out->side,out->side,out,low);
+}
 static const char *string(const cJSON *doc,const char *key){
     const cJSON *f=cJSON_GetObjectItemCaseSensitive(doc,key);
     return cJSON_IsString(f)?f->valuestring:"";
@@ -102,8 +106,48 @@ origin=drive.index("static void restore_origin_from_record(",high_start)
 write=drive.index("static bool write_folder_metadata(",origin)
 end=drive.index("\nstatic bool ensure_folder(",write)
 source+=drive[start:hash_start]+drive[high_start:origin]+drive[write:end]
+# Exercise the same candidate chooser that receives ACT and SD portrait bytes.
+# Stub only the platform decode operation; all above/below-size, matching and
+# cache decisions use production logic. No console filesystem is involved.
+saves=(root/"saves.c").read_text(encoding="utf8")
+import re
+cap=re.search(r"static uint8_t image_data\[([0-9 *]+)\]",saves).group(1)
+source+="static uint8_t image_data["+cap+"];\n"
+source+=r"""
+static uint8_t mii_pixels[256*256*4];static unsigned mock_w,mock_h;
+static bool decode_account_raster(int bytes,unsigned *w,unsigned *h){
+    if(bytes!=(int)(mock_w*mock_h*4+18))return false;
+    *w=mock_w;*h=mock_h;return true;
+}
+"""+saves[saves.index("static void cloud_avatar_source("):saves.index("bool saves_cloud_avatar_for_preview(")]
 source+=r'''
+static void test_original_sources(void){
+    CloudMiiRaster out={0};unsigned best=0;
+    uint8_t expected[CLOUD_MII_BYTES],other[CLOUD_MII_BYTES];
+    mock_w=256;mock_h=256;
+    for(unsigned i=0;i<sizeof(mii_pixels);++i)mii_pixels[i]=i%4==3?255:(uint8_t)(i/4+i/1024);
+    // A full 256-square RGBA TGA exceeds the old 256 KiB limit by 18 bytes.
+    assert(sizeof(image_data)>=mock_w*mock_h*4+18);
+    cloud_avatar_source(mock_w*mock_h*4+18,&out,&best,NULL);
+    assert(best==65536&&out.side==96);
+    mock_w=63;mock_h=94;
+    // Independent fixture: 63 and 94 give exactly 2 and 3 source pixels
+    // per step in the Android/PC edge-aligned 32px thumbnail.
+    for(unsigned y=0;y<32;++y)for(unsigned x=0;x<32;++x)
+        memcpy(expected+4*(32*y+x),mii_pixels+4*(3*y*mock_w+2*x),4);
+    memcpy(other,expected,sizeof(other));other[0]^=127;
+    best=0;out.side=0;cloud_avatar_source(mock_w*mock_h*4+18,&out,&best,other);
+    assert(!best&&!out.side);
+    cloud_avatar_source(mock_w*mock_h*4+18,&out,&best,expected);
+    assert(best==63*94&&out.side==94);
+    // A larger rendition of the same profile that does not match must not
+    // replace a previous verified portrait.
+    mock_w=mock_h=128;
+    cloud_avatar_source(mock_w*mock_h*4+18,&out,&best,expected);
+    assert(best==63*94&&out.side==94);
+}
 int main(void){
+    test_original_sources();
 #ifdef _WIN32
     HMODULE z=LoadLibraryA(getenv("CREAM_ZLIB_HOST_DLL"));
     assert(z);compress2=(void*)GetProcAddress(z,"compress2");uncompress2=(void*)GetProcAddress(z,"uncompress2");
@@ -124,11 +168,14 @@ int main(void){
     uint8_t low[CLOUD_MII_BYTES];assert(cloud_mii_decode(string(details,"miiAvatarData"),low));
     const char *legacy=string(details,"miiAvatarSha256");
     cJSON *hi=cJSON_Parse(description);CloudMiiRaster high;
-    assert(cloud_mii_high_read(hi,"80000001",legacy,&high)&&high.side>=64&&high.side<=96);
+    assert(cloud_mii_high_read(hi,"80000001",legacy,&high)&&high.side>=64&&high.side<96);
     CloudMii expected={0},actual={0};
     cloud_mii_prepare(&expected,source_image.rgba,96);
     read_cloud_mii_record("folder",&actual);
     assert(actual.valid&&actual.source_side==96&&!memcmp(expected.inspect,actual.inspect,sizeof(actual.inspect)));
+    // A valid but smaller v2 remote preview must not hide a matching original.
+    full_record[0]=0;read_cloud_mii_record("folder",&actual);
+    assert(actual.source_side==96&&!memcmp(expected.inspect,actual.inspect,sizeof(actual.inspect)));
     cJSON_ReplaceItemInObjectCaseSensitive(hi,"profile",cJSON_CreateString("80000002"));
     assert(!cloud_mii_high_read(hi,"80000001",legacy,&high));
     cJSON_ReplaceItemInObjectCaseSensitive(hi,"profile",cJSON_CreateString("80000001"));
@@ -140,7 +187,19 @@ int main(void){
     source_image.rgba[0]^=255;source_image.rgba[8]^=255;source_image.rgba[16]^=255;
     cloud_mii_prepare(&expected,low,32);
     read_cloud_mii_record("folder",&actual);assert(actual.valid&&actual.source_side==32&&!memcmp(expected.inspect,actual.inspect,sizeof(actual.inspect)));
+    assert(actual.inspect[3]==0&&actual.inspect[(22*76+22)*4+3]==255);
     source_image.rgba[0]^=255;source_image.rgba[8]^=255;source_image.rgba[16]^=255;
+    // Feed an authentic historical Wii U v1: for a 96px source it copied
+    // every third texel instead of averaging nine. Exercise the Drive reader.
+    v1=cJSON_Parse(record);details=cJSON_GetObjectItemCaseSensitive(v1,"details");
+    uint8_t old[CLOUD_MII_BYTES];char enc[CLOUD_MII_BASE64+1],sig[65];
+    for(unsigned y=0;y<32;++y)for(unsigned x=0;x<32;++x)
+        memcpy(old+4*(32*y+x),source_image.rgba+4*(3*y*96+3*x),4);
+    cloud_mii_base64(old,enc);cloud_mii_hash(old,sizeof(old),sig);
+    cJSON_ReplaceItemInObjectCaseSensitive(details,"miiAvatarData",cJSON_CreateString(enc));
+    cJSON_ReplaceItemInObjectCaseSensitive(details,"miiAvatarSha256",cJSON_CreateString(sig));
+    char *v1old=cJSON_PrintUnformatted(v1);strcpy(record,v1old);cJSON_free(v1old);cJSON_Delete(v1);
+    read_cloud_mii_record("folder",&actual);assert(actual.valid&&actual.source_side==96);
     // A remote refusal of optional metadata preserves v1 and never creates twice.
     description[0]=0;mode=1;
     assert(write_folder_metadata("parent","account","Wii U","date","","50",NULL));

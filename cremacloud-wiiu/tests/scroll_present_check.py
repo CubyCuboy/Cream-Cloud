@@ -16,10 +16,15 @@ source="""
 #include <stdbool.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include "kinetic_scroll.h"
 typedef struct{int x,y,w,h;}Rect;
 enum{WIDTH=854,HEIGHT=480,LOG_LINE=208};
 static uint32_t canvas[WIDTH*HEIGHT],reference[WIDTH*HEIGHT],store[WIDTH*HEIGHT];
+enum {SC_SETTINGS=1,SC_GALLERY,SC_DOCK_PEER,SC_DOCK_TX,SC_ROCKOLA};
+static struct {uint32_t *bg;size_t cap,count,rejected;Rect r,back;int owner,ctx;unsigned birth;bool valid;} scroll_tile;
+static unsigned OSGetSystemTime(void){return 111;}
+#define OSTicksToMilliseconds(v) (v)
 static int sc_owner,sc_output_px,pos;static bool moving=true;
 static uint64_t sc_deadline30;static CcScrollPacing sc_pacing;
 static int sc_pos(void){return pos;}
@@ -50,6 +55,17 @@ int main(void){
   scroll_tile_copy(clip,store,true);
   for(int y=clip.y;y<clip.y+clip.h;y++)for(int x=clip.x;x<WIDTH;x++)canvas[y*WIDTH+x]=0;
   scroll_tile_copy(clip,store,false);assert(!memcmp(reference,canvas,sizeof(canvas)));
+  /* New shared Rockola snapshot has precisely the content viewport and
+     excludes header, footer and visualizer margins. Other scroll scopes
+     keep their reserved rail clearing behavior. */
+  Rect rockola={52,147,720,239};
+  scroll_tile_capture(SC_ROCKOLA,rockola,80,7);
+  assert(scroll_tile.valid&&scroll_tile.owner==SC_ROCKOLA&&scroll_tile.ctx==7&&scroll_tile.count==80&&scroll_tile.birth==111);
+  assert(!memcmp(&scroll_tile.r,&rockola,sizeof(Rect))&&!memcmp(&scroll_tile.back,&rockola,sizeof(Rect)));
+  for(int y=rockola.y;y<rockola.y+rockola.h;y++)for(int x=rockola.x;x<rockola.x+rockola.w;x++)canvas[y*WIDTH+x]=0;
+  scroll_tile_copy(scroll_tile.back,scroll_tile.bg,false);assert(!memcmp(reference,canvas,sizeof(canvas)));
+  scroll_tile_capture(SC_SETTINGS,clip,99,8);assert(scroll_tile.back.w==WIDTH-clip.x);
+  free(scroll_tile.bg);
   /* Includes 60 pointer frames, but only 30 changing positions: don't
      report repeated output as a higher scroll frame rate. */
   for(unsigned i=0;i<=60;i++)cc_runtime_scroll_present(6,2,(int)i/2,(i&1)==0,11,4,12,100000+16667ull*i);

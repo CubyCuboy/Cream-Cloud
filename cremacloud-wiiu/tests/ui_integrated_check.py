@@ -31,6 +31,7 @@ source = """
 #include <string.h>
 typedef struct { int x, y, w, h; } Rect;
 enum { WIDTH = 854, HEIGHT=480, DOCK_TOP=49 };
+static unsigned solid_style;
 enum { DOCK_LINKS, DOCK_TRANSFERS, DOCK_DOWNLOADS, DOCK_ALERTS };
 typedef struct { bool downloading, transfer, linked, detail, pending, slot_source, restoring, upload_prompt; unsigned page; size_t count; char transfer_result[32]; } DriveView;
 enum { DRIVE_CLOUD=1, DRIVE_RECEIVED=2 };
@@ -50,7 +51,9 @@ typedef struct {
     unsigned upload_prompt_step, shift_mode;
     bool lan_ip_open, drive_rename_open, numeric_keys, save_search;
     size_t key_selected;
+    bool settings_open;unsigned settings_page;struct {bool keyboard;char draft[64];} help;
 } SearchView;
+enum {UI_HELP_PAGE=24};
 static uint64_t OSGetSystemTime(void) { return 1000; }
 #define OSMillisecondsToTicks(ms) (ms)
 """ + "\n".join([
@@ -106,6 +109,7 @@ static uint64_t OSGetSystemTime(void) { return 1000; }
     line(ui,'static const Rect appearance_resolution'),
     line(ui,'static const Rect appearance_light'),
     line(ui,'static const Rect appearance_save_grid'),
+    line(ui,'static const Rect appearance_package_scroll'),
     line(ui,'static const Rect appearance_clock'),
     line(ui,'static const Rect sound_viewport'),
     ui[ui.index('static const Rect player_controls[]'):ui.index('static Rect theme_card(')],
@@ -233,13 +237,15 @@ assert(input_remote_has_button(PAD_LEFT) && input_remote_has_button(PAD_Y) && !i
     assert(ui_settings_move(2,3,0,-1)==1 && ui_settings_move(2,5,0,1)==5);
     assert(ui_settings_move(2,6,1,0)==7 && ui_settings_move(2,7,0,-1)==12);
     /* All deeper rows are reachable in their actual document ordering. */
-    const int sound_order[]={3,12,6,11,13,4,9,10,5};
+    const int sound_order[]={3,12,6,11,4,9,10,5};
     for(int i=0;i<7;++i)assert(ui_settings_move(2,sound_order[i],0,1)==sound_order[i+1]);
     for(int i=7;i>0;--i)assert(ui_settings_move(2,sound_order[i],0,-1)==(i==3?7:sound_order[i-1]));
     assert(ui_settings_move(2,3,1,0)==3);
     assert(ui_settings_move(2,2,1,0)==8 && ui_settings_move(2,8,1,0)==0);
     assert(ui_settings_move(2,8,-1,0)==2 && ui_settings_move(2,8,0,1)==3);
-    assert(ui_settings_move(11,8,0,-1)==9 && ui_settings_move(11,6,0,1)==9 && ui_settings_move(11,9,0,1)==8 && ui_settings_move(11,9,0,-1)==6);
+    assert(ui_settings_move(11,UI_NOTCH_PREVIEW_OPTION,0,-1)==6 && ui_settings_move(11,6,0,1)==UI_NOTCH_PREVIEW_OPTION);
+    assert(ui_settings_move(11,UI_NOTCH_PREVIEW_OPTION,0,1)==UI_NOTCH_POPUPS_OPTION && ui_settings_move(11,UI_NOTCH_POPUPS_OPTION,0,-1)==UI_NOTCH_PREVIEW_OPTION);
+    assert(ui_settings_move(11,UI_NOTCH_POPUPS_OPTION,0,1)==UI_NOTCH_MUSIC_OPTION && ui_settings_move(11,UI_NOTCH_MUSIC_OPTION,0,-1)==UI_NOTCH_POPUPS_OPTION);
     for (int i=0;i<(int)(sizeof(player_controls)/sizeof(player_controls[0]));++i) {
         assert(disjoint(player_controls[i],player_art));
         /* Deep sound document controls may share screen Y with Back in
@@ -349,14 +355,29 @@ assert(disjoint(controller_option_rect(CONTROL_POWER_SETTINGS),controller_option
 
     assert(ui_settings_move(1,2,0,1)==5 && ui_settings_move(1,5,0,-1)==2);
     assert(ui_settings_move(1,5,0,1)==APPEARANCE_SOLID && ui_settings_move(1,APPEARANCE_AERO,1,0)==APPEARANCE_SOLID);
-    assert(ui_settings_move(1,APPEARANCE_SOLID,0,1)==APPEARANCE_DARK);
-    assert(ui_settings_move(1,APPEARANCE_SOLID,1,0)==APPEARANCE_ENAMEL);
-    assert(ui_settings_move(1,APPEARANCE_ENAMEL,-1,0)==APPEARANCE_SOLID);
-    assert(ui_settings_move(1,APPEARANCE_DARK,0,-1)==APPEARANCE_ENAMEL);
+    assert(ui_settings_move(1,APPEARANCE_SOLID,0,1)==APPEARANCE_GRAFITO);
+    assert(ui_settings_move(1,APPEARANCE_GRAFITO,0,1)==APPEARANCE_MUSICA);
+    assert(ui_settings_move(1,APPEARANCE_SERIGRAFIA,0,-1)==APPEARANCE_ENAMEL);
+    assert(ui_settings_move(1,APPEARANCE_GRAFITO,0,-1)==APPEARANCE_SOLID);
+    assert(ui_settings_move(1,APPEARANCE_SOLID,1,0)==APPEARANCE_SOLID);
+    assert(ui_settings_move(1,APPEARANCE_ENAMEL,1,0)==APPEARANCE_GRAFITO);
+    assert(ui_settings_move(1,APPEARANCE_GRAFITO,-1,0)==APPEARANCE_ENAMEL);
+    assert(ui_settings_move(1,APPEARANCE_DARK,0,-1)==APPEARANCE_MUSICA);
+    assert(ui_settings_move(1,APPEARANCE_MUSICA,-1,0)==APPEARANCE_SERIGRAFIA&&ui_settings_move(1,APPEARANCE_MUSICA,0,-1)==APPEARANCE_GRAFITO);
+    solid_style=MATERIAL_MUSICA;
+    assert(ui_settings_move(1,APPEARANCE_SERIGRAFIA,0,1)==APPEARANCE_MUSIC_CUSTOM&&ui_settings_move(1,APPEARANCE_MUSICA,0,1)==APPEARANCE_MUSIC_CUSTOM);
+    assert(ui_settings_move(1,APPEARANCE_MUSIC_CUSTOM,0,1)==APPEARANCE_DARK&&ui_settings_move(1,APPEARANCE_DARK,0,-1)==APPEARANCE_MUSIC_CUSTOM);
+    assert(ui_settings_move(1,APPEARANCE_PACKAGE_SCROLL,0,1)==APPEARANCE_PACKAGE_SCROLL&&ui_settings_move(1,APPEARANCE_PACKAGE_SCROLL,0,-1)==APPEARANCE_DRAWER);
+    assert(ui_settings_move(1,APPEARANCE_DARK,-1,0)==APPEARANCE_DARK&&ui_settings_move(1,APPEARANCE_DRAWER,0,1)==APPEARANCE_PACKAGE_SCROLL);
+    solid_style=MATERIAL_AERO;
     assert(disjoint(appearance_style,appearance_enamel)&&disjoint(appearance_aero,appearance_enamel));
-    assert(ui_settings_move(1,APPEARANCE_AERO,0,1)==APPEARANCE_LIGHT);
+    assert(ui_settings_move(1,APPEARANCE_AERO,0,1)==APPEARANCE_ENAMEL);
+    assert(ui_settings_move(1,APPEARANCE_ENAMEL,0,1)==APPEARANCE_SERIGRAFIA);
+    assert(ui_settings_move(1,APPEARANCE_SERIGRAFIA,0,1)==APPEARANCE_LIGHT);
+    assert(ui_settings_move(1,APPEARANCE_PACKAGE_SCROLL,0,1)==APPEARANCE_WALLPAPER_INTENSITY);
+    assert(ui_settings_move(1,APPEARANCE_PACKAGE_SCROLL,0,-1)==APPEARANCE_DRAWER);
     assert(ui_settings_move(1,APPEARANCE_DARK,-1,0)==APPEARANCE_LIGHT);
-    assert(ui_settings_move(1,APPEARANCE_LIGHT,0,-1)==APPEARANCE_AERO);
+    assert(ui_settings_move(1,APPEARANCE_LIGHT,0,-1)==APPEARANCE_SERIGRAFIA);
     assert(ui_settings_move(1,APPEARANCE_DARK,0,1)==APPEARANCE_SAVE_GRID);
     assert(ui_settings_move(1,0,1,0)==APPEARANCE_SAVE_GRID && ui_settings_move(1,APPEARANCE_SAVE_GRID,0,-1)==APPEARANCE_DARK);
     assert(ui_settings_move(1,APPEARANCE_LIGHT,0,1)==0 && ui_settings_move(1,0,0,-1)==APPEARANCE_LIGHT);
@@ -372,7 +393,7 @@ assert(disjoint(controller_option_rect(CONTROL_POWER_SETTINGS),controller_option
        not just isolated pairs. Use the shipped move function. */
     const unsigned pages[]={0,1,2,5,11,UI_INPUT_SETTINGS_PAGE};
     const unsigned counts[]={sizeof(proto_settings_order)/sizeof(proto_settings_order[0]),
-        APPEARANCE_END,SOUND_OPTION_COUNT,CONNECTION_OPTIONS,10,CONTROL_SETTINGS_COUNT};
+        APPEARANCE_END,SOUND_OPTION_COUNT,CONNECTION_OPTIONS,UI_NOTCH_MUSIC_OPTION+1,CONTROL_SETTINGS_COUNT};
     for(unsigned p=0;p<sizeof(pages)/sizeof(pages[0]);++p){
         bool seen[128]={true};assert(counts[p]<128);
         for(unsigned pass=0;pass<counts[p];++pass)
@@ -383,9 +404,19 @@ assert(disjoint(controller_option_rect(CONTROL_POWER_SETTINGS),controller_option
             }
         for(unsigned k=0;k<counts[p];++k){
             if(pages[p]==0){assert(seen[proto_settings_order[k]]);continue;}
+            if(pages[p]==1&&!appearance_choice_enabled(solid_style,k)){assert(!seen[k]);continue;}
             assert(seen[k]);
         }
     }
+    for(unsigned m=MATERIAL_SERIGRAFIA;m<=MATERIAL_MUSICA;m++){
+        solid_style=m;bool seen[128]={true};
+        for(unsigned pass=0;pass<APPEARANCE_END;pass++)for(unsigned k=0;k<APPEARANCE_END;k++)if(seen[k]){
+            const size_t dest[]={ui_settings_move(1,k,-1,0),ui_settings_move(1,k,1,0),ui_settings_move(1,k,0,-1),ui_settings_move(1,k,0,1)};
+            for(unsigned j=0;j<4;j++){assert(dest[j]<APPEARANCE_END);seen[dest[j]]=true;}
+        }
+        for(unsigned k=0;k<APPEARANCE_END;k++)assert(seen[k]==appearance_choice_enabled(m,k));
+    }
+    solid_style=MATERIAL_AERO;
     for(unsigned n=0;n<PROTO_SAVE_SLOTS;++n) {
         Rect card=proto_save_card(n);
         assert(card.x>=167 && card.x+card.w<=840 && card.y>=139 && card.y+card.h<=402);
@@ -401,11 +432,11 @@ assert(disjoint(controller_option_rect(CONTROL_POWER_SETTINGS),controller_option
     assert(!parse_game_preference("01000005 3",&pin));
     assert(!parse_game_preference("0 3 7 0 1",&pin));
     const int *actions;
-    /* Independently routed SD / LAN / Cloud, balanced pages and favorite on page three. */
-    assert(ui_save_actions(0,&actions)==3 && actions[0]==UI_COPY && actions[1]==UI_SEND_LAN && actions[2]==UI_DRIVE_UPLOAD);
-    assert(ui_save_actions(1,&actions)==2 && actions[0]==UI_SAVE_MANAGE && actions[1]==UI_SAVE_PANEL_PROFILES);
-    assert(ui_save_actions(2,&actions)==3 && actions[0]==UI_SAVE_REVIEW && actions[1]==UI_SAVE_VERSION_HISTORY && actions[2]==UI_SAVE_FAVORITE);
-    assert(ui_save_actions(SAVE_CONTEXT_LAYERS,&actions)==3 && actions[0]==UI_COPY);
+    /* Independently routed SD / LAN / Cloud / local-account copy and balanced organization. */
+    assert(SAVE_CONTEXT_LAYERS==2);
+    assert(ui_save_actions(0,&actions)==4 && actions[0]==UI_COPY && actions[1]==UI_SEND_LAN && actions[2]==UI_DRIVE_UPLOAD && actions[3]==UI_SAVE_COPY_ACCOUNT);
+    assert(ui_save_actions(1,&actions)==4 && actions[0]==UI_SAVE_REVIEW && actions[1]==UI_SAVE_VERSION_HISTORY && actions[2]==UI_SAVE_FAVORITE && actions[3]==UI_MARK);
+    assert(ui_save_actions(SAVE_CONTEXT_LAYERS,&actions)==4 && actions[0]==UI_COPY);
 
     for(int i=0;i<4;++i){
         Rect row=cloud_library_row(i);
@@ -470,7 +501,7 @@ assert "%SAVE_CONTEXT_LAYERS" in main
 assert "UI_SAVE_FAVORITES || (buttons & VPAD_BUTTON_Y)" in main
 assert "removing?SOUND_FAVORITE_REMOVE:SOUND_FAVORITE_ADD" in main
 assert "saves_game_count()?SOUND_RESULTS:SOUND_NO_RESULTS" in main
-assert main.index("size_t next = view.game_selected;") < main.index("&&saves_select_game(view.game_selected))")
+assert main.index("size_t next = view.game_selected;") < main.index("save_parent_capture(&origin,action,SAVE_PARENT_TRANSFER)&&saves_export_info(view.game_selected,&game)")
 assert "view->dock_tab == DOCK_ALERTS && contains(dock_offer" in ui
 screen_base=function(ui,"static void draw_screen_base(const UiView *view)")
 screen=function(ui,"static void draw_screen(const UiView *view){")

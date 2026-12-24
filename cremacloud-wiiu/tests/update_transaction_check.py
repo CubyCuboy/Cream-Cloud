@@ -7,6 +7,12 @@ u=(r/'update.c').read_text('utf8')
 assert m.index('audio_shutdown();',m.index('    update_shutdown();'))<m.index('update_apply_on_exit();')<m.index('WHBUnmountSdCard();',m.index('update_apply_on_exit();'))
 assert m.index('SYSLaunchMenu();',m.index('update_apply_on_exit();'))<m.index('WHBProcShutdown();',m.index('update_apply_on_exit();'))
 assert 'RL_GetPathOfRunningExecutable' in u and 'RL_UnmountCurrentRunningBundle' in u
+# Retention is only invoked after the swap succeeds, the old exact receipt
+# is written and the transaction result is durably recorded.
+apply=u[u.index('static int apply_staged_update(void)'):u.index('void update_release_loader(void)')]
+assert apply.index('cc_update_swap(&fs')<apply.index('recovery_write_receipt(receipt,&recovery_current)&&result==CC_UPDATE_APPLY_OK')
+assert apply.index('recorded=fprintf(')<apply.index('if(recorded&&result==CC_UPDATE_APPLY_OK&&retention_anchor[0])')<apply.index('retain_recovery(&release_catalog')
+assert 'retention_anchor[0]=0;' in apply
 assert '.CreamCloud-update-%s.ready' in u
 assert 'wiiu/apps/cremacloud' not in u
 c=r"""

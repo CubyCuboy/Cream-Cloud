@@ -16,12 +16,14 @@ source=r"""
 #include <string.h>
 #include <stdio.h>
 enum {UI_KEY_LAYER=24,UI_KEY_SHIFT=25,UI_KEY_ERASE=26,UI_KEY_SPACE=27,UI_KEY_SUBMIT=28,NOTCH_REDUCE_MOTION=1};
+enum {UI_HELP_PAGE=24};
 typedef uint64_t OSTime;
 typedef struct {
     char lan_ip[41],rename[241],query[41];
     bool lan_ip_open,drive_rename_open,save_search,numeric_keys;
     unsigned upload_prompt_step,shift_mode;
     uint64_t last_shift,key_pulse_at;size_t key_selected,key_pulse_key;
+    bool settings_open;unsigned settings_page;struct {bool keyboard;char draft[64];} help;
 } UiView;
 static OSTime now=100;
 static OSTime OSGetSystemTime(void){return now;}
@@ -42,6 +44,9 @@ int main(void){
  key_pulse_live=false;assert(!keyboard_motion_due(&v,203));
  notch_options=NOTCH_REDUCE_MOTION;
  now=300;assert(keyboard_edit(&v,2)&&!strcmp(v.query,"abc")&&!keyboard_motion_due(&v,300));
+ notch_options=0;v.save_search=false;v.settings_open=true;v.settings_page=UI_HELP_PAGE;v.help.keyboard=true;
+ now=301;assert(keyboard_edit(&v,0)&&!strcmp(v.help.draft,"a")&&!strcmp(v.query,"abc")&&keyboard_motion_due(&v,301));
+ v.help.keyboard=false;assert(!keyboard_motion_due(&v,301));
  puts("Immediate typing, space, erase, latest-key pulse and reduced-motion bypass passed.");
 }
 """

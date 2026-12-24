@@ -49,7 +49,7 @@ cup = extract(ui, 'static void rest_cup_draw', '/* One HUD')
 assert 'card(' not in cup and 'label(' not in cup
 hud = extract(ui, 'static void draw_rest_controls_layer(SDL_Renderer *out', 'static void draw_launcher')
 assert 'rest_cup_draw(out,rest_hold_button,cup_progress,view->resting);' in hud
-assert "draw_rest_key(out,key,view->resting,view->rest_progress!=0,view->controller_kind<4,false);" in hud
+assert "draw_rest_key(out,key,view,view->controller_kind<4,false);" in hud
 assert "audio_rest_fill(!(rest.enter || remote_rest.enter) &&" in main
 assert "rest_audio_ready(&rest_hold,&rest,rest_ms)" in main and "rest_audio_ready(&remote_rest_hold,&remote_rest,rest_ms)" in main
 # New Now Playing slider guards join, rather than replace, the original
@@ -60,7 +60,7 @@ assert "!view.now_playing && rest_touch!=UI_NOW_OPEN" in touch_owner
 assert "touch_rest_held=!scroll_touch && (rest_touch==UI_REST_HOLD || rest_touch==UI_REST_RESUME)" in main
 assert "draw_rest_logo(out" not in cup and "rest_glyph_draw(out,false" in cup
 assert "const bool chord=view->wiimote_control;" in hud
-assert "draw_rest_key(out,key,view->resting,view->rest_progress!=0,true,true);" in hud
+assert "draw_rest_key(out,key,view,true,true);" in hud
 assert "if(cup.plus_tap && ui_workspace_section(layout)>=0)buttons|=VPAD_BUTTON_ZL" in main
 assert "if(remote_rest.short_plus && !view.resting && external_plus_kind!=CC_PAD_REMOTE)" in main
 cap = extract(ui, "enum { REST_PLUS_W", "static void draw_rest_key")
@@ -85,8 +85,9 @@ static uint32_t icon_mix(uint32_t a,uint32_t b,unsigned t)
     for(int i=8;i<=24;i+=8)c|=((((a>>i)&255)*(255-t)+((b>>i)&255)*t)/255)<<i;
     return c;
 }
-enum {PAD_MINUS,PAD_X,PAD_A,PAD_ZR,PAD_R,PAD_Y,PAD_B,PAD_LEFT};
-enum {CONTROL_WIIU,CONTROL_XBOX,CONTROL_PS4};
+#include "control_key_art.h"
+#include "appearance_theme.h"
+#include "graphite_material.h"
 """ + step + atlas_def + phase + cap + layout + liquid + r"""
 int main(void)
 {
@@ -177,8 +178,8 @@ int main(void)
     rest_phase(132000,true,&f,&t); assert(f==17 && t==11);
     rest_phase((sizeof(rest_hints)/sizeof(rest_hints[0]))*12000,false,&f,&t); assert(f==0 && t==0);
     const uint32_t face=0xEEEEEEFF,edge=0x935121FF,legend=0x221106FF;
-    assert(!rest_plus_pixel(0,0,0,face,edge,legend));
-    assert(rest_plus_pixel(REST_PLUS_W/2,REST_PLUS_H/2,0,face,edge,legend)==legend);
+    assert(!rest_plus_pixel(0,0,0,CC_KEY_AERO,0,face,edge,legend));
+    assert(rest_plus_pixel(REST_PLUS_W/2,REST_PLUS_H/2,0,CC_KEY_AERO,0,face,edge,legend)==legend);
     Rect plus=rest_plus_rect(rest_hold_button);
     assert(plus.x*2+plus.w==rest_hold_button.x*2+rest_hold_button.w);
     const int cup_y=rest_hold_button.y+1;
@@ -190,16 +191,17 @@ int main(void)
         assert(rest_cup_liquid_alpha(y,n)>=rest_cup_liquid_alpha(y,n-1));
     unsigned dif=0;
     for(int y=0;y<REST_PLUS_H;++y)for(int x=0;x<REST_PLUS_W;++x)
-        dif+=rest_plus_pixel(x,y,1,face,edge,legend)!=rest_plus_pixel(x,y,2,face,edge,legend);
+        dif+=rest_plus_pixel(x,y,1,CC_KEY_AERO,0,face,edge,legend)!=rest_plus_pixel(x,y,2,CC_KEY_AERO,0,face,edge,legend);
     assert(dif>=5);
     /* C and Z remain physical labels under each of the three chosen schemes. */
-    for(unsigned family=0;family<3;++family){
-        unsigned changed=0,opaque=0;
+    for(unsigned material=0;material<CC_KEY_MATERIALS;++material)for(unsigned family=0;family<3;++family){
+        unsigned changed=0,opaque=0,pressed=0;
         for(int y=0;y<REST_PLUS_H;++y)for(int x=0;x<REST_PLUS_W;++x){
-            uint32_t c=rest_plus_pixel(x,y,10+family*2,face,edge,legend),z=rest_plus_pixel(x,y,11+family*2,face,edge,legend);
+            uint32_t c=rest_plus_pixel(x,y,10+family*2,material,0,face,edge,legend),z=rest_plus_pixel(x,y,11+family*2,material,0,face,edge,legend);
             changed+=c!=z;opaque+=(c&255)>0;
+            pressed+=c!=rest_plus_pixel(x,y,10+family*2,material,255,face,edge,legend);
         }
-        assert(changed>12&&opaque>200);
+        assert(changed>12&&opaque>200&&pressed>0);
     }
 
     return 0;

@@ -7,6 +7,7 @@ ui=(root/"ui.c").read_text(encoding="utf8")
 def line(prefix):
     return next(s for s in ui.splitlines() if s.startswith(prefix))
 battery=ui[ui.index("static void draw_rest_battery("):ui.index("static void draw_rest(const UiView")]
+icon=battery[battery.index("    const Rect icon="):battery.index("\n",battery.index("    const Rect icon="))]
 cell=battery[battery.index("    const Rect cell="):battery.index("\n",battery.index("    const Rect cell="))]
 caption_frag=battery[battery.index("    fit_label(r.x+",battery.index(cell)):battery.index("\n",battery.index("    fit_label(r.x+",battery.index(cell)))].strip()
 caption_args=caption_frag.removeprefix("fit_label(").split(",2,ink,")[0]
@@ -33,8 +34,7 @@ static void capture_caption(int x,int y,int w){caption_x=x;caption_y=y;caption_w
 static void battery_geometry(bool nunchuk){
     const Rect r=rest_battery_badge;
     const struct{bool nunchuk_control;} input={nunchuk},*view=&input;
-"""+cell+"\n    capture_caption("+caption_args+");\n"+r"""
-    Rect icon={r.x+5,r.y+2,nunchuk?39:30,31};
+"""+icon+"\n"+cell+"\n    capture_caption("+caption_args+");\n"+r"""
     Rect terminal={cell.x+cell.w,cell.y+5,3,6};
     Rect caption={caption_x,caption_y,caption_w,20};
     assert(distinct(icon,cell)&&distinct(cell,caption)&&distinct(terminal,caption));
@@ -96,7 +96,7 @@ assert "if(!view->resting || view->queue_open || view->offer_open)return;" in ba
 assert "status_battery_segments" in battery and "controller_charging" in battery and tx("?") in battery
 assert tx("Wii U Pro Controller") in battery and tx("Wii U GamePad") in battery
 assert "cell.x+15" in battery and "cell.y+3" in battery
-assert "draw_pro_family_icon" in battery and "CC_TX_REMOTE_NUNCHUK_NAME" in battery
+assert "draw_pro_family_icon" in battery and "cc_controller_depiction" in battery and "CC_TX_REMOTE_NUNCHUK_NAME" in battery
 setup=(root/'setup_ui.inc').read_text(encoding='utf8')
 display=setup[setup.index('static void shared_appearance_display('):setup.index('static void shared_control_tile(')]
 assert tx("Resolución: %up") in display

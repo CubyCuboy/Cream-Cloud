@@ -8,6 +8,7 @@ def part(src,a,b):
 geometry=part(s,'static const Rect sound_viewport=','static Rect theme_card(')
 flag=part(s,'static bool sound_control_enabled(size_t i){','static const char *music_order_label(')
 paint=part(setup,'static void setting_switch_keyed(','static void shared_control_tile(')
+route=part(s,'bool ui_toggle_notch_setting(','bool ui_notice_reduced_motion(')
 c=r'''
 #include <stdbool.h>
 #include <stdint.h>
@@ -30,8 +31,20 @@ static void surface_shadow_profile(Rect r,int radius,bool firm,bool dark,unsigne
 static bool has,output;
 static bool audio_has_tracks(void){return has;}
 static bool audio_music_output_available(void){return output;}
-'''+geometry+flag+paint+r'''
+enum {UI_NOTCH_POPUPS_OPTION=9,UI_NOTCH_MUSIC_OPTION=10};
+static bool general_popup=true,music_popup=true;
+static unsigned notch_options=31,appearance_writes;
+static bool update_notification_popups(void){return general_popup;}
+static bool update_set_notification_popups(bool v){general_popup=v;return true;}
+static bool audio_now_playing_enabled(void){return music_popup;}
+static bool audio_set_now_playing_enabled(bool v){music_popup=v;return true;}
+static bool write_appearance(const char *mount){(void)mount;appearance_writes++;return true;}
+'''+geometry+flag+paint+route+r'''
 int main(void){
+ assert(ui_toggle_notch_setting(NULL,UI_NOTCH_MUSIC_OPTION)&&!music_popup&&general_popup&&notch_options==31&&!appearance_writes);
+ assert(ui_toggle_notch_setting(NULL,UI_NOTCH_POPUPS_OPTION)&&!music_popup&&!general_popup&&notch_options==31&&!appearance_writes);
+ assert(ui_toggle_notch_setting(NULL,UI_NOTCH_MUSIC_OPTION)&&music_popup&&!general_popup&&!appearance_writes);
+ assert(ui_toggle_notch_setting(NULL,7)&&music_popup&&!general_popup&&!notch_options&&appearance_writes==1);
  for(unsigned dark=0;dark<2;++dark)for(unsigned theme=0;theme<THEME_COUNT;++theme){
   const Palette*p=appearance_palette(theme,dark);Rect r={100,80,52,28};
   calls=casts=0;setting_switch(r,p,false,true);assert(casts==1&&calls==3&&painted[2].x==104&&painted[2].w==20&&tint[2]==p->text);
@@ -57,6 +70,22 @@ int main(void){
     assert(painted[2].x==104&&painted[2].w==20&&!cc_switch_due(m,fake_now));
     switch_reduced=true;fake_now+=1;calls=casts=0;setting_switch_keyed(r,p,true,true,1);
     assert(painted[2].x==128&&painted[2].w==20&&!cc_switch_due(m,fake_now));
+ }
+ /* Three independently timed switches: actual painter, opposite values,
+    alternating samples, across each material and palette. */
+ solid_style=0;switch_reduced=false;
+ for(unsigned dark=0;dark<2;++dark)for(unsigned style=0;style<MATERIAL_COUNT;++style){
+    solid_style=style;const Palette *p=appearance_material_palette(0,dark,style);Rect r={100,80,52,28};
+    switch_motion[9]=(CcSwitchMotion){0};switch_motion[10]=(CcSwitchMotion){0};switch_motion[11]=(CcSwitchMotion){0};
+    for(unsigned t=0;t<8;++t){fake_now=1000+40*t;
+       calls=casts=0;setting_switch_keyed(r,p,false,true,9);assert(painted[2].x==104&&tint[2]==p->text);
+       calls=casts=0;setting_switch_keyed(r,p,true,true,10);assert(painted[2].x==128&&tint[2]==p->base);
+       calls=casts=0;setting_switch_keyed(r,p,false,true,11);assert(painted[2].x==104&&tint[2]==p->text);
+    }
+    fake_now+=500;calls=casts=0;setting_switch_keyed(r,p,true,true,11);
+    fake_now+=400;calls=casts=0;setting_switch_keyed(r,p,true,true,11);assert(painted[2].x==128);
+    calls=casts=0;setting_switch_keyed(r,p,false,true,9);assert(painted[2].x==104);
+    calls=casts=0;setting_switch_keyed(r,p,true,true,10);assert(painted[2].x==128);
  }
  solid_style=0;
  for(unsigned h=0;h<2;++h)for(unsigned o=0;o<2;++o){has=h;output=o;
@@ -95,8 +124,10 @@ assert 'setup_outline((Rect){27,111,780,CONTROL_DOC_H}' in setup
 heading=part(setup,'static void settings_panel_heading(','static void shared_controls_headings(')
 assert ',3,p->text,title,false)' in heading and 'SETTINGS_SECTION_H-2' in heading
 assert 'settings_panel_heading(pane_x(pane_wide,180)' in sound
+assert 'audio_shared_playback(),true,11' in sound and 'audio_now_playing_enabled()' not in sound
+assert 'i==UI_NOTCH_MUSIC_OPTION?audio_now_playing_enabled()' in s
 assert 'setting_switch_keyed((Rect)' in setup and 'shared_control_tile(r,p,focus,control_document_order[i]' in setup
-assert 'if(i<7||i==UI_NOTCH_POPUPS_OPTION)setting_switch_keyed((Rect){r.x+r.w-65' in s and 'contains(sound_display(player_controls[i],sound_pos),x,y)' in s
+assert 'if(i<7||i==UI_NOTCH_POPUPS_OPTION||i==UI_NOTCH_MUSIC_OPTION)setting_switch_keyed((Rect){r.x+r.w-65' in s and 'contains(sound_display(player_controls[i],sound_pos),x,y)' in s
 appearance=part(s,'/* Scroll only the document. Fixed heading','    const char *titles[]={cc_text(CC_TX_SETTINGS_0301)')
 assert appearance.count('card(viewport,border,cream)')==1 and 'appearance_heading(APP_COLOR_HEADING-appearance_pos,CC_TX_STYLE_COLORS)' in appearance
 assert 'card(notch_doc_viewport,border,cream)' in appearance and 'notch_option_panel_row(r,p' in appearance and 'sc_open(SC_SETTINGS_OTHER,notch_doc_viewport' in appearance

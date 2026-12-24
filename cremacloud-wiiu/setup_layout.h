@@ -26,7 +26,7 @@ static inline Rect setup_box(const SetupWizard *w,unsigned i){
     if(i<n){
         if(w->step==0)return (Rect){27,117+(int)i*83,800,74};
         if(w->step==SETUP_APPEARANCE){
-            const int top=111+setup_appearance_top(i)-w->appearance_scroll,h=setup_appearance_height(i);
+            const int top=111+setup_appearance_top_material(i,w->prefs.solid)-w->appearance_scroll,h=setup_appearance_height_material(i,w->prefs.solid);
             const int x=27+CONTROL_DOC_INSET,wid=780-2*CONTROL_DOC_INSET,col=(wid-16)/3,half=(wid-8)/2;
             if(i<7)return (Rect){x+(int)(i%3)*(col+8),top,col,h};
             if(i<9)return (Rect){x+(int)(i-7)*(half+8),top,half,h};

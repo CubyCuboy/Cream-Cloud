@@ -27,15 +27,19 @@ code=r"""
 typedef struct{int x,y,w,h;} Rect;
 typedef struct{bool visible;int x,y;} Pointer;
 typedef struct{bool accepted;int x,y;} TouchFx;
-typedef struct{int k,ctx;Pointer controller_pointer;TouchFx touch_fx;struct{bool active;struct{unsigned theme,dark,solid;} prefs;} setup;} UiView;
+typedef struct{int k,ctx;Pointer controller_pointer;TouchFx touch_fx;struct{bool active;struct{unsigned theme,dark,solid,music_theme;} prefs;} setup;} UiView;
 typedef struct {uint32_t surface,outline,primary,text;} Palette;
 static const Palette staged_palette={0x223344ff,0x8899aaff,0x66aabbff,0xffffffff};
-static const Palette *appearance_material_palette(unsigned theme,bool dark,unsigned style){return &staged_palette;}
+static unsigned palette_theme,palette_style;static bool palette_dark;
+static unsigned appearance_effective_theme(unsigned m,unsigned theme,unsigned music_theme){return m==5&&music_theme?music_theme-1:theme;}
+static bool appearance_effective_dark(unsigned m,bool dark){return m==5||dark;}
+static const Palette *appearance_material_palette(unsigned theme,bool dark,unsigned style){palette_theme=theme;palette_dark=dark;palette_style=style;return &staged_palette;}
 typedef void SDL_Renderer;
 enum{WIDTH=854,HEIGHT=480};
+enum {MATERIAL_SOLID=1,MATERIAL_GRAFITO=3};static unsigned solid_style=MATERIAL_SOLID;static bool neutral_package_scroll;
 static const uint32_t border=0x796B61FF,accent=0x805436FF,ink=0x30231DFF,cream=0xFFFAF3FF;
 typedef struct{Rect r;uint32_t color;bool rounded;} Stroke;
-static Stroke painted[8];static unsigned calls;
+static Stroke painted[32];static unsigned calls;
 static void audio_scroll_step(bool h,int d){(void)h;(void)d;}
 #include "scroll_viewport.inc"
 static int sc_scope(const UiView *v){return v->k;}
@@ -53,12 +57,21 @@ static void SDL_SetRenderDrawBlendMode(SDL_Renderer *out,SDL_BlendMode b){blend=
 static bool gallery_scroll_visible(const UiView *v){return false;}
 static int gallery_scroll_interpolated(unsigned t){return 0;}
 static uint32_t icon_mix(uint32_t a,uint32_t b,unsigned k){uint32_t v=255;for(unsigned s=8;s<=24;s+=8)v|=((((a>>s&255)*(255-k)+(b>>s&255)*k+127)/255)<<s);return v;}
-static void pill(Rect r,int rad,uint32_t c){assert(calls<8&&r.w>0&&r.h>0);painted[calls++]=(Stroke){r,c,rad>=2};}
+static uint32_t appearance_mix_tone(uint32_t a,uint32_t b,unsigned k){return icon_mix(a,b,k);}
+#include "graphite_material.h"
+static unsigned cpu_marks;
+static void horizontal(int x,int y,int w,uint32_t c){assert(w==1);cpu_marks++;}
+static void pill(Rect r,int rad,uint32_t c){assert(calls<32&&r.w>0&&r.h>0);painted[calls++]=(Stroke){r,c,rad>=2};}
 static void lan_render_fill(SDL_Renderer *out,Rect r,uint32_t c){pill(r,0,c);}
 typedef Rect SDL_Rect;static uint32_t gpu_color;
 static int SDL_SetRenderDrawColor(SDL_Renderer *out,unsigned char r,unsigned char g,unsigned char b,unsigned char a){gpu_color=((uint32_t)r<<24)|((uint32_t)g<<16)|((uint32_t)b<<8)|a;return 0;}
+static Rect graphite_bounds[2];static unsigned graphite_batches;
 static int SDL_RenderFillRects(SDL_Renderer *out,const SDL_Rect *rows,int n){
-    assert(n>0 && calls<8);int l=WIDTH,t=HEIGHT,rr=-100,bb=-100;
+    if(solid_style==MATERIAL_GRAFITO&&calls%2==1){
+        Rect bounds=painted[calls-1].r;graphite_bounds[graphite_batches++%2]=bounds;
+        for(int i=0;i<n;i++)assert(rows[i].w==1&&rows[i].h==1&&graphite_rail_mark(rows[i].x-bounds.x,rows[i].y-bounds.y,bounds.w,bounds.h));
+    }
+    assert(n>0 && calls<32);int l=WIDTH,t=HEIGHT,rr=-100,bb=-100;
     for(int i=0;i<n;++i){Rect q=rows[i];assert(q.w>0&&q.h>0);if(q.x<l)l=q.x;if(q.y<t)t=q.y;if(q.x+q.w>rr)rr=q.x+q.w;if(q.y+q.h>bb)bb=q.y+q.h;}
     bool rounded=false;for(int i=0;i<n;++i)if(rows[i].y==t&&rows[i].w<rr-l)rounded=true;
     painted[calls++]=(Stroke){{l,t,rr-l,bb-t},gpu_color,rounded};return 0;
@@ -72,12 +85,12 @@ static void draw_test(UiView *v,Rect r,int visible,int count,bool horizontal){
  assert(calls==(overflow?2:0)); /* exactly one track plus one thumb */
  if(!overflow)return;
  Rect rail=sc_track(v->k,&r),thumb=sc_rail_thumb(v->k,false);
- assert(!memcmp(&rail,&painted[0].r,sizeof(Rect)) && painted[0].color==icon_mix(cream,border,146) && painted[0].rounded);
- assert(!memcmp(&thumb,&painted[1].r,sizeof(Rect)) && painted[1].color==accent && painted[1].rounded);
+ assert(!memcmp(&rail,&painted[0].r,sizeof(Rect)) && painted[0].color==icon_mix(cream,border,165) && !painted[0].rounded);
+ assert(!memcmp(&thumb,&painted[1].r,sizeof(Rect)) && painted[1].color==accent && !painted[1].rounded);
  int x=horizontal?rail.x+4:rail.x+2,y=horizontal?rail.y+2:rail.y+4;
  v->controller_pointer=(Pointer){true,x,y};calls=0;
  assert(draw_shared_scroll((SDL_Renderer*)1,v)==3&&calls==3);
- assert(painted[1].r.w==(horizontal?thumb.w:thumb.w+8)&&painted[1].r.h==(horizontal?thumb.h+8:thumb.h)&&painted[1].rounded);
+ assert(painted[1].r.w==(horizontal?thumb.w:thumb.w+8)&&painted[1].r.h==(horizontal?thumb.h+8:thumb.h)&&!painted[1].rounded);
  assert(ui_scroll_handle_at(v,x,y));
  assert(ui_scroll_begin(v,2,x,y,1));
  int oldx=x,oldy=y;
@@ -88,12 +101,77 @@ static void draw_test(UiView *v,Rect r,int visible,int count,bool horizontal){
  assert(ui_scroll_release(2,31,false)&&!sc_pan.down&&sc_pan.v==0);
  assert(!ui_scroll_lock_pointer(2,&x,&y));
  sc_reset();v->controller_pointer=(Pointer){0};
- calls=0;assert(draw_shared_scroll(NULL,v)==2&&calls==2&&painted[0].rounded&&painted[1].rounded);
+ calls=0;assert(draw_shared_scroll(NULL,v)==2&&calls==2&&!painted[0].rounded&&!painted[1].rounded);
  /* Software/capture follows the same single geometry. */
  v->touch_fx=(TouchFx){true,oldx,oldy};calls=0;
- assert(draw_shared_scroll(NULL,v)==3&&calls==3&&painted[1].rounded);v->touch_fx=(TouchFx){0};
+ assert(draw_shared_scroll(NULL,v)==3&&calls==3&&!painted[1].rounded);v->touch_fx=(TouchFx){0};
+}
+static void graphite_test(void){
+    for(unsigned axis=0;axis<2;axis++){
+        UiView v={.k=SC_SETTINGS,.ctx=1};Rect doc={160,118,630,230};
+        sc_reset();sc_open(v.k,doc,30,1,3,axis,24,0);sc_close();
+        solid_style=MATERIAL_GRAFITO;calls=graphite_batches=0;
+        assert(draw_shared_scroll((SDL_Renderer*)1,&v)==4&&calls==4&&graphite_batches==2);
+        assert(!memcmp(&graphite_bounds[0],&painted[0].r,sizeof(Rect))&&!memcmp(&graphite_bounds[1],&painted[2].r,sizeof(Rect)));
+        calls=cpu_marks=0;assert(draw_shared_scroll(NULL,&v)==2&&calls==2&&cpu_marks>0);
+        solid_style=MATERIAL_SOLID;
+    }
+}
+static bool inside(Rect r,Rect box){
+    return r.x>=box.x&&r.y>=box.y&&r.x+r.w<=box.x+box.w&&r.y+r.h<=box.y+box.h;
+}
+static uint64_t stroke_hash(void){
+    uint64_t h=UINT64_C(1469598103934665603);
+    for(unsigned i=0;i<calls;i++){
+        const Stroke s=painted[i];
+        h=(h^s.color)*UINT64_C(1099511628211);
+        h=(h^s.rounded)*UINT64_C(1099511628211);
+        h=(h^s.r.x)*UINT64_C(1099511628211);h=(h^s.r.y)*UINT64_C(1099511628211);
+        h=(h^s.r.w)*UINT64_C(1099511628211);h=(h^s.r.h)*UINT64_C(1099511628211);
+    }
+    return h;
+}
+static void material_test(void){
+    for(unsigned axis=0;axis<2;axis++)for(unsigned hot=0;hot<2;hot++){
+        UiView v={.k=SC_SETTINGS,.ctx=3};Rect doc={160,118,630,230};
+        uint64_t hashes[6]={0};
+        for(unsigned m=0;m<6;m++){
+            sc_reset();sc_open(v.k,doc,30,1,3,axis,24,0);sc_close();
+            const Rect track=sc_track(v.k,&doc),thumb=sc_rail_thumb(v.k,hot!=0);
+            const int x=track.x+2,y=track.y+2;
+            v.controller_pointer=(Pointer){hot!=0,x,y};
+            solid_style=m;neutral_package_scroll=false;calls=graphite_batches=0;
+            unsigned layers=draw_shared_scroll((SDL_Renderer*)1,&v);
+            assert(layers==calls&&calls>=2&&calls<=10);
+            bool track_painted=false,thumb_painted=false;
+            for(unsigned j=0;j<calls;j++){
+                assert(inside(painted[j].r,track)||inside(painted[j].r,thumb));
+                track_painted|=!memcmp(&painted[j].r,&track,sizeof(Rect));
+                thumb_painted|=!memcmp(&painted[j].r,&thumb,sizeof(Rect));
+            }
+            assert(track_painted&&thumb_painted&&ui_scroll_handle_at(&v,x,y));
+            hashes[m]=stroke_hash();
+            for(unsigned prior=0;prior<m;prior++)assert(hashes[prior]!=hashes[m]);
+            calls=cpu_marks=0;unsigned cpu=draw_shared_scroll(NULL,&v);
+            assert(cpu>=2&&cpu<=10&&calls>=2);
+            for(unsigned j=0;j<calls;j++)assert(inside(painted[j].r,track)||inside(painted[j].r,thumb));
+            if(m==CC_SCROLL_PENCIL||m==CC_SCROLL_PRINT)assert(cpu_marks>0);
+            neutral_package_scroll=true;calls=graphite_batches=0;
+            draw_shared_scroll((SDL_Renderer*)1,&v);
+            if(m<4)assert(stroke_hash()==hashes[m]);
+            else assert(stroke_hash()!=hashes[m]);
+            assert(ui_scroll_handle_at(&v,x,y));
+            assert(ui_scroll_begin(&v,2,x,y,100));
+            assert(ui_scroll_drag(2,axis?track.x+track.w:0,axis?0:track.y+track.h,120));
+            assert(sc_pan.p==sc_pan.limit&&ui_scroll_release(2,121,true));
+            neutral_package_scroll=false;
+        }
+    }
+    solid_style=MATERIAL_SOLID;
 }
 int main(void){
+ graphite_test();
+ material_test();
  /* The actual horizontal saved rail grows smoothly and lightens only
     its neighboring shadow. Touch/IR hit shape stays constant. */
  UiView shelf={.k=SC_SAVES,.ctx=2};
@@ -111,9 +189,12 @@ int main(void){
  test_ms=280;calls=0;assert(draw_shared_scroll((SDL_Renderer*)1,&shelf)==5);
  assert(painted[4].r.h>5&&painted[4].r.h<13);
  test_ms=340;calls=0;assert(draw_shared_scroll((SDL_Renderer*)1,&shelf)==2);
- UiView wizard={.k=SC_SETUP,.ctx=1};wizard.setup.active=true;
+ UiView wizard={.k=SC_SETUP,.ctx=1};wizard.setup.active=true;wizard.setup.prefs.solid=MATERIAL_SOLID;
  sc_open(SC_SETUP,(Rect){27,111,780,280},1,1,280,0,700,0);sc_close();calls=0;
  assert(draw_shared_scroll((SDL_Renderer*)1,&wizard)==2&&painted[1].color==staged_palette.primary);
+ wizard.setup.prefs.solid=5;wizard.setup.prefs.music_theme=6;wizard.setup.prefs.dark=0;calls=0;
+ assert(draw_shared_scroll((SDL_Renderer*)1,&wizard)==5&&palette_theme==5&&palette_dark&&palette_style==5);
+ wizard.setup.prefs.solid=MATERIAL_SOLID;wizard.setup.prefs.music_theme=0;calls=0;
  assert(ui_scroll_handle_at(&wizard,817,200));
  assert(ui_scroll_begin(&wizard,2,817,200,10));assert(ui_scroll_drag(2,817,390,30));
  assert(sc_pos()==420&&ui_scroll_release(2,40,true));sc_reset();
@@ -168,4 +249,4 @@ with tempfile.TemporaryDirectory() as tmp:
     exe='check.exe' if os.name=='nt' else 'check'
     cmd=['cl','/nologo','/utf-8','/std:c11','/I'+str(root),'check.c'] if shutil.which('cl') else ['cc','-std=c11','-I',str(root),'check.c','-lm','-o',exe]
     subprocess.run(cmd,cwd=p,check=True);subprocess.run([str(p/exe)],cwd=p,check=True)
-print('Each shared rail: rounded GPU/software track and thin/wide thumb, optional grip mark, same hit target on TV/DRC/software; clamped drag, no jump, inert overflow-free view.')
+print('Each shared rail: all six materials share fixed track/hot grip geometry, staged palette, neutral package opt-out, GPU/software bounds, clamped drag and no duplicate paint.')

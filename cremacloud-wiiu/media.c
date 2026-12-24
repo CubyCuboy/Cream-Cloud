@@ -28,8 +28,9 @@
 #include "music_art.h"
 #include "album_raster.h"
 #include "video_thumbnail.h"
-/* Only old audio thumbnails need regenerating; retain image/video caches. */
-#define TD_MAGIC_FOR(path) (!strncmp(media_mime(path),"audio/",6)?"CCALBM03":"CCTHMB02")
+/* Invalidate old album-only caches (including previous duration-only misses)
+ * once for the shared embedded/sidecar reader; retain image/video caches. */
+#define TD_MAGIC_FOR(path) (!strncmp(media_mime(path),"audio/",6)?"CCALBM04":"CCTHMB02")
 #include "thumb_disk.h"
 #include "media_resume.h"
 #include "runtime_health.h"
@@ -585,25 +586,24 @@ static void decode_image(const char *path, uint32_t *out, unsigned max_w, unsign
     stbi_image_free(pixels);
 }
 
+static bool thumbnail_album_picture(MusicPicture art,void *context)
+{
+    Thumbnail *thumb=context;
+    int w=0,h=0,ch=0;
+    if(!stbi_info_from_memory(art.bytes,(int)art.size,&w,&h,&ch)||!music_image_dimensions(w,h))return false;
+    unsigned char *rgba=stbi_load_from_memory(art.bytes,(int)art.size,&w,&h,&ch,4);
+    if(!rgba)return false;
+    if(music_image_dimensions(w,h)){
+        album_raster(rgba,w,h,THUMB_W,THUMB_H,thumb->pixels,&thumb->w,&thumb->h);
+        for(size_t i=0;i<(size_t)thumb->w*thumb->h;++i)
+            thumb->pixels[i]=album_on(thumb->pixels[i],0xEDE2D4FFu);
+    }
+    stbi_image_free(rgba);
+    return thumb->w&&thumb->h;
+}
 static void thumbnail_music_art(Thumbnail *thumb)
 {
-    FILE *file=fopen(thumb->path,"rb");
-    if(!file)return;
-    unsigned char *storage=NULL;
-    const MusicPicture art=music_picture_file(file,&storage);
-    fclose(file);
-    int w,h,ch;
-    if(art.bytes && stbi_info_from_memory(art.bytes,(int)art.size,&w,&h,&ch) &&
-       music_image_dimensions(w,h)) {
-        unsigned char *rgba=stbi_load_from_memory(art.bytes,(int)art.size,&w,&h,&ch,4);
-        if(rgba && music_image_dimensions(w,h)) {
-            album_raster(rgba,w,h,THUMB_W,THUMB_H,thumb->pixels,&thumb->w,&thumb->h);
-            for(size_t i=0;i<(size_t)thumb->w*thumb->h;++i)
-                thumb->pixels[i]=album_on(thumb->pixels[i],0xEDE2D4FFu);
-        }
-        stbi_image_free(rgba);
-    }
-    free(storage);
+    (void)music_picture_visit(thumb->path,thumbnail_album_picture,thumb);
 }
 
 static bool thumbnail_matches(const Thumbnail *thumb,const MediaItem *entry)

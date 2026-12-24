@@ -13,7 +13,11 @@ assert 'connection_queue_probe' not in handler
 assert 'notch_preview_probe=now' in handler
 assert 'view.notch_preview_paused^=bit' in handler and 'preview_front(&view.preview_queue' in handler
 assert 'notch_preview_pinned_key' in handler
-assert 'gpu_dock_tab_started ? composite_dock_tab' in ui
+# The shared composition wrapper preserves the tab controller on TV and DRC.
+route=cut('static unsigned music_scene_or_default(', 'static void gpu_frame(')
+assert 'gpu_dock_tab_started?composite_dock_tab(out,scene,prior,tab_now)' in route
+assert 'music_scene_or_default(renderer,texture,previous_texture,view,scene_now,notch_present,start)' in ui
+assert 'music_scene_or_default(pad_renderer,pad_texture,pad_previous,view,scene_now,notch_present,start)' in ui
 assert 'view->notch_demo && !gpu_notch_started && !gpu_dock_tab_started' in ui
 assert 'dock_tab!=DOCK_ALERTS && !view->queue_detail)dock_footer' in ui
 assert 'dock_footer(view,0,dock_summary_footer(dock_summary_height(view)),false)' in ui

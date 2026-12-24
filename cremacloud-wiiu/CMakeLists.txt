@@ -5,7 +5,7 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(CURL REQUIRED libcurl)
 pkg_check_modules(SDL_TEXT REQUIRED SDL2_ttf harfbuzz libpng)
 
-add_executable(cremacloud_wiiu main.c localization.c lan.c speedtest.c local_cache.c movement_archive.c media.c video.c ui.c file_browser.c saves.c archive.c audio.c send_queue.c perf.c runtime_health.c drive.c update.c backup.c restore.c third_party/cJSON.c third_party/qrcodegen.c)
+add_executable(cremacloud_wiiu main.c localization.c lan.c speedtest.c local_cache.c movement_archive.c media.c video.c ui.c file_browser.c system_inventory.c saves.c archive.c audio.c send_queue.c perf.c runtime_health.c drive.c update.c backup.c restore.c third_party/cJSON.c third_party/qrcodegen.c)
 target_sources(cremacloud_wiiu PRIVATE third_party/libmocha/source/utils.cpp)
 # Keep absolute workstation paths out of redistributable relink objects.
 set_property(SOURCE third_party/libmocha/source/utils.cpp APPEND PROPERTY COMPILE_OPTIONS "-fmacro-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=.")
@@ -37,6 +37,7 @@ set(CC_INSTALLED_NOTES "${CMAKE_CURRENT_SOURCE_DIR}/../docs/releases/wiiu-${CC_V
 if(NOT EXISTS "${CC_INSTALLED_NOTES}" AND NOT CC_VERSION MATCHES "-fix[0-9]+$")
     set(CC_INSTALLED_NOTES "${CMAKE_CURRENT_SOURCE_DIR}/../docs/releases/wiiu-${CC_VERSION}-fix.md")
 endif()
+set(CC_LAUNCHER_NAME "Cream Cloud")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/update.h" "${CC_INSTALLED_NOTES}")
 if(EXISTS "${CC_INSTALLED_NOTES}")
     file(READ "${CC_INSTALLED_NOTES}" CC_NOTES_HEX LIMIT 16383 HEX)
@@ -114,8 +115,8 @@ if(EXISTS "${CREAM_CLOUD_ICON}")
     set_property(SOURCE ui.c APPEND PROPERTY OBJECT_DEPENDS "${CREAM_CLOUD_ICON}")
     # Keep the launcher title stable; version is shown inside the app.
     wut_create_wuhb(cremacloud_wiiu
-        NAME "Cream Cloud"
-        SHORTNAME "Cream Cloud"
+        NAME "${CC_LAUNCHER_NAME}"
+        SHORTNAME "${CC_LAUNCHER_NAME}"
         ICON "${CREAM_CLOUD_ICON}"
         CONTENT "${CMAKE_CURRENT_SOURCE_DIR}/content"
         OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/Cream_Cloud.wuhb"

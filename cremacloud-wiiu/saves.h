@@ -45,6 +45,7 @@ const SaveItem *saves_game_by_title(uint64_t id);
 const uint32_t *saves_account_picture(uint32_t id, const char *name);
 /* Exact account avatar, freshly read from ACT or miiimg00.dat; never a guessed image. */
 bool saves_cloud_avatar(uint32_t id,CloudMiiRaster *out);
+bool saves_cloud_avatar_for_preview(uint32_t id,CloudMiiRaster *out,const uint8_t *verified_32px);
 bool saves_poll_icons(void);
 bool saves_thumbnails_loading(void);
 bool saves_select_game(size_t index);

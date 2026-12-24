@@ -7,7 +7,7 @@ assert 'draw_control_dpad(x,y,button,colors,style);return;' in ui
 assert 'draw_control_dpad(x,y,direction,colors,CONTROL_WIIU);' in ui
 setup=(root/'setup_ui.inc').read_text(encoding='utf-8')
 shared=setup[setup.index('static void shared_control_tile('):setup.index('static void shared_controls_headings(')]
-assert 'draw_pad_button_as(r.x+12,r.y+35,PAD_DOWN,colors,(ControllerStyle)option)' in shared
+assert 'draw_pad_preview_as(r.x+12,r.y+35,PAD_DOWN,colors,(ControllerStyle)option)' in shared
 assert 'if(option<CONTROL_STYLE_COUNT)' in shared
 assert 'shared_control_tile(pane_rect(pane_wide,r)' in ui and 'shared_control_tile(r,p,focus,control_document_order[i]' in setup
 assert 'if(!visible_pad_button(button))return;' in ui

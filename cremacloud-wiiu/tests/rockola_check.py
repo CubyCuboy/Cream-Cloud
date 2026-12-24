@@ -70,9 +70,13 @@ static size_t choice_count,library_count;
 static bool builtin_present,builtin_hidden;
 typedef struct {char path[600];} CoverCache;
 static CoverCache track_cover;
-static void cover_set_path(CoverCache *c,const char *p){
-    snprintf(c->path,sizeof(c->path),"%s",p?p:"");
+static void cover_select_track(const char *p){
+    snprintf(track_cover.path,sizeof(track_cover.path),"%s",p?p:"");
 }
+static bool commit_track_with_cover(const char *src,const char *part,const char *dst,const atomic_bool *cancel){
+    (void)src;if(*cancel){remove(part);return false;}return rename(part,dst)==0;
+}
+static FILE *open_builtin_music_at(char *source,size_t capacity);
 static bool select_music(const char *,bool,bool);
 static void save_playback_preferences(void);
 static unsigned SDL_GetTicks(void){return 1234;}
