@@ -9,6 +9,7 @@
 - Actualizador con secuencia de etapas visual ligada al proceso real, línea animada, aviso de versión encontrada y fallo identificado.
 
 ## Retoques
+- Inicio con seis tarjetas ampliadas, textos breves, ilustraciones de categoría y marca adaptada a paleta.
 - Vapor de taza con movimiento ascendente de llama, manteniendo su diseño y tema.
 - Muestra de volumen de avisos a través del altavoz Wiimote durante el ajuste.
 - Las sombras intensas conservan mayor opacidad con un difuminado más gradual.
