@@ -16,7 +16,7 @@ assert 'if(count>PRIVACY_ROWS)' not in privacy and 'pill(track' not in privacy
 assert 'sc_open(SC_PRIVACY' in privacy and 'sc_open(SC_CACHE_SETTINGS' in cache
 assert page.count('card(')==1 and page.count('settings_panel_heading(')==2 and page.count('settings_panel_row(')==2
 assert 'sc_open(' not in page
-layout=cut(ui,'enum { CACHE_DOC_H=','static const Rect settings_scroll_axis')
+layout=cut(ui,'enum { CACHE_DOC_H=','/* Full-screen update wizard;')
 a=ui.index('        if(view->cache_page){',ui.index('if (view->settings_open && !view->queue_open) {',ui.index('static int ui_touch_at(int x,int y,const UiView *view)')))
 hit=ui[a:ui.index('        if(!view->cache_page && view->settings_page==UI_DEBUG_PAGE)',a)]
 section_h=int(re.search(r'SETTINGS_SECTION_H=(\d+)',(root/'setup_wizard.h').read_text('utf8'))[1])
