@@ -1,6 +1,7 @@
 #include "restore_feedback.h"
 #include "cream_paths.h"
 #include "cloud_entrance.h"
+#include "update_motion.h"
 #include "workspace_slide.h"
 #include "appearance_theme.h"
 #include "wallpaper_render.h"
@@ -6175,25 +6176,156 @@ static const char *update_action_title(const UiView *view)
     default:return NULL;
     }
 }
-static int update_completed_steps(UpdatePhase p){
-    switch(p){
-    case UPDATE_AVAILABLE:case UPDATE_DOWNLOADING:return 1;
-    case UPDATE_VERIFYING:return 2;
-    case UPDATE_INSTALLING:return 3;
-    case UPDATE_READY:return 4;
-    case UPDATE_CURRENT:return 1;
-    default:return 0;
+/* A stage rail is not an interactive row. Keep its exact material backing
+ * and repaint this small band only while a genuine phase transition runs. */
+enum { UP_MOTION_NONE,UP_MOTION_RAIL,UP_MOTION_DISCOVERY };
+static const Rect up_stage_band={30,198,794,76},up_discovery_band={68,32,59,61};
+static UpdateStageMotion up_stage_motion;
+static UpdateDiscoveryMotion up_discovery_motion;
+static uint64_t up_motion_sample_ms;
+static struct {Rect area;unsigned mode;bool valid;uint32_t pixels[794*76];} up_motion_cache;
+/* Network setup or a rejected local preparation can fail before a worker
+ * exists. These are the explicit localized failures set by update_input,
+ * not an inferred network outcome. Preserve the real backend phase so its
+ * available retry/consent action is untouched. */
+static UpdatePhase update_display_phase(const UiView *v,UpdatePhase *failed){
+    const UpdateView *u=update_view();*failed=u->failed_phase;
+    if(u->phase==UPDATE_ERROR||u->phase==UPDATE_READY||update_ui_busy(u->phase)||!v->settings_notice[0])return u->phase;
+    if(!strcmp(v->settings_notice,cc_text(CC_TX_OFFLINE_CHECK_THE_WII_U_CONNECTION_AND_0965))||
+       !strcmp(v->settings_notice,cc_text(CC_TX_COULD_NOT_START_SEARCH_0683))){
+        *failed=UPDATE_CHECKING;return UPDATE_ERROR;
+    }
+    if(!strcmp(v->settings_notice,cc_text(CC_TX_COULD_NOT_PREPARE_THE_DOWNLOAD_CHECK_T_0695))){
+        *failed=UPDATE_DOWNLOADING;return UPDATE_ERROR;
+    }
+    return u->phase;
+}
+static unsigned update_motion_mode(const UiView *v){
+    if(v->setup.active||v->online_exporting)return UP_MOTION_NONE;
+    if(update_view()->phase==UPDATE_READY)return update_is_recovery()?UP_MOTION_NONE:UP_MOTION_RAIL;
+    if(v->update_layer==UPDATE_LAYER_OFFER)return UP_MOTION_DISCOVERY;
+    return !v->update_layer&&ui_update_sheet(v)==3?UP_MOTION_RAIL:UP_MOTION_NONE;
+}
+static bool update_motion_due(const UiView *v){
+    const bool reduce=(notch_options&NOTCH_REDUCE_MOTION)!=0;
+    if(reduce)return false;
+    const unsigned mode=update_motion_mode(v);
+    if(mode==UP_MOTION_DISCOVERY)return !up_discovery_motion.active||!up_discovery_motion.settled;
+    if(mode==UP_MOTION_RAIL){
+        UpdatePhase failed;const UpdatePhase phase=update_display_phase(v,&failed);
+        return !up_stage_motion.initialized||up_stage_motion.phase!=phase||
+            up_stage_motion.failed_phase!=failed||update_stage_due(&up_stage_motion,false);
+    }
+    return false;
+}
+static void update_motion_save(Rect area,unsigned mode){
+    if(capture)return;
+    up_motion_cache.area=area;up_motion_cache.mode=mode;up_motion_cache.valid=true;
+    for(int y=0;y<area.h;++y)memcpy(up_motion_cache.pixels+(size_t)y*area.w,
+        canvas+(area.y+y)*WIDTH+area.x,(size_t)area.w*4);
+}
+static void update_motion_restore(void){
+    const Rect a=up_motion_cache.area;
+    for(int y=0;y<a.h;++y)memcpy(canvas+(a.y+y)*WIDTH+a.x,
+        up_motion_cache.pixels+(size_t)y*a.w,(size_t)a.w*4);
+}
+static void draw_update_stage_nodes(const UpdateStageMotion *motion,uint64_t now,bool reduced){
+    const UpdateStageState v=motion->stage;
+    const char *steps[]={cc_text(CC_TX_UP_CHECKING_STAGE),cc_text(CC_TX_DOWNLOADING_0353),
+        cc_text(CC_TX_UP_VERIFYING_STAGE),cc_text(CC_TX_UP_SD_STAGE)};
+    const Icon marks[]={ICON_SEARCH,ICON_TRAY,ICON_CHECK,ICON_SAVE};
+    const uint32_t problem=dark_mode?0xFFAB9EFF:0x982F27FF;
+    UpdateStageNode node[UPDATE_STAGE_COUNT];
+    for(unsigned i=0;i<v.visible;++i)node[i]=update_stage_node(motion,i,now,reduced);
+    /* Only draw a connector as the next real stage becomes visible. */
+    for(unsigned i=1;i<v.visible;++i){
+        const int width=(node[i].x-node[i-1].x)*(int)node[i].connector/1000;
+        if(width>0)pill((Rect){node[i-1].x,223,width,3},2,
+            (int)i==v.failed?problem:i<v.completed?green:accent);
+    }
+    for(unsigned i=0;i<v.visible;++i){
+        const int cx=node[i].x;
+        const bool done=i<v.completed,active=(int)i==v.active,failed=(int)i==v.failed;
+        const uint32_t tint=failed?problem:done?green:active?accent:muted;
+        const int radius=17*(int)node[i].scale/100;
+        pill((Rect){cx-radius,225-radius,radius*2,radius*2},radius,
+             failed||active?tint:icon_mix(cream,tint,65));
+        if(active||failed)pill((Rect){cx-radius+3,228-radius,radius*2-6,radius*2-6},radius-3,cream);
+        if(failed){
+            /* Explicit failure mark: red X, never a checked completion. */
+            for(int k=-6;k<=6;++k){
+                horizontal(cx+k-1,225+k,3,problem);
+                horizontal(cx-k-1,225+k,3,problem);
+            }
+        }else action_icon(cx-8,217,2,done?ICON_CHECK:marks[i],tint);
+        if(node[i].label){
+            const uint32_t label_tone=icon_mix(cream,active?ink:tint,node[i].label*255/1000);
+            const int l=cx-94<34?34:cx-94,r=cx+94>820?820:cx+94;
+            const char *label=motion->phase==UPDATE_IDLE&&i==0?cc_text(CC_TX_UP_STAGE_IDLE):steps[i];
+            centered_notch_label(cx,l,r,252,1,label_tone,label);
+        }
     }
 }
-static int update_active_step(UpdatePhase p){
-    switch(p){
-    case UPDATE_CHECKING:return 0;
-    case UPDATE_DOWNLOADING:return 1;
-    case UPDATE_VERIFYING:return 2;
-    case UPDATE_INSTALLING:return 3;
-    default:return -1;
-    }
+static void draw_update_stage_rail(const UiView *v){
+    UpdatePhase failed;const UpdatePhase phase=update_display_phase(v,&failed);
+    const uint64_t now=OSTicksToMilliseconds(OSGetSystemTime());
+    const bool visible=update_motion_mode(v)==UP_MOTION_RAIL;
+    const bool reduce=(notch_options&NOTCH_REDUCE_MOTION)||!visible||capture;
+    UpdateStageMotion copy=up_stage_motion,*m=capture?&copy:&up_stage_motion;
+    update_stage_sync(m,phase,failed,now,reduce);
+    if(visible){update_motion_save(up_stage_band,UP_MOTION_RAIL);if(!capture)up_motion_sample_ms=now;}
+    draw_update_stage_nodes(m,now,reduce);
 }
+/* One short arrival pulse on the actual discovered-update icon. Nothing
+ * waits for the animation, and the buttons remain in their real positions. */
+static void draw_update_discovery_badge(uint64_t now,bool reduced){
+    const unsigned age=reduced?UPDATE_PULSE_MS:update_discovery_age(&up_discovery_motion,now);
+    const int extra=5*(int)update_pulse(age,UPDATE_PULSE_MS)/1000;
+    pill((Rect){76-extra,41-extra,43+extra*2,43+extra*2},12+extra,icon_mix(cream,accent,43+(unsigned)extra*10));
+    action_icon(86,51,3,ICON_TRAY,accent);
+}
+static void draw_update_offer_animated_icon(void){
+    const uint64_t now=OSTicksToMilliseconds(OSGetSystemTime());
+    const bool reduced=(notch_options&NOTCH_REDUCE_MOTION)!=0||capture;
+    if(!capture)update_discovery_sync(&up_discovery_motion,true,now,reduced);
+    update_motion_save(up_discovery_band,UP_MOTION_DISCOVERY);
+    if(!capture)up_motion_sample_ms=now;
+    draw_update_discovery_badge(now,reduced);
+}
+/* Called only on lightweight animation ticks in the modal, after its static
+ * content has been uploaded. No worker data, selection, or full-screen
+ * blur/snapshot is modified. */
+static bool update_motion_partial(const UiView *v){
+    const unsigned mode=update_motion_mode(v);
+    if(!mode||!up_motion_cache.valid||up_motion_cache.mode!=mode||!update_motion_due(v))return false;
+    const uint64_t now=OSTicksToMilliseconds(OSGetSystemTime());
+    if(mode==UP_MOTION_RAIL){
+        UpdatePhase failed;const UpdatePhase phase=update_display_phase(v,&failed);
+        if(up_stage_motion.phase!=phase||up_stage_motion.failed_phase!=failed)return false;
+    }
+    update_motion_restore();up_motion_sample_ms=now;
+    if(mode==UP_MOTION_RAIL)draw_update_stage_nodes(&up_stage_motion,now,false);
+    else draw_update_discovery_badge(now,false);
+    if(renderer){
+        Rect r=up_motion_cache.area;SDL_Rect band={r.x,r.y,r.w,r.h};
+        if(!upload_scene_part(&band,canvas+(size_t)r.y*WIDTH+r.x))update_scene();
+        for(unsigned i=0;i<2;++i)if(shelf_scene[i].tv==texture)shelf_scene[i].valid=false;
+    }
+    return true;
+}
+static void update_motion_presented(const UiView *v){
+    const unsigned mode=update_motion_mode(v);
+    const uint64_t now=OSTicksToMilliseconds(OSGetSystemTime());
+    const bool reduce=(notch_options&NOTCH_REDUCE_MOTION)!=0;
+    if(mode==UP_MOTION_RAIL)update_stage_presented(&up_stage_motion,
+        up_stage_motion.changed?now:up_motion_sample_ms,reduce);
+    else if(mode==UP_MOTION_DISCOVERY)update_discovery_presented(&up_discovery_motion,
+        up_discovery_motion.fresh?now:up_motion_sample_ms,reduce);
+    if(mode!=UP_MOTION_DISCOVERY && !v->update_notes_from_offer)
+        update_discovery_sync(&up_discovery_motion,false,now,reduce);
+    if(!mode)up_motion_cache.valid=false;
+}
+
 static void update_version_pair(Rect box,const char *next,bool highlighted,bool selected)
 {
     card(box,highlighted?accent:border,cream);
@@ -6208,10 +6340,22 @@ static void update_version_pair(Rect box,const char *next,bool highlighted,bool 
 }
 /* The only targets are the explicit actions. The four stages are a connected
    status rail, not a row of faux buttons or focusable surfaces. */
+static void update_version_failure(Rect box,const char *status,uint32_t tone){
+    card(box,tone,cream);
+    const int middle=box.x+box.w/2,side=box.w/2-48;
+    fit_label(box.x+18,box.y+11,side,1,muted,cc_text(CC_TX_INSTALLED_VERSION_1067));
+    fit_label(box.x+18,box.y+36,side,3,ink,CREAM_UPDATE_VERSION);
+    pill((Rect){middle-23,box.y+(box.h-32)/2,46,32},16,icon_mix(cream,tone,31));
+    draw_touch_chevron(middle,box.y+box.h/2,true,tone);
+    fit_label(middle+40,box.y+7,side,1,tone,cc_text(CC_TX_UP_STAGE_FAILED));
+    cloud_wrap(middle+40,box.y+27,side,1,tone,status,2);
+}
 static void draw_update_settings(const UiView *view)
 {
     const UpdateView *update=update_view();
-    const UpdatePhase phase=update->phase;
+    UpdatePhase failed;const UpdatePhase phase=update_display_phase(view,&failed);
+    const char *error_status=phase==UPDATE_ERROR&&update->phase!=UPDATE_ERROR?
+        view->settings_notice:update->status;
     const uint32_t problem=dark_mode?0xFFAB9EFF:0x982F27FF;
     const uint32_t tone=phase==UPDATE_ERROR?problem:phase==UPDATE_CURRENT?green:accent;
     const bool waiting=update_ui_busy(phase);
@@ -6226,7 +6370,9 @@ static void draw_update_settings(const UiView *view)
     const char *new_version=has_new?update->version:phase==UPDATE_CURRENT?cc_text(CC_TX_NO_NEW_VERSION_0979):
         phase==UPDATE_CHECKING?cc_text(CC_TX_CHECKING_0311):cc_text(CC_TX_NOT_CHECKED_0941);
     const bool browsing=!waiting&&update->release_count>1;
-    update_version_pair((Rect){24,78,806,67},browsing?update->version:new_version,has_new,browsing||update->downgrade);
+    if(phase==UPDATE_ERROR)update_version_failure((Rect){24,78,806,67},
+        *error_status?error_status:cc_text(CC_TX_UPDATE_INCOMPLETE_0647),problem);
+    else update_version_pair((Rect){24,78,806,67},browsing?update->version:new_version,has_new,browsing||update->downgrade);
 
     card(update_card,tone,cream);
     action_icon(45,169,2,phase==UPDATE_ERROR?ICON_INFO:phase==UPDATE_CURRENT?ICON_CHECK:ICON_UPDATE,tone);
@@ -6237,28 +6383,13 @@ static void draw_update_settings(const UiView *view)
         char pct[16];snprintf(pct,sizeof(pct),"%u%%",percent);
         fit_label(724,167,83,2,tone,pct);
     }
-    /* Draw the connector first; solid dots mean complete, a ring means active,
-       and a muted dot means pending. No hit regions correspond to these. */
-    const int completed=update_completed_steps(phase),active=update_active_step(phase);
-    const char *steps[]={cc_text(CC_TX_UP_CHECKING_STAGE),cc_text(CC_TX_DOWNLOADING_0353),cc_text(CC_TX_UP_VERIFYING_STAGE),cc_text(CC_TX_UP_SD_STAGE)};
-    const Icon marks[]={ICON_SEARCH,ICON_TRAY,ICON_CHECK,ICON_SAVE};
-    for(int i=0;i<3;i++){
-        pill((Rect){120+i*205,224,205,3},2,i+1<completed?green:border);
-    }
-    for(int i=0;i<4;++i){
-        const int cx=120+i*205;
-        const bool done=i<completed,is_active=i==active;
-        const uint32_t tint=done?green:is_active?tone:muted;
-        pill((Rect){cx-17,208,34,34},17,is_active?tone:icon_mix(cream,tint,65));
-        if(is_active)pill((Rect){cx-13,212,26,26},13,cream);
-        action_icon(cx-8,217,2,done?ICON_CHECK:marks[i],tint);
-        centered_notch_label(cx,cx-97,cx+97,249,1,is_active?ink:tint,steps[i]);
-    }
+    draw_update_stage_rail(view);
     /* Actual received-byte progress only. Unknown-duration phases keep just
        their labelled activity state and ring, never animate a false percentage. */
     if(phase==UPDATE_DOWNLOADING)progress_bar((Rect){42,278,770,4},(int)percent,tone);
-    else pill((Rect){42,278,770,2},1,border);
-    const char *status=view->settings_notice[0]?view->settings_notice:
+    else if(phase!=UPDATE_ERROR)pill((Rect){42,278,770,2},1,border);
+    const char *status=phase==UPDATE_ERROR&&*error_status?error_status:
+        view->settings_notice[0]?view->settings_notice:
         *update->status?update->status:cc_text(CC_TX_CHECK_PUBLISHED_VERSIONS_NOTHING_DOWNL_0224);
     char measured[128];
     if(!view->settings_notice[0] && phase==UPDATE_DOWNLOADING && update->expected_bytes){
@@ -6271,14 +6402,16 @@ static void draw_update_settings(const UiView *view)
         }else snprintf(measured,sizeof(measured),cc_text(CC_TX_UP_BYTES),got,total);
         status=measured;
     }
-    fit_label(42,294,770,1,phase==UPDATE_ERROR?problem:muted,status);
+    if(phase==UPDATE_ERROR)cloud_wrap(42,278,770,1,problem,status,2);
+    else fit_label(42,294,770,1,muted,status);
 
     /* A single viewer owns both release notes, including when no update exists. */
     const bool new_notes=has_new;
     card(update_notes_open,accent,icon_mix(cream,accent,20));
     action_icon(update_notes_open.x+16,update_notes_open.y+25,3,ICON_INFO,accent);
-    fit_label(update_notes_open.x+53,update_notes_open.y+13,700,2,ink,cc_text(CC_TX_UP_VIEW_NOTES));
-    fit_label(update_notes_open.x+53,update_notes_open.y+43,700,1,muted,new_notes?update->version:CREAM_UPDATE_VERSION);
+    draw_pad_button(update_notes_open.x+53,update_notes_open.y+10,PAD_X,pad_colors(false));
+    fit_label(update_notes_open.x+84,update_notes_open.y+13,665,2,ink,cc_text(CC_TX_UP_VIEW_NOTES_ACTION));
+    fit_label(update_notes_open.x+84,update_notes_open.y+43,665,1,muted,new_notes?update->version:CREAM_UPDATE_VERSION);
     draw_touch_chevron(update_notes_open.x+778,update_notes_open.y+35,true,accent);
     if(phase!=UPDATE_VERIFYING && phase!=UPDATE_INSTALLING)shortcut_id(update_back,CC_TX_B_BACK_0208);
     if(browsing){
@@ -13341,8 +13474,7 @@ static void draw_drop(const PeerDropPlan *p){
 static void draw_detected_update(const UiView *v){
     const UpdateView *u=update_view();
     card((Rect){52,22,750,438},border,cream);
-    pill((Rect){76,41,43,43},12,icon_mix(cream,accent,43));
-    action_icon(86,51,3,ICON_TRAY,accent);
+    draw_update_offer_animated_icon();
     fit_label(131,39,633,1,accent,cc_text(CC_TX_UP_CHANNEL));
     fit_label(131,61,633,3,ink,cc_text(CC_TX_UP_NEW_TITLE));
     update_version_pair((Rect){75,99,704,65},u->version,true,false);
@@ -13362,7 +13494,10 @@ static void draw_detected_update(const UiView *v){
     if(v->update_choice==4&&have_notes)focus_line(notes);
     action_icon(94,249,3,ICON_INFO,have_notes?accent:muted);
     fit_label(135,239,602,2,have_notes?ink:muted,cc_text(CC_TX_UP_NEW_NOTES));
-    fit_label(135,269,602,1,muted,cc_text(have_notes?CC_TX_UP_OPEN_NOTES:CC_TX_UP_NO_NOTES));
+    if(have_notes){
+        draw_pad_button(135,264,PAD_X,pad_colors(false));
+        fit_label(165,269,572,1,muted,cc_text(CC_TX_UP_OPEN_NOTES));
+    }else fit_label(135,269,602,1,muted,cc_text(CC_TX_UP_NO_NOTES));
     if(have_notes)draw_touch_chevron(750,262,true,accent);
     if(v->update_save_error)fit_label(90,320,674,1,ink,cc_text(CC_TX_UP_SAVE_ERROR));
     else fit_label(90,320,674,1,muted,cc_text(CC_TX_UP_INSTALL_LATER));
@@ -13505,12 +13640,22 @@ static void draw_screen(const UiView *view)
            live overlays, a stale notes sheet, or input targets behind it. */
         sc_close();
         for(int y=0;y<HEIGHT;++y)horizontal(0,y,WIDTH,background);
-        card((Rect){147,112,560,245},accent,cream);
-        pill((Rect){175,146,43,43},15,icon_mix(cream,green,52));
-        action_icon(185,155,3,ICON_CHECK,green);
-        fit_label(232,153,440,3,ink,cc_text(update_is_recovery()?CC_TX_RECOVERY_EXIT:update_view()->downgrade?CC_TX_UP_OLDER_READY:CC_TX_NEW_VERSION_READY_0716));
-        fit_label(232,184,437,2,muted,update_view()->version);
-        cloud_wrap(177,221,500,1,ink,view->settings_notice[0]?view->settings_notice:update_is_recovery()?update_view()->status:cc_text(CC_TX_UPDATE_FINALIZE_ON_EXIT),3);
+        if(update_is_recovery()){
+            card((Rect){147,112,560,245},accent,cream);
+            pill((Rect){175,146,43,43},15,icon_mix(cream,green,52));
+            action_icon(185,155,3,ICON_CHECK,green);
+            fit_label(232,153,440,3,ink,cc_text(CC_TX_RECOVERY_EXIT));
+            fit_label(232,184,437,2,muted,update_view()->version);
+            cloud_wrap(177,221,500,1,ink,view->settings_notice[0]?view->settings_notice:update_view()->status,3);
+        }else{
+            card((Rect){24,56,806,369},accent,cream);
+            pill((Rect){49,79,58,58},18,icon_mix(cream,green,52));
+            action_icon(62,92,4,ICON_CHECK,green);
+            fit_label(126,79,674,3,ink,cc_text(update_view()->downgrade?CC_TX_UP_OLDER_READY:CC_TX_NEW_VERSION_READY_0716));
+            fit_label(126,115,674,2,muted,update_view()->version);
+            cloud_wrap(48,154,758,1,ink,view->settings_notice[0]?view->settings_notice:cc_text(CC_TX_UPDATE_FINALIZE_ON_EXIT),2);
+            draw_update_stage_rail(view);
+        }
         if(update_is_recovery()){
             shortcut_state_id(update_ready_menu_choice,CC_TX_B_CANCEL_0202,true);
             shortcut_id(update_ready_restart,CC_TX_RECOVERY_SWITCH_EXIT);
@@ -13850,10 +13995,7 @@ bool ui_animating(const UiView *view)
     if(view->online_exporting)
         return online_visual_due(&online_visual,view->online_export_phase,reduce_hud)&&
             now-last_present>=OSMillisecondsToTicks(renderer?32:48);
-    if(!reduce_hud && !view->resting && !view->queue_open && !view->offer_open &&
-       view->settings_open && !view->cache_page && view->settings_page==UI_UPDATE_PAGE &&
-       !ui_update_sheet(view) && update_ui_busy(update_view()->phase) &&
-       now-last_present>=OSMillisecondsToTicks(renderer?32:58))return true;
+    if(update_motion_due(view) && now-last_present>=OSMillisecondsToTicks(renderer?32:48))return true;
     const uint64_t hud_ms=OSTicksToMilliseconds(now);
     const bool touch_active=touch_fx_visual(&view->touch_fx,hud_ms,reduce_hud);
     const bool warning=touch_fx_warning(&view->touch_fx,hud_ms);
@@ -14136,13 +14278,16 @@ static void draw_frame(const UiView *view, bool redraw)
     if(view->setup.active || view->update_layer || ui_update_sheet(view) || update_view()->phase==UPDATE_READY){
         transition_start=0;
         if(redraw || !have_frame)draw_screen(view);
+        else update_motion_partial(view);
         if(renderer){if(redraw || !have_frame)update_scene();present_flat(view);}
         else{
             if(frames[SCREEN_DRC])present(SCREEN_DRC,view);
             if(frames[SCREEN_TV])present(SCREEN_TV,view);
         }
+        update_motion_presented(view);
         have_frame=true;last_present=last_tv_present=OSGetSystemTime();return;
     }
+    update_motion_presented(view);
     OSTime now = OSGetSystemTime();
     int page = page_id(view);
     size_t focus = page_focus(view, page);
@@ -15345,12 +15490,14 @@ static void gpu_frame(const UiView *view, bool redraw)
         workspace_entry_pending=cloud_entry_pending=false;transition_start=0;
         /* No prior notch/scroll transitions or live movie layer over the modal. */
         if(redraw || !have_frame || needs_buffers){draw_screen(view);update_scene();needs_buffers=false;}
+        else update_motion_partial(view);
         const OSTime painted=OSGetSystemTime();
-        present_flat(view);have_frame=true;last_present=last_tv_present=OSGetSystemTime();
+        present_flat(view);update_motion_presented(view);have_frame=true;last_present=last_tv_present=OSGetSystemTime();
         if(redraw&&sc_owner&&sc_moving()&&sc_pos()!=sc_output_px)
             cc_scroll_observe(&sc_pacing,(unsigned)OSTicksToMicroseconds(painted-start),(unsigned)OSTicksToMicroseconds(last_present-start));
         return;
     }
+    update_motion_presented(view);
     /* The software fallback needs a selected image to build its CPU canvas.
        On the GPU choose the frame after building the UI: a settings/notch
        change or HD canvas upload can itself take longer than a media frame. */
@@ -15750,7 +15897,7 @@ void ui_animate(const UiView *view)
         bool storage_due=(sd_scan_animating(view)&&now-last_present>=OSMillisecondsToTicks(65))||sd_reveal_due(view,now);
         gpu_frame(view,header_motion || demo_due || lan_probe_scene_changed || notch_motion_repaint || rest_repaint || storage_due);
     }
-    else {video_present_picture();draw_frame(view,true);}
+    else {video_present_picture();draw_frame(view,update_motion_mode(view)==UP_MOTION_NONE);}
     sc_nav.active=false;
 }
 

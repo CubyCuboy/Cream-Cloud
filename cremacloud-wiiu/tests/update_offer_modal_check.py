@@ -12,13 +12,13 @@ decl=r"""
 enum{UI_NONE=-1,UI_UP_ACTION0=-3101,UI_UP_DIAG=-3100,UI_UPDATE_PAGE=16,UPDATE_LAYER_OFFER=1,UPDATE_LAYER_DIAGNOSTICS=2,UPDATE_LAYER_RECOVERY=3,
  VPAD_CHAN_0,VPAD_TP_854X480,TRANSFER_NONE=0,VIDEO_PLAYING=2,VIDEO_LOADING=1,
  SOUND_RESULTS,SOUND_OPEN,SOUND_MOVE,SOUND_ERROR,SOUND_BACK,SOUND_ACCEPT,CC_TX_OFFLINE_CHECK_THE_WII_U_CONNECTION_AND_0965};
-enum{VPAD_BUTTON_A=1,VPAD_BUTTON_B=2,VPAD_BUTTON_Y=4,VPAD_BUTTON_LEFT=8,VPAD_BUTTON_RIGHT=16,VPAD_BUTTON_UP=32,VPAD_BUTTON_DOWN=64};
+enum{VPAD_BUTTON_A=1,VPAD_BUTTON_B=2,VPAD_BUTTON_Y=4,VPAD_BUTTON_LEFT=8,VPAD_BUTTON_RIGHT=16,VPAD_BUTTON_UP=32,VPAD_BUTTON_DOWN=64,VPAD_BUTTON_X=128};
 typedef struct{int x,y,touched;} VPADTouchData;
 static struct{VPADTouchData tpNormal;uint32_t trigger,hold;} pad;
 static struct{bool visible,held,clicked,grab_block;int x,y;} ir;
 static struct{
  bool home,settings_open,queue_open,workspace_nav,alerts_modal,offer_open,offer_pending,drop_plan,delete_dialog,resting,target,
- toast_started,gallery,media_detail,lan_incoming,update_save_error,update_confirm,update_notes_full,update_notes_current,update_notes_from_offer;
+ toast_started,gallery,media_detail,lan_incoming,update_save_error,update_confirm,update_notes_full,update_notes_current,update_notes_from_offer,wiimote_control;
  struct{bool active;}setup;struct{unsigned page;}transfer;
  unsigned update_layer,update_choice,settings_page,update_scroll,settings_selected;char settings_notice[192];
  typeof(ir) controller_pointer;
@@ -29,6 +29,7 @@ static CcUpdatePolicy pol;
 static bool network=true,graphics=true,update_first_draw=true,update_mark_attempted,update_layer_drain,update_layer_touch,
  pad_sample=true,touched,a_pending,dirty,ac,installed,available,lan,send,work;
 static uint64_t scroll_now=4000,update_poll_at=0;
+enum {CC_PAD_REMOTE=1};static int external_action_channel=-1;static struct{unsigned kind;} external_battery[4];
 static uint32_t external_buttons;static int video,pointer_hit=UI_NONE,checks,offers,actions[4],toggles,manual,globals,marked,deferred;
 static void update_mark_foreground_ready(void){marked++;}
 static const typeof(drive)*drive_view(void){return &drive;}
@@ -103,6 +104,13 @@ int main(void){
  ir.visible=true;ir.clicked=true;pointer_hit=UI_UP_ACTION0-4;step();
  assert(view.update_notes_full&&view.update_notes_from_offer&&!view.update_notes_current&&view.settings_page==UI_UPDATE_PAGE&&!view.update_layer);
  assert(actions[UPDATE_OFFER_OPEN]==1); /* Reading notes never consents to download. */
+ /* Same real action via mapped X / Wiimote 1, independent of current focus. */
+ view.home=true;view.settings_open=false;view.update_notes_full=false;view.update_notes_from_offer=false;
+ ir.visible=false;ir.clicked=false;pointer_hit=UI_NONE;external_buttons=0;external_action_channel=-1;available=true;step();
+ assert(view.update_layer==UPDATE_LAYER_OFFER);
+ external_action_channel=0;external_battery[0].kind=CC_PAD_REMOTE;external_buttons=VPAD_BUTTON_X;step();
+ assert(view.wiimote_control&&view.update_notes_full&&view.update_notes_from_offer&&!view.update_layer);
+ assert(actions[UPDATE_OFFER_OPEN]==1);
  assert(marked==1);return 0;
 }
 """
@@ -150,6 +158,11 @@ static void card(Rect r,uint32_t a,uint32_t b){assert(r.x>=0&&r.y>=0&&r.x+r.w<=8
 static void pill(Rect r,int round,uint32_t a){card(r,a,a);}
 static void action_icon(int x,int y,int size,Icon i,uint32_t c){}
 static void draw_touch_chevron(int x,int y,bool f,uint32_t c){}
+enum {PAD_X};static unsigned notes_glyphs;
+static uint32_t pad_colors(bool focus){return accent;}
+static void draw_pad_button(int x,int y,unsigned p,uint32_t c){assert(p==PAD_X);++notes_glyphs;}
+static void draw_update_offer_animated_icon(void){}
+
 static void file_browser_size(char *out,size_t n,unsigned bytes){assert(bytes==3145728);snprintf(out,n,"3 MiB");}
 static char copies[30][100];static Rect selection;
 static void focus_line(Rect r){focused++;selection=r;}
@@ -168,7 +181,7 @@ int main(void){
  for(int choice=0;choice<5;choice++){
     UiView v={.update_save_error=error,.update_choice=choice};
     u.expected_bytes=known?3145728:0;snprintf(u.filename,sizeof(u.filename),"%s",known?"Cream_Cloud.wuhb":"");
-    labels=focused=body_rows=0;draw_detected_update(&v);assert(focused==1&&body_rows==0);
+    labels=focused=body_rows=notes_glyphs=0;draw_detected_update(&v);assert(focused==1&&body_rows==0&&notes_glyphs==1);
     assert(saw(CREAM_UPDATE_VERSION)&&saw(u.version)&&saw(cc_text(CC_TX_UP_OPEN_NOTES))&&saw(cc_text(CC_TX_UP_NEW_TITLE)));
     assert(saw(cc_text(CC_TX_SIZE_1011))==known && saw("3 MiB")==known);
     assert(saw(known?u.filename:cc_text(CC_TX_UP_NO_DATA))&&saw(cc_text(CC_TX_UP_SAVE_ERROR))==error);

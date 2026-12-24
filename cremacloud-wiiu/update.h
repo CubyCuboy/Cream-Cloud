@@ -8,7 +8,7 @@ typedef enum {
     UPDATE_VERIFYING, UPDATE_INSTALLING, UPDATE_READY, UPDATE_ERROR
 } UpdatePhase;
 typedef struct {
-    UpdatePhase phase;
+    UpdatePhase phase,failed_phase; /* Exact worker phase for terminal errors. */
     unsigned progress,received_bytes,expected_bytes,elapsed_seconds;
     unsigned release_count,release_index;
     bool downgrade;

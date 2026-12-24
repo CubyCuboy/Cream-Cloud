@@ -344,6 +344,7 @@ static bool read_catalog(const cJSON *list,UpdateCatalog *catalog)
 
 static void fail(const char *status)
 {
+    worker_view.failed_phase=(UpdatePhase)atomic_load(&worker_phase);
     worker_view.phase=UPDATE_ERROR;
     snprintf(worker_view.status,sizeof(worker_view.status),"%s",status);
 }
@@ -706,7 +707,7 @@ static void *run(void *unused)
     if(install_job)install_release();else check_release();
     if(atomic_load(&canceled) && worker_view.phase!=UPDATE_READY) {
         worker_view.phase=install_job?UPDATE_AVAILABLE:UPDATE_IDLE;
-        worker_view.progress=0;
+        worker_view.failed_phase=UPDATE_IDLE;worker_view.progress=0;
         snprintf(worker_view.status,sizeof(worker_view.status),cc_text(CC_TX_OPERATION_CANCELED_0726));
     }
     atomic_store(&finished,true);
@@ -725,7 +726,7 @@ static bool launch(bool installing)
     if(installing){worker_view=view;worker_offer=offer;}
     else{worker_view=(UpdateView){0};worker_offer=(UpdateOffer){0};view=(UpdateView){0};
         release_catalog.count=worker_catalog.count=0;}
-    view.phase=installing?UPDATE_DOWNLOADING:UPDATE_CHECKING;view.progress=0;view.status[0]=0;
+    view.phase=installing?UPDATE_DOWNLOADING:UPDATE_CHECKING;view.failed_phase=UPDATE_IDLE;view.progress=0;view.status[0]=0;
     view.received_bytes=view.elapsed_seconds=0;view.expected_bytes=installing?(unsigned)offer.bytes:0;
     pthread_attr_t attrs;
     if(pthread_attr_init(&attrs)==0) {
@@ -734,7 +735,7 @@ static bool launch(bool installing)
         pthread_attr_destroy(&attrs);
     }
     if(!active) {
-        view.phase=UPDATE_ERROR;
+        view.failed_phase=view.phase;view.phase=UPDATE_ERROR;
         snprintf(view.status,sizeof(view.status),cc_text(CC_TX_COULD_NOT_START_UPDATE_MANAGER_0681));
     }
     return active;
@@ -815,7 +816,7 @@ static bool install_selected(bool older_confirmed)
     const int relation=compare_version(selected->parsed,current);
     if(!relation||(relation<0)!=older_confirmed)return false;
     if(!running_app[0] && (!mount_path[0]||!loader_destination())) {
-        view.phase=UPDATE_ERROR;
+        view.failed_phase=UPDATE_DOWNLOADING;view.phase=UPDATE_ERROR;
         snprintf(view.status,sizeof(view.status),"%s",cc_text(CC_TX_UPDATE_TARGET_UNAVAILABLE));
         return false;
     }
@@ -954,7 +955,7 @@ void update_init(const char *mount)
             if(fields==2 && result<0 &&
                parse_version(version,&previous)&&parse_version(CREAM_UPDATE_VERSION,&current)&&
                compare_version(previous,current)>0) {
-                view.phase=UPDATE_ERROR;
+                view.failed_phase=UPDATE_INSTALLING;view.phase=UPDATE_ERROR;
                 snprintf(view.status,sizeof(view.status),"%s",cc_text(result==CC_UPDATE_APPLY_RECOVERY_REQUIRED?
                     CC_TX_UPDATE_RECOVERY_REQUIRED:CC_TX_UPDATE_COMMIT_FAILED));
             }

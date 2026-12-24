@@ -45,6 +45,15 @@
             view.update_save_error=false;audio_play(SOUND_OPEN);dirty=true;goto update_input_finished;
         }
         if(view.update_layer){
+            /* This modal exits before the regular controller-selection pass.
+               Keep its key hints current on the physical controller used. */
+            bool remote_hint=view.wiimote_control;
+            if(pad_sample&&(pad.trigger||down))remote_hint=false;
+            else if(external_action_channel>=0 && external_action_channel<4)
+                remote_hint=external_battery[external_action_channel].kind==CC_PAD_REMOTE;
+            else if(ir.visible&&(ir.clicked||!view.controller_pointer.visible||
+                ir.x!=view.controller_pointer.x||ir.y!=view.controller_pointer.y))remote_hint=true;
+            if(remote_hint!=view.wiimote_control){view.wiimote_control=remote_hint;dirty=true;}
             view.controller_pointer=ir;
             unsigned count=view.update_layer==UPDATE_LAYER_OFFER?(update_view()->notes[0]?5u:4u):(update_recovery_available()||update_legacy_backup_name()[0])?4u:3u;
             if(view.update_layer==UPDATE_LAYER_RECOVERY)count=4u;
@@ -56,6 +65,9 @@
             if(old!=view.update_choice){audio_play(SOUND_MOVE);dirty=true;}
             int act=tap<=UI_UP_ACTION0&&tap>UI_UP_ACTION0-(int)count?UI_UP_ACTION0-tap:-1;
             if((keys&VPAD_BUTTON_A)&&act<0)act=(int)view.update_choice;
+            /* Native routing maps Wii Remote 1 to VPAD_BUTTON_X. Both
+               the styled key and tapping the notes tile use this same action. */
+            if(view.update_layer==UPDATE_LAYER_OFFER && count==5 && (keys&VPAD_BUTTON_X))act=4;
             if(keys&VPAD_BUTTON_B)act=view.update_layer==UPDATE_LAYER_OFFER?1:2;
             if(act>=0){
                 bool ok=true;
