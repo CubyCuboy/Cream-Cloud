@@ -5175,11 +5175,18 @@ int main(int argc, char **argv)
         }
         if (view.saved && view.account_panel && !view.queue_open && view.transfer.page == TRANSFER_NONE) {
             const int actions[] = {UI_ACCOUNT_GAMES, UI_ACCOUNT_MARKED, UI_ACCOUNT_COMPLETE, UI_ACCOUNT_ONLINE};
-            if (buttons & VPAD_BUTTON_UP) view.save_panel_choice = (view.save_panel_choice + 3) % 4;
-            if (buttons & VPAD_BUTTON_DOWN) view.save_panel_choice = (view.save_panel_choice + 1) % 4;
-            int selected = buttons & VPAD_BUTTON_A ? actions[view.save_panel_choice] : hit;
             uint32_t ids[12]; char names[12][64];
             size_t count = saves_accounts(ids,names);
+            bool bulk=count&&view.account_selected>=count;
+            if(bulk){
+                if(view.save_panel_choice<2||view.save_panel_choice>3)view.save_panel_choice=2;
+                if(buttons&(VPAD_BUTTON_UP|VPAD_BUTTON_DOWN))view.save_panel_choice=view.save_panel_choice==2?3:2;
+            }else{
+                if(view.save_panel_choice>3)view.save_panel_choice=0;
+                if (buttons & VPAD_BUTTON_UP) view.save_panel_choice = (view.save_panel_choice + 3) % 4;
+                if (buttons & VPAD_BUTTON_DOWN) view.save_panel_choice = (view.save_panel_choice + 1) % 4;
+            }
+            int selected = buttons & VPAD_BUTTON_A ? actions[view.save_panel_choice] : hit;
             if (hit == UI_BACK || (buttons & VPAD_BUTTON_B)) {
                 view.account_panel = false;
             } else if (selected <= UI_ACCOUNT_GAMES && selected >= UI_ACCOUNT_ONLINE && count) {

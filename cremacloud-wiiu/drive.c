@@ -30,6 +30,7 @@
 #include <string.h>
 #include <strings.h>
 #include <stdint.h>
+#include <zlib.h>
 
 enum { CODE, TOKEN, UPLOAD, REPLACE_SLOT, LIST, DOWNLOAD, RENAME, TRASH, OPEN_BACKUP, EXPORT, APPLY, RECOVER, RETRY, DISCARD, VERSION_HISTORY, VERSION_COMPARE, MII_LOOKUP, RESTORE_PREFLIGHT };
 enum { DRIVE_DOWNLOAD_LIMIT = 0x7fffffff };
@@ -187,11 +188,17 @@ static int pending_page = -1, pending_library = -1;
 static bool pending_cloud_back;
 static unsigned cloud_library;
 unsigned drive_cloud_library(void) { return pending_library >= 0 ? (unsigned)pending_library : cloud_library; }
-const uint8_t *drive_cloud_mii(size_t index) {
+const uint8_t *drive_cloud_mii(size_t index,unsigned side) {
     if(view.page!=DRIVE_CLOUD||cloud_library!=DRIVE_LIB_ACCOUNTS||folder_depth||index>=view.count)
         return NULL;
     const CloudMii *entry=known_mii(file_ids[index]);
-    return entry&&entry->valid?entry->rgba:NULL;
+    return cloud_mii_picture(entry,side);
+}
+bool drive_cloud_account_pack(size_t index)
+{
+    if(view.page!=DRIVE_CLOUD||cloud_library!=DRIVE_LIB_ACCOUNTS||folder_depth||index>=view.count)return false;
+    const CloudMii *entry=known_mii(file_ids[index]);
+    return entry&&entry->all_with_saves;
 }
 
 bool drive_cloud_media(void) { return cloud_library == DRIVE_LIB_MEDIA; }
@@ -917,26 +924,100 @@ static bool cloud_record_text_valid(const char *text,size_t size)
     return depth==0 && !quote;
 }
 
-static bool cloud_mii_hash(const uint8_t *rgba,char hex[65]) {
+static bool cloud_mii_hash(const uint8_t *rgba,size_t bytes,char hex[65]) {
     unsigned char hash[32];
     mbedtls_sha256_context state;
     mbedtls_sha256_init(&state);
     bool good=mbedtls_sha256_starts_ret(&state,0)==0 &&
-              mbedtls_sha256_update_ret(&state,rgba,CLOUD_MII_BYTES)==0 &&
+              mbedtls_sha256_update_ret(&state,rgba,bytes)==0 &&
               mbedtls_sha256_finish_ret(&state,hash)==0;
     mbedtls_sha256_free(&state);
     if(good)for(unsigned i=0;i<32;++i)snprintf(hex+i*2,3,"%02x",hash[i]);
     return good;
 }
+/* Optional v2 is attached to the SAME hidden v1 marker, never to account
+ * credentials or an extra file. Compressed content is bounded and integrity-checked
+ * by its own digest plus the validated v1 avatar's exact profile/digest. */
+static bool cloud_mii_high_read(const cJSON *hi,const char *profile,const char *legacy,CloudMiiRaster *out)
+{
+    if(!cJSON_IsObject(hi)||strcmp(string(hi,"format"),CLOUD_MII_HIGH_FORMAT)||
+       strcmp(string(hi,"profile"),profile)||strcmp(string(hi,"legacySha256"),legacy))return false;
+    const cJSON *side=cJSON_GetObjectItemCaseSensitive(hi,"side"),
+        *length=cJSON_GetObjectItemCaseSensitive(hi,"bytes");
+    if(!cJSON_IsNumber(side)||side->valueint<CLOUD_MII_MIN_HIGH||side->valueint>CLOUD_MII_HIGH_SIDE||
+       side->valuedouble!=side->valueint||!cJSON_IsNumber(length)||
+       length->valueint<=0||length->valueint>CLOUD_MII_PACK_LIMIT||length->valuedouble!=length->valueint)return false;
+    unsigned n=(unsigned)length->valueint,edge=(unsigned)side->valueint;
+    const char *data=string(hi,"data");
+    if(strlen(data)!=cloud_mii_encoded_size(n))return false;
+    uint8_t *packed=malloc(n);
+    if(!packed)return false;
+    uLong consumed=n,raw=(uLong)edge*edge*4;
+    const uLong expected=raw;
+    char digest[65];
+    bool good=cloud_mii_decode_bytes(data,packed,n)&&
+        uncompress2(out->rgba,&raw,packed,&consumed)==Z_OK&&raw==expected&&consumed==n&&
+        cloud_mii_visible(out->rgba,raw)&&cloud_mii_hash(out->rgba,raw,digest)&&
+        !strcmp(string(hi,"sha256"),digest);
+    free(packed);
+    if(good)out->side=edge;
+    return good;
+}
+
+static cJSON *cloud_mii_high_write(const CloudMiiRaster *raster,const char *profile,const char *legacy)
+{
+    if(raster->side<CLOUD_MII_MIN_HIGH||raster->side>CLOUD_MII_HIGH_SIDE)return NULL;
+    uint8_t *packed=malloc(CLOUD_MII_PACK_LIMIT),*smaller=malloc(CLOUD_MII_HIGH_BYTES);
+    if(!packed||!smaller){free(packed);free(smaller);return NULL;}
+    unsigned side=raster->side;
+    const uint8_t *raw=raster->rgba;
+    uLongf bytes=CLOUD_MII_PACK_LIMIT;
+    while(compress2(packed,&bytes,raw,(uLong)side*side*4,Z_BEST_COMPRESSION)!=Z_OK){
+        /* Keep at least 64 real samples when available, with an upper bound
+         * well below the response buffer. Never enlarge a low-res original. */
+        if(side<=64){free(packed);free(smaller);return NULL;}
+        side=side>80?80:64;
+        cloud_mii_resample(raster->rgba,raster->side,raster->side,smaller,side,side);
+        raw=smaller;bytes=CLOUD_MII_PACK_LIMIT;
+    }
+    char digest[65],*encoded=malloc(cloud_mii_encoded_size(bytes)+1);
+    cJSON *obj=NULL;
+    if(encoded&&cloud_mii_hash(raw,(size_t)side*side*4,digest)){
+        cloud_mii_encode_bytes(packed,bytes,encoded);
+        obj=cJSON_CreateObject();
+        if(obj&&(!cJSON_AddStringToObject(obj,"format",CLOUD_MII_HIGH_FORMAT)||
+            !cJSON_AddStringToObject(obj,"profile",profile)||!cJSON_AddStringToObject(obj,"legacySha256",legacy)||
+            !cJSON_AddNumberToObject(obj,"side",side)||!cJSON_AddNumberToObject(obj,"bytes",bytes)||
+            !cJSON_AddStringToObject(obj,"sha256",digest)||!cJSON_AddStringToObject(obj,"data",encoded))){
+            cJSON_Delete(obj);obj=NULL;
+        }
+    }
+    free(encoded);free(packed);free(smaller);
+    return obj;
+}
+static bool cloud_mii_desc_valid(const char *text)
+{
+    const size_t n=strlen(text);
+    if(!n||n>CLOUD_MII_DESC_LIMIT||text[0]!='{'||text[n-1]!='}')return false;
+    /* v2 is a flat object of bounded Base64, numbers and simple strings. */
+    bool quote=false;
+    for(size_t i=1;i+1<n;++i){
+        unsigned char c=(unsigned char)text[i];
+        if(c<32||c=='\\')return false;
+        if(c=='"')quote=!quote;
+        else if(!quote&&(c=='{'||c=='}'||c=='['||c==']'))return false;
+    }
+    return !quote;
+}
 static void read_cloud_mii_record(const char *id,CloudMii *out) {
     memset(out,0,sizeof(*out));
     if(!safe_id(id)||strlen(id)>=sizeof(out->id))return;
     strcpy(out->id,id);
-    char url[650],record_id[160]="";
+    char url[650],record_id[160]="",*description=NULL;
     unsigned long bytes=0;
     snprintf(url,sizeof(url),"https://www.googleapis.com/drive/v3/files"
         "?q=%%27%s%%27%%20in%%20parents%%20and%%20trashed%%3Dfalse%%20and%%20name%%3D%%27"
-        DRIVE_META_NAME "%%27&fields=nextPageToken,files(id,name,mimeType,size)&pageSize=2",id);
+        DRIVE_META_NAME "%%27&fields=nextPageToken,files(id,name,mimeType,size,description)&pageSize=2",id);
     if(request_json(url,NULL)) {
         cJSON *doc=cJSON_Parse(response.body);
         const cJSON *files=cJSON_GetObjectItemCaseSensitive(doc,"files");
@@ -945,11 +1026,17 @@ static void read_cloud_mii_record(const char *id,CloudMii *out) {
         char *end=NULL;bytes=strtoul(size,&end,10);
         if(cJSON_IsArray(files)&&cJSON_GetArraySize(files)==1&&!*string(doc,"nextPageToken")&&
            !strcmp(string(entry,"name"),DRIVE_META_NAME)&&!strcmp(string(entry,"mimeType"),"text/plain")&&
-           *size&&end&&!*end&&bytes>0&&bytes<=8192&&safe_id(remote)&&strlen(remote)<sizeof(record_id))
+           *size&&end&&!*end&&bytes>0&&bytes<=8192&&safe_id(remote)&&strlen(remote)<sizeof(record_id)){
             strcpy(record_id,remote);
+            const char *desc=string(entry,"description");
+            if(cloud_mii_desc_valid(desc)){
+                description=malloc(strlen(desc)+1);
+                if(description)strcpy(description,desc);
+            }
+        }
         cJSON_Delete(doc);
     }
-    if(!*record_id||atomic_load(&cancel))return;
+    if(!*record_id||atomic_load(&cancel)){free(description);return;}
     snprintf(url,sizeof(url),"https://www.googleapis.com/drive/v3/files/%s?alt=media",record_id);
     if(request_json(url,NULL)&&response.size==bytes&&cloud_record_text_valid(response.body,response.size)) {
         cJSON *doc=cJSON_Parse(response.body);
@@ -958,13 +1045,29 @@ static void read_cloud_mii_record(const char *id,CloudMii *out) {
         const char *profile=string(details,"miiAvatarProfile"),*digest=string(details,"miiAvatarSha256");
         char expected[65];
         if(cJSON_IsNumber(schema)&&schema->valuedouble==1&&cJSON_IsObject(details)&&
-           !strcmp(string(details,"kind"),"account")&&!strcmp(string(details,"miiAvatarFormat"),CLOUD_MII_FORMAT)&&
-           cloud_mii_profile(profile)&&cloud_mii_decode(string(details,"miiAvatarData"),out->rgba)&&
-           cloud_mii_hash(out->rgba,expected)&&!strcmp(digest,expected)) {
-            strcpy(out->profile,profile);out->valid=true;
+           !strcmp(string(details,"kind"),"account")){
+            out->all_with_saves=!strcmp(string(details,"accountBundle"),"all-with-saves");
+            if(!strcmp(string(details,"miiAvatarFormat"),CLOUD_MII_FORMAT)&&cloud_mii_profile(profile)&&
+               cloud_mii_decode(string(details,"miiAvatarData"),out->rgba)&&
+               cloud_mii_hash(out->rgba,CLOUD_MII_BYTES,expected)&&!strcmp(digest,expected)) {
+                strcpy(out->profile,profile);out->valid=true;
+                CloudMiiRaster *high=malloc(sizeof(*high));
+                if(high){
+                    bool valid=cloud_mii_high_read(cJSON_GetObjectItemCaseSensitive(details,"miiAvatarHigh"),profile,digest,high);
+                    if(!valid&&description){
+                        cJSON *extra=cJSON_Parse(description);
+                        valid=cloud_mii_high_read(extra,profile,digest,high);
+                        cJSON_Delete(extra);
+                    }
+                    if(valid)cloud_mii_prepare(out,high->rgba,high->side);
+                    else cloud_mii_prepare(out,out->rgba,CLOUD_MII_SIDE);
+                    free(high);
+                }else cloud_mii_prepare(out,out->rgba,CLOUD_MII_SIDE);
+            }
         }
         cJSON_Delete(doc);
     }
+    free(description);
 }
 
 static void restore_origin_from_record(const char *id,cJSON *metadata)
@@ -1034,23 +1137,49 @@ static bool write_folder_metadata(const char *parent,const char *kind,const char
     }
     if(*size)cJSON_AddStringToObject(details,"sizeBytes",size);
     if(title_id && *title_id)cJSON_AddStringToObject(details,"titleId",title_id);
-    if(!strcmp(kind,"account")&&console_upload.account&&console_upload.count==1) {
-        uint8_t rgba[CLOUD_MII_BYTES];
-        char digest[65],profile[9];
-        char *encoded=malloc(CLOUD_MII_BASE64+1);
-        snprintf(profile,sizeof(profile),"%08x",(unsigned)console_upload.profiles[0].id);
-        if(encoded&&cloud_mii_profile(profile)&&saves_cloud_avatar(console_upload.profiles[0].id,rgba)&&cloud_mii_hash(rgba,digest)) {
-            cloud_mii_base64(rgba,encoded);
-            cJSON_AddStringToObject(details,"miiAvatarFormat",CLOUD_MII_FORMAT);
-            cJSON_AddStringToObject(details,"miiAvatarProfile",profile);
-            cJSON_AddStringToObject(details,"miiAvatarData",encoded);
-            cJSON_AddStringToObject(details,"miiAvatarSha256",digest);
+    cJSON *high=NULL;
+    if(!strcmp(kind,"account")&&console_upload.account){
+        if(console_upload.all_accounts&&console_upload.game_count)
+            cJSON_AddStringToObject(details,"accountBundle","all-with-saves");
+        if(console_upload.count==1){
+            CloudMiiRaster *raster=malloc(sizeof(*raster));
+            uint8_t rgba[CLOUD_MII_BYTES];
+            char digest[65],profile[9],*encoded=malloc(CLOUD_MII_BASE64+1);
+            snprintf(profile,sizeof(profile),"%08x",(unsigned)console_upload.profiles[0].id);
+            if(raster&&encoded&&cloud_mii_profile(profile)&&saves_cloud_avatar(console_upload.profiles[0].id,raster)){
+                cloud_mii_resample(raster->rgba,raster->side,raster->side,rgba,CLOUD_MII_SIDE,CLOUD_MII_SIDE);
+                if(cloud_mii_opaque(rgba)&&cloud_mii_hash(rgba,CLOUD_MII_BYTES,digest)){
+                    cloud_mii_base64(rgba,encoded);
+                    if(cJSON_AddStringToObject(details,"miiAvatarFormat",CLOUD_MII_FORMAT)&&
+                       cJSON_AddStringToObject(details,"miiAvatarProfile",profile)&&
+                       cJSON_AddStringToObject(details,"miiAvatarData",encoded)&&
+                       cJSON_AddStringToObject(details,"miiAvatarSha256",digest))
+                        high=cloud_mii_high_write(raster,profile,digest);
+                }
+            }
+            free(encoded);free(raster);
         }
-        free(encoded);
     }
-    char *body=cJSON_PrintUnformatted(doc);cJSON_Delete(doc);
-    if(!body){result=CURLE_OUT_OF_MEMORY;return false;}
-    if(strlen(body)>8192){cJSON_free(body);result=CURLE_WRITE_ERROR;return false;}
+    char *body=cJSON_PrintUnformatted(doc),*description=NULL;
+    if(high&&body){
+        /* Use v1 optional data only when the EXISTING 8192-byte reader limit
+         * remains satisfied, including the JSON syntax. Otherwise store it as
+         * the description on that hidden marker, preserving older readers. */
+        description=cJSON_PrintUnformatted(high);
+        if(description&&strlen(description)<=CLOUD_MII_DESC_LIMIT){
+            if(strlen(description)+strlen(body)+20<8192&&cJSON_AddItemToObject(details,"miiAvatarHigh",high)){
+                high=NULL;
+                char *extended=cJSON_PrintUnformatted(doc);
+                if(extended&&strlen(extended)<=8192){
+                    cJSON_free(body);body=extended;
+                    cJSON_free(description);description=NULL;
+                }else cJSON_free(extended);
+            }
+        }else{cJSON_free(description);description=NULL;}
+    }
+    cJSON_Delete(high);cJSON_Delete(doc);
+    if(!body){cJSON_free(description);result=CURLE_OUT_OF_MEMORY;return false;}
+    if(strlen(body)>8192){cJSON_free(body);cJSON_free(description);result=CURLE_WRITE_ERROR;return false;}
     snprintf(stage,sizeof(stage),"%s" CREAM_TEMP_DIR,mount_path);mkdir(stage,0777);
     snprintf(path,sizeof(path),"%s/drive-system-metadata.part",stage);
     FILE *f=fopen(path,"wb");bool good=f && fputs(body,f)>=0;
@@ -1059,7 +1188,28 @@ static bool write_folder_metadata(const char *parent,const char *kind,const char
     if(good)upload_blob(path,DRIVE_META_NAME,parent,NULL,"text/plain");
     else result=CURLE_WRITE_ERROR;
     remove(path);
-    return good && ok();
+    good=good&&ok();
+    /* The successful v1 upload is definitive. Polish is best-effort: a
+     * refusal never retries file creation or prevents the account backup.
+     * Cancel remains effective and the enclosing operation rolls back. */
+    if(good&&description&&!atomic_load(&cancel)){
+        cJSON *uploaded=cJSON_Parse(response.body);
+        const char *remote=string(uploaded,"id");
+        if(safe_id(remote)&&strlen(remote)<160){
+            char url[350];snprintf(url,sizeof(url),"https://www.googleapis.com/drive/v3/files/%s?fields=id",remote);
+            cJSON *patch=cJSON_CreateObject();
+            if(patch&&cJSON_AddStringToObject(patch,"description",description)){
+                char *json=cJSON_PrintUnformatted(patch);
+                if(json){const CURLcode previous=result;const long previous_http=http;
+                    request_method(url,json,"PATCH");result=previous;http=previous_http;cJSON_free(json);}
+            }
+            cJSON_Delete(patch);
+        }
+        cJSON_Delete(uploaded);
+    }
+    cJSON_free(description);
+    if(atomic_load(&cancel)){result=CURLE_ABORTED_BY_CALLBACK;return false;}
+    return good;
 }
 
 static bool ensure_folder(const char *parent, const char *name, char id[160])

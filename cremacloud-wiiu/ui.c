@@ -3659,8 +3659,12 @@ static int ui_touch_at(int x,int y,const UiView *view)
         if (view->account_panel && view->transfer.page == TRANSFER_NONE) {
             if (contains(saved_button,x,y)) return UI_BACK;
             const int actions[] = {UI_ACCOUNT_GAMES,UI_ACCOUNT_MARKED,UI_ACCOUNT_COMPLETE,UI_ACCOUNT_ONLINE};
-            for (unsigned i = 0; i < 4; ++i)
-                if (contains(save_panel_button(i),x,y)) return actions[i];
+            uint32_t ids[12];char names[12][64];
+            size_t count=saves_accounts(ids,names);
+            if(!count)return UI_NONE;
+            bool bulk=view->account_selected>=count;
+            for (unsigned i=0;i<(bulk?2u:4u);++i)
+                if (contains(save_panel_button(i),x,y)) return actions[bulk?i+2:i];
             return UI_NONE;
         }
         if (view->save_panel && view->transfer.page == TRANSFER_NONE) {
@@ -4053,7 +4057,7 @@ static void focus_line(Rect rect)
 
 typedef enum { ICON_NONE, ICON_LAN, ICON_CLOUD, ICON_TRAY, ICON_GEAR, ICON_SEARCH, ICON_SAVE, ICON_PHOTO,
     ICON_COPY, ICON_SEND, ICON_BACK, ICON_CHECK, ICON_STOP, ICON_PLAY, ICON_INFO, ICON_TRASH, ICON_HOME,
-    ICON_PHONE, ICON_TABLET, ICON_GAMEPAD, ICON_DESKTOP, ICON_NETWORK, ICON_BELL, ICON_STYLUS, ICON_PALETTE, ICON_SPEAKER, ICON_FOLDER, ICON_MOTION, ICON_EMPTY_MEDIA, ICON_EMPTY_PHOTO, ICON_EMPTY_VIDEO, ICON_PAD_B, ICON_EYE, ICON_EYE_OFF, ICON_SUN, ICON_MOON, ICON_REPEAT, ICON_VIBRATE, ICON_UPDATE, ICON_LANGUAGE, ICON_WIIU_CONSOLE, ICON_MII, ICON_COUNT } Icon;
+    ICON_PHONE, ICON_TABLET, ICON_GAMEPAD, ICON_DESKTOP, ICON_NETWORK, ICON_BELL, ICON_STYLUS, ICON_PALETTE, ICON_SPEAKER, ICON_FOLDER, ICON_MOTION, ICON_EMPTY_MEDIA, ICON_EMPTY_PHOTO, ICON_EMPTY_VIDEO, ICON_PAD_B, ICON_EYE, ICON_EYE_OFF, ICON_SUN, ICON_MOON, ICON_REPEAT, ICON_VIBRATE, ICON_UPDATE, ICON_LANGUAGE, ICON_WIIU_CONSOLE, ICON_MII, ICON_ACCOUNTS, ICON_ACCOUNT_PACK, ICON_COUNT } Icon;
 
 static bool icon_circle(float x, float y, float cx, float cy, float radius)
 {
@@ -4148,6 +4152,18 @@ static bool action_glyph(Icon icon, float x, float y)
             !icon_circle(x,y,.50f,.85f,.035f);
     case ICON_TABLET:
         return BOX(.17f,.09f,.83f,.91f,.10f) && !BOX(.25f,.18f,.75f,.82f,.03f);
+    case ICON_ACCOUNTS:
+    case ICON_ACCOUNT_PACK: {
+        /* Two people, not an arbitrary single account portrait. A compact
+         * save/archive base distinguishes the package containing games. */
+        const bool pack=icon==ICON_ACCOUNT_PACK;
+        float yy=pack?y/.70f:y;
+        const bool faces=icon_circle(x,yy,.38f,.27f,.155f)||icon_circle(x,yy,.70f,.31f,.125f);
+        const bool bodies=(icon_round_rect(x,yy,.12f,.47f,.62f,.78f,.14f)||
+                           icon_round_rect(x,yy,.64f,.50f,.91f,.76f,.10f));
+        return faces||bodies||(pack&&(BOX(.16f,.66f,.84f,.95f,.075f)&&
+               !BOX(.30f,.74f,.70f,.83f,.025f)));
+    }
     case ICON_MII: {
         /* Original portrait silhouette: swept fringe, oval cheeks and a
            small smile. Same coverage mask/palette as the native glyphs. */
@@ -4423,6 +4439,8 @@ static void device_icon(int x, int y, const char *type, uint32_t color, uint32_t
 
 static Icon shortcut_icon(const char *text)
 {
+    if(!strcmp(text,cc_text(CC_TX_ALL_ACCOUNT_SAVES_3950)))return ICON_ACCOUNT_PACK;
+    if(!strcmp(text,cc_text(CC_TX_ALL_ACCOUNTS_ONLY_3951)))return ICON_ACCOUNTS;
     if (strstr(text,"Sound") || strstr(text,"Vibration"))return ICON_SPEAKER;
     if (strstr(text,"Browse files") || strstr(text,"Folder"))return ICON_FOLDER;
     if (strstr(text,"Analyze") || strstr(text,"Search") || strstr(text,"Refresh") || strstr(text,"Find devices"))return ICON_SEARCH;
@@ -6491,6 +6509,7 @@ static void draw_save_panel(const UiView *view)
     unsigned left = elapsed < 200 ? 200-elapsed : 0;
     int offset = (int)(left*left*330/40000);
     const SaveItem *game = view->account_panel ? NULL : saves_game(view->game_selected);
+    bool bulk=false,available=true;
     Rect tile = {246-offset/3,166,216,190};
     card(tile,accent,cream);
     if (game) {
@@ -6499,18 +6518,26 @@ static void draw_save_panel(const UiView *view)
     } else if (view->account_panel) {
         uint32_t ids[12]; char names[12][64];
         size_t count = saves_accounts(ids,names);
-        if (view->account_selected < count)
+        available=count!=0;bulk=count&&view->account_selected>=count;
+        if(available&&!bulk)
             small_picture(tile.x+(tile.w-SAVE_ICON)/2,tile.y+8,SAVE_ICON,
-                          saves_account_picture(ids[view->account_selected], names[view->account_selected]),ICON_INFO);
-        save_title(tile,view->account_selected < count ? names[view->account_selected] : "Todas las cuentas");
+                          saves_account_picture(ids[view->account_selected], names[view->account_selected]),ICON_MII);
+        else if(bulk)action_icon(tile.x+(tile.w-56)/2,tile.y+25,7,
+                                 view->save_panel_choice==3?ICON_ACCOUNTS:ICON_ACCOUNT_PACK,accent);
+        save_title(tile,!available?cc_text(CC_TX_NO_ACCOUNTS_AVAILABLE_0631):bulk?
+                   cc_text(CC_TX_ALL_ACCOUNTS_1029):names[view->account_selected]);
     }
     card((Rect){505+offset,120,307,267},border,cream);
     label(521+offset,139,270,3,ink,view->account_panel ? cc_text(CC_TX_ACCOUNT_ACTIONS_0124) : cc_text(CC_TX_GAME_ACTIONS_0126));
-    const char *account_actions[]={cc_text(CC_TX_VIEW_SAVES_1050),cc_text(CC_TX_BACK_UP_SELECTION_0895),cc_text(CC_TX_ACCOUNT_AND_ALL_SAVES_0335),cc_text(CC_TX_ACCOUNT_ONLY_0986)};
-    for(unsigned i=0;i<4;++i) {
+    if(!available)return;
+    const char *account_actions[]={cc_text(CC_TX_VIEW_SAVES_1050),cc_text(CC_TX_BACK_UP_SELECTION_0895),
+        cc_text(bulk?CC_TX_ALL_ACCOUNT_SAVES_3950:CC_TX_ACCOUNT_AND_ALL_SAVES_0335),
+        cc_text(bulk?CC_TX_ALL_ACCOUNTS_ONLY_3951:CC_TX_ACCOUNT_ONLY_0986)};
+    for(unsigned i=0;i<(bulk?2u:4u);++i) {
         Rect rect=save_panel_button(i);
         rect.x+=offset;
-        shortcut_state(rect,account_actions[i],i==view->save_panel_choice);
+        const unsigned action=bulk?i+2:i;
+        shortcut_state(rect,account_actions[action],action==view->save_panel_choice);
     }
 }
 
@@ -6554,9 +6581,9 @@ static void draw_save_accounts(const UiView *view)
         if(sc_card_copy(r,idx,focused?accent:border,fill))continue;
         card(r,focused?accent:border,fill);
         if(idx==total) {
-            action_icon(r.x+62,r.y+51,4,ICON_SAVE,accent);
+            action_icon(r.x+(r.w-56)/2,r.y+42,7,ICON_ACCOUNT_PACK,accent);
             fit_label(r.x+10,r.y+156,r.w-20,2,ink,cc_text(CC_TX_ALL_ACCOUNTS_1029));
-            fit_label(r.x+10,r.y+189,r.w-20,1,muted,cc_text(CC_TX_COMPLETE_PACK_ONLINE_0739));
+            fit_label(r.x+10,r.y+189,r.w-20,1,muted,cc_text(CC_TX_ACCOUNT_PACK_HINT_3952));
         } else {
             SaveItem item={0};
             const uint32_t *pic=saves_account_picture(ids[idx],names[idx]);
@@ -10496,11 +10523,11 @@ static void cloud_action(Rect rect,const char *text)
                            rect.x+rect.w-text_x-3,2,ink,caption);
 }
 
-/* Validated 32x32 RGBA, no decode or I/O on the rendering thread. */
+/* Validated and filtered once on the worker, no resize or I/O during paint. */
 static void draw_cloud_mii_picture(const uint8_t *rgba,int x,int y,int side,uint32_t background) {
     if(!rgba)return;
     for(int row=0;row<side;++row)for(int col=0;col<side;++col) {
-        const uint8_t *p=rgba+((row*32/side)*32+col*32/side)*4;
+        const uint8_t *p=rgba+((size_t)row*side+col)*4;
         if(!p[3])continue;
         uint32_t color=((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8)|255;
         horizontal(x+col,y+row,1,icon_mix(background,color,p[3]));
@@ -10617,10 +10644,12 @@ static void draw_cloud_library(const UiView *view,const DriveView *d)
         int name_lines=(432-151-9-(3*step+8)-row-(3*step+1))/step;
         if(name_lines<1)name_lines=1;
         if(name_lines>5)name_lines=5;
-        const uint8_t *avatar=drive_cloud_mii(i);
+        const uint8_t *avatar=drive_cloud_mii(i,44);
+        bool bundle=drive_cloud_account_pack(i);
         if(avatar)draw_cloud_mii_picture(avatar,775,144,44,cream);
-        int y=151+cloud_wrap(left,151,avatar?w-95:w-32,2,ink,d->files[i],name_lines)+9;
-        if(avatar&&y<194)y=194;
+        else if(bundle)action_icon(777,146,5,ICON_ACCOUNT_PACK,accent);
+        int y=151+cloud_wrap(left,151,avatar||bundle?w-95:w-32,2,ink,d->files[i],name_lines)+9;
+        if((avatar||bundle)&&y<194)y=194;
         int a=cloud_field(left,y,col,d->listed_size[i]?cc_text(CC_TX_SIZE_AT_LAST_LISTING_1013):cc_text(CC_TX_SIZE_1011),d->sizes[i],cc_text(CC_TX_UNAVAILABLE_0629),1);
         int b=cloud_field(right,y,col,cc_text(CC_TX_SOURCE_DEVICE_0373),d->uploaded_from[i],cc_text(CC_TX_NOT_RECORDED_0645),2);
         y=(a>b?a:b)+8;
@@ -10690,8 +10719,9 @@ static void draw_cloud_library(const UiView *view,const DriveView *d)
             Rect area=sc_box(cloud_library_row(row));
             bool folder=d->kinds[i]==DRIVE_FOLDER || d->kinds[i]==DRIVE_SAVE_FOLDER;
             card(area,i==d->selected?accent:border,i==d->selected?beige:cream);
-            const uint8_t *avatar=drive_cloud_mii(i);
+            const uint8_t *avatar=drive_cloud_mii(i,32);
             if(avatar)draw_cloud_mii_picture(avatar,area.x+8,area.y+5,32,i==d->selected?beige:cream);
+            else if(drive_cloud_account_pack(i))action_icon(area.x+8,area.y+5,4,ICON_ACCOUNT_PACK,accent);
             else if (folder) {
                 pill((Rect){area.x+10,area.y+10,15,8},3,accent);
                 pill((Rect){area.x+10,area.y+15,26,17},3,accent);
@@ -10703,8 +10733,9 @@ static void draw_cloud_library(const UiView *view,const DriveView *d)
     }
     cloud_panel(cloud_library_details,focus==CLOUD_FOCUS_DETAILS);
     cloud_top_label(606,160,175,2,ink,cc_text(CC_TX_DETAILS_0368));
-    const uint8_t *detail_avatar=!loading&&d->selected<d->count?drive_cloud_mii(d->selected):NULL;
+    const uint8_t *detail_avatar=!loading&&d->selected<d->count?drive_cloud_mii(d->selected,28):NULL;
     if(detail_avatar)draw_cloud_mii_picture(detail_avatar,804,154,28,cream);
+    else if(!loading&&drive_cloud_account_pack(d->selected))action_icon(800,156,3,ICON_ACCOUNT_PACK,accent);
     else cloud_top_label(797,160,35,1,muted,cc_text(CC_TX_UTC_1257));
     if (loading) {
         cloud_skeleton_block((Rect){714,202,44,44});

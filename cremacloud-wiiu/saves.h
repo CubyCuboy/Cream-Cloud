@@ -4,6 +4,7 @@ struct CcCacheSweep;
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "cloud_mii.h"
 
 enum { SAVE_GRID_COVER=58, SAVE_ICON = 96, SAVE_GAME_LIMIT = 8192, SAVE_PROFILE_LIMIT = 128 };
 typedef struct {
@@ -43,7 +44,7 @@ void saves_warm_edges(size_t first,size_t visible,size_t total);
 const SaveItem *saves_game_by_title(uint64_t id);
 const uint32_t *saves_account_picture(uint32_t id, const char *name);
 /* Exact account avatar, freshly read from ACT or miiimg00.dat; never a guessed image. */
-bool saves_cloud_avatar(uint32_t id,uint8_t rgba[32*32*4]);
+bool saves_cloud_avatar(uint32_t id,CloudMiiRaster *out);
 bool saves_poll_icons(void);
 bool saves_thumbnails_loading(void);
 bool saves_select_game(size_t index);

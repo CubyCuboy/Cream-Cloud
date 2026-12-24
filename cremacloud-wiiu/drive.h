@@ -70,7 +70,8 @@ bool drive_cloud_loading(void);
 bool drive_upload_accounts(size_t selection, bool full, const char *network, const uint8_t *marked);
 bool drive_cloud_media(void);
 /* Stable until next drive_tick publication. Optional real account thumbnail. */
-const uint8_t *drive_cloud_mii(size_t index);
+const uint8_t *drive_cloud_mii(size_t index,unsigned side);
+bool drive_cloud_account_pack(size_t index);
 bool drive_trash_available(void);
 void drive_init(const char *mount, const char *executable);
 bool drive_tick(void);

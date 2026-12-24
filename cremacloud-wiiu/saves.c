@@ -338,7 +338,7 @@ static void resize_icon(const uint32_t *source, unsigned width, unsigned height,
     }
 }
 
-static bool decode_tga(const uint8_t *data, int size, uint32_t *original, uint32_t *pixels_out)
+static bool decode_tga_pixels(const uint8_t *data, int size, uint32_t *original,unsigned *w,unsigned *h)
 {
     if (size < 18 || data[1] || (data[2] != 2 && data[2] != 10)) return false;
     const bool rle = data[2] == 10;
@@ -367,7 +367,14 @@ static bool decode_tga(const uint8_t *data, int size, uint32_t *original, uint32
         }
         offset += (repeated ? 1 : count) * bytes;
     }
-    resize_icon(original, width, height, pixels_out);
+    *w=width;*h=height;
+    return true;
+}
+static bool decode_tga(const uint8_t *data,int size,uint32_t *original,uint32_t *pixels_out)
+{
+    unsigned width,height;
+    if(!decode_tga_pixels(data,size,original,&width,&height))return false;
+    resize_icon(original,width,height,pixels_out);
     return true;
 }
 
@@ -531,18 +538,26 @@ static void request_icon(size_t slot, size_t index)
     } else {cache[slot].retry_after=0;cache[slot].item.pending_icon=true;}
 }
 
-static bool decode_account_image(int bytes, uint32_t *out)
+static bool decode_account_raster(int bytes,unsigned *width,unsigned *height)
 {
-    if (decode_tga(image_data, bytes, mii_pixels, out)) return true;
+    if (decode_tga_pixels(image_data,bytes,mii_pixels,width,height)) return true;
     if (bytes <= 0) return false;
     png_image image = {.version = PNG_IMAGE_VERSION};
     bool decoded = png_image_begin_read_from_memory(&image, image_data, (size_t)bytes);
     image.format = PNG_FORMAT_RGBA;
     decoded = decoded && image.width && image.height && image.width <= ICON_MAX &&
               image.height <= ICON_MAX && png_image_finish_read(&image, NULL, mii_pixels, 0, NULL);
-    if (decoded) resize_icon(mii_pixels, image.width, image.height, out);
+    if(decoded){*width=image.width;*height=image.height;}
     png_image_free(&image);
     return decoded;
+}
+
+static bool decode_account_image(int bytes, uint32_t *out)
+{
+    unsigned width,height;
+    if(!decode_account_raster(bytes,&width,&height))return false;
+    resize_icon(mii_pixels,width,height,out);
+    return true;
 }
 
 static bool mii_from_source(size_t user, const char *cached, int bytes)
@@ -579,37 +594,44 @@ static bool mii_icon(size_t user)
     return found;
 }
 
-bool saves_cloud_avatar(uint32_t id,uint8_t rgba[CLOUD_MII_BYTES])
+static void cloud_avatar_source(int bytes,CloudMiiRaster *out,unsigned *best)
 {
-    if(!id || !rgba || !accounts_open || loading_catalog)return false;
-    uint32_t *pixels=malloc(SAVE_ICON*SAVE_ICON*sizeof(*pixels));
-    if(!pixels)return false;
-    bool found=false;
+    unsigned width,height;
+    if(bytes<=0||(size_t)bytes>sizeof(image_data)||
+       !decode_account_raster(bytes,&width,&height)||width*height<=*best)return;
+    /* ACT/TGA pixels are in native Wii U RGBA byte order; PNG decodes RGBA. */
+    CloudMiiRaster *candidate=malloc(sizeof(*candidate));
+    if(!candidate)return;
+    if(cloud_mii_make_square((const uint8_t *)mii_pixels,width,height,candidate)){
+        out->side=candidate->side;
+        memcpy(out->rgba,candidate->rgba,(size_t)out->side*out->side*4);
+        *best=width*height;
+    }
+    free(candidate);
+}
+
+bool saves_cloud_avatar(uint32_t id,CloudMiiRaster *out)
+{
+    if(!id||!out||!accounts_open||loading_catalog)return false;
+    out->side=0;
+    unsigned best=0;
     pthread_mutex_lock(&disk_cache_lock);
-    for(uint8_t slot=1;slot<=12 && !found;++slot) {
-        if(!act_occupied(slot) || act_id(slot)!=id)continue;
-        for(int type=0;type<=1 && !found;++type) {
+    for(uint8_t slot=1;slot<=12;++slot) {
+        if(!act_occupied(slot)||act_id(slot)!=id)continue;
+        for(int type=0;type<=1;++type) {
             size_t bytes=0;
             if(act_image(&bytes,image_data,sizeof(image_data),type,slot)==0 &&
-               bytes>0 && bytes<=sizeof(image_data) && act_id(slot)==id)
-                found=decode_account_image((int)bytes,pixels);
+               bytes>0&&bytes<=sizeof(image_data)&&act_id(slot)==id)
+                cloud_avatar_source((int)bytes,out,&best);
         }
         break;
     }
-    if(!found) {
-        char path[128];
-        snprintf(path,sizeof(path),"/vol/storage_mlc01/usr/save/system/act/%08x/miiimg00.dat",(unsigned)id);
-        const int bytes=read_icon_file(path,&account_command,image_data,sizeof(image_data));
-        if(bytes>0 && (size_t)bytes<=sizeof(image_data))found=decode_account_image(bytes,pixels);
-    }
-    if(found)for(unsigned y=0;y<CLOUD_MII_SIDE;++y)for(unsigned x=0;x<CLOUD_MII_SIDE;++x) {
-        const uint32_t color=pixels[(y*SAVE_ICON/CLOUD_MII_SIDE)*SAVE_ICON+x*SAVE_ICON/CLOUD_MII_SIDE];
-        uint8_t *dst=rgba+(y*CLOUD_MII_SIDE+x)*4;
-        dst[0]=color>>24;dst[1]=color>>16;dst[2]=color>>8;dst[3]=color;
-    }
+    char path[128];
+    snprintf(path,sizeof(path),"/vol/storage_mlc01/usr/save/system/act/%08x/miiimg00.dat",(unsigned)id);
+    const int bytes=read_icon_file(path,&account_command,image_data,sizeof(image_data));
+    cloud_avatar_source(bytes,out,&best);
     pthread_mutex_unlock(&disk_cache_lock);
-    free(pixels);
-    return found && cloud_mii_opaque(rgba);
+    return best!=0&&out->side!=0;
 }
 
 static void *load_account_picture(void *unused)
