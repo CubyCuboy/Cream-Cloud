@@ -129,9 +129,9 @@ static void shared_appearance_display(Rect r,const Palette *p,bool focus,unsigne
 static void settings_panel_row(Rect r,const Palette *p,bool focus,bool separator){
     if(focus){
         pill(r,material_radius(r,solid_style,true),icon_mix(p->surface,p->panel,160));
-        pill((Rect){r.x+3,r.y+6,3,r.h-12},1,p->primary);
+        pill((Rect){r.x+5,r.y+7,3,r.h-14},1,p->primary);
     }
-    if(separator)horizontal(r.x+8,r.y+r.h-1,r.w-16,icon_mix(p->surface,p->outline,190));
+    if(separator)horizontal(r.x+12,r.y+r.h-1,r.w-24,icon_mix(p->surface,p->outline,174));
 }
 static void settings_panel_choice(Rect r,const Palette *p,bool focus,bool selected,bool available){
     if(!available){pill(r,material_radius(r,solid_style,true),icon_mix(p->surface,p->panel,64));return;}
@@ -140,10 +140,10 @@ static void settings_panel_choice(Rect r,const Palette *p,bool focus,bool select
 }
 static void settings_panel_tile_contents(Rect r,const Palette *p,Icon icon,const char *title,const char *value){
     const int side=34;
-    pill((Rect){r.x+10,r.y+(r.h-side)/2,side,side},9,p->panel);
-    action_icon(r.x+18,r.y+(r.h-18)/2,2,icon,p->primary);
-    setup_copy((Rect){r.x+53,r.y+3,r.w-70,r.h/2-2},2,p->text,title,false);
-    setup_copy((Rect){r.x+53,r.y+r.h/2,r.w-70,r.h/2-3},1,p->secondary,value,false);
+    pill((Rect){r.x+12,r.y+(r.h-side)/2,side,side},9,p->panel);
+    action_icon(r.x+20,r.y+(r.h-18)/2,2,icon,p->primary);
+    setup_copy((Rect){r.x+55,r.y+4,r.w-71,r.h/2-3},2,p->text,title,false);
+    setup_copy((Rect){r.x+55,r.y+r.h/2,r.w-71,r.h/2-4},1,p->secondary,value,false);
 }
 static void settings_panel_tile(Rect r,const Palette *p,bool focus,Icon icon,const char *title,const char *value){
     settings_panel_row(r,p,focus,true);
@@ -165,13 +165,13 @@ static void shared_control_tile(Rect r,const Palette *p,bool focus,unsigned opti
         const bool active=input.style==(ControllerStyle)option;
         settings_panel_choice(r,p,focus,active,true);
         if(active){pill((Rect){r.x+3,r.y+8,4,r.h-16},2,p->primary);}
-        action_icon(r.x+10,r.y+10,2,ICON_GAMEPAD,p->primary);
-        setup_copy((Rect){r.x+34,r.y+4,r.w-67,27},2,p->text,cc_text_in(names[option],locale),false);
+        action_icon(r.x+12,r.y+10,2,ICON_GAMEPAD,p->primary);
+        setup_copy((Rect){r.x+36,r.y+4,r.w-69,27},2,p->text,cc_text_in(names[option],locale),false);
         if(active)action_icon(r.x+r.w-27,r.y+9,2,ICON_CHECK,p->success);
         const PadColors colors={p->panel,p->primary,p->text};
-        int step=(r.w-34)/5;
-        draw_pad_button_as(r.x+10,r.y+35,PAD_DOWN,colors,(ControllerStyle)option);
-        for(unsigned f=0;f<4;f++)draw_pad_button_as(r.x+10+(int)(f+1)*step,r.y+35,(PadButton)(PAD_A+f),colors,(ControllerStyle)option);
+        int step=(r.w-38)/5;
+        draw_pad_button_as(r.x+12,r.y+35,PAD_DOWN,colors,(ControllerStyle)option);
+        for(unsigned f=0;f<4;f++)draw_pad_button_as(r.x+12+(int)(f+1)*step,r.y+35,(PadButton)(PAD_A+f),colors,(ControllerStyle)option);
         return;
     }
     if(option==CONTROL_TOUCH_OPTION||option==CONTROL_REDUCE_MOTION){
@@ -196,22 +196,23 @@ static void shared_control_tile(Rect r,const Palette *p,bool focus,unsigned opti
     unsigned i=option-CONTROL_POINTER_SIZE,v=values[i];
     CcTextId value=option==CONTROL_POINTER_SIZE?sizes[v]:option==CONTROL_HOVER?(v==2?CC_TX_NORMAL_1234:v==1?CC_TX_LOW_0210:CC_TX_DISABLED_0348):levels[v];
     settings_panel_row(r,p,focus,option==CONTROL_TOUCH_TRAIL||option==CONTROL_TOUCH_CLICK||option==CONTROL_POINTER_SIZE||option==CONTROL_POINTER_TRAIL);
-    pill((Rect){r.x+10,r.y+12,34,34},9,p->panel);
-    action_icon(r.x+18,r.y+20,2,option>=CONTROL_TOUCH_TRAIL&&option<=CONTROL_TOUCH_VIBRATION?ICON_STYLUS:ICON_MOTION,p->primary);
+    pill((Rect){r.x+12,r.y+12,34,34},9,p->panel);
+    action_icon(r.x+20,r.y+20,2,option>=CONTROL_TOUCH_TRAIL&&option<=CONTROL_TOUCH_VIBRATION?ICON_STYLUS:ICON_MOTION,p->primary);
     /* The preview has its own quiet surface; title/value never compete for it. */
-    const Rect sample={r.x+r.w-57,r.y+8,47,r.h-16};
+    const Rect sample={r.x+r.w-59,r.y+8,47,r.h-16};
     pill(sample,9,p->panel);
-    setup_copy((Rect){r.x+53,r.y+4,r.w-118,26},2,p->text,cc_text_in(names[i],locale),false);
-    setup_copy((Rect){r.x+53,r.y+30,r.w-118,22},1,p->primary,cc_text_in(value,locale),false);
+    setup_copy((Rect){r.x+55,r.y+4,r.w-122,26},2,p->text,cc_text_in(names[i],locale),false);
+    setup_copy((Rect){r.x+55,r.y+30,r.w-122,22},1,p->primary,cc_text_in(value,locale),false);
     draw_input_sample(sample,option,v);
 }
 /* Internal section names use the 24pt title face, not the 16pt row face.
    The marker and divider use palette accents while the heading uses full
    text contrast, leaving the actual option labels quieter but readable. */
 static void settings_panel_heading(int x,int y,int width,const Palette *p,const char *title){
-    pill((Rect){x+1,y+7,4,23},2,p->primary);
-    setup_copy((Rect){x+14,y+2,width-20,31},3,p->text,title,false);
-    horizontal(x,y+SETTINGS_SECTION_H-2,width,p->outline);
+    material_header_band((Rect){x,y+1,width,SETTINGS_SECTION_H-4},p,p->surface,solid_style);
+    pill((Rect){x+8,y+7,4,22},2,p->primary);
+    setup_copy((Rect){x+20,y+3,width-32,SETTINGS_SECTION_H-7},3,p->text,title,false);
+    horizontal(x+12,y+SETTINGS_SECTION_H-2,width-24,p->outline);
 }
 static void shared_controls_headings(int x,int y,int width,const Palette *p,CcLanguageMode locale,int min_y,int max_y){
     const CcTextId labels[]={CC_TX_SETUP_BUTTON_SCHEME,CC_TX_CONTROL_ACCESSIBILITY,CC_TX_CONTROLS_STYLUS,CC_TX_CONTROLS_REMOTE};

@@ -38,6 +38,8 @@ static bool has(const char *s){for(unsigned i=0;i<n;++i)if(!strcmp(s,labels[i]))
 static void card(Rect r,uint32_t e,uint32_t f){(void)r;(void)e;(void)f;++panels;}
 static void horizontal(int x,int y,int w,uint32_t tone){assert(w>0);(void)x;(void)y;(void)tone;++dividers;}
 static uint32_t icon_mix(uint32_t a,uint32_t b,unsigned amount){return a;}
+static unsigned bands;
+static uint32_t material_header_band(Rect r,const Palette *p,uint32_t body,unsigned material){assert(r.w>100&&r.h>0);++bands;return appearance_section_fill(p,body);}
 enum {SETTINGS_SECTION_H=36};
 #define focus_line(...) ((void)0)
 #define shortcut_id(...) ((void)0)
@@ -70,10 +72,10 @@ int main(int argc,char **argv){
     choose(UI_LANGUAGE_SETTINGS_TILE);assert(view.settings_page==18 && view.settings_selected==1 && cue==SOUND_OPEN);
     assert(cc_language_mode()==CC_LANG_SPANISH); /* opening a tile must never cycle */
     n=0;draw_language_settings(&view);assert(has("Idioma") && has("Seleccionar aquí") && has("Select here") && has("English") && has("Español"));
-    assert(ui_settings_count(&view)==3 && panels==1 && dividers==3);
+    assert(ui_settings_count(&view)==3 && panels==1 && dividers==3 && bands==1);
     assert(has("Idioma de la experiencia"));
-    panels=dividers=n=0;pane_wide=true;draw_language_settings(&view);
-    assert(panels==1 && dividers==3 && has("English") && has("Español"));
+    panels=dividers=bands=n=0;pane_wide=true;draw_language_settings(&view);
+    assert(panels==1 && dividers==3 && bands==1 && has("English") && has("Español"));
     pane_wide=false;
     for(unsigned i=0;i<ui_settings_count(&view);++i){
         Rect r=language_choice(i);

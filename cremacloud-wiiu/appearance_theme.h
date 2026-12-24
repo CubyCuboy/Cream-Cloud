@@ -102,6 +102,39 @@ static inline const Palette *appearance_material_palette(unsigned index,bool dar
     return appearance_palette(index,dark);
 }
 
+/* Accent-relative cast: the HSV hue complement is reflected between the
+ * maximum/minimum RGB channels (180 degrees), compressed into a neutral,
+ * low-value shadow range. It stays a subtle complementary cast, never a
+ * saturated neon shadow, in either light or dark palettes. */
+static inline uint32_t appearance_shadow_cast(uint32_t primary,bool dark)
+{
+    unsigned rgb[]={primary>>24,primary>>16&255u,primary>>8&255u};
+    unsigned hi=rgb[0],lo=rgb[0];
+    for(unsigned i=1;i<3;++i){if(rgb[i]>hi)hi=rgb[i];if(rgb[i]<lo)lo=rgb[i];}
+    const unsigned chroma=hi-lo;
+    if(chroma<3)return dark?0x050505FF:0x292929FF;
+    unsigned span=dark?3+chroma/20:8+chroma/3;
+    if(span>(dark?10u:34u))span=dark?10:34;
+    const unsigned floor=dark?2:28;
+    uint32_t cast=255;
+    for(unsigned i=0;i<3;++i)cast|=(floor+((hi-rgb[i])*span+chroma/2)/chroma)<<(24-8*i);
+    return cast;
+}
+static inline uint32_t appearance_mix_tone(uint32_t a,uint32_t b,unsigned amount)
+{
+    uint32_t value=255;
+    for(unsigned shift=8;shift<=24;shift+=8)
+        value|=(((((a>>shift)&255u)*(255-amount)+((b>>shift)&255u)*amount)+127)/255)<<shift;
+    return value;
+}
+/* Section names sit on a quieter tinted band while the same panel's interior
+ * stays lighter. This is a flat internal fill, not another raised card. */
+static inline uint32_t appearance_section_fill(const Palette *p,uint32_t body)
+{
+    const bool dark=(p->base>>24)<128;
+    return appearance_mix_tone(body,dark?appearance_shadow_cast(p->primary,true):p->primary,dark?76:35);
+}
+
 /* Only append fields so older files still load. Missing values mean Claro and the original carousel. */
 static inline AppearancePrefs appearance_read(FILE *file)
 {

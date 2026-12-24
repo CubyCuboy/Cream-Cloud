@@ -3909,7 +3909,7 @@ static int rounded_opaque_inset(int radius,int edge)
     return radius;
 }
 /* Discrete rounded-rectangle distance profiles give a real soft cast without
- * a framebuffer blur. Each pixel is composited at most once, using <=5
+ * a framebuffer blur. Each pixel is composited at most once, using <=6
  * feather rings on the exterior. The opaque face is skipped entirely. */
 static bool shadow_bounds(Rect box,int radius,int y,int *lo,int *hi)
 {
@@ -3957,11 +3957,13 @@ static void shadow_outside(int lo,int hi,int y,int opaque_lo,int opaque_hi,uint3
 static void surface_shadow_profile(Rect rect,int radius,bool firm,bool dark)
 {
     if(material_shadow_skip||rect.w<16||rect.h<12)return;
-    static const unsigned soft_day[]={10,23,44,69,100,128},soft_night[]={13,29,59,89,132,176};
+    /* Small surfaces recede more gently: a wider penumbra with lower peak
+       opacity. Firm containers retain their deeper, tighter cast. */
+    static const unsigned soft_day[]={5,12,24,42,62,82,104},soft_night[]={7,16,32,56,84,114,146};
     static const unsigned hard_day[]={14,55,128,188},hard_night[]={19,77,156,220};
     const unsigned *alpha=firm?(dark?hard_night:hard_day):(dark?soft_night:soft_day);
-    const int feather=firm?3:5,offset=firm?5:2;
-    const uint32_t cast=dark?0x010204FF:0x392B24FF;
+    const int feather=firm?3:6,offset=firm?5:2;
+    const uint32_t cast=appearance_shadow_cast(accent,dark);
     Rect shifted={rect.x,rect.y+offset,rect.w,rect.h};
     int first=shifted.y-feather,last=shifted.y+shifted.h+feather;
     if(first<sc_clip.y)first=sc_clip.y;if(last>sc_clip.y+sc_clip.h)last=sc_clip.y+sc_clip.h;
@@ -3991,7 +3993,7 @@ static void surface_shadow_profile(Rect rect,int radius,bool firm,bool dark)
         }
     }
 }
-static bool large_surface(Rect r){return r.h>=82 && r.w>=145;}
+static bool large_surface(Rect r){return r.h>=100 && r.w>=145;}
 static void surface_shadow_material(Rect r,unsigned material,uint32_t backdrop,bool dark)
 {
     (void)backdrop; /* shadow is composited over the actual canvas/underlay */
@@ -4048,6 +4050,39 @@ static void card(Rect rect, uint32_t edge, uint32_t fill)
 {
     surface_shadow(rect,fill);
     material_face(rect,edge,fill,beige,solid_style,dark_mode,false,edge==accent);
+}
+/* A category band is part of its parent face. Each material retains its
+ * glass/flat/molded finish, but no extra drop-shadow or hit target is added. */
+static uint32_t material_header_band(Rect r,const Palette *p,uint32_t body,unsigned material)
+{
+    const uint32_t tone=appearance_section_fill(p,body);
+    const int radius=material_radius(r,material,true);
+    if(material==MATERIAL_AERO){
+        pill_shaded(r,radius,icon_mix(tone,body,38),tone,icon_mix(tone,body,12));
+    }else if(material==MATERIAL_ENAMEL && r.w>2*radius+2 && r.h>4){
+        pill(r,radius,icon_mix(tone,p->outline,95));
+        pill((Rect){r.x+1,r.y+1,r.w-2,r.h-2},radius>0?radius-1:0,tone);
+        horizontal(r.x+radius,r.y+2,r.w-2*radius,icon_mix(tone,body,76));
+    }else pill(r,radius,tone);
+    return tone;
+}
+/* The real home tile surface is reusable by the host pixel fixture. Content
+ * rectangles reserve at least ten native pixels around each visual group. */
+typedef struct {Rect icon,title,detail;uint32_t face,band;} HomeTileSurface;
+static HomeTileSurface launcher_tile_surface(Rect tile,const Palette *p,bool selected)
+{
+    const uint32_t fill=selected?icon_mix(p->surface,p->panel,70):p->surface;
+    card(tile,selected?p->primary:p->outline,fill);
+    Rect title={tile.x+10,tile.y+8,tile.w-20,35};
+    const uint32_t band=material_header_band(title,p,fill,solid_style);
+    Rect badge={title.x+6,title.y+4,27,27};
+    pill(badge,material_radius(badge,solid_style,true),icon_mix(band,fill,133));
+    /* Quiet lower-edge molded detail, outside the caption and description. */
+    for(unsigned k=0;k<3;++k)
+        pill((Rect){tile.x+tile.w-22-(int)k*5,tile.y+tile.h-7,3,2},1,icon_mix(fill,p->primary,selected?148:62));
+    return (HomeTileSurface){.icon={badge.x+2,badge.y+2,23,23},
+        .title={title.x+40,title.y+3,title.w-51,title.h-6},
+        .detail={tile.x+13,tile.y+48,tile.w-26,tile.h-59},.face=fill,.band=band};
 }
 
 static void focus_line(Rect rect)
@@ -10186,16 +10221,13 @@ static void draw_launcher(const UiView *view)
     for(unsigned i=0;i<6;++i) {
         Rect tile=home_tile(i);
         bool selected=i==view->home_selected;
-        uint32_t fill=selected?beige:cream;
-        card(tile,selected?accent:border,fill);
-        /* A small ticket-stamp around the icon, not a moving background. */
-        pill((Rect){tile.x+7,tile.y+5,34,34},10,icon_mix(fill,accent,31));
-        for(int k=0;k<5;++k)pill((Rect){tile.x+tile.w-17-7*k,tile.y+tile.h-7,3,2},1,icon_mix(fill,accent,65));
-        proto_glyph((Rect){tile.x+11,tile.y+10,24,24},proto_icons[icons[i]],24,ink);
-        char number[4];snprintf(number,sizeof(number),"%02u",i+1);
-        label(tile.x+tile.w-29,tile.y+9,23,1,accent,number);
-        fit_label(tile.x+11,tile.y+43,tile.w-22,2,ink,titles[i]);
-        fit_label(tile.x+11,tile.y+66,tile.w-22,1,muted,details[i]);
+        const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
+        /* Category title, optical icon bay and lighter description face form
+         * a single tactile tile. Keep its existing geometry and one focus. */
+        const HomeTileSurface skin=launcher_tile_surface(tile,p,selected);
+        proto_glyph(skin.icon,proto_icons[icons[i]],24,p->text);
+        setup_copy(skin.title,2,p->text,titles[i],false);
+        setup_copy(skin.detail,1,p->secondary,details[i],false);
     }
     draw_notch(view);
 }
@@ -13984,6 +14016,12 @@ static unsigned draw_nav_led(SDL_Renderer *out,const UiView *v,OSTime now)
     }
     SDL_SetRenderDrawBlendMode(out,mix);return calls;
 }
+static void capture_fill_gpu(void *ctx,Rect r,int radius,uint32_t color);
+static void shared_scroll_capsule(SDL_Renderer *out,Rect r,uint32_t color)
+{
+    const int radius=(r.w<r.h?r.w:r.h)/2;
+    if(out)capture_fill_gpu(out,r,radius,color);else pill(r,radius,color);
+}
 static unsigned draw_shared_scroll(SDL_Renderer *out,const UiView *v)
 {
     int k=sc_scope(v);if(!sc_gesture_type(k)||k==SC_LAN_MAP)return 0;
@@ -13996,18 +14034,13 @@ static unsigned draw_shared_scroll(SDL_Renderer *out,const UiView *v)
     Rect thumb=sc_rail_thumb(k,hot);
     if(!hot && sc_owner!=k && (k==SC_GALLERY||k==SC_RECEIVED) && gallery_scroll_visible(v))
         thumb.y=gallery_scroll_interpolated(OSGetSystemTime());
-    if(out) {
-        lan_render_fill(out,track,border);lan_render_fill(out,thumb,accent);
-        if(hot){
-            if(z->horiz)lan_render_fill(out,(Rect){thumb.x+thumb.w/2-1,thumb.y+3,2,thumb.h-6},ink);
-            else lan_render_fill(out,(Rect){thumb.x+3,thumb.y+thumb.h/2-1,thumb.w-6,2},ink);
-        }
-    }else{
-        pill(track,2,border);pill(thumb,hot?6:2,accent);
-        if(hot){
-            if(z->horiz)pill((Rect){thumb.x+thumb.w/2-1,thumb.y+3,2,thumb.h-6},1,ink);
-            else pill((Rect){thumb.x+3,thumb.y+thumb.h/2-1,thumb.w-6,2},1,ink);
-        }
+    /* Same rounded rail and grip in the GPU and software paths, for both
+       vertical/horizontal and narrow/wide states. No baked second track. */
+    const uint32_t track_tone=icon_mix(cream,border,146);
+    shared_scroll_capsule(out,track,track_tone);shared_scroll_capsule(out,thumb,accent);
+    if(hot){
+        if(z->horiz)shared_scroll_capsule(out,(Rect){thumb.x+thumb.w/2-1,thumb.y+3,2,thumb.h-6},ink);
+        else shared_scroll_capsule(out,(Rect){thumb.x+3,thumb.y+thumb.h/2-1,thumb.w-6,2},ink);
     }
     return hot?3:2;
 }

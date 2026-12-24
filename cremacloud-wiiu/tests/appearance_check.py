@@ -73,6 +73,16 @@ int main(void)
         }
         for(unsigned solid=0;solid<MATERIAL_COUNT;++solid) {
             for(unsigned dark=0;dark<2;++dark){
+                const Palette *style=appearance_material_palette(theme,dark!=0,solid);
+                const uint32_t cast=appearance_shadow_cast(style->primary,dark!=0);
+                unsigned rgb[]={style->primary>>24,style->primary>>16&255,style->primary>>8&255};
+                unsigned shadow[]={cast>>24,cast>>16&255,cast>>8&255};
+                for(unsigned a=0;a<3;++a)for(unsigned b=0;b<3;++b)
+                    if(rgb[a]>rgb[b])assert(shadow[a]<=shadow[b]); /* 180 degree hue reflection */
+                assert(light(cast)<light(style->base));
+                const uint32_t band=appearance_section_fill(style,style->surface);
+                assert(light(band)<light(style->surface) && contrast(band,style->text)>=4.5);
+                assert(contrast(band,style->primary)>=3.0);
                 AppearancePrefs desired={.theme=theme,.notch=53,.solid=solid,.dark=dark!=0};
                 FILE *file=tmpfile();
                 assert(file && appearance_write(file,desired));
@@ -99,7 +109,7 @@ int main(void)
     assert(!invalid.theme && invalid.solid && !invalid.notch && !invalid.dark);
     const AppearancePrefs malformed=parse("");
     assert(!malformed.theme && !malformed.solid && !malformed.notch && !malformed.dark);
-    puts("All Aero, Solid and Retro palette/mode pairs meet 4.5:1 on text tones, all 42 appearance combinations round-trip, and legacy preferences load.");
+    puts("All Aero, Solid and Retro palettes meet 4.5:1 on text, complementary casts and darker section bands, all 42 appearance combinations round-trip, and legacy preferences load.");
     return 0;
 }
 """

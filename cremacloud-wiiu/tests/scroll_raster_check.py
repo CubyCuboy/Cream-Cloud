@@ -9,8 +9,9 @@ code=r"""
 #include <string.h>
 #include <assert.h>
 #include <stdlib.h>
+#include <math.h>
 #include "appearance_theme.h"
-enum {WIDTH=330,HEIGHT=196,CAPTURE_STRIDE=WIDTH*3};
+enum {WIDTH=330,HEIGHT=246,CAPTURE_STRIDE=WIDTH*3};
 typedef struct{int x,y,w,h;}Rect;
 static uint32_t canvas[WIDTH*HEIGHT],reference[WIDTH*HEIGHT],accent=0xb3642aff,background=0xf4e9daff,beige=0xecd7c3ff,border=0x344658ff;
 
@@ -43,11 +44,12 @@ static void material_tests(void){
     const Rect small={40,25,130,40},large={40,20,210,110};
     sc_clip=(Rect){0,0,WIDTH,HEIGHT};sc_frame_only=false;
     paint(background);material_control(small,border,p->surface,p->panel,style,dark_mode,false);
-    unsigned soft[7];
-    for(int i=0;i<7;++i)soft[i]=rgb_sum(canvas[(small.y+small.h+i)*WIDTH+small.x+small.w/2]);
-    assert(soft[0]<rgb_sum(background)&&soft[6]<rgb_sum(background));
-    assert(soft[0]<=soft[3]&&soft[3]<=soft[6]&&soft[0]<soft[6]);
-    assert(canvas[(small.y+small.h+7)*WIDTH+small.x+small.w/2]==background);
+    unsigned soft[8];
+    for(int i=0;i<8;++i)soft[i]=rgb_sum(canvas[(small.y+small.h+i)*WIDTH+small.x+small.w/2]);
+    assert(soft[0]<rgb_sum(background));
+    for(unsigned i=1;i<8;++i)assert(soft[i]>=soft[i-1]);
+    assert(soft[0]<soft[6] && canvas[(small.y+small.h+8)*WIDTH+small.x+small.w/2]==background);
+    assert(canvas[(small.y+small.h)*WIDTH+small.x+small.w/2]==shadow_over(background,appearance_shadow_cast(p->primary,dark_mode),dark_mode?146:104));
     /* Feather a second, different underlay instead of stamping an opaque
        global-background strip. The same pixel keeps its actual base. */
     const uint32_t contact=canvas[(small.y+small.h)*WIDTH+small.x+small.w/2];
@@ -59,7 +61,8 @@ static void material_tests(void){
     for(int y=large.y+8;y<large.y+large.h-8;++y)
         for(unsigned i=0;i<4;++i)assert(contrast(canvas[y*WIDTH+large.x+large.w/2],text[i])>=4.5);
     unsigned hard=rgb_sum(canvas[(large.y+large.h)*WIDTH+large.x+large.w/2]);
-    assert(hard<soft[0] && canvas[(large.y+large.h+7)*WIDTH+large.x+large.w/2]!=background);
+    assert(hard<soft[0] && canvas[(large.y+large.h+6)*WIDTH+large.x+large.w/2]!=background);
+    assert(canvas[(large.y+large.h)*WIDTH+large.x+large.w/2]==shadow_over(background,appearance_shadow_cast(p->primary,dark_mode),dark_mode?220:188));
     assert(canvas[(large.y+large.h+8)*WIDTH+large.x+large.w/2]==background);
     /* The shadow, shape and material skin survive scrolling twice exactly,
        including AA corner compositing over a different patterned backdrop. */
@@ -77,6 +80,26 @@ static void material_tests(void){
         assert(canvas[(large.y+10)*WIDTH+large.x+large.w/2]==p->surface);
         assert(canvas[(large.y+large.h/2)*WIDTH+large.x+large.w/2]==p->surface);
     }
+    /* Real grouped header paint: the band stays darker and title/marker
+       legible; no shadow reaches the lighter interior or changes its face. */
+    paint(p->surface);
+    Rect head={50,20,200,34};
+    uint32_t band=material_header_band(head,p,p->surface,style);
+    assert(band==appearance_section_fill(p,p->surface));
+    for(int y=head.y+5;y<head.y+head.h-5;++y){uint32_t actual=canvas[y*WIDTH+head.x+head.w/2];
+        assert(luminance(actual)<luminance(p->surface) && contrast(actual,p->text)>=4.5 && contrast(actual,p->primary)>=3.0);}
+    assert(canvas[(head.y+head.h+1)*WIDTH+head.x+head.w/2]==p->surface);
+    /* Home uses these exact shared surfaces at both real pane widths and
+       retains the original 89 px tile height, with padded, disjoint text. */
+    for(unsigned wider=0;wider<2;++wider)for(unsigned focused=0;focused<2;++focused){
+        Rect tile={28,145,wider?259:218,89};paint(background);
+        HomeTileSurface home=launcher_tile_surface(tile,p,focused!=0);
+        assert(!large_surface(tile));
+        const Rect groups[]={home.icon,home.title,home.detail};
+        for(unsigned i=0;i<3;++i){Rect q=groups[i];assert(q.x>=tile.x+10&&q.y>=tile.y+8&&q.x+q.w<=tile.x+tile.w-10&&q.y+q.h<=tile.y+tile.h-10);}
+        assert(home.icon.x+home.icon.w<=home.title.x && home.title.y+home.title.h<home.detail.y);
+        assert(luminance(home.band)<luminance(home.face) && contrast(home.band,p->text)>=4.5 && contrast(home.face,p->secondary)>=4.5);
+    }
  }
  for(unsigned i=0;i<SC_CARD_SLOTS;++i)free(sc_cards[i].pixels);
 }
@@ -85,20 +108,24 @@ static void material_tests(void){
 static void preview(const char *path){
  FILE *f=fopen(path,"wb");assert(f);
  sc_clip=(Rect){0,0,WIDTH,HEIGHT};sc_frame_only=false;
- for(int mode=0;mode<2;++mode)for(unsigned style=0;style<MATERIAL_COUNT;++style){
-    const Palette *p=appearance_material_palette(0,mode!=0,style);
+ for(unsigned theme=0;theme<THEME_COUNT;++theme)for(int mode=0;mode<2;++mode)for(unsigned style=0;style<MATERIAL_COUNT;++style){
+    const Palette *p=appearance_material_palette(theme,mode!=0,style);
     solid_style=style;dark_mode=mode!=0;background=p->base;beige=p->panel;border=p->outline;accent=p->primary;
     if(style==MATERIAL_AERO){
         for(int y=0;y<HEIGHT;++y)horizontal(0,y,WIDTH,icon_mix(icon_mix(background,0xFFFFFFFF,dark_mode?10:112),icon_mix(background,accent,dark_mode?9:12),(unsigned)y*255/(HEIGHT-1)));
     }else paint(background);
     card((Rect){15,13,300,116},border,p->surface);
-    horizontal(31,75,268,p->outline);
-    pill((Rect){30,28,31,30},material_radius((Rect){30,28,31,30},style,true),p->panel);
-    horizontal(72,32,139,p->primary);horizontal(72,44,97,p->secondary);
+    const uint32_t band=material_header_band((Rect){25,23,280,36},p,p->surface,style);
+    pill((Rect){30,27,27,27},material_radius((Rect){30,27,27,27},style,true),icon_mix(band,p->surface,133));
+    horizontal(68,34,139,p->text);horizontal(68,45,97,p->primary);
+    horizontal(31,70,268,p->outline);
     material_control((Rect){26,88,128,29},border,p->surface,p->panel,style,dark_mode,false);
     material_control((Rect){174,88,128,29},accent,p->panel,p->surface,style,dark_mode,true);
-    material_control((Rect){50,148,108,32},border,p->surface,p->panel,style,dark_mode,false);
-    material_control((Rect){172,148,108,32},accent,p->panel,p->surface,style,dark_mode,true);
+    const HomeTileSurface home=launcher_tile_surface((Rect){56,145,218,89},p,true);
+    pill((Rect){home.icon.x+5,home.icon.y+5,13,13},material_radius((Rect){home.icon.x+5,home.icon.y+5,13,13},style,true),p->primary);
+    horizontal(home.title.x,home.title.y+7,home.title.w-13,p->text);
+    horizontal(home.detail.x,home.detail.y+7,home.detail.w-20,p->secondary);
+    horizontal(home.detail.x,home.detail.y+17,home.detail.w-76,p->secondary);
     for(int i=0;i<WIDTH*HEIGHT;++i){uint32_t c=canvas[i];fputc(c>>24,f);fputc(c>>16&255,f);fputc(c>>8&255,f);}
  }
  fclose(f);
@@ -128,23 +155,35 @@ with tempfile.TemporaryDirectory() as d:
     if len(sys.argv)==3 and sys.argv[1]=='--preview':
         from PIL import Image, ImageDraw, ImageFont
         raw=p/'surfaces.rgb';subprocess.run([str(p/exe),str(raw)],cwd=p,check=True)
-        data=raw.read_bytes();assert len(data)==330*196*3*6
+        data=raw.read_bytes();assert len(data)==330*246*3*42
         # Typography and labels only are added here; all styled surfaces are
         # emitted by the real renderer above, including opacity and bevels.
-        factor=2;w,h=330*factor,196*factor;gap=20;margin=30;head=100;label=38
+        factor=2;w,h=330*factor,246*factor;gap=20;margin=30;head=100;label=38
         page=Image.new('RGB',(3*w+2*gap+2*margin,head+2*(h+label)+gap+margin),'#202724')
         draw=ImageDraw.Draw(page)
         font_dir=Path(os.environ.get('WINDIR','C:/Windows'))/'Fonts'
         try: title=ImageFont.truetype(str(font_dir/'segoeuib.ttf'),34);small=ImageFont.truetype(str(font_dir/'segoeui.ttf'),20)
         except OSError:title=small=ImageFont.load_default()
         draw.text((margin,22),'CreamCloud  ·  Materiales del render nativo',font=title,fill='#f4f5ef')
-        draw.text((margin,65),'Comparación de panel firme y botones con sombra suave · raster real de host',font=small,fill='#bfcbc4')
+        draw.text((margin,65),'Panel, botones, encabezados y tarjeta de Inicio · raster real de host',font=small,fill='#bfcbc4')
         names=['Aero: cristal','Sólido: plano','Retro: carcasa']
         for row in range(2):
             for col in range(3):
-                i=row*3+col;start=i*330*196*3;frame=Image.frombytes('RGB',(330,196),data[start:start+330*196*3])
+                i=row*3+col;start=i*330*246*3;frame=Image.frombytes('RGB',(330,246),data[start:start+330*246*3])
                 x=margin+col*(w+gap);y=head+row*(h+label+gap)
                 draw.text((x,y),f'{names[col]}   /   '+('Oscuro' if row else 'Claro'),font=small,fill='#e0e9de')
                 page.paste(frame.resize((w,h),Image.Resampling.NEAREST),(x,y+label))
-        page.save(Path(sys.argv[2]))
-print('150 normal/scroll raster pairs identical; 42 material/palette/mode pairs with feathered buttons, deeper panels, actual underlay compositing and exact cache; large-card writes reduced by at least 30%.')
+        proof=Path(sys.argv[2]);page.save(proof)
+        # All hues at native sample scale: use the exact same rendered bytes.
+        w,h=330,246;gap=12;margin=20;label=28;head=54
+        all_page=Image.new('RGB',(6*w+5*gap+2*margin,head+7*(h+label+gap)+margin),'#202724')
+        draw=ImageDraw.Draw(all_page)
+        draw.text((margin,12),'CreamCloud · sombras complementarias y secciones en 42 combinaciones',font=title,fill='#f4f5ef')
+        themes=['Café','Verde','Azul','Neón','Pastel','Ámbar','Pizarra']
+        for th in range(7):
+            for j in range(6):
+                i=th*6+j;start=i*w*h*3;frame=Image.frombytes('RGB',(w,h),data[start:start+w*h*3]);x=margin+j*(w+gap);y=head+th*(h+label+gap)
+                draw.text((x,y),themes[th]+' / '+names[j%3]+(' · oscuro' if j>=3 else ' · claro'),font=small,fill='#e0e9de')
+                all_page.paste(frame,(x,y+label))
+        all_page.save(proof.with_name(proof.stem+'-42-palettes.png'))
+print('150 normal/scroll raster pairs identical; 42 material/palette/mode pairs with complementary casts, feathered small controls, firm panels, tinted headings/Inicio and exact cache; large-card writes reduced by at least 30%.')

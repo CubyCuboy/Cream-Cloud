@@ -13,9 +13,10 @@ assert 'pill(debug_rail' not in debug and 'contains(debug_rail,x,y)' not in debu
 assert 'if(ui_scroll_handle_at(view,x,y))return UI_NONE;' in ui
 assert 'if(ir.held || ir.grabbing)' in main
 assert 'ir_hold_target=UI_NONE;ir_issue_serial=0;ir_gallery.path[0]=0;' in main
-a=ui.index('static unsigned draw_shared_scroll(SDL_Renderer *out,const UiView *v)')
+a=ui.index('static void shared_scroll_capsule(SDL_Renderer *out,Rect r,uint32_t color)')
 b=ui.index('static unsigned draw_rest_wave',a)
 paint=ui[a:b]
+gpu=ui[ui.index("static void capture_fill_gpu(void *ctx,Rect r,int radius,uint32_t color)\n{"):ui.index("static void capture_drc_gpu_badge(")]
 code=r"""
 #include <stdint.h>
 #include <stdbool.h>
@@ -29,8 +30,8 @@ typedef struct{bool accepted;int x,y;} TouchFx;
 typedef struct{int k,ctx;Pointer controller_pointer;TouchFx touch_fx;} UiView;
 typedef void SDL_Renderer;
 enum{WIDTH=854,HEIGHT=480};
-static const uint32_t border=1,accent=2,ink=3;
-typedef struct{Rect r;uint32_t color;} Stroke;
+static const uint32_t border=0x796B61FF,accent=0x805436FF,ink=0x30231DFF,cream=0xFFFAF3FF;
+typedef struct{Rect r;uint32_t color;bool rounded;} Stroke;
 static Stroke painted[3];static unsigned calls;
 static void audio_scroll_step(bool h,int d){(void)h;(void)d;}
 #include "scroll_viewport.inc"
@@ -39,9 +40,18 @@ static int sc_context(const UiView *v){return v->ctx;}
 static unsigned OSGetSystemTime(void){return 0;}
 static bool gallery_scroll_visible(const UiView *v){return false;}
 static int gallery_scroll_interpolated(unsigned t){return 0;}
-static void pill(Rect r,int rad,uint32_t c){assert(calls<3&&r.w>0&&r.h>0);painted[calls++]=(Stroke){r,c};}
+static uint32_t icon_mix(uint32_t a,uint32_t b,unsigned k){uint32_t v=255;for(unsigned s=8;s<=24;s+=8)v|=((((a>>s&255)*(255-k)+(b>>s&255)*k+127)/255)<<s);return v;}
+static void pill(Rect r,int rad,uint32_t c){assert(calls<3&&r.w>0&&r.h>0);painted[calls++]=(Stroke){r,c,rad>=2};}
 static void lan_render_fill(SDL_Renderer *out,Rect r,uint32_t c){pill(r,0,c);}
-""" + paint + r"""
+typedef Rect SDL_Rect;static uint32_t gpu_color;
+static int SDL_SetRenderDrawColor(SDL_Renderer *out,unsigned char r,unsigned char g,unsigned char b,unsigned char a){gpu_color=((uint32_t)r<<24)|((uint32_t)g<<16)|((uint32_t)b<<8)|a;return 0;}
+static int SDL_RenderFillRects(SDL_Renderer *out,const SDL_Rect *rows,int n){
+    assert(n>0 && calls<3);int l=WIDTH,t=HEIGHT,rr=-100,bb=-100;
+    for(int i=0;i<n;++i){Rect q=rows[i];assert(q.w>0&&q.h>0);if(q.x<l)l=q.x;if(q.y<t)t=q.y;if(q.x+q.w>rr)rr=q.x+q.w;if(q.y+q.h>bb)bb=q.y+q.h;}
+    bool rounded=false;for(int i=0;i<n;++i)if(rows[i].y==t&&rows[i].w<rr-l)rounded=true;
+    painted[calls++]=(Stroke){{l,t,rr-l,bb-t},gpu_color,rounded};return 0;
+}
+""" + gpu + paint + r"""
 static void draw_test(UiView *v,Rect r,int visible,int count,bool horizontal){
  int per=1,pitch=30;
  sc_open(v->k,r,pitch,per,visible,horizontal,count,0);sc_close();
@@ -50,12 +60,12 @@ static void draw_test(UiView *v,Rect r,int visible,int count,bool horizontal){
  assert(calls==(overflow?2:0)); /* exactly one track plus one thumb */
  if(!overflow)return;
  Rect rail=sc_track(v->k,&r),thumb=sc_rail_thumb(v->k,false);
- assert(!memcmp(&rail,&painted[0].r,sizeof(Rect)) && painted[0].color==border);
- assert(!memcmp(&thumb,&painted[1].r,sizeof(Rect)) && painted[1].color==accent);
+ assert(!memcmp(&rail,&painted[0].r,sizeof(Rect)) && painted[0].color==icon_mix(cream,border,146) && painted[0].rounded);
+ assert(!memcmp(&thumb,&painted[1].r,sizeof(Rect)) && painted[1].color==accent && painted[1].rounded);
  int x=horizontal?rail.x+4:rail.x+2,y=horizontal?rail.y+2:rail.y+4;
  v->controller_pointer=(Pointer){true,x,y};calls=0;
  assert(draw_shared_scroll((SDL_Renderer*)1,v)==3&&calls==3);
- assert(painted[1].r.w==(horizontal?thumb.w:thumb.w+8)&&painted[1].r.h==(horizontal?thumb.h+8:thumb.h));
+ assert(painted[1].r.w==(horizontal?thumb.w:thumb.w+8)&&painted[1].r.h==(horizontal?thumb.h+8:thumb.h)&&painted[1].rounded);
  assert(ui_scroll_handle_at(v,x,y));
  assert(ui_scroll_begin(v,2,x,y,1));
  int oldx=x,oldy=y;
@@ -66,10 +76,10 @@ static void draw_test(UiView *v,Rect r,int visible,int count,bool horizontal){
  assert(ui_scroll_release(2,31,false)&&!sc_pan.down&&sc_pan.v==0);
  assert(!ui_scroll_lock_pointer(2,&x,&y));
  sc_reset();v->controller_pointer=(Pointer){0};
- calls=0;assert(draw_shared_scroll(NULL,v)==2&&calls==2);
+ calls=0;assert(draw_shared_scroll(NULL,v)==2&&calls==2&&painted[0].rounded&&painted[1].rounded);
  /* Software/capture follows the same single geometry. */
  v->touch_fx=(TouchFx){true,oldx,oldy};calls=0;
- assert(draw_shared_scroll(NULL,v)==3&&calls==3);v->touch_fx=(TouchFx){0};
+ assert(draw_shared_scroll(NULL,v)==3&&calls==3&&painted[1].rounded);v->touch_fx=(TouchFx){0};
 }
 int main(void){
  UiView v={SC_INPUT_SETTINGS,1};
@@ -120,4 +130,4 @@ with tempfile.TemporaryDirectory() as tmp:
     exe='check.exe' if os.name=='nt' else 'check'
     cmd=['cl','/nologo','/utf-8','/std:c11','/I'+str(root),'check.c'] if shutil.which('cl') else ['cc','-std=c11','-I',str(root),'check.c','-lm','-o',exe]
     subprocess.run(cmd,cwd=p,check=True);subprocess.run([str(p/exe)],cwd=p,check=True)
-print('Each shared rail: one track, one thumb, optional grip mark, same hit target on TV/DRC/software; clamped drag, no jump, inert overflow-free view.')
+print('Each shared rail: rounded GPU/software track and thin/wide thumb, optional grip mark, same hit target on TV/DRC/software; clamped drag, no jump, inert overflow-free view.')
