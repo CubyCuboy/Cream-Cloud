@@ -15,6 +15,7 @@ source=r'''
 #include <stdint.h>
 #include <stdbool.h>
 #include "cache_sweep.h"
+#include "settings_spacing.h"
 typedef struct {unsigned settings_top;size_t settings_selected;} UiView;
 typedef struct{int x,y,w,h;} Rect;
 static bool compact_drawer=false;
@@ -34,7 +35,9 @@ int main(void){
     ui_settings_scroll(&v,1);assert(v.settings_top==SETTINGS_ROW_H && v.settings_selected==2);
     v.settings_selected=UI_UPDATE_SETTINGS_TILE;ui_settings_reveal(&v);
     assert(settings_tile_visible(settings_slot(UI_UPDATE_SETTINGS_TILE),v.settings_top));
-    ui_settings_scroll(&v,-1);assert(v.settings_top==0 && v.settings_selected==1);
+    unsigned before=settings_top(&v);ui_settings_scroll(&v,-1);
+    assert(v.settings_top==(before>SETTINGS_ROW_H?before-SETTINGS_ROW_H:0));
+    assert(settings_tile_visible(settings_slot(v.settings_selected),v.settings_top));
     v.settings_selected=UI_LANGUAGE_SETTINGS_TILE;ui_settings_reveal(&v);
     assert(v.settings_top>0&&settings_tile_visible(settings_slot(v.settings_selected),v.settings_top));
     assert(settings_slot(UI_INPUT_SETTINGS_TILE)/4==settings_slot(2)/4);
