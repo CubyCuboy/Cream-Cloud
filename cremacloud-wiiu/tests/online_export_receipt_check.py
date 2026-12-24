@@ -8,7 +8,8 @@ page=(root/'online_export_settings.inc').read_text('utf8')
 modal=(root/'online_export_modal.inc').read_text('utf8')
 assert 'if(page==6){draw_online_settings(view);return;}' in ui
 assert 'if(view->online_exporting){sc_close();draw_online_export(view);return;}' in ui
-assert 'if(v->online_exporting||update_view()->phase==UPDATE_READY)return SC_NONE' in ui
+scope_guard=ui[ui.index('static int sc_scope(const UiView *v){'):].split('return SC_NONE;',1)[0]
+assert 'v->online_exporting' in scope_guard and 'update_view()->phase==UPDATE_READY' in scope_guard and '||' in scope_guard
 assert 'if(ui_update_sheet(view)||view->online_exporting)return -1;' in ui
 assert 'sc_open(' not in page and 'sc_open(' not in modal
 assert 'online_show_until' not in main # terminal result displayed at actual completion
