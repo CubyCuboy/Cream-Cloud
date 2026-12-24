@@ -20,10 +20,14 @@ typedef struct {int x,y;bool visible,clicked,grab_block;} Cursor;
 static UpdateView doc;
 static const UpdateView *update_view(void){return &doc;}
 static struct { bool settings_open,queue_open,workspace_nav,resting,alerts_modal,update_notes_full,update_confirm;
- unsigned settings_page,cache_page; char settings_notice[30]; Cursor controller_pointer;int touch_fx;}view;
+ unsigned settings_page,cache_page,rest_progress,rest_arc_progress; char settings_notice[30]; Cursor controller_pointer;int touch_fx;}view;
 static struct {uint32_t trigger; VPADTouchData tpNormal;}pad;
 static bool restart_supported,update_exit_requested,update_ready_presented,update_ready_touch,graphics=true,pad_sample=true,network,ac,dirty,touch_enabled=true,busy_now;
 static int globals,returns,aborts,calibrates;
+typedef struct {unsigned source;bool settled;} RestHold;
+static RestHold rest_hold,remote_rest_hold;
+static void rest_abort_hold(RestHold*h){h->settled=true;}
+static void audio_rest_fill(bool enabled){assert(!enabled);}
 static uint32_t external_buttons;
 static Cursor ir;
 static void ui_scroll_abort(int id){assert(id==1||id==2);aborts++;}
@@ -58,8 +62,10 @@ int main(void){
  step();assert(globals==1);
  doc.phase=UPDATE_READY;pad.trigger=~0u;pad.tpNormal=(VPADTouchData){50,60,1};
  view.update_notes_full=view.workspace_nav=view.queue_open=view.resting=view.alerts_modal=true;
+ view.rest_progress=10;view.rest_arc_progress=240;
  step();assert(returns==0&&globals==1&&aborts==2&&view.settings_open&&view.settings_page==16);
  assert(!view.update_notes_full&&!view.workspace_nav&&!view.queue_open&&!view.resting&&!view.alerts_modal);
+ assert(!view.rest_progress&&!view.rest_arc_progress&&rest_hold.settled&&remote_rest_hold.settled);
  pad.trigger=~(uint32_t)VPAD_BUTTON_A;external_buttons=pad.trigger;step();assert(!returns&&calibrates==0);
  pad.tpNormal.touched=0;step();pad.tpNormal=(VPADTouchData){40,20,1};step();assert(!returns&&calibrates==1);
  pad.tpNormal.touched=0;step();pad.tpNormal=(VPADTouchData){50,60,1};touch_enabled=false;step();assert(!returns);

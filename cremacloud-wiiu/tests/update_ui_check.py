@@ -27,7 +27,7 @@ static bool compact_drawer;
 typedef struct {
     bool update_confirm,update_notes_full,update_notes_current,update_notes_from_offer,home,settings_open;unsigned cache_page,update_layer;
     size_t settings_selected,update_scroll;
-    unsigned settings_page;
+    unsigned settings_page,rest_progress,rest_arc_progress;
     char settings_notice[120];
 } UiView;
 enum { UI_NONE=-1, UI_BACK=-2,UI_UP_DIAG=-3100,UI_UPDATE_NOTES_INSTALLED=-3110,UI_UPDATE_RESTART=-3111,UI_UPDATE_VERSION_PREV=-3112,UI_UPDATE_VERSION_NEXT=-3113,UPDATE_LAYER_OFFER=1, VPAD_BUTTON_B=1, VPAD_BUTTON_A=2,
@@ -35,6 +35,10 @@ enum { UI_NONE=-1, UI_BACK=-2,UI_UP_DIAG=-3100,UI_UPDATE_NOTES_INSTALLED=-3110,U
 enum { SOUND_BACK,SOUND_MOVE,SOUND_ERROR,SOUND_START,SOUND_OPEN,SOUND_ACCEPT,SOUND_TAB };
 static void audio_play(int sound) {(void)sound;}
 static void home_menu_protect(void){}
+typedef struct {unsigned source;bool settled;} RestHold;
+static RestHold rest_hold,remote_rest_hold;
+static void rest_abort_hold(RestHold*h){h->settled=true;}
+static void audio_rest_fill(bool enabled){assert(!enabled);}
 static bool system_exit,update_exit_requested,update_restart_requested,restart_supported;
 static UiView view;
 static UpdateView doc;
