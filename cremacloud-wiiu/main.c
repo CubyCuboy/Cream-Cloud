@@ -907,7 +907,7 @@ static bool cache_tick(uint64_t now)
     maintenance=(CcCacheSweep){0};maintenance_wait=0;return true;
 }
 
-enum { REST_HOLD_MS = 3000, REST_DISPLAY_POLL_MS=160 };
+enum { REST_HOLD_MS = 3000, REST_HOLD_AUDIO_DELAY_MS=150, REST_DISPLAY_POLL_MS=160 };
 
 /* Only restore a mode this app actually acquired; HOME/exit leave the TV alone. */
 static bool rest_wake_gamepad(bool *owned)
@@ -953,6 +953,18 @@ static RestInput rest_input(RestHold *hold,uint64_t now,bool allowed,
     }
     return result;
 }
+/* A tap still uses the controller's ordinary shortcut. Only a sustained
+ * physical, Wiimote or touch press arms the separate existing fill voice;
+ * the gesture, fill/ring response, and three-second threshold are unchanged. */
+static bool rest_audio_ready(const RestHold *hold,const RestInput *input,uint64_t now)
+{
+    return input->filling && hold->source && !hold->settled && now>=hold->started_ms &&
+        now-hold->started_ms>=REST_HOLD_AUDIO_DELAY_MS;
+}
+/* Input-owning sheets can bypass rest_input entirely. Consume a hold
+ * already in flight until release, so a delayed sound cannot arm behind
+ * the sheet or on its dismissal. */
+static void rest_abort_hold(RestHold *hold){if(hold->source)hold->settled=true;}
 static char saved_search_previous[sizeof(view.query)];
 static uint64_t saved_search_feedback_after;
 
@@ -2775,6 +2787,8 @@ int main(int argc, char **argv)
                     file_browser_view()->loading || saves_background_busy() || audio_picker_busy();
                 dirty|=update_input(requested,0,&network,&ac,busy);
             }
+            rest_abort_hold(&rest_hold);rest_abort_hold(&remote_rest_hold);audio_rest_fill(false);
+            if(view.rest_progress||view.rest_arc_progress){view.rest_progress=view.rest_arc_progress=0;dirty=true;}
             /* The return action has fenced all further input. Leave the tick
              * immediately so the terminal screen is painted before any more
              * work or worker joins. */
@@ -3248,6 +3262,8 @@ int main(int argc, char **argv)
         ir.grabbing=ir_drawer_grip || ir_rail_grip || (ir_scroll && ir.grabbing && !gamepad_action);
         view.controller_pointer=ir;
         if(view.online_exporting){
+            rest_abort_hold(&rest_hold);rest_abort_hold(&remote_rest_hold);audio_rest_fill(false);
+            if(view.rest_progress||view.rest_arc_progress){view.rest_progress=view.rest_arc_progress=0;dirty=true;}
             const unsigned phase=online_job.active?atomic_load(&online_phase):view.online_export_phase;
             const OnlineExportAction action=online_export_action(phase,online_job.active,
                 atomic_load_explicit(&online_done,memory_order_acquire),view.online_export_cancel_requested,
@@ -3262,6 +3278,8 @@ int main(int argc, char **argv)
             hit=UI_NONE;buttons=0;goto update_input_finished;
         }
         if(view.cloud && (drive_view()->restoring || drive_view()->restore_finished)){
+            rest_abort_hold(&rest_hold);rest_abort_hold(&remote_rest_hold);audio_rest_fill(false);
+            if(view.rest_progress||view.rest_arc_progress){view.rest_progress=view.rest_arc_progress=0;dirty=true;}
             const DriveView *result=drive_view();
             if(!result->restoring){
                 if(result->restore_failed){
@@ -3273,6 +3291,8 @@ int main(int argc, char **argv)
             goto update_input_finished;
         }
         if(ui_update_sheet(&view)){
+            rest_abort_hold(&rest_hold);rest_abort_hold(&remote_rest_hold);audio_rest_fill(false);
+            if(view.rest_progress||view.rest_arc_progress){view.rest_progress=view.rest_arc_progress=0;dirty=true;}
             /* Foreground owns ALL actions, not just touches. Never open a notch,
                rest screen, diagnostics or sidebar behind a confirmation. */
             if(ir.visible&&(ir.clicked||ir.held||ir.grab_block||ir.grabbing)&&!gamepad_action)buttons&=~VPAD_BUTTON_A;
@@ -3345,7 +3365,7 @@ int main(int argc, char **argv)
         if(graphics) {
             /* Do not take over + inside keyboards, destructive confirmations or overlays. */
             const bool media_foreground=view.gallery && view.media_detail && !view.settings_open;
-            const bool can_rest = !view.drop_plan && !view.alerts_modal && !(view.settings_open && view.settings_page==UI_NOTCH_PREVIEW_PAGE) && view.rest_display.phase==REST_DISPLAY_LIVE && !view.rest_pour_started && !view.queue_open &&
+            const bool can_rest = !view.setup.active && !view.drop_plan && !view.alerts_modal && !(view.settings_open && view.settings_page==UI_NOTCH_PREVIEW_PAGE) && view.rest_display.phase==REST_DISPLAY_LIVE && !view.rest_pour_started && !view.queue_open &&
                 !view.offer_open && !view.delete_dialog && (!view.target || media_foreground) && !view.lan_ip_open &&
                 (!view.saved || !view.save_search) && (!view.cloud || (!view.drive_rename_open && !view.upload_prompt_step)) &&
                 (!view.files_open || !view.file_delete) && (!view.settings_open || !view.music_remove) &&
@@ -3371,9 +3391,11 @@ int main(int argc, char **argv)
             if(!remote_rest.mute_plus && wiimote_plus_pressed && external_plus_kind!=CC_PAD_REMOTE && !gamepad_action)
                 buttons|=VPAD_BUTTON_PLUS;
             if(rest.short_plus && !view.resting)buttons |= VPAD_BUTTON_PLUS;
-            /* A single idempotent audio state covers both input sources,
-             * including the first frame at 0%, cancellation and completion. */
-            audio_rest_fill(!(rest.enter || remote_rest.enter) && (rest.filling || remote_rest.filling));
+            /* One idempotent voice, armed only after a short intentional
+             * hold. Early release, canceled gesture or disconnect is silent. */
+            audio_rest_fill(!(rest.enter || remote_rest.enter) &&
+                (rest_audio_ready(&rest_hold,&rest,rest_ms) ||
+                 rest_audio_ready(&remote_rest_hold,&remote_rest,rest_ms)));
             const unsigned hold_progress=rest.progress>remote_rest.progress?rest.progress:remote_rest.progress;
             view.rest_arc_progress=rest.arc_progress>remote_rest.arc_progress?rest.arc_progress:remote_rest.arc_progress;
             if(hold_progress!=view.rest_progress) {

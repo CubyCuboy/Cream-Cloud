@@ -50,7 +50,8 @@ assert 'card(' not in cup and 'label(' not in cup
 hud = extract(ui, 'static void draw_rest_controls_layer(SDL_Renderer *out', 'static void draw_launcher')
 assert 'rest_cup_draw(out,rest_hold_button,cup_progress,view->resting);' in hud
 assert "draw_rest_key(out,key,view->resting,view->rest_progress!=0,view->controller_kind<4,false);" in hud
-assert "audio_rest_fill(!(rest.enter || remote_rest.enter) && (rest.filling || remote_rest.filling));" in main
+assert "audio_rest_fill(!(rest.enter || remote_rest.enter) &&" in main
+assert "rest_audio_ready(&rest_hold,&rest,rest_ms)" in main and "rest_audio_ready(&remote_rest_hold,&remote_rest,rest_ms)" in main
 assert "touch_started_in_saves = !touch_rest_held" in main
 assert "draw_rest_logo(out" not in cup and "rest_glyph_draw(out,false" in cup
 assert "const bool chord=view->wiimote_control;" in hud
@@ -85,28 +86,40 @@ int main(void)
     RestHold h={0};
     RestInput r=rest_input(&h,1000,true,true,true,false,false,false);
     assert(r.mute_plus && !r.enter && !r.short_plus && r.progress==0 && r.filling);
+    assert(!rest_audio_ready(&h,&r,1000));
+    r=rest_input(&h,1149,true,false,true,false,false,false);
+    assert(r.filling&&!rest_audio_ready(&h,&r,1149));
+    r=rest_input(&h,1150,true,false,true,false,false,false);
+    assert(r.filling&&rest_audio_ready(&h,&r,1150));
     r=rest_input(&h,2500,true,false,true,false,false,false);
     assert(r.mute_plus && !r.enter && r.progress==50 && r.arc_progress==1200 && r.filling);
     r=rest_input(&h,3999,true,false,true,false,false,false);
     assert(!r.enter && r.progress==99 && r.arc_progress==2399);
     r=rest_input(&h,4000,true,false,true,false,false,false);
     assert(r.enter && r.progress==0 && !r.filling);
+    assert(!rest_audio_ready(&h,&r,4000));
     assert(!rest_input(&h,4200,false,false,true,false,false,false).enter);
     assert(!rest_input(&h,4300,false,false,false,true,false,false).short_plus);
 
     /* A quick tap keeps the original shortcut, an actual disconnect does not. */
     assert(rest_input(&h,6000,true,true,true,false,false,false).mute_plus);
-    assert(rest_input(&h,6030,true,false,false,true,false,false).short_plus);
+    r=rest_input(&h,6030,true,false,false,true,false,false);
+    assert(r.short_plus&&!rest_audio_ready(&h,&r,6030));
     assert(rest_input(&h,7000,true,true,true,false,false,false).mute_plus);
     assert(!rest_input(&h,7030,true,false,false,false,false,false).short_plus);
     assert(!rest_input(&h,7100,false,true,true,false,false,false).mute_plus);
 
     /* Swiping off the touch target cancels, and going back without retapping does not restart. */
-    rest_input(&h,8000,true,false,false,false,true,true);
+    r=rest_input(&h,8000,true,false,false,false,true,true);
+    assert(!rest_audio_ready(&h,&r,8000));
+    r=rest_input(&h,8149,true,false,false,false,false,true);
+    assert(!rest_audio_ready(&h,&r,8149));
+    r=rest_input(&h,8150,true,false,false,false,false,true);
+    assert(rest_audio_ready(&h,&r,8150));
     r=rest_input(&h,9500,true,false,false,false,false,true);
     assert(r.progress==50 && r.filling);
     r=rest_input(&h,9600,true,false,false,false,false,false);
-    assert(!r.enter && !r.filling);
+    assert(!r.enter && !r.filling && !rest_audio_ready(&h,&r,9600));
     assert(!rest_input(&h,12000,true,false,false,false,false,true).enter);
     rest_input(&h,14000,true,false,false,false,true,true);
     assert(rest_input(&h,17000,true,false,false,false,false,true).enter);
@@ -116,6 +129,13 @@ int main(void)
     assert(!rest_input(&h,23500,false,false,true,false,false,false).enter);
     assert(!rest_input(&h,27000,true,false,true,false,false,false).enter);
     assert(!rest_input(&h,28000,true,false,false,true,false,false).short_plus);
+    r=rest_input(&h,29000,true,true,true,false,false,false);
+    assert(!rest_audio_ready(&h,&r,29000));
+    rest_abort_hold(&h);
+    r=rest_input(&h,29200,true,false,true,false,false,false);
+    assert(!r.filling&&!rest_audio_ready(&h,&r,29200));
+    assert(!rest_input(&h,33000,true,false,true,false,false,false).enter);
+    assert(!rest_input(&h,33010,true,false,false,true,false,false).short_plus);
 
     unsigned f,t;
     rest_phase(0,false,&f,&t); assert(f==0 && t==0);
@@ -124,9 +144,13 @@ int main(void)
     /* Wiimote uses independent RestHold; no lateral menu on press or after a consumed hold. */
     RestHold remote={0};
     r=rest_input(&remote,100000,true,true,true,false,false,false);
-    assert(r.mute_plus && !r.short_plus && !r.enter);
+    assert(r.mute_plus && !r.short_plus && !r.enter && !rest_audio_ready(&remote,&r,100000));
+    r=rest_input(&remote,100149,true,false,true,false,false,false);
+    assert(!rest_audio_ready(&remote,&r,100149));
+    r=rest_input(&remote,100150,true,false,true,false,false,false);
+    assert(rest_audio_ready(&remote,&r,100150));
     r=rest_input(&remote,100230,true,false,false,true,false,false);
-    assert(r.short_plus && !r.enter);
+    assert(r.short_plus && !r.enter && !rest_audio_ready(&remote,&r,100230));
     assert(!rest_input(&remote,100250,true,false,false,false,false,false).short_plus);
     assert(!rest_input(&remote,101000,true,true,true,false,false,false).enter);
     assert(rest_input(&remote,104000,true,false,true,false,false,false).enter);

@@ -6,6 +6,7 @@
 #include "input_preferences.h"
 #include "control_dpad.h"
 #include "rest_steam.h"
+#include "brand_cup_art.h"
 #include <errno.h>
 #include "file_browser.h"
 #include "ui.h"
@@ -97,7 +98,8 @@ static Rect rockola_exclude(Rect row){return (Rect){row.x+row.w-90,row.y+5,84,ro
 #include "rest_skin_masks.inc"
 typedef struct {SDL_Texture *texture;unsigned key;uint32_t a,b,c;} RestGlyph;
 static RestGlyph rest_glyphs[2][2];
-static SDL_Texture *rest_steam_layers[2];
+static SDL_Texture *rest_steam_layers[2],*rest_brand_steam_layers[2];
+static RestGlyph rest_brand_cups[2];
 static unsigned rest_gpu_progress=101,rest_gpu_lid=256,rest_gpu_arc=2401;
 static bool hud_touch_visible,hud_warning_visible;
 static int hud_x,hud_y;
@@ -1561,6 +1563,10 @@ void ui_shutdown(void)
         rest_plus[output+2].surface=NULL;
         if(rest_steam_layers[output])SDL_DestroyTexture(rest_steam_layers[output]);
         rest_steam_layers[output]=NULL;
+        if(rest_brand_steam_layers[output])SDL_DestroyTexture(rest_brand_steam_layers[output]);
+        rest_brand_steam_layers[output]=NULL;
+        if(rest_brand_cups[output].texture)SDL_DestroyTexture(rest_brand_cups[output].texture);
+        rest_brand_cups[output]=(RestGlyph){0};
     }
     for(unsigned output=0;output<2;++output)for(unsigned kind=0;kind<2;++kind) {
         if(rest_glyphs[output][kind].texture)SDL_DestroyTexture(rest_glyphs[output][kind].texture);
@@ -9684,12 +9690,69 @@ static void rest_glyph_draw(SDL_Renderer *out,bool eye,int x,int y,unsigned valu
     }
 }
 
+/* Preserve the Welcome cup's full original silhouette at logical HUD
+ * scale. Paint only the branded cup pixels, not its pale cloud backing. */
+static Rect rest_brand_body(Rect r)
+{
+    return (Rect){r.x+(r.w-REST_CUP_SHOWN_W)/2,r.y+14,REST_CUP_SHOWN_W,19};
+}
+static void brand_cup_pixels(uint32_t *pixels,unsigned progress,uint32_t base,uint32_t liquid)
+{
+    for(unsigned y=0;y<BRAND_CUP_H;++y){
+        const uint32_t color=icon_mix(base,liquid,brand_cup_fill(y,progress));
+        for(unsigned x=0;x<BRAND_CUP_W;++x)
+            pixels[y*BRAND_CUP_W+x]=(color&0xffffff00u)|brand_cup_alpha(rest_art,x,y);
+    }
+}
+/* Box sampling retains thin original strokes/bean cutout in the software
+ * fallback instead of dropping them at a nearest-neighbor downsample. */
+static void brand_cup_cpu(const uint32_t *pixels,Rect dest)
+{
+    for(int y=0;y<dest.h;++y)for(int x=0;x<dest.w;++x){
+        unsigned ar=0,ag=0,ab=0,alpha=0,n=0;
+        for(unsigned sy=(unsigned)y*BRAND_CUP_H/dest.h;sy<(unsigned)(y+1)*BRAND_CUP_H/dest.h;++sy)
+            for(unsigned sx=(unsigned)x*BRAND_CUP_W/dest.w;sx<(unsigned)(x+1)*BRAND_CUP_W/dest.w;++sx){
+                const uint32_t v=pixels[sy*BRAND_CUP_W+sx];const unsigned a=v&255u;
+                alpha+=a;ar+=(v>>24)*a;ag+=((v>>16)&255u)*a;ab+=((v>>8)&255u)*a;++n;
+            }
+        if(!alpha||!n)continue;
+        const int xx=dest.x+x,yy=dest.y+y;
+        if(xx<0||xx>=WIDTH||yy<0||yy>=HEIGHT)continue;
+        const uint32_t c=(ar/alpha)<<24|(ag/alpha)<<16|(ab/alpha)<<8|255u;
+        if(capture){if(alpha/n>=128)horizontal(xx,yy,1,c);}
+        else canvas[yy*WIDTH+xx]=over_text(canvas[yy*WIDTH+xx],c,alpha/n);
+    }
+}
+static bool rest_brand_cup_draw(SDL_Renderer *out,Rect r,unsigned progress,uint32_t base,uint32_t liquid)
+{
+    if(!rest_art)return false;
+    const Rect dest=rest_brand_body(r);
+    uint32_t pixels[BRAND_CUP_W*BRAND_CUP_H];
+    if(!out){brand_cup_pixels(pixels,progress,base,liquid);brand_cup_cpu(pixels,dest);return true;}
+    RestGlyph *entry=&rest_brand_cups[out==pad_renderer];
+    if(!entry->texture){
+        entry->texture=SDL_CreateTexture(out,SDL_PIXELFORMAT_RGBA8888,SDL_TEXTUREACCESS_STREAMING,
+            BRAND_CUP_W,BRAND_CUP_H);entry->key=UINT_MAX;
+        if(!entry->texture)return false;
+        SDL_SetTextureBlendMode(entry->texture,SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(entry->texture,SDL_ScaleModeLinear);
+    }
+    if(entry->key!=progress||entry->a!=base||entry->b!=liquid){
+        brand_cup_pixels(pixels,progress,base,liquid);
+        if(SDL_UpdateTexture(entry->texture,NULL,pixels,BRAND_CUP_W*4)!=0)return false;
+        entry->key=progress;entry->a=base;entry->b=liquid;
+    }
+    SDL_Rect target={dest.x,dest.y,dest.w,dest.h};
+    return SDL_RenderCopy(out,entry->texture,NULL,&target)==0;
+}
 static void rest_cup_draw(SDL_Renderer *out,Rect r,unsigned progress,bool returning)
 {
     uint32_t line=returning?0xfff4e6ff:ink;
     uint32_t hollow=returning?icon_mix(0x161319ff,accent,70):cream;
     uint32_t liquid=returning?icon_mix(accent,0xffdfb1ff,80):icon_mix(cream,accent,201);
-    rest_glyph_draw(out,false,r.x+(r.w-REST_CUP_SHOWN_W)/2,r.y+1,returning?100-progress:progress,line,hollow,liquid);
+    const unsigned amount=returning?100-progress:progress;
+    if(!rest_brand_cup_draw(out,r,amount,icon_mix(line,accent,48),liquid))
+        rest_glyph_draw(out,false,r.x+(r.w-REST_CUP_SHOWN_W)/2,r.y+1,amount,line,hollow,liquid);
 }
 
 /* One HUD serves the TV, GamePad and software renderer; no page paints a second cup. */
@@ -10044,10 +10107,61 @@ static void draw_rest_key(SDL_Renderer *out,Rect area,bool resting,bool held,boo
     SDL_RenderCopy(out,rest_plus[slot].surface,NULL,&target);
 }
 
+/* Cache all the real steam silhouettes in one small texture per display.
+ * Frame selection/tint requires no decoding, no upload and no page repaint. */
+static bool rest_brand_steam(SDL_Renderer *out,Rect cup,unsigned fill,uint64_t ms,uint32_t tone)
+{
+    if(!rest_art)return false;
+    const BrandSteamPose pose=brand_steam_pose(ms,(notch_options&NOTCH_REDUCE_MOTION)!=0);
+    const Rect body=rest_brand_body(cup);
+    const Rect dest={body.x+(BRAND_STEAM_X-BRAND_CUP_X)*body.w/BRAND_CUP_W,
+        cup.y,BRAND_STEAM_W*body.w/BRAND_CUP_W,15};
+    const unsigned strength=150u+(fill>100u?100u:fill)*105u/100u;
+    if(!out){
+        for(int y=0;y<dest.h;++y)for(int x=0;x<dest.w;++x){
+            unsigned sum=0,n=0;
+            for(unsigned sy=(unsigned)y*BRAND_STEAM_H/dest.h;sy<(unsigned)(y+1)*BRAND_STEAM_H/dest.h;++sy)
+                for(unsigned sx=(unsigned)x*BRAND_STEAM_W/dest.w;sx<(unsigned)(x+1)*BRAND_STEAM_W/dest.w;++sx){
+                    sum+=brand_steam_alpha(rest_art,pose.first,sx,sy)*(255-pose.blend)+
+                         brand_steam_alpha(rest_art,pose.second,sx,sy)*pose.blend;++n;
+                }
+            const unsigned a=n?sum*strength/(n*255u*255u):0;
+            if(a)hud_pixel(dest.x+x,dest.y+y,tone,a);
+        }
+        return true;
+    }
+    SDL_Texture **slot=&rest_brand_steam_layers[out==pad_renderer];
+    if(!*slot){
+        const unsigned tw=BRAND_ATLAS_COLS*BRAND_STEAM_W,th=3u*BRAND_STEAM_H;
+        uint32_t *pixels=malloc((size_t)tw*th*4);
+        if(!pixels)return false;
+        for(unsigned frame=0;frame<BRAND_ATLAS_FRAMES;++frame)
+            for(unsigned y=0;y<BRAND_STEAM_H;++y)for(unsigned x=0;x<BRAND_STEAM_W;++x)
+                pixels[(frame/BRAND_ATLAS_COLS*BRAND_STEAM_H+y)*tw+frame%BRAND_ATLAS_COLS*BRAND_STEAM_W+x]=
+                    0xffffff00u|brand_steam_alpha(rest_art,frame,x,y);
+        *slot=SDL_CreateTexture(out,SDL_PIXELFORMAT_RGBA8888,SDL_TEXTUREACCESS_STATIC,tw,th);
+        if(*slot&&SDL_UpdateTexture(*slot,NULL,pixels,tw*4)!=0){SDL_DestroyTexture(*slot);*slot=NULL;}
+        free(pixels);
+        if(!*slot)return false;
+        SDL_SetTextureBlendMode(*slot,SDL_BLENDMODE_BLEND);SDL_SetTextureScaleMode(*slot,SDL_ScaleModeLinear);
+    }
+    SDL_SetTextureColorMod(*slot,tone>>24,tone>>16,tone>>8);
+    const SDL_Rect target={dest.x,dest.y,dest.w,dest.h};
+    const unsigned frames[]={pose.first,pose.second},weights[]={255-pose.blend,pose.blend};
+    for(unsigned i=0;i<2;++i){
+        if(!weights[i])continue;
+        const SDL_Rect src={frames[i]%BRAND_ATLAS_COLS*BRAND_STEAM_W,
+            frames[i]/BRAND_ATLAS_COLS*BRAND_STEAM_H,BRAND_STEAM_W,BRAND_STEAM_H};
+        SDL_SetTextureAlphaMod(*slot,(Uint8)(strength*weights[i]/255u));
+        SDL_RenderCopy(out,*slot,&src,&target);
+    }
+    return true;
+}
 static void rest_steam(SDL_Renderer *out,Rect cup,unsigned fill,uint64_t ms)
 {
     if(!fill)return;
     const uint32_t tone=dark_mode?icon_mix(0xfff3e5ff,accent,32):icon_mix(ink,accent,106);
+    if(rest_brand_steam(out,cup,fill,ms,tone))return;
     if(notch_options&NOTCH_REDUCE_MOTION)ms=0; /* Still steam follows the liquid level. */
     SDL_Texture *texture=NULL;
     if(out) {
