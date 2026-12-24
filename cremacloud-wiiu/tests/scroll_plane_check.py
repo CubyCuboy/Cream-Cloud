@@ -21,7 +21,9 @@ assert 'hover_gpu(out);' in ui and 'hover_probe=true' in ui and 'ui_touch(x,y,vi
 assert 'sc_hit=prev_hit;sc_hit_first=prev_first;sc_mapped_base=prev_base;sc_dock_target=prev_target' in ui
 assert 'audio_pointer_hover(control_prefs.hover==1);sound_after=' in ui and 'ms-next<period' in ui
 assert 'sc_output_px!=sc_pos())return false' in ui
-assert 'if(sc_card_copy(r,idx,focused?accent:border,fill))continue;\n        card(r,' in ui
+assert 'if(sc_card_copy(r,idx,focused?accent:border,fill)){' in ui
+assert 'sc_card_store(r,idx); /* Cache the card without the live favorite marker. */' in ui
+assert 'if(favorite)draw_favorite_star(r.x+r.w-28,r.y+10);' in ui
 code=r"""
 #include <assert.h>
 #include <stdint.h>
