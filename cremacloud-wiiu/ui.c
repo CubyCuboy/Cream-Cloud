@@ -132,7 +132,7 @@ static unsigned rest_gpu_progress=101,rest_gpu_lid=256,rest_gpu_arc=2401;
 static bool hud_touch_visible,hud_warning_visible;
 static int hud_x,hud_y;
 static struct {SDL_Texture *surface;uint32_t fore,back,mark;} stylus_notice[2];
-static struct {SDL_Texture *surface;unsigned key;uint32_t foreground,background,outline;} clock_cache[2];
+static struct {SDL_Texture *surface;unsigned key,material;uint32_t foreground,background,outline;} clock_cache[2];
 static struct {SDL_Texture *surface;uint32_t face,edge,legend;unsigned style;} rest_plus[4];
 #include "prototype_art.inc"
 static const Rect offer_review = {540, 132, 260, 38};
@@ -833,6 +833,7 @@ typedef struct {TTF_Font *font;char text[16];uint8_t w,h,alpha[BADGE_MASK_W*BADG
 static BadgeMask badge_masks[BADGE_MASK_SLOTS];static unsigned badge_mask_next;
 static TTF_Font *body_font;
 static TTF_Font *title_font;
+static TTF_Font *heading_font_hd,*heading_caption_hd;
 enum { CLOCK_RASTER_SCALE=3 };
 static TTF_Font *clock_font,*clock_small_font;
 
@@ -861,6 +862,10 @@ static void init_fonts(const char *sd_mount)
     memset(badge_masks,0,sizeof(badge_masks));badge_mask_next=0;
     body_font = open_font(custom_font, BODY_FONT_PT);
     title_font = open_font(custom_font, TITLE_FONT_PT);
+    heading_font_hd=open_font(custom_font,TITLE_FONT_PT*2);
+    heading_caption_hd=open_font(custom_font,BODY_FONT_PT*2);
+    if(heading_font_hd)TTF_SetFontHinting(heading_font_hd,TTF_HINTING_LIGHT);
+    if(heading_caption_hd)TTF_SetFontHinting(heading_caption_hd,TTF_HINTING_LIGHT);
     clock_font = open_font(custom_font,14*CLOCK_RASTER_SCALE);
     clock_small_font = open_font(custom_font,10*CLOCK_RASTER_SCALE);
 }
@@ -1152,12 +1157,28 @@ static uint32_t hover_stroke_color(HcStroke stroke){
        generic white halo. Dark mode mixes toward the current visible ink. */
     return stroke.highlight?icon_mix(accent,dark_mode?ink:0xFFFFFFFF,stroke.highlight):accent;
 }
-static void hover_gpu_line(SDL_Renderer *out,HcStroke stroke){
-    HcPoint v[HC_POINTS];SDL_Point p[HC_POINTS];
-    int n=hc_material_contour(hover_box,hover_radius,stroke.inset,hover_stepped,v);
+static void hover_gpu_shape(SDL_Renderer *out,Rect box,int radius,bool stepped,HcStroke stroke){
     uint32_t tone=hover_stroke_color(stroke);
+    if(!stepped){
+        HcAA v[HC_AA_POINTS*HC_AA_LANES];int indices[HC_AA_INDEXES];
+        int count=hc_aa_mesh(box,radius,stroke.inset,v,indices);
+        if(count>0){
+            SDL_Vertex verts[HC_AA_POINTS*HC_AA_LANES];
+            for(unsigned i=0;i<HC_AA_POINTS*HC_AA_LANES;i++){
+                verts[i]=(SDL_Vertex){{v[i].x,v[i].y},
+                    {(Uint8)(tone>>24),(Uint8)(tone>>16),(Uint8)(tone>>8),(Uint8)(stroke.opacity*v[i].coverage/255u)},
+                    {0,0}};
+            }
+            if(SDL_RenderGeometry(out,NULL,verts,HC_AA_POINTS*HC_AA_LANES,indices,count)==0)return;
+        }
+    }
+    HcPoint v[HC_POINTS];SDL_Point p[HC_POINTS];
+    int n=hc_material_contour(box,radius,stroke.inset,stepped,v);
     for(int i=0;i<n;i++)p[i]=(SDL_Point){v[i].x,v[i].y};
     if(n>1){SDL_SetRenderDrawColor(out,tone>>24,tone>>16,tone>>8,stroke.opacity);SDL_RenderDrawLines(out,p,n);}
+}
+static void hover_gpu_line(SDL_Renderer *out,HcStroke stroke){
+    hover_gpu_shape(out,hover_box,hover_radius,hover_stepped,stroke);
 }
 static void hover_gpu(SDL_Renderer *out){
     if(hover_id==UI_NONE || hover_box.w<5 || hover_box.h<5)return;
@@ -1167,7 +1188,7 @@ static void hover_gpu(SDL_Renderer *out){
     SDL_Rect c={hover_clip.x,hover_clip.y,hover_clip.w,hover_clip.h};
     if(clipped&&!SDL_IntersectRect(&previous,&c,&c)){SDL_SetRenderDrawBlendMode(out,old);return;}
     SDL_RenderSetClipRect(out,&c);
-    HcStroke strokes[4];const int count=hc_strokes(solid_style,control_prefs.hover,ph,strokes);
+    HcStroke strokes[4];const int count=hc_hover_strokes(solid_style,control_prefs.hover,ph,strokes);
     for(int i=0;i<count;++i)hover_gpu_line(out,strokes[i]);
     SDL_RenderSetClipRect(out,clipped?&previous:NULL);SDL_SetRenderDrawBlendMode(out,old);
 }
@@ -1463,7 +1484,7 @@ static unsigned draw_controller_pointer(SDL_Renderer *out,const UiView *view)
         pointer_presented=cursor;
         pointer_fx_live_presented=!reduce && pointer_pending_animation(&pointer_fx,now);
     }
-    hover_phase_painted=solid_style==MATERIAL_ENAMEL?0:hc_phase(hover_started,now,reduce);
+    hover_phase_painted=hc_effect_phase(solid_style,control_prefs.hover,hover_started,now,reduce);
     if(!out || !cursor.visible || (on_pad && view->rest_display.phase!=REST_DISPLAY_LIVE))return 0;
     const unsigned slot=on_pad?1:0;
     const uint32_t fill=hand_fill(),edge=accent;
@@ -1669,6 +1690,8 @@ void ui_shutdown(void)
         if (text_cache[i].surface) SDL_FreeSurface(text_cache[i].surface);
     if (body_font) TTF_CloseFont(body_font);
     if (title_font) TTF_CloseFont(title_font);
+    if(heading_font_hd)TTF_CloseFont(heading_font_hd);
+    if(heading_caption_hd)TTF_CloseFont(heading_caption_hd);
     if (clock_font) TTF_CloseFont(clock_font);
     if (clock_small_font) TTF_CloseFont(clock_small_font);
     clock_font=clock_small_font=NULL;
@@ -1988,6 +2011,60 @@ static void fit_label(int x,int y,int width,int size,uint32_t color,const char *
 {
     if (!draw_font(size == 3 ? title_font : body_font,x,y,width,7*size,color,value,true))
         label(x,y,width,size,color,value);
+}
+
+/* Fixed headings are rasterized at twice the logical resolution. The
+ * 2x2 coverage average gives stable strokes on TV and GamePad instead of
+ * the block-shaped fallback or nearest-neighbor scaled title glyphs. */
+static void crisp_settings_heading(Rect r,bool title,uint32_t color,const char *text)
+{
+    TTF_Font *font=title?heading_font_hd:heading_caption_hd;
+    typedef struct{char text[128];TTF_Font *font;uint16_t w,h;uint8_t alpha[640*40];} HeadingMask;
+    static HeadingMask cache[6];static unsigned next;
+    HeadingMask *m=NULL;
+    if(font&&strlen(text)<sizeof(cache[0].text)){
+        for(unsigned i=0;i<6;i++)if(cache[i].font==font&&!strcmp(cache[i].text,text)){m=&cache[i];break;}
+        if(!m){
+            SDL_Surface *raw=TTF_RenderUTF8_Blended(font,text,(SDL_Color){255,255,255,255});
+            if(raw){
+                SDL_Surface *g=SDL_ConvertSurfaceFormat(raw,SDL_PIXELFORMAT_RGBA8888,0);SDL_FreeSurface(raw);
+                if(g){
+                    int w=(g->w+1)/2,h=(g->h+1)/2;
+                    if(w>0&&h>0&&w<=640&&h<=40){
+                        m=&cache[next++%6];m->font=font;m->w=w;m->h=h;snprintf(m->text,sizeof(m->text),"%s",text);
+                        for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+                            unsigned a=0;
+                            for(int dy=0;dy<2;dy++)for(int dx=0;dx<2;dx++)
+                                if(2*y+dy<g->h&&2*x+dx<g->w){
+                                    const uint32_t *row=(const uint32_t*)((const uint8_t*)g->pixels+(2*y+dy)*g->pitch);
+                                    a+=row[2*x+dx]&255u;
+                                }
+                            m->alpha[y*w+x]=(uint8_t)((a+2)/4);
+                        }
+                    }SDL_FreeSurface(g);
+                }
+            }
+        }
+    }
+    if(!m){fit_label(r.x,r.y+(r.h-(title?21:7))/2,r.w,title?3:1,color,text);return;}
+    int y0=r.y+(r.h-m->h)/2;
+    for(int y=0;y<m->h;y++){
+        int sy=y0+y;if(sy<sc_clip.y||sy>=sc_clip.y+sc_clip.h||sy<0||sy>=HEIGHT)continue;
+        int lo=r.x<sc_clip.x?sc_clip.x:r.x,hi=r.x+(m->w<r.w?m->w:r.w);
+        if(hi>sc_clip.x+sc_clip.w)hi=sc_clip.x+sc_clip.w;
+        if(content_clip.count&&!cc_content_span(&content_clip,sy,&lo,&hi))continue;
+        for(int x=lo;x<hi;x++){
+            unsigned a=m->alpha[y*m->w+x-r.x];if(!a)continue;
+            if(capture){
+                uint8_t *d=capture+(HEIGHT-1-sy)*CAPTURE_STRIDE+x*3;
+                d[0]=(uint8_t)((d[0]*(255-a)+(color>>8&255)*a+127)/255);
+                d[1]=(uint8_t)((d[1]*(255-a)+(color>>16&255)*a+127)/255);
+                d[2]=(uint8_t)((d[2]*(255-a)+(color>>24)*a+127)/255);
+            }else{
+                uint32_t *d=&canvas[(size_t)sy*WIDTH+x];*d=a==255?color:over_text(*d,color,a);
+            }
+        }
+    }
 }
 
 /* Center with the actual TTF glyph extent, not a guessed text cell. */
@@ -4438,15 +4515,20 @@ static void material_footer_pattern(Rect rect,unsigned pattern,uint32_t tone)
             bool draw=false;
             switch(pattern){
             case PANEL_PATTERN_BEANS:{
-                int dx=(px+shift)%26-13,dy=py%12-6;
-                draw=dx*dx+3*dy*dy<=28 && dx!=dy-1;break;
+                int dx=(px+shift)%24-12,dy=py%12-6;
+                /* Larger engraved coffee oval, diagonal crevice rather
+                   than a barely visible isolated circle. */
+                draw=dx*dx+2*dy*dy<=39 && dx!=dy-1;break;
             }
             case PANEL_PATTERN_WAVES:{
                 const int phase=px%32;
                 const int wave=phase<16?phase/4:(31-phase)/4;
                 draw=(py+wave)%9==5;break;
             }
-            case PANEL_PATTERN_DOTS:draw=((px+shift)%21==4 && py%10==5)||((px+shift)%21==5 && py%10==6);break;
+            case PANEL_PATTERN_DOTS:{
+                const int sx=(px+shift)%21-5,sy=py%11-5;
+                draw=(abs(sx)+abs(sy)<=2)||(sx==9&&sy==3);break;
+            }
             case PANEL_PATTERN_CIRCUIT:draw=(py%10==7 && px%26<18)||(px%26==17 && py%10>=3)||(px%26==18 && py%10==3);break;
             default:break;
             }
@@ -4520,7 +4602,7 @@ static void focus_line(Rect rect)
 
 typedef enum { ICON_NONE, ICON_LAN, ICON_CLOUD, ICON_TRAY, ICON_GEAR, ICON_SEARCH, ICON_SAVE, ICON_PHOTO,
     ICON_COPY, ICON_SEND, ICON_BACK, ICON_CHECK, ICON_STOP, ICON_PLAY, ICON_INFO, ICON_TRASH, ICON_HOME,
-    ICON_PHONE, ICON_TABLET, ICON_GAMEPAD, ICON_DESKTOP, ICON_NETWORK, ICON_BELL, ICON_STYLUS, ICON_PALETTE, ICON_SPEAKER, ICON_FOLDER, ICON_MOTION, ICON_EMPTY_MEDIA, ICON_EMPTY_PHOTO, ICON_EMPTY_VIDEO, ICON_PAD_B, ICON_EYE, ICON_EYE_OFF, ICON_SUN, ICON_MOON, ICON_REPEAT, ICON_VIBRATE, ICON_UPDATE, ICON_LANGUAGE, ICON_WIIU_CONSOLE, ICON_MII, ICON_ACCOUNTS, ICON_ACCOUNT_PACK, ICON_SD_BACKUP, ICON_FILE, ICON_ZIP, ICON_TXT, ICON_COUNT } Icon;
+    ICON_PHONE, ICON_TABLET, ICON_GAMEPAD, ICON_DESKTOP, ICON_NETWORK, ICON_BELL, ICON_STYLUS, ICON_PALETTE, ICON_SPEAKER, ICON_FOLDER, ICON_MOTION, ICON_EMPTY_MEDIA, ICON_EMPTY_PHOTO, ICON_EMPTY_VIDEO, ICON_PAD_B, ICON_EYE, ICON_EYE_OFF, ICON_SUN, ICON_MOON, ICON_REPEAT, ICON_VIBRATE, ICON_UPDATE, ICON_LANGUAGE, ICON_WIIU_CONSOLE, ICON_MII, ICON_ACCOUNTS, ICON_ACCOUNT_PACK, ICON_SD_BACKUP, ICON_FILE, ICON_ZIP, ICON_TXT, ICON_NOTCH, ICON_COUNT } Icon;
 
 static bool icon_circle(float x, float y, float cx, float cy, float radius)
 {
@@ -4758,6 +4840,12 @@ static bool action_glyph(Icon icon, float x, float y)
     case ICON_HOME:
         return LINE(.10f,.48f,.50f,.13f) || LINE(.50f,.13f,.90f,.48f) ||
             (BOX(.24f,.45f,.76f,.88f,.04f) && !BOX(.42f,.59f,.58f,.90f,.03f));
+    case ICON_NOTCH:
+        /* Status strip with a wide center drawer and two symmetric necks.
+           Distinct from the independent notifications bell. */
+        return (BOX(.07f,.13f,.93f,.86f,.13f)&&!BOX(.15f,.22f,.85f,.78f,.07f)) ||
+            LINE(.31f,.22f,.31f,.38f)||LINE(.69f,.22f,.69f,.38f)||
+            LINE(.31f,.38f,.69f,.38f)||LINE(.40f,.57f,.60f,.57f);
     case ICON_BELL:
         return icon_circle(x,y,.5f,.2f,.09f) ||
             icon_round_rect(x,y,.26f,.23f,.74f,.71f,.23f) ||
@@ -6229,7 +6317,17 @@ static void draw_input_sample(Rect tile,unsigned option,unsigned value)
     sc_clip=(Rect){x0,y0,x1-x0,y1-y0};
     int x=tile.x+tile.w-16,y=tile.y+tile.h/2;
     uint32_t glow=icon_mix(cream,accent,168);
-    if(option==CONTROL_POINTER_SIZE)draw_input_hand_preview(x-12,y,value);
+    if(option==CONTROL_POINTER_SIZE)draw_input_hand_preview(tile.x+tile.w/2,y,value);
+    else if(option==CONTROL_HOVER){
+        /* Exactly three levels: an unlit button (Off), fine contour (Low)
+           or the double, brighter contour (Normal). Same position in each. */
+        const Rect box={tile.x+(tile.w-30)/2,tile.y+(tile.h-22)/2,30,22};
+        uint32_t tone=value?icon_mix(border,accent,value==1?140:255):border;
+        pill(box,6,tone);
+        const int rim=value==2?2:1;
+        pill((Rect){box.x+rim,box.y+rim,box.w-2*rim,box.h-2*rim},6-rim,cream);
+        if(value==2)pill((Rect){box.x+5,box.y+5,box.w-10,3},1,icon_mix(cream,accent,130));
+    }
     else if(option==CONTROL_POINTER_LIGHT || option==CONTROL_TOUCH_CLICK || option==CONTROL_TOUCH_HOLD) {
         if(value) {
             if(option==CONTROL_POINTER_LIGHT)hud_spotlight(NULL,x-8,y,accent,input_effect_alpha(value,140),6+(int)value*2);
@@ -7341,8 +7439,9 @@ static void draw_settings(const UiView *view)
         if(!sc_partial_rows){
         draw_proto_shell(view,7);
         draw_notch(view);
-        label(!page&&compact_drawer?48:169,82,624,1,muted,!page?cc_text(CC_TX_CREAMCLOUD_WII_U_1238):cc_text(CC_TX_SETTINGS_EXPERIENCE_0107));
-        label(!page&&compact_drawer?48:169,101,625,3,ink,!page?cc_text(CC_TX_SETTINGS_0154):page==1?cc_text(CC_TX_APPEARANCE_0170):cc_text(CC_TX_NOTCH_1221));
+        const int title_x=!page&&compact_drawer?48:169;
+        crisp_settings_heading((Rect){title_x,73,624,23},false,muted,!page?cc_text(CC_TX_CREAMCLOUD_WII_U_1238):cc_text(CC_TX_SETTINGS_EXPERIENCE_0107));
+        crisp_settings_heading((Rect){title_x,94,625,32},true,ink,!page?cc_text(CC_TX_SETTINGS_0154):page==1?cc_text(CC_TX_APPEARANCE_0170):cc_text(CC_TX_NOTCH_1221));
         }
         if(!page) {
             const char *titles[]={cc_text(CC_TX_APPEARANCE_0170),cc_text(CC_TX_CACHE_AND_STORAGE_0241),cc_text(CC_TX_SOUND_AND_VIBRATION_0992),cc_text(CC_TX_CONNECTION_SETTINGS_0302),
@@ -7351,7 +7450,7 @@ static void draw_settings(const UiView *view)
                 cc_text(CC_TX_VOLUME_EFFECTS_AND_MUSIC_LIBRARY_1087),cc_text(CC_TX_LAN_RECEPTION_PERMISSIONS_0763),
                 cc_text(CC_TX_CONSOLE_TOOLS_0493),cc_text(CC_TX_CREDITS_LICENSES_AND_TERMS_0328),cc_text(CC_TX_STAGES_INDICATORS_AND_DEVICES_0453),cc_text(CC_TX_ICON_STYLE_AND_TOUCHSCREEN_0452),
                 cc_text(CC_TX_SETTINGS_BUILD_NOTES),cc_language_caption(),cc_text(CC_TX_MOVEMENT_OLD),cc_text(1801),cc_text(2001)};
-            const Icon icons[]={ICON_PALETTE,ICON_SAVE,ICON_SPEAKER,ICON_LAN,ICON_NETWORK,ICON_INFO,ICON_BELL,ICON_GAMEPAD,ICON_UPDATE,ICON_LANGUAGE,ICON_TRAY,ICON_INFO,ICON_CHECK};
+            const Icon icons[]={ICON_PALETTE,ICON_SAVE,ICON_SPEAKER,ICON_LAN,ICON_NETWORK,ICON_INFO,ICON_NOTCH,ICON_GAMEPAD,ICON_UPDATE,ICON_LANGUAGE,ICON_TRAY,ICON_INFO,ICON_CHECK};
             const Rect panel=settings_root_viewport();
             const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
             if(!sc_partial_rows)card(panel,border,cream); /* one parent for all three groups */
@@ -8540,7 +8639,7 @@ static void notch_edge_coverage(NotchCoverage mask[NOTCH_EDGE_HEIGHT][NOTCH_EDGE
             unsigned outer=0,inside=0;
             for(int j=0;j<4;j++)for(int k=0;k<4;k++){
                 float sx=NOTCH_EDGE_X+x+(k+.5f)*.25f;
-                outer+=sx>=edge[j];inside+=y>0 && sx>=inner[j];
+                outer+=sx>=edge[j];inside+=sx>=inner[j];
             }
             mask[y][x]=(NotchCoverage){(uint8_t)outer,(uint8_t)inside};
         }
@@ -8551,55 +8650,83 @@ static uint32_t notch_under_pixel(int x,int y){
     uint8_t *p=capture+(HEIGHT-1-y)*CAPTURE_STRIDE+3*x;
     return (uint32_t)p[2]<<24|(uint32_t)p[1]<<16|(uint32_t)p[0]<<8|255;
 }
+/* Entry and expanded states share one silhouette. The shoulder is a
+ * fixed smooth neck beneath the clock/cup; the rounded bottom travels with
+ * the visible height. On a short drawer, the neck is still only partly
+ * extended, never a full-width rectangular slab. */
+typedef struct {int lo,hi;NotchCoverage edge[24];} NotchRow;
+static float notch_rim_left(float y,int height){
+    float x=notch_left_edge(y),rad=height==DOCK_TOP?10.f:12.f;
+    float remain=(float)height-y;
+    if(remain<rad){float d=rad-remain;if(d>rad)d=rad;if(d<0)d=0;x+=rad-sqrtf(rad*rad-d*d);}
+    return x;
+}
+static NotchRow notch_scanline(int y,int height,bool retro){
+    NotchRow out={0};if(y<0||y>=height)return out;
+    if(retro){
+        int row=(y/3)*3,base=((int)ceilf(notch_left_edge((float)row))+2)/3*3;
+        const int edge=height-1-y;
+        if(edge<9)base+=9-(edge/3)*3;
+        if(base<20)base=20;
+        out.lo=base;out.hi=base+3;
+        for(int i=0;i<3;i++)out.edge[i]=(NotchCoverage){16,0};
+        if(edge<3){out.hi=WIDTH/2;return out;}
+        return out;
+    }
+    float edge[4],inner[4];float low=WIDTH/2,high=0;
+    for(int j=0;j<4;j++){
+        float sy=y+(j+.5f)*.25f;
+        edge[j]=notch_rim_left(sy,height);
+        float slope=(notch_rim_left(sy+.05f,height)-notch_rim_left(sy-.05f,height))*10.f;
+        float normal=sqrtf(1.f+slope*slope);if(normal>6)normal=6;
+        inner[j]=edge[j]+normal;
+        if(edge[j]<low)low=edge[j];if(inner[j]>high)high=inner[j];
+    }
+    out.lo=(int)floorf(low);out.hi=(int)ceilf(high);
+    if(out.lo<20)out.lo=20;
+    if(out.hi-out.lo>24)out.hi=out.lo+24;
+    for(int x=out.lo;x<out.hi;x++){
+        unsigned outer=0,inside=0;
+        for(int j=0;j<4;j++)for(int k=0;k<4;k++){
+            float sx=x+(k+.5f)*.25f;
+            outer+=sx>=edge[j];
+            inside+=(y+(j+.5f)*.25f<(float)height-1.f)&&sx>=inner[j];
+        }
+        out.edge[x-out.lo]=(NotchCoverage){(uint8_t)outer,(uint8_t)inside};
+    }
+    return out;
+}
+static uint32_t notch_face_tone(bool retro){
+    return retro?icon_mix(background,0x000000FF,dark_mode?76:8):cream;
+}
+static uint32_t notch_rim_tone(bool retro){
+    return retro?icon_mix(border,dark_mode?accent:0x141817FF,dark_mode?170:142):border;
+}
+static void draw_notch_rows(int height,int start,bool retro,uint32_t shell,uint32_t rim){
+    /* The long uncurved sides are one span each. Subpixel work is confined
+       to the symmetric neck and final corner pixels. */
+    for(int y=start;y<height;y++){
+        if(y>=NOTCH_EDGE_HEIGHT && y<height-12){
+            int stroke=retro?3:1;
+            horizontal(20,y,stroke,rim);horizontal(20+stroke,y,WIDTH-40-2*stroke,shell);
+            horizontal(WIDTH-20-stroke,y,stroke,rim);continue;
+        }
+        NotchRow row=notch_scanline(y,height,retro);
+        if(retro&&row.hi==WIDTH/2){horizontal(row.lo,y,WIDTH-2*row.lo,rim);continue;}
+        for(int x=row.lo;x<row.hi;x++){
+            NotchCoverage c=row.edge[x-row.lo];if(!c.outer)continue;
+            uint32_t tone=icon_mix(rim,shell,(c.inner*255u)/c.outer);
+            int rr=WIDTH-1-x;
+            horizontal(x,y,1,c.outer==16?tone:icon_mix(notch_under_pixel(x,y),tone,c.outer*255u/16));
+            horizontal(rr,y,1,c.outer==16?tone:icon_mix(notch_under_pixel(rr,y),tone,c.outer*255u/16));
+        }
+        horizontal(row.hi,y,WIDTH-2*row.hi,y>=height-(retro?3:1)?rim:shell);
+    }
+}
 static void draw_notch_surface(bool detailed,int extension)
 {
-    Rect r=notch_surface(detailed,extension);
-    const bool retro=solid_style==MATERIAL_ENAMEL;
-    const uint32_t shell=retro?icon_mix(background,0x000000FF,dark_mode?76:8):cream;
-    if(retro)surface_shadow_material(r,solid_style,background,dark_mode);
-    if(!extension){
-        if(retro)material_face(r,border,shell,beige,solid_style,dark_mode,false,false);
-        else{pill(r,10,border);pill((Rect){r.x+1,0,r.w-2,r.h-1},9,shell);}
-    }else if(retro){
-        /* The same cutout dimensions, but lock the outline to deliberate
-           three-pixel stairs for the pixel material only. */
-        const uint32_t rim=icon_mix(border,dark_mode?accent:0x141817FF,dark_mode?170:142);
-        for(int y=0;y<NOTCH_EDGE_HEIGHT;y++){
-            const int sample=(y/3)*3;
-            int left=((int)ceilf(notch_left_edge((float)sample))+2)/3*3;
-            if(left<r.x)left=r.x;
-            horizontal(left,y,WIDTH-2*left,rim);
-            if(y>=3)horizontal(left+3,y,WIDTH-2*left-6,shell);
-        }
-        retro_fill((Rect){r.x,r.h-24,r.w,24},9,rim);
-        retro_fill((Rect){r.x+3,r.h-24,r.w-6,21},6,shell);
-        for(int y=NOTCH_EDGE_HEIGHT;y<r.h-9;y++){
-            horizontal(r.x,y,r.w,rim);horizontal(r.x+3,y,r.w-6,shell);
-        }
-    }else{
-        static NotchCoverage edge[NOTCH_EDGE_HEIGHT][NOTCH_EDGE_WIDTH];
-        static bool ready;
-        if(!ready){notch_edge_coverage(edge);ready=true;}
-        for(int y=0;y<NOTCH_EDGE_HEIGHT;y++){
-            int x=0;
-            for(;x<NOTCH_EDGE_WIDTH;x++){
-                NotchCoverage c=edge[y][x];
-                if(y>0&&c.inner==16)break;
-                if(c.outer){
-                    uint32_t tone=icon_mix(border,shell,(c.inner*255u)/c.outer);
-                    int l=NOTCH_EDGE_X+x,rr=WIDTH-1-l;
-                    horizontal(l,y,1,c.outer==16?tone:icon_mix(notch_under_pixel(l,y),tone,c.outer*255u/16));
-                    horizontal(rr,y,1,c.outer==16?tone:icon_mix(notch_under_pixel(rr,y),tone,c.outer*255u/16));
-                }
-            }
-            int left=NOTCH_EDGE_X+x;horizontal(left,y,WIDTH-2*left,y?shell:border);
-        }
-        pill((Rect){r.x,r.h-24,r.w,24},12,border);
-        pill((Rect){r.x+1,r.h-24,r.w-2,23},11,shell);
-        for(int y=NOTCH_EDGE_HEIGHT;y<r.h-12;y++){
-            horizontal(r.x,y,1,border);horizontal(r.x+1,y,r.w-2,shell);horizontal(r.x+r.w-1,y,1,border);
-        }
-    }
+    const Rect r=notch_surface(detailed,extension);const bool retro=solid_style==MATERIAL_ENAMEL;
+    draw_notch_rows(r.h,0,retro,notch_face_tone(retro),notch_rim_tone(retro));
     if(!solid_style)pill((Rect){85,2,WIDTH-170,6},3,icon_mix(cream,dark_mode?accent:0xFFFFFFFF,dark_mode?58:92));
 }
 static unsigned notch_device_kind(const char *type){
@@ -9335,11 +9462,38 @@ static void draw_rail_ticket(const UiView *v,Rect r,bool open){
     const uint32_t rail_fill=solid_style==MATERIAL_ENAMEL?beige:cream;
     const Rect face={r.x-6,r.y,r.w+6,r.h};
     const int radius=material_radius(face,solid_style,true);
-    surface_shadow_profile(face,radius,false,dark_mode,solid_style);
-    material_face(face,open?accent:border,rail_fill,cream,solid_style,dark_mode,true,open);
-    if(open)horizontal(r.x-6,r.y+r.h/2,6,rail_fill);
+    if(open){
+        const Rect old=sc_clip;
+        const int left=r.x>old.x?r.x:old.x;
+        if(left<old.x+old.w){
+            sc_clip=(Rect){left,old.y,old.x+old.w-left,old.h};
+            /* Extend the hypothetical left side under the rail so its
+             * rounded cap is never exposed on the join. Only the visible
+             * outside half receives border/shadow. */
+            Rect join={r.x-radius-5,r.y,r.w+radius+5,r.h};
+            surface_shadow_profile(join,radius,false,dark_mode,solid_style);
+            material_face(join,v->workspace_nav?accent:border,rail_fill,beige,solid_style,dark_mode,true,v->workspace_nav);
+            sc_clip=old;
+            const int rim=(solid_style==MATERIAL_AERO?2:solid_style==MATERIAL_ENAMEL?3:1)+(v->workspace_nav?1:0);
+            for(int y=r.y+rim;y<r.y+r.h-rim;y++){
+                /* Opaque bridge erases the rail's former exterior rim.
+                 * Sample the real rail face so Aero's fill remains continuous. */
+                const int source=r.x-rim-3;
+                const int dy=y-r.y-rim,body_h=r.h-2*rim,edge=dy<body_h-1-dy?dy:body_h-1-dy;
+                const int inner=radius>rim?radius-rim:0;
+                const int trim=material_opaque_inset(inner,edge,solid_style);
+                const int right=r.x+r.w-rim-trim;
+                uint32_t paper=source>=0&&source<WIDTH?notch_under_pixel(source,y):rail_fill;
+                int start=source>=0?source:r.x-rim;
+                horizontal(start,y,right-start,paper);
+            }
+        }
+    }else{
+        surface_shadow_profile(face,radius,false,dark_mode,solid_style);
+        material_face(face,border,rail_fill,cream,solid_style,dark_mode,true,false);
+    }
     const unsigned clip=material_content_begin(face,solid_style,true,open,0);
-    for(int y=r.y+8;y<r.y+r.h-8;y+=7)
+    if(!open)for(int y=r.y+8;y<r.y+r.h-8;y+=7)
         pill((Rect){r.x+3,y,2,4},1,icon_mix(cream,muted,150));
     const int mid=r.x+r.w/2+1;
     for(int n=0;n<2;++n){
@@ -9386,9 +9540,7 @@ static unsigned nav_outline(SDL_Renderer *out,Rect r){
         if(n<2)continue;
         uint32_t tone=hover_stroke_color(stroke);
         if(out){
-            SDL_Point p[HC_POINTS];for(int i=0;i<n;++i)p[i]=(SDL_Point){v[i].x,v[i].y};
-            SDL_SetRenderDrawColor(out,tone>>24,tone>>16,tone>>8,stroke.opacity);
-            SDL_RenderDrawLines(out,p,n);++calls;
+            hover_gpu_shape(out,r,radius,solid_style==MATERIAL_ENAMEL,stroke);++calls;
         }else for(int i=1;i<n;++i)hud_line(NULL,v[i-1].x,v[i-1].y,v[i].x,v[i].y,tone,stroke.opacity);
     }
     return calls;
@@ -9442,7 +9594,10 @@ static void draw_workspace_rail(const UiView *view,unsigned active)
         fit_label(toggle.x+45,452,toggle.w-52,1,ink,cc_text(CC_TX_NAVIGATION_0625));
         material_content_end(clip);
     }
-    if(compact_drawer)draw_rail_ticket(view,rail_tab(),true);
+    if(compact_drawer){
+        centered_notch_label(slide+81,slide+12,slide+150,454,1,muted,CREAM_UPDATE_VERSION);
+        draw_rail_ticket(view,rail_tab(),true);
+    }
     if(view->notch_demo)draw_sim_lock(view);
     if(reuse && !sc_no_rail){
         if(!sc_rail_pixels){sc_rail_pixels=malloc((HEIGHT-SC_RAIL_Y)*SC_RAIL_W*sizeof(uint32_t));sc_no_rail=!sc_rail_pixels;}
@@ -11553,16 +11708,18 @@ static void draw_clock_layer(SDL_Renderer *out,const UiView *view,OSTime now)
     const unsigned slot=out==pad_renderer;
     const unsigned key=1+clock_mode*1440+view->clock_hour*60+view->clock_minute;
     if(clock_cache[slot].surface && (clock_cache[slot].key!=key || clock_cache[slot].foreground!=ink ||
-       clock_cache[slot].background!=cream || clock_cache[slot].outline!=border)) {
+       clock_cache[slot].background!=cream || clock_cache[slot].outline!=border || clock_cache[slot].material!=solid_style)) {
         SDL_DestroyTexture(clock_cache[slot].surface);
         clock_cache[slot].surface=NULL;
     }
     if(!clock_cache[slot].surface) {
         SDL_Surface *surface=SDL_CreateRGBSurfaceWithFormat(0,area.w*CLOCK_RASTER_SCALE,area.h*CLOCK_RASTER_SCALE,32,SDL_PIXELFORMAT_RGBA8888);
         if(!surface)return;
-        const uint32_t rim=SDL_MapRGBA(surface->format,border>>24,border>>16,border>>8,255);
+        const bool stepped=solid_style==MATERIAL_ENAMEL;
+        uint32_t edge=stepped?icon_mix(border,dark_mode?accent:0x141817FF,dark_mode?170:142):border;
+        const uint32_t rim=SDL_MapRGBA(surface->format,edge>>24,edge>>16,edge>>8,255);
         const uint32_t fill=SDL_MapRGBA(surface->format,cream>>24,cream>>16,cream>>8,255);
-        const int radius=8*CLOCK_RASTER_SCALE,stroke=CLOCK_RASTER_SCALE;
+        const int radius=(stepped?9:8)*CLOCK_RASTER_SCALE,stroke=(stepped?3:1)*CLOCK_RASTER_SCALE;
         for(int y=0;y<surface->h;++y) {
             uint32_t *row=(uint32_t *)((uint8_t *)surface->pixels+y*surface->pitch);
             for(int x=0;x<surface->w;++x) {
@@ -11570,7 +11727,14 @@ static void draw_clock_layer(SDL_Renderer *out,const UiView *view,OSTime now)
                 const int dx=x<radius?radius-x:x>=surface->w-radius?x-(surface->w-radius-1):0;
                 const int dy=y<radius?radius-y:y>=surface->h-radius?y-(surface->h-radius-1):0;
                 const int d=dx*dx+dy*dy;
-                row[x]=d>radius*radius?0:
+                if(stepped){
+                    const int ey=y<surface->h-1-y?y:surface->h-1-y;
+                    int inset=ey<radius?radius-(ey/(3*CLOCK_RASTER_SCALE))*(3*CLOCK_RASTER_SCALE):0;
+                    int ie=ey-stroke,ir=radius-stroke;
+                    int inner=ie<0?surface->w:ie<ir?ir-(ie/(3*CLOCK_RASTER_SCALE))*(3*CLOCK_RASTER_SCALE):0;
+                    row[x]=(x<inset||x>=surface->w-inset)?0:
+                           (x<stroke+inner||x>=surface->w-stroke-inner)?rim:fill;
+                }else row[x]=d>radius*radius?0:
                     x<stroke||y<stroke||x>=surface->w-stroke||y>=surface->h-stroke||
                     d>(radius-stroke)*(radius-stroke)?rim:fill;
             }
@@ -11583,7 +11747,7 @@ static void draw_clock_layer(SDL_Renderer *out,const UiView *view,OSTime now)
             SDL_SetTextureBlendMode(clock_cache[slot].surface,SDL_BLENDMODE_BLEND);
             SDL_SetTextureScaleMode(clock_cache[slot].surface,SDL_ScaleModeLinear);
             clock_cache[slot].key=key;clock_cache[slot].foreground=ink;
-            clock_cache[slot].background=cream;clock_cache[slot].outline=border;
+            clock_cache[slot].background=cream;clock_cache[slot].outline=border;clock_cache[slot].material=solid_style;
         }
     }
     if(clock_cache[slot].surface) {
@@ -13342,14 +13506,32 @@ static void draw_pointer_os(OSScreenID screen,const UiView *view,uint32_t *work,
         pointer_fx_live_presented=!reduce && pointer_pending_animation(&pointer_fx,now);
     }
     if(!cursor.visible || (!tv && view->rest_display.phase!=REST_DISPLAY_LIVE))return;
-    hover_phase_painted=solid_style==MATERIAL_ENAMEL?0:hc_phase(hover_started,now,reduce);
+    hover_phase_painted=hc_effect_phase(solid_style,control_prefs.hover,hover_started,now,reduce);
     if(hover_id!=UI_NONE && hover_box.w>=5 && hover_box.h>=5){
-        HcStroke strokes[4];const int count=hc_strokes(solid_style,control_prefs.hover,hover_phase_painted,strokes);
+        HcStroke strokes[4];const int count=hc_hover_strokes(solid_style,control_prefs.hover,hover_phase_painted,strokes);
         for(int k=0;k<count;k++){
             HcStroke stroke=strokes[k];
             HcPoint pts[HC_POINTS];int n=hc_material_contour(hover_box,hover_radius,stroke.inset,hover_stepped,pts);
             const uint32_t tone=hover_stroke_color(stroke);
             for(int i=1;i<n;i++){
+                if(!hover_stepped){
+                    int ax=pts[i-1].x,ay=pts[i-1].y,bx=pts[i].x,by=pts[i].y;
+                    const bool steep=abs(by-ay)>abs(bx-ax);
+                    int major=steep?ay:ax,end=steep?by:bx,minor=steep?ax:ay,last=steep?bx:by;
+                    int steps=abs(end-major),dir=end>=major?1:-1;
+                    if(!steps)continue;
+                    for(int j=0;j<steps;j++){
+                        int q=minor*256+(last-minor)*256*j/steps,narrow=q>>8;
+                        unsigned frac=(unsigned)q&255u;
+                        for(int f=0;f<2;f++){
+                            int px=steep?narrow+f:major+j*dir,py=steep?major+j*dir:narrow+f;
+                            unsigned a=stroke.opacity*(f?frac:256-frac)/256;
+                            if(px>=hover_clip.x&&px<hover_clip.x+hover_clip.w&&py>=hover_clip.y&&py<hover_clip.y+hover_clip.h)
+                                pointer_os_pixel(screen,work,stride,px,py,tone,a);
+                        }
+                    }
+                    continue;
+                }
                 int x=pts[i-1].x,y=pts[i-1].y,endx=pts[i].x,endy=pts[i].y;
                 int dx=abs(endx-x),sx=x<endx?1:-1,dy=-abs(endy-y),sy=y<endy?1:-1,e=dx+dy;
                 while(x!=endx||y!=endy){
@@ -14224,6 +14406,11 @@ static void render_notch_overlay(const UiView *view)
         return;
     }
     const int height=notch_morph_height(now);
+    /* Store the actual backdrop beneath a short expanding lip. No control
+       or predetermined full-width footer may peek through its silhouette. */
+    if(height>0&&height<48)for(int y=0;y<height;++y)
+        memcpy(notch_underlay+(size_t)y*NOTCH_REGION_W,
+            canvas+(size_t)(DOCK_TOP+y)*WIDTH+NOTCH_REGION_X,NOTCH_REGION_W*sizeof(uint32_t));
     if(goal>=notch_motion_from) {
         for(int y=height;y<goal;++y)memcpy(notch_underlay+(size_t)y*NOTCH_REGION_W,
              canvas+(size_t)(DOCK_TOP+y)*WIDTH+NOTCH_REGION_X,NOTCH_REGION_W*sizeof(uint32_t));
@@ -14243,6 +14430,12 @@ static void render_notch_overlay(const UiView *view)
             for(int y=0;y<48;++y)memcpy(canvas+(size_t)(DOCK_TOP+height-48+y)*WIDTH+NOTCH_REGION_X,
                 notch_previous+(size_t)(notch_motion_from-48+y)*NOTCH_REGION_W,NOTCH_REGION_W*sizeof(uint32_t));
         }
+    }
+    if(height>0&&height<48){
+        for(int y=0;y<height;++y)memcpy(canvas+(size_t)(DOCK_TOP+y)*WIDTH+NOTCH_REGION_X,
+            notch_underlay+(size_t)y*NOTCH_REGION_W,NOTCH_REGION_W*sizeof(uint32_t));
+        const bool retro=solid_style==MATERIAL_ENAMEL;
+        draw_notch_rows(DOCK_TOP+height,DOCK_TOP,retro,notch_face_tone(retro),notch_rim_tone(retro));
     }
     if(started_now)notch_motion_started=OSGetSystemTime();
 }
@@ -15127,7 +15320,7 @@ bool ui_animating(const UiView *view)
     const uint64_t pointer_ms=OSTicksToMilliseconds(now);
     wii_fx_update(&pointer_fx,ir,pointer_ms);
     const bool pointer_motion_due=!reduce_hud && pointer_pending_animation(&pointer_fx,pointer_ms);
-    if((hover_dirty || (ir.visible && hover_id!=UI_NONE && (solid_style==MATERIAL_ENAMEL?0:hc_phase(hover_started,pointer_ms,reduce_hud))!=hover_phase_painted) || ir.visible!=pointer_presented.visible ||
+    if((hover_dirty || (ir.visible && hover_id!=UI_NONE && hc_effect_phase(solid_style,control_prefs.hover,hover_started,pointer_ms,reduce_hud)!=hover_phase_painted) || ir.visible!=pointer_presented.visible ||
         (ir.visible && (ir.x!=pointer_presented.x || ir.y!=pointer_presented.y ||
                        ir.grabbing!=pointer_presented.grabbing || ir.held!=pointer_presented.held || ir.pressed_ms!=pointer_presented.pressed_ms)) ||
         pointer_motion_due || pointer_motion_due!=pointer_fx_live_presented) &&
@@ -16425,6 +16618,52 @@ static unsigned composite_dock_tab(SDL_Renderer *output,SDL_Texture *front,SDL_T
     if(fresh)SDL_RenderCopy(output,front,&new_source,&new_dest);
     return fresh?3:2;
 }
+static unsigned notch_short_gpu(SDL_Renderer *out,SDL_Texture *under,int extent){
+    if(extent<=0||extent>=48||!under)return 0;
+    const int height=DOCK_TOP+extent;const bool retro=solid_style==MATERIAL_ENAMEL;
+    const uint32_t shell=notch_face_tone(retro),rim=notch_rim_tone(retro);
+    SDL_Rect area={20,DOCK_TOP,WIDTH-40,extent};
+    SDL_RenderCopy(out,under,&area,&area);
+    /* Up to 47 rows. Batch the opaque rim/face; only AA edge pixels
+       require coverage blends. No extra texture uploads during animation. */
+    SDL_Rect rims[96],faces[48];unsigned nr=0,nf=0,calls=1;
+    enum { EDGE_QUADS=48*24*2 };
+    static SDL_Vertex edge_verts[EDGE_QUADS*4];
+    static int edge_indices[EDGE_QUADS*6];
+    unsigned quads=0;
+    SDL_BlendMode prev;SDL_GetRenderDrawBlendMode(out,&prev);SDL_SetRenderDrawBlendMode(out,SDL_BLENDMODE_BLEND);
+    for(int y=DOCK_TOP;y<height;y++){
+        NotchRow row=notch_scanline(y,height,retro);
+        if(retro&&row.hi==WIDTH/2){rims[nr++]=(SDL_Rect){row.lo,y,WIDTH-2*row.lo,1};continue;}
+        for(int x=row.lo;x<row.hi;x++){
+            NotchCoverage c=row.edge[x-row.lo];if(!c.outer)continue;
+            uint32_t tone=icon_mix(rim,shell,(c.inner*255u)/c.outer);
+            const SDL_Color col={(Uint8)(tone>>24),(Uint8)(tone>>16),(Uint8)(tone>>8),(Uint8)(c.outer*255u/16)};
+            for(int side=0;side<2&&quads<EDGE_QUADS;side++){
+                float l=(float)(side?WIDTH-1-x:x),t=(float)y;
+                unsigned k=quads*4,j=quads*6;
+                edge_verts[k]=(SDL_Vertex){{l,t},col,{0,0}};
+                edge_verts[k+1]=(SDL_Vertex){{l+1,t},col,{0,0}};
+                edge_verts[k+2]=(SDL_Vertex){{l,t+1},col,{0,0}};
+                edge_verts[k+3]=(SDL_Vertex){{l+1,t+1},col,{0,0}};
+                edge_indices[j]=k;edge_indices[j+1]=k+1;edge_indices[j+2]=k+2;
+                edge_indices[j+3]=k+2;edge_indices[j+4]=k+1;edge_indices[j+5]=k+3;++quads;
+            }
+        }
+        SDL_Rect middle={row.hi,y,WIDTH-2*row.hi,1};
+        if(y>=height-(retro?3:1))rims[nr++]=middle;else faces[nf++]=middle;
+    }
+    if(nr){SDL_SetRenderDrawColor(out,rim>>24,rim>>16,rim>>8,255);SDL_RenderFillRects(out,rims,nr);++calls;}
+    if(nf){SDL_SetRenderDrawColor(out,shell>>24,shell>>16,shell>>8,255);SDL_RenderFillRects(out,faces,nf);++calls;}
+    if(quads){
+        if(SDL_RenderGeometry(out,NULL,edge_verts,quads*4,edge_indices,quads*6)!=0)
+            for(unsigned i=0;i<quads;i++){SDL_Vertex v=edge_verts[i*4];
+                SDL_SetRenderDrawColor(out,v.color.r,v.color.g,v.color.b,v.color.a);
+                SDL_RenderDrawPoint(out,(int)v.position.x,(int)v.position.y);}
+        ++calls;
+    }
+    SDL_SetRenderDrawBlendMode(out,prev);return calls;
+}
 static unsigned composite_notch(SDL_Renderer *output,SDL_Texture *front,SDL_Texture *back,OSTime now)
 {
     if(!gpu_notch_started || !back){
@@ -16479,6 +16718,8 @@ static unsigned composite_notch(SDL_Renderer *output,SDL_Texture *front,SDL_Text
         SDL_RenderCopy(output,opening?front:back,&source,&dest);
         footer=1;
     }
+    if(h>0&&h<48&&(!gpu_notch_goal||!gpu_notch_from))
+        footer+=notch_short_gpu(output,opening?back:front,h);
     return (patch.h>0?3:2)+(background_tail.h>0)+footer;
 }
 

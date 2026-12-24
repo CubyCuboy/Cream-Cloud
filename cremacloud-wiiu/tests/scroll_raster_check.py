@@ -32,6 +32,16 @@ static void horizontal(int x,int y,int w,uint32_t c){
     for(;x<end;x++){canvas[y*WIDTH+x]=c;++writes;}
 }
 """+section("static uint32_t icon_mix(uint32_t from, uint32_t to, unsigned amount)\n{","static uint32_t theme_fill(")+section("static unsigned pill_coverage(","static const uint8_t glyphs[")+section("static int material_radius(Rect r,unsigned material,bool control)\n{","static void focus_line(Rect rect)").replace("*q=shadow_over(*q,cast,alpha);","{*q=shadow_over(*q,cast,alpha);++writes;}")+section("static int sc_card_slot(","static bool dock_panel_valid;")+r"""
+static uint32_t cream,ink,muted;
+typedef struct{bool wiimote_control,workspace_nav;} UiView;
+typedef int PadButton;enum{PAD_PLUS,PAD_ZL};
+static int pad_width(PadButton b){return b==PAD_ZL?34:22;}
+static unsigned pad_colors(bool open){return 0;}
+static void draw_pad_button(int x,int y,PadButton b,unsigned colors){(void)x;(void)y;(void)b;(void)colors;}
+static uint32_t notch_under_pixel(int x,int y){return canvas[y*WIDTH+x];}
+static void hud_pixel(int x,int y,uint32_t c,unsigned a){if(a>96)horizontal(x,y,1,c);}
+"""+section('static void draw_rail_ticket(','#include "elastic_rail.h"')+r"""
+
 static void paint(uint32_t tone){for(int i=0;i<WIDTH*HEIGHT;i++)canvas[i]=tone;}
 static unsigned rgb_sum(uint32_t c){return (c>>24)+(c>>16&255)+(c>>8&255);}
 static double luminance(uint32_t c){
@@ -40,6 +50,31 @@ static double luminance(uint32_t c){
     return l;
 }
 static double contrast(uint32_t a,uint32_t b){double l=luminance(a),r=luminance(b);return l>r?(l+.05)/(r+.05):(r+.05)/(l+.05);}
+static void rail_join_tests(void){
+ const Rect rail={14,40,148,221},tab={162,90,46,130};
+ UiView v={0};
+ for(unsigned material=0;material<MATERIAL_COUNT;material++)for(unsigned mode=0;mode<2;mode++){
+    const Palette *p=appearance_material_palette(0,mode,material);
+    solid_style=material;dark_mode=mode;accent=p->primary;background=p->base;beige=p->panel;border=p->outline;cream=p->surface;ink=p->text;muted=p->secondary;
+    const uint32_t face=material==MATERIAL_ENAMEL?beige:cream;
+    const int rim=material==MATERIAL_ENAMEL?3:material==MATERIAL_AERO?2:1,src=tab.x-rim-3;
+    for(unsigned focus=0;focus<2;focus++){
+        v.workspace_nav=focus;sc_clip=(Rect){0,0,WIDTH,HEIGHT};current_pattern=0;sc_frame_only=false;
+        paint(background);card(rail,focus?accent:border,face);memcpy(reference,canvas,sizeof(canvas));
+        draw_rail_ticket(&v,tab,true);assert(!content_clip.count);
+        /* Compare mid-body bridge pixels (away from the control legends)
+           with that exact same rail row, and verify absolutely no inward
+           cast changed preexisting rail pixels left of the join. */
+        for(int y=tab.y+6;y<tab.y+tab.h-6;y++){
+            for(int x=rail.x+3;x<src-(int)focus;x++)assert(canvas[y*WIDTH+x]==reference[y*WIDTH+x]);
+            if(y!=tab.y+tab.h/2 && (y<tab.y+20||y>tab.y+tab.h-20))
+                assert(canvas[y*WIDTH+tab.x]==canvas[y*WIDTH+src-(int)focus]);
+        }
+        for(int y=tab.y+tab.h;y<tab.y+tab.h+8;y++)
+            for(int x=rail.x+3;x<tab.x;x++)assert(canvas[y*WIDTH+x]==reference[y*WIDTH+x]);
+    }
+ }
+}
 static void material_tests(void){
  for(int mode=0;mode<2;mode++)for(int theme=0;theme<THEME_COUNT;theme++)for(unsigned style=0;style<MATERIAL_COUNT;style++){
     const Palette *p=appearance_material_palette(theme,mode!=0,style);
@@ -223,6 +258,7 @@ static void preview(const char *path){
 int main(int argc,char **argv){
  if(argc>1){preview(argv[1]);return 0;}
  material_tests();
+ rail_join_tests();
  Rect cards[]={{5,4,150,90},{-6,-10,90,61},{31,48,80,26},{-7,33,20,57},{20,-4,26,27},{30,20,210,110}};
  Rect clips[]={{0,0,WIDTH,HEIGHT},{12,8,44,33},{31,27,18,68},{0,0,7,40},{0,0,0,0}};
  for(int s=0;s<MATERIAL_COUNT*2;s++)for(int c=0;c<6;c++)for(int k=0;k<5;k++){

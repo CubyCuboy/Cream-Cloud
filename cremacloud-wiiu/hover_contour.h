@@ -90,4 +90,66 @@ static inline unsigned hc_phase(uint64_t start,uint64_t now,bool reduce){
  if(reduce||!start||now<start||now-start>=784)return 0;
  return 1+(unsigned)((now-start)/56); /* bounded per-focus ripple, no idle repaint */
 }
+
+/* Pointer settings have three actual states. Keep the independent keyboard
+ * focus outline available (hc_strokes above). Hover never animates geometry
+ * for the Solid material: one short opacity settle, then no further redraw. */
+static inline unsigned hc_effect_phase(unsigned style,unsigned strength,uint64_t start,uint64_t now,bool reduce){
+ if(!strength||reduce||!start||now<start)return 0;
+ unsigned duration=style==0?225:style==1?135:90;
+ if(now-start>=duration)return 0;
+ return 1+(unsigned)((now-start)/45);
+}
+static inline int hc_hover_strokes(unsigned style,unsigned strength,unsigned phase,HcStroke s[4]){
+ if(!strength)return 0;
+ const unsigned flash=phase?(6-phase):0;
+ if(style==2){
+    s[0]=(HcStroke){0,strength==1?205:255,0};
+    if(strength==1)return 1;
+    s[1]=(HcStroke){1,160+flash*14,70};return 2;
+ }
+ if(style==1){
+    s[0]=(HcStroke){0,strength==1?180:255,0};
+    if(strength==1)return 1;
+    s[1]=(HcStroke){1,140+flash*11,0};return 2;
+ }
+ s[0]=(HcStroke){0,strength==1?180:235,0};
+ s[1]=(HcStroke){1,strength==1?115:180+flash*10,120};
+ if(strength==1)return 2;
+ s[2]=(HcStroke){2,58+flash*10,175};return 3;
+}
+/* Vector coverage feather for smooth material edges. Four nested bands of
+ * vertices share the same analytic rounded contour: transparent outside,
+ * opaque core, opaque core, transparent inside. 7.5-degree arcs remain
+ * genuinely smooth when rendered at TV resolution. No texture allocation,
+ * frame-sized repaint, round cap joins or per-pixel GPU calls. */
+enum { HC_AA_POINTS=52, HC_AA_LANES=4, HC_AA_INDEXES=HC_AA_POINTS*18 };
+typedef struct{float x,y;unsigned coverage;} HcAA;
+static inline int hc_aa_mesh(Rect r,int radius,int inset,HcAA out[HC_AA_POINTS*HC_AA_LANES],int indices[HC_AA_INDEXES]){
+ static const unsigned q[]={0,134,265,392,512,623,724,812,887,946,989,1015,1024};
+ const float l=r.x+inset+.5f,t=r.y+inset+.5f,right=r.x+r.w-inset-.5f,bottom=r.y+r.h-inset-.5f;
+ if(right<=l||bottom<=t)return 0;
+ float rad=(float)(radius-inset);if(rad<0)rad=0;
+ if(rad>(right-l)*.5f)rad=(right-l)*.5f;if(rad>(bottom-t)*.5f)rad=(bottom-t)*.5f;
+ const float feather[]={.92f,.35f,-.35f,-.92f};
+ unsigned i=0;
+ for(unsigned k=0;k<4;k++)for(unsigned j=0;j<13;j++){
+   const float a=(float)q[j]/1024.f,b=(float)q[12-j]/1024.f;
+   float nx=k==0?a:k==1?b:k==2?-a:-b,ny=k==0?-b:k==1?a:k==2?b:-a;
+   float cx=k<2?right-rad:l+rad,cy=k==0||k==3?t+rad:bottom-rad;
+   for(unsigned lane=0;lane<4;lane++){
+       float x=cx+(rad+feather[lane])*nx,y=cy+(rad+feather[lane])*ny;
+       /* Keep the inner ring sensible when r is very small or radius zero. */
+       if(lane>=2&&rad+feather[lane]<0){x=cx+feather[lane]*nx;y=cy+feather[lane]*ny;}
+       out[i*4+lane]=(HcAA){x,y,lane==1||lane==2?255u:0u};
+   }++i;
+ }
+ unsigned p=0;
+ for(unsigned j=0;j<HC_AA_POINTS;j++){
+    unsigned a=j*4,b=((j+1)%HC_AA_POINTS)*4;
+    for(unsigned k=0;k<3;k++){indices[p++]=a+k;indices[p++]=b+k;indices[p++]=a+k+1;
+        indices[p++]=a+k+1;indices[p++]=b+k;indices[p++]=b+k+1;}
+ }
+ return (int)p;
+}
 #endif
