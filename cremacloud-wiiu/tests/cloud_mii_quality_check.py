@@ -29,6 +29,7 @@ static int (__cdecl *uncompress2)(uint8_t*,uLongf*,const uint8_t*,uLong*);
 #include <sys/stat.h>
 #endif
 #define DRIVE_META_NAME ".creamcloud-meta-v1.txt"
+#define DRIVE_AVATAR_NAME ".creamcloud-avatar-v3.json"
 #define CREAM_TEMP_DIR "/stage"
 #define CURLE_OUT_OF_MEMORY 1
 #define CURLE_WRITE_ERROR 2
@@ -41,7 +42,7 @@ static bool cancel;
 static unsigned creates,patches,mode;
 static const char *mount_path=".";
 static struct {char body[65536];size_t size;} response;
-static char record[8192],description[CLOUD_MII_DESC_LIMIT+1];
+static char record[8192],description[CLOUD_MII_DESC_LIMIT+1],full_record[CLOUD_MII_FULL_LIMIT+1];static unsigned full_creates;
 static struct { bool account,all_accounts;size_t count,game_count;struct{uint32_t id;} profiles[1]; } console_upload;
 static CloudMiiRaster source_image;
 static bool saves_cloud_avatar(uint32_t id,CloudMiiRaster *raster){
@@ -54,10 +55,11 @@ static const char *string(const cJSON *doc,const char *key){
 static bool safe_id(const char *id){return *id&&strspn(id,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")==strlen(id);}
 static bool ok(void){return result==0&&http==200;}
 static void upload_blob(const char *path,const char *display,const char *parent,const char *id,const char *mime){
-    assert(!id&&!strcmp(display,DRIVE_META_NAME)&&!strcmp(mime,"text/plain"));++creates;
-    FILE *f=fopen(path,"rb");assert(f);
-    size_t n=fread(record,1,sizeof(record)-1,f);assert(!ferror(f)&&feof(f));fclose(f);
-    record[n]=0;result=0;http=200;strcpy(response.body,"{\"id\":\"marker\"}");
+    assert(!id&&!strcmp(mime,"text/plain"));bool full=!strcmp(display,DRIVE_AVATAR_NAME);
+    assert(full||!strcmp(display,DRIVE_META_NAME));if(full)++full_creates;else{++creates;full_record[0]=0;}
+    FILE *f=fopen(path,"rb");assert(f);char *dest=full?full_record:record;size_t max=full?sizeof(full_record):sizeof(record);
+    size_t n=fread(dest,1,max-1,f);assert(!ferror(f)&&feof(f));fclose(f);
+    dest[n]=0;result=0;http=200;strcpy(response.body,full?"{\"id\":\"avatar\"}":"{\"id\":\"marker\"}");
 }
 static bool request_method(const char *url,const char *data,const char *method){
     assert(strstr(url,"/marker?fields=id")&&!strcmp(method,"PATCH"));++patches;
@@ -69,17 +71,20 @@ static bool request_method(const char *url,const char *data,const char *method){
 static bool request_json(const char *url,const char *unused){
     result=0;http=200;
     if(strstr(url,"?q=")){
+        bool full=strstr(url,DRIVE_AVATAR_NAME)!=NULL;
         cJSON *doc=cJSON_CreateObject(),*files=cJSON_AddArrayToObject(doc,"files");
-        for(unsigned i=0;i<(mode==3?2u:1u);++i){
+        unsigned count=full?(*full_record?1:0):(mode==3?2u:1u);
+        for(unsigned i=0;i<count;++i){
             cJSON *entry=cJSON_CreateObject();cJSON_AddItemToArray(files,entry);
-            cJSON_AddStringToObject(entry,"id","marker");cJSON_AddStringToObject(entry,"name",DRIVE_META_NAME);
+            cJSON_AddStringToObject(entry,"id",full?"avatar":"marker");cJSON_AddStringToObject(entry,"name",full?DRIVE_AVATAR_NAME:DRIVE_META_NAME);
             cJSON_AddStringToObject(entry,"mimeType","text/plain");
-            char n[32];snprintf(n,sizeof(n),"%u",(unsigned)strlen(record));cJSON_AddStringToObject(entry,"size",n);
-            if(description[0])cJSON_AddStringToObject(entry,"description",description);
+            char n[32];snprintf(n,sizeof(n),"%u",(unsigned)strlen(full?full_record:record));cJSON_AddStringToObject(entry,"size",n);
+            if(description[0]&&!full)cJSON_AddStringToObject(entry,"description",description);
         }
         char *list=cJSON_PrintUnformatted(doc);assert(strlen(list)<sizeof(response.body));strcpy(response.body,list);
         cJSON_free(list);cJSON_Delete(doc);
-    }else{assert(strstr(url,"/marker?alt=media"));strcpy(response.body,record);}
+    }else if(strstr(url,"/avatar?alt=media"))strcpy(response.body,full_record);
+    else{assert(strstr(url,"/marker?alt=media"));strcpy(response.body,record);}
     response.size=strlen(response.body);return true;
 }
 /* Deterministic synthetic digest for testing data binding only. The shipped
@@ -112,7 +117,7 @@ int main(void){
         source_image.rgba[i]=i%4==3?255:(uint8_t)(rng>>24);
     }
     assert(write_folder_metadata("parent","account","Wii U","2026-12-23T22:10:00Z","","50",NULL));
-    assert(creates==1&&patches==1&&description[0]&&strlen(record)<=8192&&ok());
+    assert(creates==1&&full_creates==1&&patches==1&&description[0]&&strlen(record)<=8192&&ok());
     cJSON *v1=cJSON_Parse(record);
     cJSON *details=cJSON_GetObjectItemCaseSensitive(v1,"details");
     assert(!strcmp(string(details,"miiAvatarFormat"),CLOUD_MII_FORMAT));
@@ -121,23 +126,26 @@ int main(void){
     cJSON *hi=cJSON_Parse(description);CloudMiiRaster high;
     assert(cloud_mii_high_read(hi,"80000001",legacy,&high)&&high.side>=64&&high.side<=96);
     CloudMii expected={0},actual={0};
-    cloud_mii_prepare(&expected,high.rgba,high.side);
+    cloud_mii_prepare(&expected,source_image.rgba,96);
     read_cloud_mii_record("folder",&actual);
-    assert(actual.valid&&!memcmp(expected.inspect,actual.inspect,sizeof(actual.inspect)));
+    assert(actual.valid&&actual.source_side==96&&!memcmp(expected.inspect,actual.inspect,sizeof(actual.inspect)));
     cJSON_ReplaceItemInObjectCaseSensitive(hi,"profile",cJSON_CreateString("80000002"));
     assert(!cloud_mii_high_read(hi,"80000001",legacy,&high));
     cJSON_ReplaceItemInObjectCaseSensitive(hi,"profile",cJSON_CreateString("80000001"));
     cJSON_ReplaceItemInObjectCaseSensitive(hi,"sha256",cJSON_CreateString("bad"));
     assert(!cloud_mii_high_read(hi,"80000001",legacy,&high));
     char *invalid=cJSON_PrintUnformatted(hi);strcpy(description,invalid);cJSON_free(invalid);cJSON_Delete(hi);cJSON_Delete(v1);
+    // An old or failed marker still has a genuine local source when its exact digest matches.
+    full_record[0]=0;read_cloud_mii_record("folder",&actual);assert(actual.valid&&actual.source_side==96);
+    source_image.rgba[0]^=255;source_image.rgba[8]^=255;source_image.rgba[16]^=255;
     cloud_mii_prepare(&expected,low,32);
-    read_cloud_mii_record("folder",&actual);
-    assert(actual.valid&&!memcmp(expected.inspect,actual.inspect,sizeof(actual.inspect)));
+    read_cloud_mii_record("folder",&actual);assert(actual.valid&&actual.source_side==32&&!memcmp(expected.inspect,actual.inspect,sizeof(actual.inspect)));
+    source_image.rgba[0]^=255;source_image.rgba[8]^=255;source_image.rgba[16]^=255;
     // A remote refusal of optional metadata preserves v1 and never creates twice.
     description[0]=0;mode=1;
     assert(write_folder_metadata("parent","account","Wii U","date","","50",NULL));
-    assert(creates==2&&patches==2&&!description[0]&&ok());
-    read_cloud_mii_record("folder",&actual);assert(actual.valid);
+    assert(creates==2&&full_creates==2&&patches==2&&!description[0]&&ok());
+    read_cloud_mii_record("folder",&actual);assert(actual.valid&&actual.source_side==96);
     // Compressible portrait fits the optional field inside the legacy limit.
     mode=0;for(unsigned y=0;y<96;++y)for(unsigned x=0;x<96;++x){
         uint8_t tone=(x/8+y/8)%2?100:200;uint8_t *p=source_image.rgba+(y*96+x)*4;

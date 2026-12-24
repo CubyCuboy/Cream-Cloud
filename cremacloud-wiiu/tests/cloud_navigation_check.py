@@ -61,12 +61,20 @@ typedef struct {
     struct { unsigned page; } transfer;
 } UiView;
 typedef struct {
-    bool busy,transfer,list_error,auth_error,linked,slot_source,detail,pending;
+    bool busy,transfer,list_error,auth_error,linked,slot_source,detail,pending,slot_chooser,slot_loading,slot_confirm;
+    size_t slot_choice,slot_choice_count;
     unsigned page,count,selected,kinds[13];
     char folder[160];
 } DriveView;
 static UiView view;
 static DriveView state;
+enum {CC_SLOT_LIMIT=24,SAVE_PARENT_CLOUD=2};static struct{unsigned kind;}save_parent;
+static void save_parent_return(void){}
+static void drive_slot_move(int dir){size_t n=state.slot_choice_count+1;state.slot_choice=(state.slot_choice+n+(dir<0?n-1:1))%n;}
+static void drive_slot_choose(size_t index){if(index<=state.slot_choice_count&&!state.slot_confirm)state.slot_choice=index;}
+static bool drive_slot_accept(void){if(state.slot_choice&&!state.slot_confirm){state.slot_confirm=true;return true;}state.slot_chooser=state.slot_confirm=false;return true;}
+static bool drive_slot_back(void){if(state.slot_confirm)state.slot_confirm=false;else state.slot_chooser=false;return true;}
+
 static unsigned current_library, loads, opened, downloaded, backs, section, refreshed, unlinked;
 static CloudZonePreference zone={CC_ZONE_CONSOLE,CC_ZONE_OFF_ZERO};
 static CloudZonePreference drive_timezone(void){return zone;}
@@ -93,7 +101,7 @@ static void audio_play(unsigned sound){(void)sound;}
 static bool contains(Rect r,int x,int y){return x>=r.x&&x<r.x+r.w&&y>=r.y&&y<r.y+r.h;}
 static size_t visible_start(size_t i){return i<ROWS_SHOWN?0:i-ROWS_SHOWN+1;}
 """
-declarations = line(header,"enum { CLOUD_FOCUS_LOCATIONS")+"\n" + cut(header,"enum { UI_LOCAL","};")+"};\n"+line(header,"enum { UI_CLOUD_ACCOUNT=")+"\n"
+declarations = line(header,"enum { CLOUD_FOCUS_LOCATIONS")+"\n" + cut(header,"enum { UI_LOCAL","};")+"};\n"+line(header,"enum { UI_CLOUD_ACCOUNT=")+"\n"+line(header,"enum { UI_SLOT_PICK_ROW0=")+"\n"
 rects = "\n".join(line(ui,prefix) for prefix in (
     "static const Rect cloud_library_buttons[]=", "static const Rect cloud_inspect=",
     "static const Rect cloud_inspect_download=", "static const Rect cloud_rename=",
@@ -111,6 +119,12 @@ static int touch(Rect r){return cloud_library_touch(&view,&state,r.x+r.w/2,r.y+r
 int main(void)
 {
     view=(UiView){.cloud=true,.cloud_workspace=true,.cloud_column=CLOUD_FOCUS_FILES};
+    state.slot_chooser=true;state.slot_choice_count=2;state.slot_loading=true;
+    input(UI_SLOT_PICK_ACCEPT,0);assert(state.slot_chooser&&!state.slot_confirm);
+    state.slot_loading=false;input(UI_SLOT_PICK_ROW0,0);assert(state.slot_chooser&&state.slot_confirm&&state.slot_choice==1);
+    input(UI_SLOT_PICK_CANCEL,0);assert(state.slot_chooser&&!state.slot_confirm);
+    input(UI_SLOT_PICK_NEW,0);assert(!state.slot_chooser);
+    state.slot_choice_count=state.slot_choice=0;
     state=(DriveView){.linked=true,.page=DRIVE_CLOUD,.count=3,
                       .kinds={DRIVE_FOLDER,DRIVE_SAVE_FOLDER,DRIVE_MEDIA}};
     strcpy(state.folder,"Juego / Slots");

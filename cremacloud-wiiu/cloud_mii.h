@@ -8,7 +8,7 @@ enum { CLOUD_MII_SIDE=32,CLOUD_MII_BYTES=CLOUD_MII_SIDE*CLOUD_MII_SIDE*4,
        CLOUD_MII_BASE64=((CLOUD_MII_BYTES+2)/3)*4,
        CLOUD_MII_HIGH_SIDE=96,CLOUD_MII_HIGH_BYTES=CLOUD_MII_HIGH_SIDE*CLOUD_MII_HIGH_SIDE*4,
        CLOUD_MII_PACK_LIMIT=17700,CLOUD_MII_DESC_LIMIT=24576,
-       CLOUD_MII_MIN_HIGH=33 };
+       CLOUD_MII_MIN_HIGH=33,CLOUD_MII_FULL_LIMIT=52000 };
 #define CLOUD_MII_FORMAT "rgba32-v1"
 #define CLOUD_MII_HIGH_FORMAT "rgba-zlib-v2"
 
@@ -20,6 +20,7 @@ typedef struct {
     char id[160],profile[9];
     uint8_t rgba[CLOUD_MII_BYTES];
     uint8_t tile[40*40*4],detail[44*44*4],inspect[76*76*4];
+    unsigned source_side;
     bool valid,all_with_saves;
 } CloudMii;
 
@@ -143,6 +144,7 @@ static inline bool cloud_mii_make_square(const uint8_t *src,unsigned sw,unsigned
 }
 static inline void cloud_mii_prepare(CloudMii *out,const uint8_t *src,unsigned side)
 {
+    out->source_side=side;
     cloud_mii_resample(src,side,side,out->tile,40,40);
     cloud_mii_resample(src,side,side,out->detail,44,44);
     cloud_mii_resample(src,side,side,out->inspect,76,76);

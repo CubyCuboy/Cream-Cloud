@@ -1704,7 +1704,7 @@ static void open_section(int section)
     view.cloud_location=DRIVE_LIB_SAVES;
     view.cloud = section == UI_CLOUD || section == UI_RECEIVED || section == UI_ISSUES_DRIVE || section==UI_SAVE_VERSION_HISTORY;
     if (!view.cloud) {
-        if (view.upload_prompt_step) drive_cancel_upload_prompt();
+        if (view.upload_prompt_step || drive_view()->slot_chooser) drive_cancel_upload_prompt();
         view.upload_prompt_step = 0;
         view.drive_rename_open = false;
     }
@@ -1774,11 +1774,9 @@ static void start_scoped_cloud_upload(UiTransfer *t)
     if(drive_upload_save(view.game_selected,view.profile_selected,t->all,
            t->selection&&!view.save_detail?view.marked_games:NULL,
            t->selection&&view.save_detail?view.marked_profiles:NULL,t->profile_backup)){
-        drive_confirm_upload("","");
         save_parent_cloud_section(UI_CLOUD);
         t->page=TRANSFER_NONE;
-        view.cloud_progress=1;
-        audio_play(SOUND_START);
+        audio_play(SOUND_OPEN);
     }else{
         snprintf(t->message,sizeof(t->message),"%s",drive->busy?cc_text(CC_TX_WAIT_FOR_DRIVE_OPERATION_TO_FINISH_0436):
            cc_text(CC_TX_COULD_NOT_PREPARE_UPLOAD_CHECK_SD_AND_0697));
@@ -1846,8 +1844,10 @@ static void submit_drive_keyboard(void)
         view.upload_prompt_step = 2;
         return;
     }
-    if (view.upload_prompt_step == 2) drive_confirm_upload(view.slot_name, view.rename);
-    else drive_rename(view.rename);
+    if (view.upload_prompt_step == 2){
+        drive_confirm_upload(view.slot_name,view.rename);
+        if(drive_view()->transfer){view.cloud_workspace=true;view.cloud_source=true;view.cloud_progress=1;audio_play(SOUND_START);}
+    }else drive_rename(view.rename);
     view.upload_prompt_step = 0;
     view.drive_rename_open = false;
 }
@@ -1897,10 +1897,30 @@ static bool cloud_timezone_input(int hit,uint32_t buttons)
  * shortcuts. The D-pad only moves focus; a location loads on A or a tap. */
 static bool cloud_browser_input(int *input,uint32_t *keys,bool *network,bool *ac)
 {
-    if(!view.cloud || !view.cloud_workspace || view.cloud_progress || view.workspace_nav || view.queue_open || view.offer_open ||
+    const DriveView *d=drive_view();
+    if(!view.cloud || (!view.cloud_workspace&&!d->slot_chooser) || view.cloud_progress || view.workspace_nav || view.queue_open || view.offer_open ||
        view.settings_open || view.delete_dialog || view.target || view.transfer.page!=TRANSFER_NONE ||
        view.drive_rename_open || view.upload_prompt_step)return false;
-    const DriveView *d=drive_view();
+    if(d->slot_chooser){
+        int hit=*input;uint32_t keys_now=*keys;if(hit==UI_NONE&&!keys_now)return false;
+        *input=UI_NONE;*keys=0;
+        if(hit==UI_SLOT_PICK_CANCEL||hit==UI_BACK||(keys_now&VPAD_BUTTON_B)){
+            drive_slot_back();audio_play(SOUND_BACK);
+            if(!d->slot_chooser){if(save_parent.kind==SAVE_PARENT_CLOUD)save_parent_return();else drive_refresh();}
+            return true;
+        }
+        if(d->slot_loading)return true;
+        if(!d->slot_confirm){
+            if(hit==UI_SLOT_PICK_NEW){drive_slot_choose(0);drive_slot_accept();}
+            else if(hit<=UI_SLOT_PICK_ROW0&&hit>UI_SLOT_PICK_ROW0-CC_SLOT_LIMIT){drive_slot_choose((size_t)(UI_SLOT_PICK_ROW0-hit)+1);drive_slot_accept();}
+            else if(hit==UI_SLOT_PICK_PREV||(keys_now&VPAD_BUTTON_LEFT)){size_t first=d->slot_choice?((d->slot_choice-1)/3)*3:0;drive_slot_choose(first>=3?first-2:0);}
+            else if(hit==UI_SLOT_PICK_NEXT||(keys_now&VPAD_BUTTON_RIGHT)){size_t first=d->slot_choice?((d->slot_choice-1)/3)*3:0;if(first+3<d->slot_choice_count)drive_slot_choose(first+4);}
+            else if(keys_now&VPAD_BUTTON_UP)drive_slot_move(-1);
+            else if(keys_now&VPAD_BUTTON_DOWN)drive_slot_move(1);
+            else if(hit==UI_SLOT_PICK_ACCEPT||(keys_now&VPAD_BUTTON_A))drive_slot_accept();
+        }else if(hit==UI_SLOT_PICK_ACCEPT||(keys_now&VPAD_BUTTON_A))drive_slot_accept();
+        return true;
+    }
     const bool listing=drive_cloud_loading();
     const bool entering=ui_cloud_entrance_active(&view);
     const bool old_workspace=d->linked&&listing&&(d->page!=DRIVE_CLOUD||d->detail)&&
@@ -6570,7 +6590,7 @@ concentration_dispatch:
                             }else if(drive_upload_accounts(view.account_selected,t->all,
                                     networks[view.account_network%3],
                                     t->selection?view.marked_games:NULL,t->account_online)){
-                                open_section(UI_CLOUD);t->page=TRANSFER_NONE;audio_play(SOUND_START);
+                                save_parent_cloud_section(UI_CLOUD);t->page=TRANSFER_NONE;audio_play(SOUND_OPEN);
                             }else{
                                 snprintf(t->message,sizeof(t->message),"%s",cc_text(CC_TX_COULD_NOT_PREPARE_ACCOUNT_CHECK_SD_AND_0694));
                                 t->page=TRANSFER_RESULT;audio_play(SOUND_ERROR);
@@ -7222,9 +7242,10 @@ concentration_dispatch:
             dirty = true;
         }
         if (view.cloud && drive_view()->upload_prompt && !view.upload_prompt_step) {
-            view.upload_prompt_step = 1;
+            view.upload_prompt_step = drive_slot_replacing()?2:1;
             view.drive_rename_open = true;
-            view.rename[0] = 0;
+            if(drive_slot_replacing())snprintf(view.rename,sizeof(view.rename),"%s",drive_slot_previous_note());
+            else view.rename[0] = 0;
             view.numeric_keys = false;
             view.shift_mode = 0;
             view.last_shift = 0;

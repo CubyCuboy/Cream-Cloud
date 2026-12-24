@@ -34,10 +34,11 @@
 #include <stdint.h>
 #include <zlib.h>
 
-enum { CODE, TOKEN, UPLOAD, REPLACE_SLOT, LIST, DOWNLOAD, RENAME, TRASH, OPEN_BACKUP, EXPORT, APPLY, RECOVER, RETRY, DISCARD, VERSION_HISTORY, VERSION_COMPARE, MII_LOOKUP, RESTORE_PREFLIGHT };
+enum { CODE, TOKEN, UPLOAD, REPLACE_SLOT, LIST, DOWNLOAD, RENAME, TRASH, OPEN_BACKUP, EXPORT, APPLY, RECOVER, RETRY, DISCARD, VERSION_HISTORY, VERSION_COMPARE, MII_LOOKUP, RESTORE_PREFLIGHT, SLOT_CHOICES };
 enum { DRIVE_DOWNLOAD_LIMIT = 0x7fffffff };
 #define DRIVE_META_NAME ".creamcloud-meta-v1.txt"
 #define DRIVE_META_KIND "cc_meta_v1"
+#define DRIVE_AVATAR_NAME ".creamcloud-avatar-v3.json"
 static DriveView view;
 static pthread_t thread;
 static atomic_bool done, cancel, transfer_pause_requested, transfer_paused, transfer_can_pause;
@@ -122,6 +123,11 @@ typedef struct {
     const char *network;
 } ConsoleUpload;
 static ConsoleUpload console_upload;
+static bool slot_active,slot_replacing,slot_result_more;
+static char slot_scope[65],slot_library_id[160],slot_publish_parent[160];
+static CloudSlotTarget slot_target,slot_result[CC_SLOT_LIMIT];
+static size_t slot_result_count;
+static bool slot_prepare_published;
 static char prepare_error[125];
 static BackupInfo upload_selection, slot_selection;
 static atomic_uint job_percent, media_display_index, item_percent, item_index, item_count;
@@ -819,15 +825,15 @@ static void upload_blob(const char *path, const char *display, const char *paren
     if (fseek(file,0,SEEK_END)!=0) {fclose(file);result=CURLE_READ_ERROR;return;}
     long size=ftell(file);
     if (size<0 || fseek(file,0,SEEK_SET)!=0) {fclose(file);result=CURLE_READ_ERROR;return;}
-    begin_item((!strcmp(display,DRIVE_META_NAME) && !strcmp(mime,"text/plain")) ?
+    begin_item(((!strcmp(display,DRIVE_META_NAME)||!strcmp(display,DRIVE_AVATAR_NAME)) && !strcmp(mime,"text/plain")) ?
                "Guardando detalles" : (display[0] ? display : filename));
     if (!atomic_load(&item_count)) {
         atomic_store(&item_count, 1);
         total_bytes = (uint64_t)size;
     }
     char endpoint[320];
-    snprintf(endpoint,sizeof(endpoint),"https://www.googleapis.com/upload/drive/v3/files%s%s?uploadType=resumable&fields=id",
-             id ? "/" : "",id ? id : "");
+    snprintf(endpoint,sizeof(endpoint),"https://www.googleapis.com/upload/drive/v3/files%s%s?uploadType=resumable&fields=id%s",
+             id ? "/" : "",id ? id : "",slot_active?",size":"");
     CURL *curl=connection(endpoint);
     if(!curl) {fclose(file);result=CURLE_FAILED_INIT;return;}
     char auth[2250], length[80], content_range[90], metadata[1300], content_type[120], upload_type[120];
@@ -867,7 +873,7 @@ static void upload_blob(const char *path, const char *display, const char *paren
                              "\r\n--CreamCloudEmpty\r\nContent-Type: %s\r\n\r\n\r\n--CreamCloudEmpty--\r\n",json,mime);
         cJSON_free(json);
         if (bytes < 0 || (size_t)bytes >= sizeof(body)) { result = CURLE_BAD_FUNCTION_ARGUMENT; return; }
-        curl = connection("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id");
+        curl = connection(slot_active?"https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,size":"https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id");
         if (!curl) { result = CURLE_FAILED_INIT; return; }
         struct curl_slist *headers = authorization();
         headers = curl_slist_append(headers, "Content-Type: multipart/related; boundary=CreamCloudEmpty");
@@ -877,6 +883,7 @@ static void upload_blob(const char *path, const char *display, const char *paren
         perform(curl);
         curl_slist_free_all(headers);
         curl_easy_cleanup(curl);
+        if(ok()&&slot_active){cJSON *receipt=cJSON_Parse(response.body);bool valid=cc_slot_upload_receipt(receipt,0);cJSON_Delete(receipt);if(!valid)result=CURLE_WEIRD_SERVER_REPLY;}
         if (ok()) atomic_store(&item_percent, 100);
         return;
     }
@@ -909,6 +916,7 @@ static void upload_blob(const char *path, const char *display, const char *paren
             file_payload = true;
             perform(curl);
             file_payload = false;
+            if(ok()&&slot_active){cJSON *receipt=cJSON_Parse(response.body);bool valid=cc_slot_upload_receipt(receipt,(uint64_t)size);cJSON_Delete(receipt);if(!valid)result=CURLE_WEIRD_SERVER_REPLY;}
             if (ok()) {
                 sent_bytes += (uint64_t)size;
                 publish_upload(0);
@@ -925,59 +933,9 @@ static void upload_zip(const char *path, const char *display, const char *parent
     upload_blob(path, display, parent, id, "application/zip");
 }
 
-static bool fetch_slot(const char *path)
-{
-    char url[320];
-    snprintf(url,sizeof(url),"https://www.googleapis.com/drive/v3/files/%s?alt=media",selected_id);
-    CURL *curl = connection(url);
-    if (!curl) return false;
-    FILE *out = fopen(path,"wb");
-    if (!out) { curl_easy_cleanup(curl); result = CURLE_WRITE_ERROR; return false; }
-    struct curl_slist *auth = authorization();
-    downloaded = 0;
-    curl_easy_setopt(curl,CURLOPT_HTTPHEADER,auth);
-    set_download_space_limit(curl);
-    curl_easy_setopt(curl,CURLOPT_WRITEFUNCTION,write_download);
-    curl_easy_setopt(curl,CURLOPT_WRITEDATA,out);
-    perform(curl);
-    curl_slist_free_all(auth);
-    curl_easy_cleanup(curl);
-    if (fclose(out) != 0 && ok()) result = CURLE_WRITE_ERROR;
-    if (!ok()) remove(path);
-    return ok();
-}
-
-static bool fetch_tree_slot(const char *path, const char *part);
-static bool publish_tree_slot(const char *archive,const char *parent,const char *label,
-                              const BackupInfo *info,const char *old_id);
-static void update_slot(void)
-{
-    if (!safe_id(selected_id)) return;
-    char old[320], merged[320];
-    snprintf(old,sizeof(old),"%s" CREAM_TEMP_DIR "/.creamcloud-slot-viejo.part",mount_path);
-    snprintf(merged,sizeof(merged),"%s" CREAM_TEMP_DIR "/.creamcloud-slot-nuevo.part",mount_path);
-    BackupInfo a, b;
-    bool tree=remote_kind==DRIVE_SAVE_FOLDER;
-    if (tree?fetch_tree_slot(old,merged):fetch_slot(old)) {
-        if (!backup_read(old,&a,NULL,NULL) || !backup_read_game(slot_source_path,slot_selection.title_id,&b) ||
-            a.multiple_games || (b.multiple_games && !slot_selection.count) || a.title_id != b.title_id) result = CURLE_BAD_FUNCTION_ARGUMENT;
-        else if (!backup_repack(replace_slot_all ? NULL : old,slot_source_path,merged,
-                                slot_selection.count ? &slot_selection : NULL)) result = CURLE_READ_ERROR;
-        else if(!tree) upload_zip(merged,"","",selected_id);
-        else if(safe_id(selected_parent)){
-            char previous_note[sizeof(upload_slot_note)];
-            snprintf(previous_note,sizeof(previous_note),"%s",upload_slot_note);
-            upload_slot_note[0]=0;
-            BackupInfo previous_selection=upload_selection;
-            memset(&upload_selection,0,sizeof(upload_selection));
-            if(!publish_tree_slot(merged,selected_parent,filename,&a,selected_id) && ok())result=CURLE_WRITE_ERROR;
-            upload_selection=previous_selection;
-            snprintf(upload_slot_note,sizeof(upload_slot_note),"%s",previous_note);
-        } else result=CURLE_BAD_FUNCTION_ARGUMENT;
-    }
-    remove(old);
-    remove(merged);
-}
+/* Legacy in-place replacement is not an eligible scope proof. A new console
+ * chooser publishes versions as UPLOAD; never mutate an old unverified slot. */
+static void update_slot(void){result=CURLE_BAD_FUNCTION_ARGUMENT;http=0;snprintf(prepare_error,sizeof(prepare_error),"%s",cc_text(CC_TX_SLOT_STALE));}
 
 static bool drive_running(void) { return !atomic_load(&cancel); }
 
@@ -1016,7 +974,7 @@ static bool folder_create(const char *parent, const char *name, const char *kind
 static bool internal_metadata(const cJSON *file)
 {
     /* The name is reserved even if another OAuth client cannot see appProperties. */
-    return !strcasecmp(string(file,"name"),DRIVE_META_NAME);
+    return !strcasecmp(string(file,"name"),DRIVE_META_NAME)||!strcasecmp(string(file,"name"),DRIVE_AVATAR_NAME);
 }
 static bool pending_cloud_folder(const cJSON *file)
 {
@@ -1060,6 +1018,8 @@ static bool cloud_mii_hash(const uint8_t *rgba,size_t bytes,char hex[65]) {
     if(good)for(unsigned i=0;i<32;++i)snprintf(hex+i*2,3,"%02x",hash[i]);
     return good;
 }
+ #include "drive_slot.inc"
+
 /* Optional v2 is attached to the SAME hidden v1 marker, never to account
  * credentials or an extra file. Compressed content is bounded and integrity-checked
  * by its own digest plus the validated v1 avatar's exact profile/digest. */
@@ -1120,6 +1080,58 @@ static cJSON *cloud_mii_high_write(const CloudMiiRaster *raster,const char *prof
     free(encoded);free(packed);free(smaller);
     return obj;
 }
+/* Separate, bounded full-resolution marker. Avoid relying on a later
+ * description PATCH (which may be denied), and do not reduce noisy images merely
+ * to fit the v1 metadata envelope. The marker contains only portrait pixels. */
+static cJSON *cloud_mii_full_write(const CloudMiiRaster *r,const char *profile,const char *legacy)
+{
+    if(!r||r->side<CLOUD_MII_MIN_HIGH||r->side>CLOUD_MII_HIGH_SIDE)return NULL;
+    size_t bytes=(size_t)r->side*r->side*4;char digest[65];
+    if(!cloud_mii_visible(r->rgba,bytes)||!cloud_mii_hash(r->rgba,bytes,digest))return NULL;
+    char *encoded=malloc(cloud_mii_encoded_size(bytes)+1);if(!encoded)return NULL;
+    cloud_mii_encode_bytes(r->rgba,bytes,encoded);cJSON *doc=cJSON_CreateObject();
+    if(doc&&(!cJSON_AddStringToObject(doc,"format","rgba-full-v3")||!cJSON_AddStringToObject(doc,"profile",profile)||
+       !cJSON_AddStringToObject(doc,"legacySha256",legacy)||!cJSON_AddNumberToObject(doc,"side",r->side)||
+       !cJSON_AddStringToObject(doc,"sha256",digest)||!cJSON_AddStringToObject(doc,"data",encoded))){cJSON_Delete(doc);doc=NULL;}
+    free(encoded);return doc;
+}
+static bool cloud_mii_full_read(const cJSON *doc,const char *profile,const char *legacy,CloudMiiRaster *out)
+{
+    const cJSON *side=cJSON_GetObjectItemCaseSensitive(doc,"side");
+    if(!cJSON_IsObject(doc)||strcmp(string(doc,"format"),"rgba-full-v3")||strcmp(string(doc,"profile"),profile)||
+       strcmp(string(doc,"legacySha256"),legacy)||!cJSON_IsNumber(side)||side->valueint<CLOUD_MII_MIN_HIGH||
+       side->valueint>CLOUD_MII_HIGH_SIDE||side->valuedouble!=side->valueint)return false;
+    unsigned edge=(unsigned)side->valueint;size_t bytes=(size_t)edge*edge*4;char digest[65];
+    if(!cloud_mii_decode_bytes(string(doc,"data"),out->rgba,bytes)||!cloud_mii_visible(out->rgba,bytes)||
+       !cloud_mii_hash(out->rgba,bytes,digest)||strcmp(digest,string(doc,"sha256")))return false;
+    /* Bind actual reduction, not just a supplied legacy hash string. */
+    uint8_t low[CLOUD_MII_BYTES];cloud_mii_resample(out->rgba,edge,edge,low,CLOUD_MII_SIDE,CLOUD_MII_SIDE);
+    if(!cloud_mii_hash(low,sizeof(low),digest)||strcmp(digest,legacy))return false;
+    out->side=edge;return true;
+}
+static bool cloud_mii_full_fetch(const char *folder,const char *profile,const char *legacy,CloudMiiRaster *out)
+{
+    if(atomic_load(&cancel)||!safe_id(folder))return false;
+    char url[650],file[160]="";size_t bytes=0;
+    snprintf(url,sizeof(url),"https://www.googleapis.com/drive/v3/files?q=%%27%s%%27%%20in%%20parents%%20and%%20trashed%%3Dfalse%%20and%%20name%%3D%%27" DRIVE_AVATAR_NAME "%%27&fields=nextPageToken,files(id,name,mimeType,size)&pageSize=2",folder);
+    if(!request_json(url,NULL))return false;
+    cJSON *doc=cJSON_Parse(response.body);const cJSON *files=cJSON_GetObjectItemCaseSensitive(doc,"files"),*entry=cJSON_GetArrayItem(files,0);
+    const char *id=string(entry,"id"),*size=string(entry,"size");char *end=NULL;unsigned long n=strtoul(size,&end,10);
+    if(cJSON_IsArray(files)&&cJSON_GetArraySize(files)==1&&!*string(doc,"nextPageToken")&&safe_id(id)&&strlen(id)<sizeof(file)&&
+       !strcmp(string(entry,"name"),DRIVE_AVATAR_NAME)&&!strcmp(string(entry,"mimeType"),"text/plain")&&*size&&end&&!*end&&n>0&&n<=CLOUD_MII_FULL_LIMIT){strcpy(file,id);bytes=n;}
+    cJSON_Delete(doc);if(!*file||atomic_load(&cancel))return false;
+    snprintf(url,sizeof(url),"https://www.googleapis.com/drive/v3/files/%s?alt=media",file);
+    if(!request_json(url,NULL)||response.size!=bytes||memchr(response.body,0,bytes))return false;
+    doc=cJSON_ParseWithLengthOpts(response.body,bytes+1,NULL,1);bool ok=cloud_mii_full_read(doc,profile,legacy,out);cJSON_Delete(doc);return ok;
+}
+static bool cloud_mii_matching_local(const char *profile,const char *legacy,CloudMiiRaster *out)
+{
+    if(!cloud_mii_profile(profile)||atomic_load(&cancel))return false;
+    if(!saves_cloud_avatar((uint32_t)strtoul(profile,NULL,16),out)||out->side<=CLOUD_MII_SIDE)return false;
+    uint8_t reduced[CLOUD_MII_BYTES];char digest[65];cloud_mii_resample(out->rgba,out->side,out->side,reduced,CLOUD_MII_SIDE,CLOUD_MII_SIDE);
+    return cloud_mii_hash(reduced,sizeof(reduced),digest)&&!strcmp(digest,legacy);
+}
+
 static bool cloud_mii_desc_valid(const char *text)
 {
     const size_t n=strlen(text);
@@ -1178,12 +1190,16 @@ static void read_cloud_mii_record(const char *id,CloudMii *out) {
                 strcpy(out->profile,profile);out->valid=true;
                 CloudMiiRaster *high=malloc(sizeof(*high));
                 if(high){
-                    bool valid=cloud_mii_high_read(cJSON_GetObjectItemCaseSensitive(details,"miiAvatarHigh"),profile,digest,high);
+                    bool valid=cloud_mii_full_fetch(id,profile,digest,high);
+                    if(!valid)valid=cloud_mii_high_read(cJSON_GetObjectItemCaseSensitive(details,"miiAvatarHigh"),profile,digest,high);
                     if(!valid&&description){
                         cJSON *extra=cJSON_Parse(description);
                         valid=cloud_mii_high_read(extra,profile,digest,high);
                         cJSON_Delete(extra);
                     }
+                    /* An older backup without the full marker can recover real local
+                       source detail only when its legacy digest matches exactly. */
+                    if(!valid)valid=cloud_mii_matching_local(profile,digest,high);
                     if(valid)cloud_mii_prepare(out,high->rgba,high->side);
                     else cloud_mii_prepare(out,out->rgba,CLOUD_MII_SIDE);
                     free(high);
@@ -1262,7 +1278,7 @@ static bool write_folder_metadata(const char *parent,const char *kind,const char
     }
     if(*size)cJSON_AddStringToObject(details,"sizeBytes",size);
     if(title_id && *title_id)cJSON_AddStringToObject(details,"titleId",title_id);
-    cJSON *high=NULL;
+    cJSON *high=NULL,*full=NULL;
     if(!strcmp(kind,"account")&&console_upload.account){
         if(console_upload.all_accounts&&console_upload.game_count)
             cJSON_AddStringToObject(details,"accountBundle","all-with-saves");
@@ -1279,7 +1295,7 @@ static bool write_folder_metadata(const char *parent,const char *kind,const char
                        cJSON_AddStringToObject(details,"miiAvatarProfile",profile)&&
                        cJSON_AddStringToObject(details,"miiAvatarData",encoded)&&
                        cJSON_AddStringToObject(details,"miiAvatarSha256",digest))
-                        high=cloud_mii_high_write(raster,profile,digest);
+                        {high=cloud_mii_high_write(raster,profile,digest);full=cloud_mii_full_write(raster,profile,digest);}
                 }
             }
             free(encoded);free(raster);
@@ -1303,8 +1319,8 @@ static bool write_folder_metadata(const char *parent,const char *kind,const char
         }else{cJSON_free(description);description=NULL;}
     }
     cJSON_Delete(high);cJSON_Delete(doc);
-    if(!body){cJSON_free(description);result=CURLE_OUT_OF_MEMORY;return false;}
-    if(strlen(body)>8192){cJSON_free(body);cJSON_free(description);result=CURLE_WRITE_ERROR;return false;}
+    if(!body){cJSON_free(description);cJSON_Delete(full);result=CURLE_OUT_OF_MEMORY;return false;}
+    if(strlen(body)>8192){cJSON_free(body);cJSON_free(description);cJSON_Delete(full);result=CURLE_WRITE_ERROR;return false;}
     snprintf(stage,sizeof(stage),"%s" CREAM_TEMP_DIR,mount_path);mkdir(stage,0777);
     snprintf(path,sizeof(path),"%s/drive-system-metadata.part",stage);
     FILE *f=fopen(path,"wb");bool good=f && fputs(body,f)>=0;
@@ -1333,6 +1349,15 @@ static bool write_folder_metadata(const char *parent,const char *kind,const char
         cJSON_Delete(uploaded);
     }
     cJSON_free(description);
+    if(good&&full&&!atomic_load(&cancel)){
+        char *json=cJSON_PrintUnformatted(full);const CURLcode previous=result;const long previous_http=http;
+        if(json&&strlen(json)<=CLOUD_MII_FULL_LIMIT){
+            FILE *avatar=fopen(path,"wb");bool written=avatar&&fputs(json,avatar)>=0;
+            if(avatar&&fclose(avatar))written=false;
+            if(written)upload_blob(path,DRIVE_AVATAR_NAME,parent,NULL,"text/plain");
+            remove(path);
+        }cJSON_free(json);result=previous;http=previous_http;
+    }cJSON_Delete(full);
     if(atomic_load(&cancel)){result=CURLE_ABORTED_BY_CALLBACK;return false;}
     return good;
 }
@@ -1379,6 +1404,7 @@ static bool set_folder_status(const char *id, const char *name, const BackupInfo
             snprintf(title,sizeof(title),"%016llx",(unsigned long long)info->title_id);
             cJSON_AddStringToObject(props,"titleId",title);
         }
+        if(!slot_publish_properties(props,id,name)){cJSON_Delete(data);result=CURLE_BAD_FUNCTION_ARGUMENT;return false;}
         if(!write_folder_metadata(id,info?"save":"account","Wii U",now,"",size,title)) {
             cJSON_Delete(data);
             return false;
@@ -1386,9 +1412,12 @@ static bool set_folder_status(const char *id, const char *name, const BackupInfo
     }
     char *body = cJSON_PrintUnformatted(data);
     cJSON_Delete(data);
+    if(!discard&&slot_active&&slot_replacing&&!slot_revalidate()){
+        cJSON_free(body);result=CURLE_BAD_FUNCTION_ARGUMENT;snprintf(prepare_error,sizeof(prepare_error),"%s",cc_text(CC_TX_SLOT_STALE));return false;}
+    if(body&&!discard&&slot_active)slot_prepare_published=true;
     bool sent = body && request_method(url, body, "PATCH");
     cJSON_free(body);
-    return sent;
+    return sent&&(!slot_active||discard||slot_confirm_publication(id,name));
 }
 
 typedef struct {
@@ -1533,100 +1562,6 @@ static bool tree_download(const char *parent, const char *prefix, RawBackup *bac
     return complete;
 }
 
-static bool fetch_tree_slot(const char *path,const char *part)
-{
-    RawBackup *backup=backup_begin_raw(path);
-    bool complete=backup && backup_finish_raw(backup,tree_download(selected_id,"",backup,part,0));
-    remove(part);
-    if(!complete && ok()) result=CURLE_READ_ERROR;
-    return complete;
-}
-
-static bool publish_tree_slot(const char *archive,const char *parent,const char *label,
-                              const BackupInfo *info,const char *old_id)
-{
-    const char *origin="", *original_at="", *note="";
-    cJSON *metadata=NULL;
-    char url[450], updated[28]="", temporary[80];
-    if(old_id) {
-        cJSON *siblings=children(parent,false);
-        if(!siblings)return false;
-        bool duplicate=taken(siblings,label,old_id);
-        cJSON_Delete(siblings);
-        if(duplicate){result=CURLE_REMOTE_FILE_EXISTS;return false;}
-        snprintf(url,sizeof(url),"https://www.googleapis.com/drive/v3/files/%s?fields=createdTime,description,appProperties",old_id);
-        if(!request_json(url,NULL))return false;
-        metadata=cJSON_Parse(response.body);
-        if(!metadata){result=CURLE_WEIRD_SERVER_REPLY;return false;}
-        restore_origin_from_record(old_id,metadata);
-        const cJSON *props=cJSON_GetObjectItemCaseSensitive(metadata,"appProperties");
-        origin=string(props,"uploadedFrom");original_at=string(props,"uploadedAt");
-        if(!*original_at) original_at=string(metadata,"createdTime");
-        note=string(metadata,"description");
-        cloud_iso_now(updated);
-    }
-    CloudTree *tree=calloc(1,sizeof(*tree));
-    if(!tree){cJSON_Delete(metadata);result=CURLE_OUT_OF_MEMORY;return false;}
-    tree->archive=archive;
-    char stage[240];
-    snprintf(stage,sizeof(stage),"%s" CREAM_TEMP_DIR,mount_path);
-    mkdir(stage,0777);
-    snprintf(tree->part,sizeof(tree->part),"%s/drive-tree.part",stage);
-    snprintf(temporary,sizeof(temporary),".Subiendo-%llx",(unsigned long long)OSGetTime());
-    bool committed=false,published=false;
-    unsigned files=0;
-    total_bytes=0;
-    if(!backup_read(archive,NULL,upload_measure,&files)){
-        if(ok())result=CURLE_READ_ERROR;
-        free(tree);cJSON_Delete(metadata);return false;
-    }
-    atomic_store(&item_count,files);
-    char size[24];snprintf(size,sizeof(size),"%llu",(unsigned long long)total_bytes);
-    if(folder_create(parent,temporary,"pending",info,tree->root)) {
-        bool complete=backup_read(archive,NULL,tree_upload,tree);
-        if(complete && old_id) {
-            char title[20];snprintf(title,sizeof(title),"%016llx",(unsigned long long)info->title_id);
-            complete=write_folder_metadata(tree->root,"save",origin,original_at,updated,size,title);
-        }
-        if(complete && drive_running() && !old_id)
-            committed=set_folder_status(tree->root,label,info,false);
-        if(complete && drive_running() && old_id) {
-            cJSON *patch=cJSON_CreateObject();
-            if(patch) {
-                cJSON_AddStringToObject(patch,"name",label);
-                if(*note)cJSON_AddStringToObject(patch,"description",note);
-                cJSON *props=cJSON_AddObjectToObject(patch,"appProperties");
-                cJSON_AddStringToObject(props,"kind","save");
-                if(*origin)cJSON_AddStringToObject(props,"uploadedFrom",origin);
-                else cJSON_AddNullToObject(props,"uploadedFrom");
-                if(*original_at)cJSON_AddStringToObject(props,"uploadedAt",original_at);
-                if(*updated)cJSON_AddStringToObject(props,"updatedAt",updated);
-                cJSON_AddStringToObject(props,"updatedFrom","Wii U");
-                cJSON_AddStringToObject(props,"sizeBytes",size);
-                char *body=cJSON_PrintUnformatted(patch);
-                cJSON_Delete(patch);
-                snprintf(url,sizeof(url),"https://www.googleapis.com/drive/v3/files/%s?fields=id",tree->root);
-                committed=body && request_method(url,body,"PATCH");
-                cJSON_free(body);
-            } else result=CURLE_OUT_OF_MEMORY;
-            /* Only move the old version to trash once the completed replacement is published. */
-            published=committed;
-            if(committed && !set_folder_status(old_id,NULL,NULL,true))committed=false;
-        }
-        if(!committed) {
-            CURLcode failure=result==CURLE_OK?CURLE_READ_ERROR:result;long code=http;
-            const bool cancelled=atomic_exchange(&cancel,false);
-            /* After a successful publication, a lost trash response can mean the old slot
-               was already trashed. Never risk trashing both versions in that case. */
-            if(!published)set_folder_status(tree->root,NULL,NULL,true);
-            if(cancelled)atomic_store(&cancel,true);
-            result=failure;http=code;
-        }
-    }
-    free(tree);cJSON_Delete(metadata);
-    return committed;
-}
-
 static void download_tree(void)
 {
     char path[350], part[350], digest[65], name[160], source[100];
@@ -1652,7 +1587,8 @@ static void upload(void)
 {
     char parent[160];
     char debug_day[11]="";const bool debug=media_upload&&media_total==1&&cc_dbg_packet(media_batch[0].path,media_batch[0].name,debug_day);
-    if (!find_folder() || !ensure_folder(folder_id, debug?"Debug":media_upload ? "Multimedia" : "Saves", parent)) return;
+    if(slot_active&&slot_replacing&&!media_upload){snprintf(parent,sizeof(parent),"%s",slot_library_id);if(!*parent||!slot_revalidate()){result=CURLE_BAD_FUNCTION_ARGUMENT;return;}}
+    else if (!find_folder() || !ensure_folder(folder_id, debug?"Debug":media_upload ? "Multimedia" : "Saves", parent)) return;
     if(debug){char group[160];if(!ensure_folder(parent,debug_day,group))return;strcpy(parent,group);}
     if (media_upload) {
         for (size_t i = 0; i < media_total; ++i) {
@@ -1690,6 +1626,13 @@ static void upload(void)
         snprintf(prepare_error,sizeof(prepare_error),"La copia en SD no pasó la validación del respaldo.");
         return;
     }
+    if(slot_active&&*slot_scope&&!console_upload.account&&!console_upload.game_count){
+        bool matched=!info.multiple_games&&info.title_id==console_upload.game.title_id&&info.count==console_upload.count;
+        for(size_t i=0;matched&&i<console_upload.count;i++){
+            bool found=false;for(size_t j=0;j<info.count;j++)found|=info.profiles[j].id==console_upload.profiles[i].id;
+            if(!found)matched=false;}
+        if(!matched){result=CURLE_BAD_FUNCTION_ARGUMENT;snprintf(prepare_error,sizeof(prepare_error),"%s",cc_text(CC_TX_SLOT_STALE));return;}
+    }
     if (info.multiple_games && !upload_selection.count)
         snprintf(info.title, sizeof(info.title), "Respaldo múltiple");
     unsigned files = 0;
@@ -1699,8 +1642,12 @@ static void upload(void)
     }
     atomic_store(&item_count, files);
     char games[160], label[160], tmp[120];
-    if (!ensure_folder(parent, info.title, games)) return;
-    if (upload_slot_name[0]) {
+    if(slot_active&&slot_replacing){
+        snprintf(games,sizeof(games),"%s",slot_target.parent);
+        if(!slot_revision_label(games,label))return;
+    }else if(!ensure_folder(parent,info.title,games))return;
+    if (slot_active&&slot_replacing) { /* label above is a distinct sibling revision */ }
+    else if (upload_slot_name[0]) {
         snprintf(label, sizeof(label), "%s", upload_slot_name);
         if (zip_name(label)) label[strlen(label)-4] = 0;
         cJSON *entries = children(games, false);
@@ -1714,6 +1661,7 @@ static void upload(void)
         if (!default_slot(games, label)) return;
         label[strlen(label)-4] = 0;
     }
+    if(slot_active)snprintf(slot_publish_parent,sizeof(slot_publish_parent),"%s",games);
     snprintf(tmp,sizeof(tmp),".Subiendo-%llx",(unsigned long long)OSGetTime());
     CloudTree *tree = calloc(1, sizeof(*tree));
     if (!tree) { result = CURLE_OUT_OF_MEMORY; return; }
@@ -1728,7 +1676,8 @@ static void upload(void)
             CURLcode failure = result == CURLE_OK ? CURLE_READ_ERROR : result;
             long code = http;
             bool cancelled = atomic_exchange(&cancel,false);
-            set_folder_status(tree->root,NULL,NULL,true);
+            if(!slot_active)set_folder_status(tree->root,NULL,NULL,true);
+            if(slot_active&&!prepare_error[0])snprintf(prepare_error,sizeof(prepare_error),"%s",cc_text(slot_prepare_published?CC_TX_SLOT_UNCONFIRMED:CC_TX_SLOT_PENDING));
             if (cancelled) atomic_store(&cancel,true);
             result = failure;
             http = code;
@@ -1740,9 +1689,7 @@ static void upload(void)
 static void clear_console_upload(ConsoleUpload *upload)
 {
     free(upload->games);
-    upload->account = false;
-    upload->games = NULL;
-    upload->count = upload->game_count = 0;
+    memset(upload,0,sizeof(*upload));
 }
 
 static bool prepare_running(void)
@@ -1790,7 +1737,13 @@ static void upload_account(void)
         result = CURLE_READ_ERROR;
         snprintf(prepare_error, sizeof(prepare_error), "No se pudo leer el respaldo o supera el tamaño admitido por Wii U.");
     } else if (find_folder() && ensure_folder(folder_id, library_names[DRIVE_LIB_ACCOUNTS], parent)) {
-        snprintf(label, sizeof(label), "%.100s · %llx", upload_slot_name[0] ? upload_slot_name : filename, stamp);
+        if(slot_active){
+            if(slot_replacing){snprintf(parent,sizeof(parent),"%s",slot_target.parent);if(!slot_revision_label(parent,label))goto account_done;}
+            else if(*upload_slot_name){snprintf(label,sizeof(label),"%s",upload_slot_name);cJSON *siblings=children(parent,false);if(!siblings)goto account_done;
+                bool duplicate=taken(siblings,label,"");cJSON_Delete(siblings);if(duplicate){result=CURLE_REMOTE_FILE_EXISTS;goto account_done;}}
+            else {if(!default_slot(parent,label))goto account_done;label[strlen(label)-4]=0;}
+        }else snprintf(label,sizeof(label),"%.100s · %llx",upload_slot_name[0]?upload_slot_name:filename,stamp);
+        if(slot_active)snprintf(slot_publish_parent,sizeof(slot_publish_parent),"%s",parent);
         snprintf(part_name, sizeof(part_name), ".Subiendo-%llx", stamp);
         atomic_store(&item_count, console_upload.game_count ? 2 : 1);
         if (folder_create(parent, part_name, "pending", NULL, pending)) {
@@ -1800,21 +1753,19 @@ static void upload_account(void)
             if (!ok() || !drive_running() || !set_folder_status(pending, label, NULL, false)) {
                 CURLcode failure = result == CURLE_OK ? CURLE_READ_ERROR : result;
                 long code = http;
-                char cause[90];
-                if (code == 403) {
-                    if (!field(response.body,"reason",cause,sizeof(cause)) &&
-                        !field(response.body,"message",cause,sizeof(cause)))
-                        strcpy(cause,"Acceso denegado por Google Drive");
-                    snprintf(prepare_error,sizeof(prepare_error),"Drive HTTP 403 · %s",cause);
+                if(!prepare_error[0]){
+                    if(slot_active)snprintf(prepare_error,sizeof(prepare_error),"%s",cc_text(slot_prepare_published?CC_TX_SLOT_UNCONFIRMED:CC_TX_SLOT_PENDING));
+                    else if(code==403)snprintf(prepare_error,sizeof(prepare_error),"Drive HTTP 403");
                 }
-                bool cancelled = atomic_exchange(&cancel, false);
-                set_folder_status(pending, NULL, NULL, true);
+                bool cancelled=atomic_exchange(&cancel,false);
+                if(!slot_active)set_folder_status(pending,NULL,NULL,true);
                 if (cancelled) atomic_store(&cancel, true);
                 result = failure;
                 http = code;
             } else media_record_send_measured(NULL,label,"Google Drive","CreamCloud/Cuentas",false,total_bytes,drive_elapsed_since(transfer_started),"drive",NULL);
         }
     }
+account_done:
     remove(online);
     remove(upload_path);
 }
@@ -2049,7 +2000,7 @@ static void *run(void *unused)
     http=0;
     prepare_error[0] = 0;
     if (action==TRASH?!trash_prepare_session():
-        (((action >= UPLOAD && action < TRASH)||action==MII_LOOKUP) && !refresh_access_token())) {
+        (((action >= UPLOAD && action < TRASH)||action==MII_LOOKUP||action==SLOT_CHOICES) && !refresh_access_token())) {
         atomic_store(&done,true);
         return NULL;
     }
@@ -2060,6 +2011,7 @@ static void *run(void *unused)
     }
     else if(action==REPLACE_SLOT) update_slot();
     else if(action==LIST) list_drive();
+    else if(action==SLOT_CHOICES) slot_discover();
     else if(action==MII_LOOKUP) read_cloud_mii_record(mii_job_id,&mii_pending);
     else if(action==DOWNLOAD) {
         completed_receipt[0] = 0;
@@ -2171,44 +2123,60 @@ static bool start(int job)
     return active;
 }
 
-static bool prompt_upload(void)
+static void cloud_copy_text(char *out,size_t capacity,const char *text);
+static void slot_clear(void){slot_active=slot_replacing=slot_prepare_published=false;slot_scope[0]=slot_library_id[0]=slot_publish_parent[0]=0;memset(&slot_target,0,sizeof(slot_target));}
+static bool prompt_scoped_upload(void);
+static bool prompt_upload(void){return prompt_scoped_upload();}
+static bool prompt_scoped_upload(void)
 {
-    if (active || view.upload_prompt) return false;
-    view.upload_prompt = true;
+    if(active||view.upload_prompt||view.slot_chooser)return false;
+    slot_clear();slot_active=true;view.slot_chooser=true;view.slot_loading=true;view.slot_confirm=false;
+    view.slot_choices_error=view.slot_choices_more=false;view.slot_choice=view.slot_choice_count=0;
+    slot_result_count=0;slot_result_more=false;view.page=DRIVE_CLOUD;view.detail=view.review=view.slot_source=view.slot_review=false;
+    view.count=view.selected=0;folder_depth=0;view.folder[0]=0;
+    cloud_library=console_upload.account?DRIVE_LIB_ACCOUNTS:DRIVE_LIB_SAVES;
+    if(!start(SLOT_CHOICES)){view.slot_loading=false;view.slot_choices_error=true;}
     return true;
 }
-
+void drive_slot_move(int direction){if(view.slot_chooser&&!view.slot_loading&&!view.slot_confirm){size_t n=view.slot_choice_count+1;view.slot_choice=(view.slot_choice+n+(direction<0?n-1:1))%n;}}
+void drive_slot_choose(size_t index){if(view.slot_chooser&&!view.slot_loading&&!view.slot_confirm&&index<=view.slot_choice_count)view.slot_choice=index;}
+bool drive_slot_replacing(void){return slot_active&&slot_replacing;}
+const char *drive_slot_previous_note(void){return drive_slot_replacing()?slot_target.note:"";}
+bool drive_slot_accept(void){
+    if(!view.slot_chooser||view.slot_loading)return false;
+    if(view.slot_choice){if(!view.slot_confirm){view.slot_confirm=true;return true;}
+        if(view.slot_choice>slot_result_count)return false;slot_target=slot_result[view.slot_choice-1];slot_replacing=true;}
+    else slot_replacing=false;
+    view.slot_chooser=view.slot_confirm=false;view.upload_prompt=true;return true;
+}
+bool drive_slot_back(void){
+    if(!view.slot_chooser)return false;if(view.slot_confirm){view.slot_confirm=false;return true;}
+    view.slot_chooser=view.slot_loading=false;
+    if(active&&action==SLOT_CHOICES)atomic_store(&cancel,true);else{clear_console_upload(&console_upload);slot_clear();}
+    return true;
+}
 void drive_cancel_upload_prompt(void)
 {
+    if(view.slot_chooser){view.slot_confirm=false;drive_slot_back();return;}
     if (!view.upload_prompt) return;
-    view.upload_prompt = false;
-    clear_console_upload(&console_upload);
-    snprintf(view.status, sizeof(view.status), "Subida cancelada.");
+    view.upload_prompt = false;clear_console_upload(&console_upload);slot_clear();
 }
-
 void drive_confirm_upload(const char *name, const char *note)
 {
     if (!view.upload_prompt) return;
     view.upload_prompt = false;
-    snprintf(upload_slot_name, sizeof(upload_slot_name), "%s", name);
+    snprintf(upload_slot_name, sizeof(upload_slot_name), "%s", slot_replacing?slot_target.label:name);
     size_t len = strlen(upload_slot_name);
     while (len && upload_slot_name[len - 1] == ' ') upload_slot_name[--len] = 0;
     size_t leading = strspn(upload_slot_name, " ");
     if (leading) memmove(upload_slot_name, upload_slot_name + leading, strlen(upload_slot_name + leading) + 1);
-    if (upload_slot_name[0] == '.' || strpbrk(upload_slot_name, "/\\:")) {
-        clear_console_upload(&console_upload);
-        snprintf(view.status, sizeof(view.status), "El nombre del slot no es válido.");
-        return;
+    if (*upload_slot_name&&!cc_slot_label_valid(upload_slot_name)){
+        clear_console_upload(&console_upload);slot_clear();snprintf(view.status,sizeof(view.status),"%s",cc_text(CC_TX_SLOT_INVALID));return;
     }
-    snprintf(upload_slot_note, sizeof(upload_slot_note), "%s", note);
-    if (console_upload.account) {
-        cloud_library = DRIVE_LIB_ACCOUNTS;
-        view.page = DRIVE_CLOUD;
-        view.folder[0] = 0;
-        folder_depth = view.selected = view.count = 0;
-    }
-    if (!start(UPLOAD)) clear_console_upload(&console_upload);
-    else snprintf(view.status, sizeof(view.status), "Preparando la subida a Google Drive…");
+    cc_slot_text(upload_slot_note,sizeof(upload_slot_note),note);
+    if(console_upload.account){cloud_library=DRIVE_LIB_ACCOUNTS;view.page=DRIVE_CLOUD;view.folder[0]=0;folder_depth=view.selected=view.count=0;}
+    if(!start(UPLOAD)){clear_console_upload(&console_upload);slot_clear();}
+    else snprintf(view.status,sizeof(view.status),"Preparando la subida a Google Drive.");
 }
 
 void drive_invalidate_received(void)
@@ -2513,6 +2481,7 @@ static void update_list(void)
         size_t i = view.count++;
         cloud_copy_text(view.files[i],sizeof(view.files[i]),name);
         strcpy(file_ids[i], id);
+        cc_slot_text(view.slot_notes[i],sizeof(view.slot_notes[i]),string(entry,"description"));
         const cJSON *parent = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(entry,"parents"),0);
         snprintf(file_parents[i],sizeof(file_parents[i]),"%s",
                  cJSON_IsString(parent) ? parent->valuestring : "root");
@@ -2580,6 +2549,7 @@ static void update_list(void)
 
 void drive_refresh(void)
 {
+    if(view.slot_chooser||view.upload_prompt)return;
     if (active) return;
     if (view.page == DRIVE_CLOUD) {
         const char *requested=folder_depth?folders[folder_depth-1].id:"";
@@ -2739,21 +2709,7 @@ void drive_action(void)
             return;
         }
     }
-    if (view.slot_source && view.page == DRIVE_CLOUD && view.selected < view.count) {
-        if (view.slot_review) {
-            replace_slot_all = false;
-            strcpy(selected_id,file_ids[view.selected]);
-            strcpy(selected_parent,file_parents[view.selected]);
-            snprintf(filename,sizeof(filename),"%s",view.files[view.selected]);
-            remote_kind=view.kinds[view.selected];
-            view.slot_source = view.slot_review = false;
-            if (start(REPLACE_SLOT)) snprintf(view.status,sizeof(view.status),"Actualizando los perfiles de este slot…");
-        } else {
-            view.slot_review = true;
-            snprintf(view.status,sizeof(view.status),"A conserva otros perfiles · + reemplaza todo · B cancela.");
-        }
-        return;
-    }
+    if(view.slot_source && view.page==DRIVE_CLOUD){drive_replace_slot();return;}
     if (view.page == DRIVE_RECEIVED || view.page==DRIVE_HISTORY) {
         if (view.detail && view.review) {
             if (!clone_all) {
@@ -2853,6 +2809,19 @@ bool drive_tick(void)
     }
     if(active && atomic_load(&done)) {
         pthread_join(thread,NULL);
+        if(action==SLOT_CHOICES){
+            active=view.busy=false;view.slot_loading=false;
+            if(!view.slot_chooser){clear_console_upload(&console_upload);slot_clear();
+                if(pending_library>=0){unsigned next=(unsigned)pending_library;pending_library=pending_page=-1;drive_library(next);}
+                else if(pending_page>=0){unsigned next=(unsigned)pending_page;pending_page=-1;drive_show_page(next);}return true;}
+            view.slot_choices_error=!ok();view.slot_choices_more=slot_result_more;
+            view.slot_choice_count=ok()?slot_result_count:0;view.slot_choice=0;
+            for(size_t i=0;i<view.slot_choice_count;i++){
+                snprintf(view.slot_choices[i].label,sizeof(view.slot_choices[i].label),"%s",slot_result[i].label);
+                snprintf(view.slot_choices[i].name,sizeof(view.slot_choices[i].name),"%s",slot_result[i].name);
+                snprintf(view.slot_choices[i].note,sizeof(view.slot_choices[i].note),"%s",slot_result[i].note);
+            }return true;
+        }
         if(action==UPLOAD||action==REPLACE_SLOT||action==RENAME||action==TRASH)
             drive_size_invalidate(); /* even interrupted mutations may change metadata */
         if(setup_auth_discard && (action==CODE || action==TOKEN)){
@@ -3066,7 +3035,7 @@ bool drive_tick(void)
             bool from_console = console_upload.count || console_upload.game_count;
             if (action == UPLOAD) {
                 clear_console_upload(&console_upload);
-                clear_console_upload(&failed_request.console);
+                clear_console_upload(&failed_request.console);slot_clear();
             }
             if (view.page == DRIVE_CLOUD || from_console) drive_refresh();
         } else if((action==RENAME&&ok()) || (action==TRASH&&view.trash_state==CLOUD_TRASH_OK)) {
@@ -3101,7 +3070,7 @@ bool drive_tick(void)
                      (atomic_load(&cancel)||result==CURLE_ABORTED_BY_CALLBACK)) {
             /* A voluntary stop is not a failed operation to retry later.
              * The joined worker owns removal of its staging file. */
-            if(action==UPLOAD)clear_console_upload(&console_upload);
+            if(action==UPLOAD){clear_console_upload(&console_upload);slot_clear();}
             media_upload=false;
             if(was_retry){failed=-1;failure_ticket=0;}
             snprintf(view.status,sizeof(view.status),"%s",cc_text(CC_TX_CLOUD_CANCELLED));
@@ -3126,7 +3095,7 @@ bool drive_tick(void)
             }
             if(action!=TRASH){
             char reason[96];
-            if (result != CURLE_OK || (!field(response.body,"error",reason,sizeof(reason)) &&
+            if (slot_active || result != CURLE_OK || (!field(response.body,"error",reason,sizeof(reason)) &&
                                        !field(response.body,"message",reason,sizeof(reason)))) {
                 snprintf(reason,sizeof(reason),"%s",result != CURLE_OK ?
                          curl_easy_strerror(result) : "Respuesta no confirmada");
@@ -3157,13 +3126,19 @@ bool drive_tick(void)
                 failure_ticket=++failure_sequence;issue_ticket=0;
                 strcpy(incident, view.status);
                 if (!atomic_load(&cancel) && result != CURLE_ABORTED_BY_CALLBACK) {
-                    if(action==DOWNLOAD||action==UPLOAD)issue_ticket=failure_ticket;
+                    if((action==DOWNLOAD||action==UPLOAD)&&!slot_active)issue_ticket=failure_ticket;
                     issue_event.direction = action == DOWNLOAD ? 1 :
                                             (action == UPLOAD || action == REPLACE_SLOT) ? 2 : 3;
                     snprintf(issue_event.title,sizeof(issue_event.title),"Drive · %.79s",
-                             issue_event.direction == 3 ? "Biblioteca" : filename);
+                             issue_event.direction == 3 ? "Biblioteca" : slot_active?"Respaldo en Nube":filename);
                     snprintf(issue_event.message,sizeof(issue_event.message),"%s",view.status);
                 }
+                if(slot_active&&action==UPLOAD){
+                    /* An uncertain publish may have succeeded. Never repeat a
+                     * scoped mutation from a stale retry snapshot. New choice required. */
+                    failed=-1;failure_ticket=issue_ticket=0;
+                    clear_console_upload(&console_upload);clear_console_upload(&failed_request.console);slot_clear();
+                }else{
                 strcpy(failed_request.name, filename);
                 strcpy(failed_request.id, selected_id);
                 strcpy(failed_request.parent, selected_parent);
@@ -3193,6 +3168,7 @@ bool drive_tick(void)
                 snprintf(path,sizeof(path),"%s/creamcloud-drive-incidencia.txt",mount_path);
                 FILE *log = fopen(path,"w");
                 if (log) { fprintf(log,"%.100s\n%s\n",filename,incident); fclose(log); }
+                }
             }
         }
         if (!active && pending_library >= 0 && pending_page == DRIVE_CLOUD) {
@@ -3258,7 +3234,7 @@ bool drive_tick(void)
     }
     if(!active && view.page==DRIVE_CLOUD && view.linked && !view.list_error &&
        cloud_library==DRIVE_LIB_ACCOUNTS && !folder_depth && !view.detail &&
-       !view.slot_review && pending_page<0 && pending_library<0 && view.count) {
+       !view.slot_review && !view.slot_chooser && !view.upload_prompt && pending_page<0 && pending_library<0 && view.count) {
         /* Fetch selected first, then nearby rows; max 16 in a bounded cache. */
         size_t first=view.selected>3?view.selected-3:0;
         size_t limit=first+4<view.count?first+4:view.count;
@@ -3309,7 +3285,7 @@ void drive_choose(size_t index)
 
 void drive_library(unsigned library)
 {
-    if (library >= DRIVE_LIB_COUNT) return;
+    if (library >= DRIVE_LIB_COUNT||view.slot_chooser||view.upload_prompt) return;
     reselect_on_up[0]=0;
     pending_cloud_back=false;
     if (active) {
@@ -3329,7 +3305,7 @@ void drive_library(unsigned library)
 
 void drive_show_page(unsigned page)
 {
-    if (page > DRIVE_HISTORY || view.pending || view.upload_prompt) return;
+    if (page > DRIVE_HISTORY || view.pending || view.upload_prompt || view.slot_chooser) return;
     pending_cloud_back=false;
     if (active) {
         if (page == DRIVE_RECEIVED && view.transfer) {
@@ -3602,32 +3578,19 @@ void drive_trash_diagnostic_label(char *out,size_t capacity)
 
 void drive_pick_slot_source(void)
 {
-    if (!view.linked || active || view.selected >= view.count ||
-        (view.page != DRIVE_LOCAL && !view.detail) || view.review) return;
-    if (view.detail) {
-        strcpy(slot_source_path,opened_path);
-        drive_get_selection(&slot_selection);
-        view.detail = false;
-    } else {
-        snprintf(slot_source_path,sizeof(slot_source_path),"%s/%s",mount_path,view.files[view.selected]);
-        memset(&slot_selection,0,sizeof(slot_selection));
-    }
-    view.slot_source = true;
-    view.slot_review = false;
-    view.page = DRIVE_CLOUD;
-    drive_refresh();
+    if(!view.linked||active||view.slot_chooser||view.upload_prompt||view.selected>=view.count||
+       (view.page!=DRIVE_LOCAL&&!view.detail)||view.review)return;
+    /* A locally received/legacy ZIP lacks trusted installation scope. Permit
+       creating a distinct slot, not replacing a remotely selected object. */
+    if(view.detail){drive_upload_opened();return;}
+    snprintf(upload_path,sizeof(upload_path),"%s/%s",mount_path,view.files[view.selected]);
+    snprintf(filename,sizeof(filename),"%s",view.files[view.selected]);
+    clear_console_upload(&console_upload);memset(&upload_selection,0,sizeof(upload_selection));media_upload=false;prompt_upload();
 }
-
 void drive_replace_slot(void)
 {
-    if (!view.slot_review || active || view.selected >= view.count) return;
-    replace_slot_all = true;
-    strcpy(selected_id,file_ids[view.selected]);
-    strcpy(selected_parent,file_parents[view.selected]);
-    snprintf(filename,sizeof(filename),"%s",view.files[view.selected]);
-    remote_kind=view.kinds[view.selected];
-    view.slot_source = view.slot_review = false;
-    if (start(REPLACE_SLOT)) snprintf(view.status,sizeof(view.status),"Reemplazando el contenido del slot…");
+    view.slot_source=view.slot_review=false;
+    snprintf(view.status,sizeof(view.status),"%s",cc_text(CC_TX_SLOT_STALE));
 }
 
 bool drive_setup_begin(void){
@@ -3661,7 +3624,7 @@ void drive_link_for_upload(void)
 bool drive_upload_save(size_t game, size_t profile, bool all, const uint8_t *games,
                        const uint8_t *profiles, bool profile_backup)
 {
-    if (active || view.pending || view.upload_prompt || !view.linked || !mount_path[0]) return false;
+    if (active || view.pending || view.upload_prompt || view.slot_chooser || !view.linked || !mount_path[0]) return false;
     clear_console_upload(&console_upload);
     media_upload = false;
     if (games || profile_backup) {
@@ -3704,21 +3667,14 @@ bool drive_upload_save(size_t game, size_t profile, bool all, const uint8_t *gam
     snprintf(stage,sizeof(stage),"%s" CREAM_TEMP_DIR,mount_path);
     mkdir(stage,0777);
     snprintf(upload_path,sizeof(upload_path),"%s/drive-consola.part",stage);
-    if (!prompt_upload()) {
-        clear_console_upload(&console_upload);
-        return false;
-    }
-    view.page = DRIVE_LOCAL;
-    view.detail = view.review = false;
-    view.count = view.selected = 0;
-    snprintf(view.status, sizeof(view.status), "Preparando guardado para crear un slot en Google Drive…");
+    if(!prompt_scoped_upload()){clear_console_upload(&console_upload);return false;}
     return true;
 }
 
 bool drive_upload_accounts(size_t selection, bool full, const char *network, const uint8_t *marked,AccountOnlineChoice online)
 {
     if(!account_online_valid(online))return false;
-    if (active || view.pending || view.upload_prompt || !view.linked || !mount_path[0]) return false;
+    if (active || view.pending || view.upload_prompt || view.slot_chooser || !view.linked || !mount_path[0]) return false;
     uint32_t ids[12];
     char names[12][64];
     size_t count = saves_accounts(ids, names);
@@ -3758,7 +3714,7 @@ bool drive_upload_accounts(size_t selection, bool full, const char *network, con
     snprintf(upload_path, sizeof(upload_path), "%s/.drive-account.zip", stage);
     memset(&upload_selection, 0, sizeof(upload_selection));
     media_upload = false;
-    if (prompt_upload()) return true;
+    if(prompt_scoped_upload())return true;
 unavailable:
     clear_console_upload(&console_upload);
     return false;
@@ -3768,7 +3724,7 @@ bool drive_upload_debug(const char *path,const char *name)
 {
     char day[11];struct stat st;
     const char *dir=cc_dbg_packet(path,name,day);
-    if(active||!view.linked||!dir || dir-path!=(ptrdiff_t)strlen(mount_path)||strncmp(path,mount_path,strlen(mount_path))||
+    if(active||view.slot_chooser||view.upload_prompt||!view.linked||!dir || dir-path!=(ptrdiff_t)strlen(mount_path)||strncmp(path,mount_path,strlen(mount_path))||
        stat(path,&st)!=0||st.st_size<=0||st.st_size>128*1024)return false;
     clear_console_upload(&console_upload);
     media_batch[0]=(MediaItem){0};snprintf(media_batch[0].path,sizeof(media_batch[0].path),"%s",path);
@@ -3779,7 +3735,7 @@ bool drive_upload_debug(const char *path,const char *name)
 
 bool drive_upload_media(size_t selected, bool multiple,bool visible_drc)
 {
-    if (active || !view.linked || !mount_path[0] || media_mark_count() > sizeof(media_batch) / sizeof(media_batch[0])) return false;
+    if (active || view.slot_chooser || view.upload_prompt || !view.linked || !mount_path[0] || media_mark_count() > sizeof(media_batch) / sizeof(media_batch[0])) return false;
     media_total = media_cursor = 0;
     for (size_t i = 0; i < media_count(); ++i) {
         if (multiple ? !media_marked(i) : i != selected) continue;

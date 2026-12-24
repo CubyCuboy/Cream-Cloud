@@ -348,6 +348,26 @@ static Rect cloud_profile_rect(void){return (Rect){482,80,357,47};}
 static Rect cloud_profile_back(void){return pane_rect(compact_drawer,(Rect){168,442,100,31});}
 static const Rect cloud_profile_change={560,442,279,31};
 static bool contains(Rect rect,int x,int y);
+enum { CLOUD_SLOT_ROWS=3 };
+static size_t cloud_slot_first(const DriveView *d){return d->slot_choice?((d->slot_choice-1)/CLOUD_SLOT_ROWS)*CLOUD_SLOT_ROWS:0;}
+static Rect cloud_slot_new(void){return pane_rect(compact_drawer,(Rect){182,173,642,48});}
+static Rect cloud_slot_row(unsigned row){return pane_rect(compact_drawer,(Rect){182,232+(int)row*54,642,48});}
+static Rect cloud_slot_prev(void){return pane_rect(compact_drawer,(Rect){285,442,45,32});}
+static Rect cloud_slot_next(void){return pane_rect(compact_drawer,(Rect){533,442,45,32});}
+static Rect cloud_slot_accept(void){return pane_rect(compact_drawer,(Rect){593,442,246,32});}
+static Rect cloud_slot_back(void){return pane_rect(compact_drawer,(Rect){168,442,101,32});}
+static int cloud_slot_hit(const DriveView *d,int x,int y){
+    if(contains(cloud_slot_back(),x,y))return UI_SLOT_PICK_CANCEL;
+    if(d->slot_loading)return UI_NONE;
+    if(contains(cloud_slot_accept(),x,y))return UI_SLOT_PICK_ACCEPT;
+    if(d->slot_confirm)return UI_NONE;
+    if(contains(cloud_slot_new(),x,y))return UI_SLOT_PICK_NEW;
+    size_t first=cloud_slot_first(d);
+    if(first>0&&contains(cloud_slot_prev(),x,y))return UI_SLOT_PICK_PREV;
+    if(first+CLOUD_SLOT_ROWS<d->slot_choice_count&&contains(cloud_slot_next(),x,y))return UI_SLOT_PICK_NEXT;
+    for(unsigned row=0;row<CLOUD_SLOT_ROWS&&first+row<d->slot_choice_count;row++)if(contains(cloud_slot_row(row),x,y))return UI_SLOT_PICK_ROW0-(int)(first+row);
+    return UI_NONE;
+}
 static Rect cloud_zone_rect(unsigned i,int y)
 {
     int left=compact_drawer?68:190,w=compact_drawer?754:628,side=113,center=w-2*side-16;
@@ -3890,6 +3910,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
            (ui_cloud_entrance_active(view) || (cloud_current_workspace(view,drive) &&
             (drive->page!=DRIVE_CLOUD||drive->detail))))
             return contains(pane_rect(compact_drawer,cloud_back),x,y)?UI_BACK:UI_NONE;
+        if(view->cloud&&drive->slot_chooser&&!view->drive_rename_open)return cloud_slot_hit(drive,x,y);
         if(view->cloud && cloud_empty_layout(drive)) {
             if(contains(cloud_link,x,y))return UI_DRIVE;
             if(contains(pane_rect(compact_drawer,cloud_back),x,y))return UI_BACK;
@@ -4270,6 +4291,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
             return UI_NONE;
         }
         const DriveView *d = drive_view();
+        if(d->slot_chooser&&!view->drive_rename_open)return cloud_slot_hit(d,x,y);
         if (d->detail) {
             if (contains(saved_button,x,y)) return UI_DRIVE_BACK;
             if (view->received_picker) {
@@ -5889,7 +5911,7 @@ static void draw_search(const UiView *view)
     const char *query = view->lan_ip_open ? view->lan_ip : view->drive_rename_open ? view->rename : view->query;
     card((Rect){36,117,782,44},accent,theme_fill(0xD7EBE3FF,green));
     const char *hint = view->lan_ip_open ? cc_text(CC_TX_DEVICE_IPV4_ADDRESS_0370) : view->upload_prompt_step == 1 ? cc_text(CC_TX_LEAVE_BLANK_TO_GENERATE_A_NAME_1042) :
-        view->upload_prompt_step == 2 ? cc_text(CC_TX_OPTIONAL_NOTE_0707) :
+        view->upload_prompt_step == 2 ? cc_text(CC_TX_SLOT_NOTE_OPTIONAL) :
         view->drive_rename_open ? cc_text(CC_TX_ENTER_THE_SLOT_NAME_0430) : cc_text(CC_TX_ENTER_THE_GAME_NAME_0429);
     size_t length = strlen(query);
     const char *visible = query + (length > 60 ? length - 60 : 0);
@@ -12769,9 +12791,20 @@ static void draw_cloud_mii_picture(const uint8_t *rgba,int x,int y,int side,uint
     for(int row=0;row<side;++row)for(int col=0;col<side;++col) {
         const uint8_t *p=rgba+((size_t)row*side+col)*4;
         if(!p[3])continue;
+        /* Soft rounded mask within the original aspect-preserving raster. */
+        const int radius=side/7,dx=col<radius?radius-col:col>=side-radius?col-(side-radius-1):0;
+        const int dy=row<radius?radius-row:row>=side-radius?row-(side-radius-1):0;
+        unsigned alpha=p[3];if(dx&&dy){int d=dx*dx+dy*dy;if(d>(radius+1)*(radius+1))continue;
+            if(d>radius*radius)alpha=(alpha*(unsigned)((radius+1)*(radius+1)-d))/(unsigned)(2*radius+1);}
         uint32_t color=((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8)|255;
-        horizontal(x+col,y+row,1,icon_mix(background,color,p[3]));
+        horizontal(x+col,y+row,1,icon_mix(background,color,alpha));
     }
+}
+static void draw_cloud_mii_row(const uint8_t *rgba,Rect area,uint32_t background){
+    Rect old=sc_clip;int x=area.x+2>old.x?area.x+2:old.x,y=area.y+2>old.y?area.y+2:old.y;
+    int right=area.x+area.w-2<old.x+old.w?area.x+area.w-2:old.x+old.w,bottom=area.y+area.h-2<old.y+old.h?area.y+area.h-2:old.y+old.h;
+    if(right>x&&bottom>y){sc_clip=(Rect){x,y,right-x,bottom-y};draw_cloud_mii_picture(rgba,area.x+6,area.y+4,40,background);}
+    sc_clip=old;
 }
 static void draw_cloud_overview(const DriveView *d,size_t i)
 {
@@ -12799,9 +12832,13 @@ static void draw_cloud_overview(const DriveView *d,size_t i)
 static void cloud_panel(Rect r,bool active)
 {
     card(r,active?accent:border,cream);
-    pill((Rect){r.x+4,r.y+4,r.w-8,29},8,icon_mix(cream,accent,active?44:23));
-    pill((Rect){r.x+8,r.y+35,r.w-16,1},0,icon_mix(cream,accent,active?104:51));
-    if(active)pill((Rect){r.x+2,r.y+10,3,15},1,accent);
+    const int inset=8;
+    Rect old=sc_clip;int x=r.x+inset>old.x?r.x+inset:old.x,y=r.y+inset>old.y?r.y+inset:old.y;
+    int rr=r.x+r.w-inset<old.x+old.w?r.x+r.w-inset:old.x+old.w,bb=r.y+r.h-inset<old.y+old.h?r.y+r.h-inset:old.y+old.h;
+    if(rr>x&&bb>y){sc_clip=(Rect){x,y,rr-x,bb-y};
+        pill((Rect){r.x+inset,r.y+inset,r.w-2*inset,24},solid_style==2?0:6,icon_mix(cream,accent,active?44:23));
+        pill((Rect){r.x+inset,r.y+37,r.w-2*inset,1},0,icon_mix(cream,accent,active?104:51));}
+    sc_clip=old;
 }
 
 static void cloud_clock_text(CloudCivil c,bool valid,char out[16])
@@ -12857,6 +12894,37 @@ static bool cloud_trash_visible(const UiView *view)
     return view->cloud&&view->cloud_progress==2&&!view->queue_open&&!view->settings_open&&
         !view->alerts_modal&&!view->offer_open&&!view->drop_plan&&!view->delete_dialog&&
         !view->resting&&!view->workspace_nav&&!view->drive_rename_open&&!view->upload_prompt_step;
+}
+static void draw_cloud_slot_picker(const UiView *view,const DriveView *d)
+{
+    draw_proto_shell(view,2);draw_notch(view);
+    Rect panel=pane_rect(compact_drawer,(Rect){168,134,672,283});card(panel,border,cream);
+    int x=panel.x+14,w=panel.w-28;
+    fit_label(x,102,w,3,ink,cc_text(d->slot_confirm?CC_TX_SLOT_VERSION:CC_TX_SLOT_PICK));
+    if(d->slot_loading){cloud_empty_state(panel,ICON_CLOUD,cc_text(CC_TX_SLOT_LOADING),cc_text(CC_TX_SLOT_COMPATIBILITY));}
+    else if(d->slot_confirm&&d->slot_choice&&d->slot_choice<=d->slot_choice_count){
+        size_t i=d->slot_choice-1;action_icon(x+8,160,5,ICON_SAVE,accent);
+        fit_label(x+60,164,w-68,2,ink,d->slot_choices[i].name);
+        cloud_wrap(x,220,w,2,ink,cc_text(CC_TX_SLOT_VERSION_KEEP),3);
+        if(d->slot_choices[i].note[0]){fit_label(x,314,w,1,muted,cc_text(CC_TX_SLOT_NOTE));cloud_wrap(x,338,w,1,ink,d->slot_choices[i].note,2);}
+        shortcut_id(cloud_slot_accept(),CC_TX_SLOT_VERSION);
+    }else{
+        Rect new=cloud_slot_new();card(new,d->slot_choice==0?accent:border,d->slot_choice==0?beige:cream);
+        action_icon(new.x+10,new.y+8,3,ICON_SAVE,accent);fit_label(new.x+52,new.y+12,new.w-62,2,ink,cc_text(CC_TX_SLOT_NEW));
+        fit_label(x,143,w,1,muted,cc_text(d->slot_choices_error?CC_TX_SLOT_LIST_ERROR:d->slot_choices_more?CC_TX_SLOT_LIST_PARTIAL:CC_TX_SLOT_COMPATIBILITY));
+        size_t first=cloud_slot_first(d);
+        if(!d->slot_choice_count)centered_notch_label(panel.x+panel.w/2,x,x+w,270,2,muted,cc_text(CC_TX_SLOT_EMPTY));
+        for(unsigned row=0;row<CLOUD_SLOT_ROWS&&first+row<d->slot_choice_count;row++){
+            size_t i=first+row;Rect b=cloud_slot_row(row);bool selected=d->slot_choice==i+1;
+            card(b,selected?accent:border,selected?beige:cream);action_icon(b.x+10,b.y+8,3,ICON_SAVE,accent);
+            fit_label(b.x+52,b.y+7,b.w-62,2,ink,d->slot_choices[i].name);
+            fit_label(b.x+52,b.y+29,b.w-62,1,muted,d->slot_choices[i].note[0]?d->slot_choices[i].note:cc_text(CC_TX_SLOT_VERSION));
+        }
+        if(first>0)shortcut_id(cloud_slot_prev(),CC_TX_SYMBOL_1263);
+        if(first+CLOUD_SLOT_ROWS<d->slot_choice_count)shortcut_id(cloud_slot_next(),CC_TX_SYMBOL_1264);
+        shortcut_id(cloud_slot_accept(),d->slot_choice?CC_TX_SLOT_VERSION:CC_TX_SLOT_NEW);
+    }
+    shortcut_id(cloud_slot_back(),CC_TX_B_BACK_0208);
 }
 static void draw_cloud_progress(const UiView *view,const DriveView *d)
 {
@@ -12980,7 +13048,11 @@ static void draw_cloud_library(const UiView *view,const DriveView *d)
         b=cloud_field(right,y,col,cc_text(CC_TX_DEVICE_THAT_UPDATED_0374),d->updated_from[i],cc_text(CC_TX_NOT_RECORDED_0645),2);
         const int note_y=(a>b?a:b)+7;
         if(note_y+cloud_font_height(1)<422) {
-            if(d->size_state[i]==CC_SIZE_PARTIAL)
+            if(d->slot_notes[i][0]){
+                char note[272];snprintf(note,sizeof(note),"%s: %s",cc_text(CC_TX_SLOT_NOTE),d->slot_notes[i]);
+                int lines=(422-note_y)/(cloud_font_height(1)+2);if(lines>3)lines=3;
+                if(lines>0)cloud_wrap(left,note_y,w-32,1,ink,note,lines);
+            }else if(d->size_state[i]==CC_SIZE_PARTIAL)
                 cloud_wrap(left,note_y,w-32,1,muted,cc_text(CC_TX_CLOUD_SIZE_PARTIAL_NOTE),1);
             else if(d->listed_contents[i]) {
                 char summary[126];
@@ -13016,7 +13088,8 @@ static void draw_cloud_library(const UiView *view,const DriveView *d)
         if(pending)pill((Rect){row.x+12,row.y+row.h-5,row.w-24,2},1,ink);
     }
     Rect files_panel=cloud_library_files;if(compact_drawer){files_panel.x=180;files_panel.w=410;}cloud_panel(files_panel,focus==CLOUD_FOCUS_FILES);
-    snprintf(info,sizeof(info),cc_text(CC_TX_U_ITEMS_0029),(unsigned)d->count);
+    if(d->count==1&&!d->more_files)snprintf(info,sizeof(info),"%s",cc_text(CC_TX_SLOT_ONE_ITEM));
+    else snprintf(info,sizeof(info),cc_text(CC_TX_U_ITEMS_0029),(unsigned)d->count);
     if(d->more_files)snprintf(info,sizeof(info),"%u+",(unsigned)d->count);
     int count_width=loading?82:cloud_measure(info,1)+8;
     if(count_width>files_panel.w/2)count_width=files_panel.w/2;
@@ -13046,12 +13119,20 @@ static void draw_cloud_library(const UiView *view,const DriveView *d)
             bool folder=d->kinds[i]==DRIVE_FOLDER || d->kinds[i]==DRIVE_SAVE_FOLDER;
             card(area,i==d->selected?accent:border,i==d->selected?beige:cream);
             const uint8_t *avatar=drive_cloud_mii(i,40);
-            if(avatar)draw_cloud_mii_picture(avatar,area.x+6,area.y+4,40,i==d->selected?beige:cream);
+            if(avatar)draw_cloud_mii_row(avatar,area,i==d->selected?beige:cream);
             else if(drive_cloud_account_pack(i))action_icon(area.x+8,area.y+5,4,ICON_ACCOUNT_PACK,accent);
             else if (folder) {
                 pill((Rect){area.x+10,area.y+10,15,8},3,accent);
                 pill((Rect){area.x+10,area.y+15,26,17},3,accent);
-            } else action_icon(area.x+11,area.y+12,2,icons[section],accent);
+            } else {
+                const char *mime=media_mime(d->files[i]);Icon file_icon=ICON_FILE;
+                if(d->kinds[i]==DRIVE_ZIP)file_icon=ICON_ZIP;
+                else if(!strncmp(mime,"image/",6))file_icon=ICON_PHOTO;
+                else if(!strncmp(mime,"video/",6))file_icon=ICON_EMPTY_VIDEO;
+                else if(!strncmp(mime,"audio/",6))file_icon=ICON_SPEAKER;
+                else if(!strncmp(mime,"text/",5))file_icon=ICON_TXT;
+                action_icon(area.x+8,area.y+8,4,file_icon,accent);
+            }
             fit_label(area.x+54,area.y+9,area.w-63,2,ink,d->files[i]);
             char row_meta[216],row_date[32];
             const char *stamp=cloud_short_date(d->uploaded_utc[i],row_date);
@@ -13627,6 +13708,7 @@ static void draw_page(const UiView *view)
 
     if (view->home || view->history) { draw_launcher(view); return; }
     if (view->files_open) { draw_files(view); return; }
+    if(view->cloud && drive->slot_chooser && !view->drive_rename_open){draw_cloud_slot_picker(view,drive);return;}
     if(view->cloud && view->cloud_progress && !view->drive_rename_open) {
         draw_cloud_progress(view,drive);
         return;

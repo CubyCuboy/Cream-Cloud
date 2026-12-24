@@ -13,7 +13,7 @@ assert '.page=TRANSFER_TARGETS,.all=true' not in main
 assert 'drive_upload_save(view.game_selected,0,true' not in main
 assert 't->action=1;t->page=TRANSFER_CONFIRM;' in main
 assert 'if(!chosen){free(catalog);' in queue
-assert 'drive_confirm_upload("","");' in main
+assert 'drive_confirm_upload("","");' not in main and 'drive_slot_accept()' in main
 assert 'drive_transfer_control(TRANSFER_CANCEL)' in main and 'view.transfer_cancelling=true' in drive
 assert 'view.trash_state=trash_confirmed&&ok()?CLOUD_TRASH_OK:CLOUD_TRASH_FAILED;' in drive
 assert 'proto_save_date' not in ui

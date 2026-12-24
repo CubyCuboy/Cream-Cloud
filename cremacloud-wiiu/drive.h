@@ -8,11 +8,15 @@
 #include "cloud_delete.h"
 #include "cloud_zone.h"
 #include "drive_profile_cache.h"
+#include "cloud_slot_policy.h"
 enum { DRIVE_LOCAL, DRIVE_CLOUD, DRIVE_RECEIVED, DRIVE_INCIDENTS, DRIVE_HISTORY };
 enum { DRIVE_ENTRIES = 256 };
 enum { DRIVE_FILE, DRIVE_FOLDER, DRIVE_ZIP, DRIVE_SAVE_FOLDER, DRIVE_MEDIA };
 typedef struct {
     bool upload_prompt, restoring;
+    bool slot_chooser,slot_loading,slot_confirm,slot_choices_error,slot_choices_more;
+    size_t slot_choice,slot_choice_count;
+    struct {char label[41],name[160],note[241];} slot_choices[CC_SLOT_LIMIT];
     bool linked, pending, busy, detail, review, usb, slot_source, slot_review, transfer;
     unsigned percent, transfer_bytes;
     bool transfer_paused,transfer_can_pause,transfer_pause_requested;
@@ -33,7 +37,7 @@ typedef struct {
     uint32_t targets[BACKUP_PROFILES];
     char target_labels[BACKUP_PROFILES][64];
     char url[100], code[24], status[150], transfer_label[150];
-    char files[DRIVE_ENTRIES][160], details[DRIVE_ENTRIES][160];
+    char files[DRIVE_ENTRIES][160], details[DRIVE_ENTRIES][160],slot_notes[DRIVE_ENTRIES][241];
     char folder[160];
     char uploaded_utc[DRIVE_ENTRIES][21], uploaded_from[DRIVE_ENTRIES][61];
     char updated_from[DRIVE_ENTRIES][61];
@@ -118,6 +122,12 @@ void drive_pick_slot_source(void);
 void drive_replace_slot(void);
 void drive_upload_opened(void);
 void drive_confirm_upload(const char *name, const char *note);
+void drive_slot_move(int direction);
+void drive_slot_choose(size_t index);
+bool drive_slot_accept(void);
+bool drive_slot_back(void);
+bool drive_slot_replacing(void);
+const char *drive_slot_previous_note(void);
 void drive_cancel_upload_prompt(void);
 bool drive_upload_debug(const char *path,const char *name);
 bool drive_upload_media(size_t selected, bool multiple,bool visible_drc);
