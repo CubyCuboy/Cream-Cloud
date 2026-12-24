@@ -6261,7 +6261,7 @@ static void draw_update_stage_nodes(const UpdateStageMotion *motion,uint64_t now
         if(node[i].label){
             const uint32_t label_tone=icon_mix(cream,active?ink:tint,node[i].label*255/1000);
             const int l=cx-94<34?34:cx-94,r=cx+94>820?820:cx+94;
-            const char *label=motion->phase==UPDATE_IDLE&&i==0?cc_text(CC_TX_UP_STAGE_IDLE):steps[i];
+            const char *label=motion->phase==UPDATE_IDLE&&i==0?cc_text(CC_TX_CHECK_0287):steps[i];
             centered_notch_label(cx,l,r,252,1,label_tone,label);
         }
     }
@@ -6347,7 +6347,7 @@ static void update_version_failure(Rect box,const char *status,uint32_t tone){
     fit_label(box.x+18,box.y+36,side,3,ink,CREAM_UPDATE_VERSION);
     pill((Rect){middle-23,box.y+(box.h-32)/2,46,32},16,icon_mix(cream,tone,31));
     draw_touch_chevron(middle,box.y+box.h/2,true,tone);
-    fit_label(middle+40,box.y+7,side,1,tone,cc_text(CC_TX_UP_STAGE_FAILED));
+    fit_label(middle+40,box.y+7,side,1,tone,cc_text(CC_TX_ERROR_1216));
     cloud_wrap(middle+40,box.y+27,side,1,tone,status,2);
 }
 static void draw_update_settings(const UiView *view)
