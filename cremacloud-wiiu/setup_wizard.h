@@ -4,17 +4,18 @@
 #include <string.h>
 #include <stdint.h>
 #include "cream_paths.h"
+#include "input_preferences.h"
 
 /* Isolated staged settings. Nothing in this model opens a socket or alters user data. */
-enum { UI_SETUP_SETTINGS_TILE=12, SETUP_PAGES=5, SETUP_WELCOME=5 };
-typedef struct { unsigned lang,theme,dark,drawer,solid,private_ips,live,hover,reduce,button_style,quiet_notifications; } SetupOptions;
+enum { UI_SETUP_SETTINGS_TILE=12, SETUP_LANGUAGE=0, SETUP_APPEARANCE, SETUP_PRIVACY, SETUP_CONTROLS, SETUP_DRIVE, SETUP_REVIEW, SETUP_PAGES, SETUP_WELCOME=SETUP_PAGES };
+typedef struct { unsigned lang,theme,dark,drawer,solid,private_ips,live,hover,reduce,button_style,quiet_notifications; InputPrefs input; bool input_staged; unsigned grid,clock,tv; bool display_staged; } SetupOptions;
 typedef struct {
     SetupOptions prefs; unsigned step,focus,error; bool active,first,contact,auth_attempt;
-    uint64_t welcome_at; unsigned welcome_frame;
+    uint64_t welcome_at; unsigned welcome_frame; int control_scroll,appearance_scroll; bool scroll_grip;
 } SetupWizard;
 enum { SETUP_FRESH,SETUP_RESUME,SETUP_EXISTING };
 static inline bool setup_valid(SetupOptions o){
-    return o.lang<3 && o.theme<7 && o.dark<2 && o.drawer<2 && o.solid<3 && o.private_ips<2 && o.live<2 && o.hover<3 && o.reduce<2 && o.button_style<3 && o.quiet_notifications<2;
+    return o.lang<3 && o.theme<7 && o.dark<2 && o.drawer<2 && o.solid<3 && o.private_ips<2 && o.live<2 && o.hover<3 && o.reduce<2 && o.button_style<3 && o.quiet_notifications<2 && (!o.input_staged || input_prefs_valid(o.input)) && o.grid<2 && o.clock<3 && o.tv<3;
 }
 static inline int setup_path(char *out,size_t cap,const char *m,const char *name){
     int n=m&&*m?snprintf(out,cap,"%s" CREAM_CONFIG_DIR "/%s",m,name):-1;return n>0 && (size_t)n<cap;
@@ -23,14 +24,28 @@ static inline bool setup_exists(const char *m,const char *name){
     char p[512]; if(!setup_path(p,sizeof p,m,name))return false; FILE *f=fopen(p,"rb");if(!f)return false;fclose(f);return true;
 }
 static inline bool setup_load_file(const char *m,const char *name,SetupWizard *w){
-    char p[512],line[170],extra; SetupOptions o={0};unsigned step=0;
+    char p[512],line[256],extra; SetupOptions o={0};unsigned step=0;
     if(!setup_path(p,sizeof p,m,name))return false;FILE *f=fopen(p,"rb");if(!f)return false;
     bool ok=false;
     if(fgets(line,sizeof line,f)){
-        if(!strncmp(line,"CCSETUP2 ",9))
+        if(!strncmp(line,"CCSETUP4 ",9)){
+            unsigned touch=0;
+            ok=sscanf(line,"CCSETUP4 %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %c",&step,&o.lang,&o.theme,&o.dark,&o.drawer,&o.solid,&o.private_ips,&o.live,&o.hover,&o.reduce,&o.button_style,&o.quiet_notifications,&touch,&o.input.pointer_size,&o.input.pointer_trail,&o.input.pointer_light,&o.input.touch_trail,&o.input.touch_click,&o.input.touch_hold,&o.input.touch_vibration,&o.grid,&o.clock,&o.tv,&extra)==23 && touch<2;
+            o.input.style=(ControllerStyle)o.button_style;o.input.hover=o.hover;o.input.touch_enabled=touch!=0;o.input_staged=o.display_staged=true;
+        }else if(!strncmp(line,"CCSETUP3 ",9)){
+            unsigned touch=0;
+            ok=sscanf(line,"CCSETUP3 %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %c",&step,&o.lang,&o.theme,&o.dark,&o.drawer,&o.solid,&o.private_ips,&o.live,&o.hover,&o.reduce,&o.button_style,&o.quiet_notifications,&touch,&o.input.pointer_size,&o.input.pointer_trail,&o.input.pointer_light,&o.input.touch_trail,&o.input.touch_click,&o.input.touch_hold,&o.input.touch_vibration,&extra)==20 && touch<2;
+            o.input.style=(ControllerStyle)o.button_style;o.input.hover=o.hover;o.input.touch_enabled=touch!=0;o.input_staged=true;
+        }else if(!strncmp(line,"CCSETUP2 ",9))
             ok=sscanf(line,"CCSETUP2 %u %u %u %u %u %u %u %u %u %u %u %u %c",&step,&o.lang,&o.theme,&o.dark,&o.drawer,&o.solid,&o.private_ips,&o.live,&o.hover,&o.reduce,&o.button_style,&o.quiet_notifications,&extra)==12;
         else
             ok=sscanf(line,"CCSETUP1 %u %u %u %u %u %u %u %u %u %u %c",&step,&o.lang,&o.theme,&o.dark,&o.drawer,&o.solid,&o.private_ips,&o.live,&o.hover,&o.reduce,&extra)==10;
+        if(!o.input_staged){
+            /* Old five-page drafts: reopen the newly split controls before Drive/review. */
+            if(step>=2 && step<5)step=SETUP_PRIVACY;else if(step>=5)ok=false;
+            o.input=input_defaults();o.input.style=(ControllerStyle)o.button_style;o.input.hover=o.hover;
+            o.input_staged=true;
+        }
         ok=ok && step<SETUP_PAGES && setup_valid(o);
     }
     fclose(f); if(ok){w->step=step;w->prefs=o;}return ok;
@@ -54,13 +69,47 @@ static inline bool setup_store(const char *m,const SetupWizard *w,bool done){
        !setup_path(tmp,sizeof tmp,m,"setup.tmp")||!setup_path(prev,sizeof prev,m,"setup.previous"))return false;
     if(done && setup_done(m))return true;
     FILE *f=fopen(tmp,"wb");if(!f)return false; SetupOptions o=w->prefs;
-    bool ok=done?fputs("CCSETUP-DONE-1\n",f)>=0:fprintf(f,"CCSETUP2 %u %u %u %u %u %u %u %u %u %u %u %u\n",w->step,o.lang,o.theme,o.dark,o.drawer,o.solid,o.private_ips,o.live,o.hover,o.reduce,o.button_style,o.quiet_notifications)>0;
+    if(!o.input_staged){o.input=input_defaults();o.input.style=(ControllerStyle)o.button_style;o.input.hover=o.hover;}
+    bool ok=done?fputs("CCSETUP-DONE-1\n",f)>=0:fprintf(f,"CCSETUP4 %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u\n",w->step,o.lang,o.theme,o.dark,o.drawer,o.solid,o.private_ips,o.live,o.hover,o.reduce,o.button_style,o.quiet_notifications,(unsigned)o.input.touch_enabled,o.input.pointer_size,o.input.pointer_trail,o.input.pointer_light,o.input.touch_trail,o.input.touch_click,o.input.touch_hold,o.input.touch_vibration,o.grid,o.clock,o.tv)>0;
     if(fclose(f))ok=false;if(!ok){remove(tmp);return false;}
     if(rename(tmp,p)){if(done){remove(p);if(rename(tmp,p)){remove(tmp);return false;}}
         else{remove(prev);bool old=rename(p,prev)==0;if(rename(tmp,p)){if(old)rename(prev,p);remove(tmp);return false;}}}
     if(done){if(setup_path(p,sizeof p,m,"setup.draft"))remove(p);remove(prev);}return true;
 }
-static inline unsigned setup_rows(unsigned page){static const unsigned rows[]={3,10,6,1,0};return page<5?rows[page]:0;}
+/* Visual document order, shared by settings and the staged wizard. */
+static const unsigned control_document_order[]={CONTROL_WIIU,CONTROL_XBOX,CONTROL_PS4,CONTROL_TOUCH_OPTION,CONTROL_REDUCE_MOTION,CONTROL_TOUCH_TRAIL,CONTROL_TOUCH_CLICK,CONTROL_TOUCH_HOLD,CONTROL_TOUCH_VIBRATION,CONTROL_POINTER_SIZE,CONTROL_POINTER_TRAIL,CONTROL_POINTER_LIGHT,CONTROL_HOVER};
+enum { CONTROL_DOC_H=280, CONTROL_DOC_END=474, CONTROL_DOC_RANGE=CONTROL_DOC_END-CONTROL_DOC_H };
+static inline int control_document_top(unsigned option){
+    if(option<CONTROL_STYLE_COUNT)return 23;
+    switch(option){
+    case CONTROL_TOUCH_OPTION:case CONTROL_REDUCE_MOTION:return 101;
+    case CONTROL_TOUCH_TRAIL:case CONTROL_TOUCH_CLICK:return 192;
+    case CONTROL_TOUCH_HOLD:case CONTROL_TOUCH_VIBRATION:return 257;
+    case CONTROL_POINTER_SIZE:case CONTROL_POINTER_TRAIL:return 348;
+    default:return 413;
+    }
+}
+static inline int control_document_height(unsigned option){return option<CONTROL_STYLE_COUNT?69:59;}
+static inline void setup_reveal_control(SetupWizard *w){
+    if(w->step!=SETUP_CONTROLS || w->focus>=CONTROL_OPTION_COUNT)return;
+    unsigned option=control_document_order[w->focus];
+    int top=control_document_top(option),bottom=top+control_document_height(option);
+    if(top<w->control_scroll)w->control_scroll=top;
+    if(bottom>w->control_scroll+CONTROL_DOC_H)w->control_scroll=bottom-CONTROL_DOC_H;
+    if(w->control_scroll<0)w->control_scroll=0;
+    if(w->control_scroll>CONTROL_DOC_RANGE)w->control_scroll=CONTROL_DOC_RANGE;
+}
+enum { SETUP_APPEARANCE_RANGE=71 };
+static inline void setup_reveal_appearance(SetupWizard *w){
+    if(w->step!=SETUP_APPEARANCE || w->focus>=13)return;
+    unsigned row=w->focus;int top=row<7?114+(int)(row/3)*70:row<10?326:397;
+    int h=row<7?65:64;
+    if(top<111+w->appearance_scroll)w->appearance_scroll=top-111;
+    if(top+h>391+w->appearance_scroll)w->appearance_scroll=top+h-391;
+    if(w->appearance_scroll<0)w->appearance_scroll=0;
+    if(w->appearance_scroll>SETUP_APPEARANCE_RANGE)w->appearance_scroll=SETUP_APPEARANCE_RANGE;
+}
+static inline unsigned setup_rows(unsigned page){static const unsigned rows[]={3,13,3,CONTROL_OPTION_COUNT,1,0};return page<SETUP_PAGES?rows[page]:0;}
 /* Focus after options: Next, Back (unless first page), then Exit (reopened only). */
 static inline unsigned setup_items(const SetupWizard *w){return setup_rows(w->step)+1+(w->step>0)+(!w->first);}
 static inline unsigned setup_footer_move(const SetupWizard *w,unsigned current,int dx){
@@ -75,8 +124,16 @@ static inline unsigned setup_footer_move(const SetupWizard *w,unsigned current,i
 static inline bool setup_edit(SetupWizard *w,unsigned row,int direction){
     SetupOptions *p=&w->prefs;if(row>=setup_rows(w->step))return false;
     if(w->step==0){static const unsigned languages[]={0,2,1};p->lang=languages[row];}
-    else if(w->step==1){if(row<7)p->theme=row;else if(row==7)p->dark^=1;else if(row==8)p->solid=(p->solid+(direction<0?2u:1u))%3u;else p->drawer^=1;}
-    else if(w->step==2){if(!row)p->private_ips^=1;else if(row==1)p->live^=1;else if(row==2)p->hover=(p->hover+(direction<0?2:1))%3;else if(row==3)p->reduce^=1;else if(row==4)p->button_style=(p->button_style+(direction<0?2:1))%3;else p->quiet_notifications^=1;}
+    else if(w->step==1){if(row<7)p->theme=row;else if(row==7)p->dark^=1;else if(row==8)p->solid=(p->solid+(direction<0?2u:1u))%3u;else if(row==9)p->drawer^=1;
+        else {p->display_staged=true;if(row==10)p->tv=(p->tv+(direction<0?2u:1u))%3u;else if(row==11)p->grid^=1;else p->clock=(p->clock+(direction<0?2u:1u))%3u;}}
+    else if(w->step==SETUP_PRIVACY){if(!row)p->private_ips^=1;else if(row==1)p->live^=1;else p->quiet_notifications^=1;}
+    else if(w->step==SETUP_CONTROLS){
+        unsigned option=control_document_order[row];
+        if(!p->input_staged){p->input=input_defaults();p->input.style=(ControllerStyle)p->button_style;p->input.hover=p->hover;p->input_staged=true;}
+        if(option==CONTROL_REDUCE_MOTION)p->reduce^=1;
+        else if(!input_choose(&p->input,option))return false;
+        p->button_style=p->input.style;p->hover=p->input.hover;
+    }
     else return false;
     return true;
 }

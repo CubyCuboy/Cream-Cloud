@@ -43,17 +43,18 @@ int main(int argc,char **argv){assert(argc==2);mount_arg=argv[1];
  ir=(Ir){.visible=true,.clicked=true,.x=2};assert(step(0)&&view.setup.prefs.lang==1);ir=(Ir){0};
  pad.tpNormal=(VPADTouchData){3,1,1};assert(step(0)&&view.setup.step==1);assert(step(0)&&view.setup.step==1);pad.tpNormal.touched=0;step(0);
  step(VPAD_BUTTON_B);assert(view.setup.step==0&&view.setup.active&&!applied);
- view.setup.step=3;view.setup.focus=0;step(VPAD_BUTTON_A);assert(grants==1&&!applied);
- view.setup.focus=1;step(VPAD_BUTTON_A);assert(view.setup.step==4);step(VPAD_BUTTON_A);
+ view.setup.step=SETUP_DRIVE;view.setup.focus=0;step(VPAD_BUTTON_A);assert(grants==1&&!applied);
+ view.setup.focus=1;step(VPAD_BUTTON_A);assert(view.setup.step==SETUP_REVIEW);step(VPAD_BUTTON_A);
  assert(applied==1&&view.setup.step==SETUP_WELCOME);now=100;assert(step(0)&&view.setup.active);
  now=1000;assert(step(0)&&!view.setup.active&&setup_done(mount_arg));assert(step(0)==0);
  view.setup=(SetupWizard){.active=true,.first=false,.step=1};step(VPAD_BUTTON_DOWN);step(VPAD_BUTTON_A);assert(view.setup.prefs.theme==1);
- step(VPAD_BUTTON_RIGHT);assert(view.setup.step==1);
- step(VPAD_BUTTON_R);assert(view.setup.step==2 && view.setup.prefs.theme==1);
- view.setup.focus=4;step(VPAD_BUTTON_A);assert(view.setup.prefs.button_style==1);
- step(VPAD_BUTTON_DOWN);step(VPAD_BUTTON_A);assert(view.setup.prefs.quiet_notifications==1);
- step(VPAD_BUTTON_LEFT);assert(view.setup.step==2);
- step(VPAD_BUTTON_L);assert(view.setup.step==1&&view.setup.prefs.theme==1&&view.setup.prefs.button_style==1);
+ step(VPAD_BUTTON_RIGHT);assert(view.setup.step==SETUP_PRIVACY);
+ view.setup.focus=2;step(VPAD_BUTTON_A);assert(view.setup.prefs.quiet_notifications==1);
+ step(VPAD_BUTTON_R);assert(view.setup.step==SETUP_CONTROLS && view.setup.prefs.theme==1);
+ view.setup.focus=1;step(VPAD_BUTTON_A);assert(view.setup.prefs.button_style==1);
+ view.setup.focus=11;step(VPAD_BUTTON_DOWN);assert(view.setup.control_scroll==192);
+ step(VPAD_BUTTON_LEFT);assert(view.setup.step==SETUP_PRIVACY);
+ step(VPAD_BUTTON_L);assert(view.setup.step==SETUP_APPEARANCE&&view.setup.prefs.theme==1&&view.setup.prefs.button_style==1);
  step(VPAD_BUTTON_B);assert(!view.setup.active&&applied==1&&cancels==1);return 0;
 }
 '''

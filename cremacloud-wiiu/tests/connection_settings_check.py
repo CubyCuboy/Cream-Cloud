@@ -45,7 +45,7 @@ static void view_area(Rect a){assert(a.x>=166&&a.y>=136&&a.x+a.w<=854&&a.y+a.h<=
 """ + "\n".join(
     [line(header,"enum { UI_INPUT_SETTINGS_PAGE"),line(header,"enum { UI_LANGUAGE_PAGE"), "enum {UI_DEBUG_SETTINGS_TILE=11,UI_SETUP_SETTINGS_TILE=12};",line(header,"enum { UI_UPDATE_PAGE"),line(header,"enum { UI_NOTCH_PREVIEW_PAGE"),
      line(ui,"static const Rect proto_settings_back"),line(ui,"static const unsigned proto_settings_order"),
-     layout,function(ui,"static size_t visible_start"),function(ui,"static size_t privacy_first"),
+     cut(ui,"enum { CACHE_DOC_H=", "static const Rect cache_detail_action"),layout,function(ui,"static size_t visible_start"),function(ui,"static size_t privacy_first"),
      function(ui,"static size_t privacy_count"),function(ui,"static int connection_settings_touch"),function(ui,"size_t ui_settings_move")]
 ) + r"""
 static int tap(UiView *view,Rect r){return connection_settings_touch(view,r.x+r.w/2,r.y+r.h/2);}
@@ -53,16 +53,18 @@ int main(void){
     UiView view={.settings_page=5};
     view_area(connection_status);
     for(unsigned i=0;i<CONNECTION_OPTIONS;++i){
-        view_area(connection_options[i]);
-        assert(tap(&view,connection_options[i])==(int)i);
-        assert(disjoint(connection_options[i],connection_status) && disjoint(connection_options[i],proto_settings_back));
+        connection_doc_pos=settings_document_reveal(connection_doc_pos,connection_options[i],212,CONNECTION_DOC_H,CONNECTION_DOC_RANGE);
+        Rect visible=settings_document_row(connection_options[i],connection_doc_pos);
+        view_area(visible);assert(visible.y>=212&&visible.y+visible.h<=212+CONNECTION_DOC_H);
+        assert(tap(&view,visible)==(int)i);
+        assert(disjoint(visible,connection_status) && disjoint(visible,proto_settings_back));
         for(unsigned prev=0;prev<i;++prev)assert(disjoint(connection_options[i],connection_options[prev]));
         for(int dy=-1;dy<=1;++dy)for(int dx=-1;dx<=1;++dx)
             assert(ui_settings_move(5,i,dx,dy)<CONNECTION_OPTIONS);
     }
-    assert(ui_settings_move(5,0,1,0)==2 && ui_settings_move(5,2,-1,0)==0);
-    assert(ui_settings_move(5,1,1,0)==3 && ui_settings_move(5,3,-1,0)==1);
-    assert(ui_settings_move(5,0,0,1)==1 && ui_settings_move(5,1,0,1)==4 && ui_settings_move(5,4,0,-1)==1);
+    assert(ui_settings_move(5,0,1,0)==0 && ui_settings_move(5,2,-1,0)==2);
+    assert(ui_settings_move(5,1,1,0)==1 && ui_settings_move(5,3,-1,0)==3);
+    assert(ui_settings_move(5,0,0,1)==1 && ui_settings_move(5,1,0,1)==2 && ui_settings_move(5,4,0,-1)==3);
     assert(ui_settings_move(5,2,0,1)==3 && ui_settings_move(5,3,0,-1)==2);
     assert(tap(&view,proto_settings_back)==UI_BACK && tap(&view,connection_status)==UI_NONE);
     assert(tap(&view,connection_ip)==UI_LAN_SHOW_IP);

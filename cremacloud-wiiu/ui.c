@@ -469,15 +469,24 @@ bool ui_select_appearance_choice(const char *mount,size_t choice)
     return false;
 }
 
+static bool ui_set_tv_resolution(const char *mount,unsigned next);
 SetupOptions ui_setup_current(bool privacy,bool live){
-    return (SetupOptions){(unsigned)cc_language_mode(),current_theme,dark_mode,compact_drawer,solid_style,privacy,live,control_prefs.hover,(notch_options&NOTCH_REDUCE_MOTION)!=0,(unsigned)control_prefs.style,(notch_options&NOTCH_QUIET_BELL)!=0};
+    return (SetupOptions){(unsigned)cc_language_mode(),current_theme,dark_mode,compact_drawer,solid_style,privacy,live,control_prefs.hover,(notch_options&NOTCH_REDUCE_MOTION)!=0,(unsigned)control_prefs.style,(notch_options&NOTCH_QUIET_BELL)!=0,control_prefs,true,save_grid_mode,clock_mode,ui_tv_height()<=480?0:ui_tv_height()<=720?1:2,true};
 }
 bool ui_setup_apply(const char *mount,SetupOptions o){
     if(!setup_valid(o))return false;
     dark_mode=o.dark!=0;compact_drawer=o.drawer!=0;solid_style=o.solid;
     if(o.reduce)notch_options|=NOTCH_REDUCE_MOTION;else notch_options&=~NOTCH_REDUCE_MOTION;
     if(o.quiet_notifications)notch_options|=NOTCH_QUIET_BELL;else notch_options&=~NOTCH_QUIET_BELL;
+    if(o.display_staged){
+        save_grid_mode=o.grid!=0;clock_mode=o.clock;
+    }
     apply_theme(o.theme);bool ok=write_appearance(mount);
+    if(o.display_staged){
+        const unsigned heights[]={480,720,1080};unsigned next=heights[o.tv];
+        if(ui_tv_height()!=next)ok=ui_set_tv_resolution(mount,next)&&ok;
+    }
+    if(o.input_staged)control_prefs=o.input;
     control_prefs.hover=o.hover;control_prefs.style=(ControllerStyle)o.button_style;char path[320],part[320],prev[320];
     if(!preference_paths(mount,"controles.cfg",path,part,prev))return false;
     FILE *f=fopen(part,"w");if(!f)return false;
@@ -775,18 +784,18 @@ static bool video_path(char path[256], const char *mount)
     return n > 0 && n < 256;
 }
 
-bool ui_toggle_tv_hd(const char *mount)
+static bool ui_set_tv_resolution(const char *mount,unsigned next)
 {
     char path[256];
     if (!video_path(path, mount)) return false;
     FILE *file = fopen(path, "w");
     if (!file) return false;
-    unsigned next = tv_height == HEIGHT ? 720 : tv_height == 720 ? 1080 : HEIGHT;
     bool ok = fputs(next == 1080 ? "FHD\n" : next == 720 ? "HD\n" : "SD\n", file) >= 0;
     if (fclose(file) != 0 || !ok) return false;
     tv_height = next;
     return true;
 }
+bool ui_toggle_tv_hd(const char *mount){return ui_set_tv_resolution(mount,tv_height==HEIGHT?720:tv_height==720?1080:HEIGHT);}
 
 static void release_output(SDL_Window **output, SDL_Renderer **gpu, SDL_Texture **scene)
 {
@@ -1898,7 +1907,19 @@ static const Rect about_back={168,442,101,32},about_next={533,442,305,32};
 static const Rect about_qr={683,187,143,143},about_link={182,370,486,40};
 static const Rect credit_prev={182,342,156,38},credit_next={348,342,156,38},credit_qr={685,174,138,138};
 
-static Rect cache_list_card(unsigned row){return (Rect){168,156+(int)row*48,670,43};}
+#include "setup_layout.h"
+static Rect cache_list_card(unsigned row){return (Rect){168,156+(int)row*70,654,63};}
+enum { CACHE_DOC_H=242,CACHE_DOC_RANGE=343-CACHE_DOC_H, CONNECTION_DOC_H=215,CONNECTION_DOC_RANGE=344-CONNECTION_DOC_H };
+static int input_doc_pos,cache_doc_pos,connection_doc_pos;
+static size_t input_doc_last=(size_t)-1;
+static size_t cache_doc_last=(size_t)-1,connection_doc_last=(size_t)-1;
+static int settings_document_reveal(int pos,Rect r,int top,int height,int range){
+    if(r.y<top+pos)pos=r.y-top;
+    if(r.y+r.h>top+pos+height)pos=r.y+r.h-top-height;
+    return pos<0?0:pos>range?range:pos;
+}
+static Rect settings_document_row(Rect r,int pos){r.y-=pos;return r;}
+static bool settings_document_visible(Rect r,int top,int height){return r.y+r.h>top && r.y<top+height;}
 static const Rect cache_detail_action={182,357,640,46};
 static const Rect cache_cancel={182,357,302,46},cache_confirm={497,357,325,46};
 static const Rect settings_scroll_axis={776,437,62,39};
@@ -1921,7 +1942,7 @@ static const Rect connection_status={168,137,671,66},privacy_policy={168,137,671
 static const Rect connection_ip={794,176,36,24};
 static const Rect privacy_ip={609,442,230,32};
 static const Rect connection_options[CONNECTION_OPTIONS]={
-    {168,232,338,58}, {168,299,338,58}, {516,232,323,91}, {516,333,323,91}, {168,366,338,58}
+    {168,212,654,63}, {168,282,654,63}, {168,352,654,63}, {168,422,654,63}, {168,492,654,63}
 };
 static Rect privacy_row(unsigned slot){return (Rect){168,205+(int)slot*46,658,42};}
 static Rect internet_metric(unsigned slot){return (Rect){168+(int)slot*225,218,221,119};}
@@ -2020,7 +2041,7 @@ void ui_settings_scroll(UiView *v,int direction)
     v->settings_top=next;
 }
 void ui_settings_reveal(UiView *v){v->settings_top=settings_top(v);}
-static Rect controller_tile(unsigned style){return (Rect){168+(int)style*226,143,218,53};}
+static Rect controller_tile(unsigned style){return control_document_box(style,168,145,654);}
 static int movement_touch(const UiView *view,int x,int y);
 static Rect language_choice(unsigned row){return (Rect){168,165+(int)row*72,670,63};}
 static int debug_hit(const UiView *v,int x,int y);
@@ -2031,22 +2052,10 @@ static int language_touch(int x,int y)
     for(unsigned i=0;i<3;++i)if(contains(language_choice(i),x,y))return (int)i;
     return UI_NONE;
 }
-static const Rect touch_pref_card={168,201,332,41};
-static Rect input_effect_card(unsigned option){
-    switch(option){
-    case CONTROL_POINTER_SIZE:return (Rect){507,201,332,41};
-    case CONTROL_TOUCH_TRAIL:return (Rect){168,264,332,35};
-    case CONTROL_TOUCH_CLICK:return (Rect){507,264,332,35};
-    case CONTROL_TOUCH_HOLD:return (Rect){168,303,332,35};
-    case CONTROL_TOUCH_VIBRATION:return (Rect){507,303,332,35};
-    case CONTROL_POINTER_TRAIL:return (Rect){168,361,332,35};
-    case CONTROL_POINTER_LIGHT:return (Rect){507,361,332,35};
-    case CONTROL_HOVER:return (Rect){168,400,332,35};
-    default:return (Rect){507,400,332,35}; /* reduced motion */
-    }
-}
+static Rect touch_pref_card(void){return control_document_box(CONTROL_TOUCH_OPTION,168,145,654);}
+static Rect input_effect_card(unsigned option){return control_document_box(option,168,145,654);}
 static Rect controller_option_rect(unsigned id){
-    return id<CONTROL_STYLE_COUNT?controller_tile(id):id==CONTROL_TOUCH_OPTION?touch_pref_card:input_effect_card(id);
+    return id<CONTROL_STYLE_COUNT?controller_tile(id):id==CONTROL_TOUCH_OPTION?touch_pref_card():input_effect_card(id);
 }
 /* Move to the adjacent visual row/column, not enum order. */
 static size_t controls_move(size_t current,int dx,int dy){
@@ -2098,16 +2107,8 @@ size_t ui_settings_move(unsigned page,size_t current,int dx,int dy)
     }
     if(page==5) {
         if(current>=CONNECTION_OPTIONS)return 0;
-        if(dy<0) {
-            const size_t up[]={0,0,2,2,1};
-            return up[current];
-        }
-        if(dy>0) {
-            const size_t down[]={1,4,3,3,4};
-            return down[current];
-        }
-        if(dx<0)return current==2?0:current==3?1:current;
-        if(dx>0)return current==0?2:current==1||current==4?3:current;
+        if(dy<0 && current)return current-1;
+        if(dy>0 && current+1<CONNECTION_OPTIONS)return current+1;
         return current;
     }
     if(page!=1)return current;
@@ -2198,7 +2199,7 @@ static int connection_settings_touch(const UiView *view,int x,int y)
     if(view->settings_page==5) {
         if(!view->lan_private_ips && contains(connection_ip,x,y))return UI_LAN_SHOW_IP;
         for(unsigned i=0;i<CONNECTION_OPTIONS;++i)
-            if(contains(connection_options[i],x,y))return (int)i;
+            if(y>=212 && y<212+CONNECTION_DOC_H && contains(settings_document_row(connection_options[i],connection_doc_pos),x,y))return (int)i;
     } else if(view->settings_page==12) {
         if(!view->lan_private_ips && speed_has_network() && contains(internet_ip,x,y))return UI_LAN_SHOW_IP;
         if(contains(internet_run,x,y))return 0;
@@ -3382,7 +3383,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
             if(view->cache_page>=4)return UI_NONE;
             if(contains(proto_settings_back,x,y))return UI_BACK;
             if(view->cache_page==1){
-                for(unsigned i=0;i<5;++i)if(contains(cache_list_card(i),x,y))return (int)i;
+                for(unsigned i=0;i<5;++i)if(y>=156&&y<156+CACHE_DOC_H&&contains(settings_document_row(cache_list_card(i),cache_doc_pos),x,y))return (int)i;
             } else if(view->cache_page==2 && contains(cache_detail_action,x,y))return 0;
             else if(view->cache_page==3){
                 if(contains(cache_cancel,x,y))return 0;
@@ -3397,11 +3398,8 @@ static int ui_touch_at(int x,int y,const UiView *view)
             return saved_layout_hit(view->saved_preview_grid,view->saved_preview_cursor,x,y);
         if(!view->cache_page && view->settings_page==UI_INPUT_SETTINGS_PAGE) {
             if(contains(proto_settings_back,x,y))return UI_BACK;
-            for(unsigned i=0;i<CONTROL_STYLE_COUNT;++i)
-                if(contains(controller_tile(i),x,y))return (int)i;
-            if(contains(touch_pref_card,x,y))return CONTROL_TOUCH_OPTION;
-            for(unsigned i=CONTROL_POINTER_SIZE;i<CONTROL_OPTION_COUNT;++i)
-                if(contains(input_effect_card(i),x,y))return (int)i;
+            if(y>=145&&y<145+CONTROL_DOC_H)for(unsigned i=0;i<CONTROL_OPTION_COUNT;++i)
+                if(contains(settings_document_row(controller_option_rect(i),input_doc_pos),x,y))return (int)i;
             return UI_NONE;
         }
         if(!view->cache_page && (view->settings_page==5 || view->settings_page==12 || view->settings_page==13))
@@ -4820,6 +4818,7 @@ static void format_cache_size(char *out, size_t capacity, uint64_t bytes)
 static void skeleton_block(Rect area);
 static int cloud_wrap(int x,int y,int width,int size,uint32_t color,const char *text,int max_lines);
 #include "workspace_draw.inc"
+static void shared_setting_tile(Rect,const Palette*,bool,Icon,const char*,const char*,unsigned);
 static void draw_cache_settings(const UiView *v)
 {
 #include "workspace_begin.inc"
@@ -4859,16 +4858,24 @@ static void draw_cache_settings(const UiView *v)
         fit_label(170,135,468,1,muted,cc_text(CC_TX_CACHE_OVERVIEW));
         snprintf(detail,sizeof(detail),"%s: %s",cc_text(CC_TX_TOTAL_1218),size);
         fit_label(654,135,180,1,accent,detail);
+        const Rect viewport={168,156,654,CACHE_DOC_H};
+        if(cache_doc_last!=v->settings_selected){
+            cache_doc_pos=settings_document_reveal(cache_doc_pos,cache_list_card(v->settings_selected<5?v->settings_selected:0),156,CACHE_DOC_H,CACHE_DOC_RANGE);
+            cache_doc_last=v->settings_selected;
+        }
+        cache_doc_pos=(int)sc_open(SC_CACHE_SETTINGS,viewport,1,1,CACHE_DOC_H,0,CACHE_DOC_H+CACHE_DOC_RANGE,(size_t)cache_doc_pos);
+        if(!sc_paint)sc_clip=pane_rect(pane_wide,viewport);
         for(unsigned i=0;i<5;++i){
-            Rect r=cache_list_card(i);bool f=v->settings_selected==i;
-            card(r,f?accent:border,f?beige:cream);if(f)focus_line(r);
-            pill((Rect){r.x+9,r.y+6,32,31},9,icon_mix(f?beige:cream,accent,42));
-            action_icon(r.x+15,r.y+12,2,icons[i],accent);
-            fit_label(r.x+53,r.y+12,325,2,ink,cc_text(names[i]));
+            Rect r=settings_document_row(cache_list_card(i),cache_doc_pos);
+            if(!settings_document_visible(r,156,CACHE_DOC_H))continue;
             format_cache_size(size,sizeof(size),bytes[i]);
             snprintf(detail,sizeof(detail),cc_text(CC_TX_U_FILES_S_0023),(unsigned)count[i],size);
-            fit_label(r.x+394,r.y+13,253,1,muted,detail);
+            shared_setting_tile(pane_rect(pane_wide,r),appearance_palette(current_theme,dark_mode),v->settings_selected==i,icons[i],cc_text(names[i]),detail,solid_style);
         }
+        sc_close();
+        pill((Rect){829,156,9,CACHE_DOC_H},4,border);
+        const int h=CACHE_DOC_H*CACHE_DOC_H/(CACHE_DOC_H+CACHE_DOC_RANGE);
+        pill((Rect){829,156+(CACHE_DOC_H-h)*cache_doc_pos/CACHE_DOC_RANGE,9,h},4,accent);
         if(v->settings_notice[0]){
             format_cache_size(size,sizeof(size),v->cache_reclaimed);
             snprintf(detail,sizeof(detail),cc_text(CC_TX_CACHE_RECLAIMED),size);
@@ -5042,25 +5049,27 @@ static void draw_connections_settings(const UiView *view)
         action_icon(connection_ip.x+10,connection_ip.y+4,2,shown?ICON_EYE_OFF:ICON_EYE,accent);
     }
 
-    fit_label(168,207,370,2,ink,cc_text(CC_TX_PRIVACY_0786));
-    fit_label(516,207,323,2,ink,cc_text(CC_TX_PERFORMANCE_0878));
     const char *titles[]={cc_text(CC_TX_LAN_RECEIVING_0844),cc_text(CC_TX_IP_VISIBILITY_1079),cc_text(CC_TX_REAL_TIME_STATUS_0448),cc_text(CC_TX_INTERNET_SPEED_TEST_0798),cc_text(CC_TX_SAVED_DEVICES_0376)};
     const char *values[]={connection_global_rule(lan_global_rule()),
         view->lan_private_ips?cc_text(CC_TX_ALWAYS_HIDDEN_0718):cc_text(CC_TX_HIDDEN_BY_DEFAULT_0723),view->lan_live_status?cc_text(CC_TX_ENABLED_0138):cc_text(CC_TX_DISABLED_0348),
         cc_text(CC_TX_LATENCY_DOWNLOAD_AND_UPLOAD_0565),permissions};
     const Icon icons[]={ICON_TRAY,view->lan_private_ips?ICON_EYE_OFF:ICON_EYE,ICON_MOTION,ICON_NETWORK,ICON_LAN};
-    for(unsigned i=0;i<CONNECTION_OPTIONS;++i) {
-        const Rect r=connection_options[i];
-        const bool focus=view->settings_selected==i && !view->workspace_nav;
-        const bool performance=i==2 || i==3;
-        card(r,focus?accent:border,focus?beige:cream);
-        if(focus)focus_line(r);
-        action_icon(r.x+13,r.y+12,2,icons[i],accent);
-        fit_label(r.x+42,r.y+7,r.w-61,2,ink,titles[i]);
-        fit_label(r.x+42,r.y+30,r.w-59,1,muted,values[i]);
-        if(performance)
-            fit_label(r.x+42,r.y+52,r.w-57,1,muted,i==2?cc_text(CC_TX_LAN_LINK_QUALITY_0244):cc_text(CC_TX_LAST_MEASUREMENT_PER_NETWORK_1202));
+    if(connection_doc_last!=view->settings_selected){
+        connection_doc_pos=settings_document_reveal(connection_doc_pos,connection_options[view->settings_selected<CONNECTION_OPTIONS?view->settings_selected:0],212,CONNECTION_DOC_H,CONNECTION_DOC_RANGE);
+        connection_doc_last=view->settings_selected;
     }
+    Rect viewport={168,212,654,CONNECTION_DOC_H};
+    connection_doc_pos=(int)sc_open(SC_CONNECTION_SETTINGS,viewport,1,1,CONNECTION_DOC_H,0,CONNECTION_DOC_H+CONNECTION_DOC_RANGE,(size_t)connection_doc_pos);
+    if(!sc_paint)sc_clip=pane_rect(pane_wide,viewport);
+    for(unsigned i=0;i<CONNECTION_OPTIONS;++i){
+        Rect r=settings_document_row(connection_options[i],connection_doc_pos);
+        if(!settings_document_visible(r,212,CONNECTION_DOC_H))continue;
+        shared_setting_tile(pane_rect(pane_wide,r),appearance_palette(current_theme,dark_mode),view->settings_selected==i&&!view->workspace_nav,icons[i],titles[i],values[i],solid_style);
+    }
+    sc_close();
+    pill((Rect){829,212,9,CONNECTION_DOC_H},4,border);
+    const int h=CONNECTION_DOC_H*CONNECTION_DOC_H/(CONNECTION_DOC_H+CONNECTION_DOC_RANGE);
+    pill((Rect){829,212+(CONNECTION_DOC_H-h)*connection_doc_pos/CONNECTION_DOC_RANGE,9,h},4,accent);
     shortcut_id(proto_settings_back,CC_TX_B_BACK_0208);
     fit_label(249,451,585,1,muted,view->settings_notice[0]?view->settings_notice:cc_text(CC_TX_PRESS_A_OR_TAP_AN_OPTION_0809));
 #include "workspace_end.inc"
@@ -5315,10 +5324,10 @@ static void draw_music_picker(const UiView *view)
     else if(!audio_picker_busy())fit_label(39,394,779,1,muted,audio_picker_supported_formats());
 }
 
-static void draw_input_hand_preview(int cx,int cy)
+static void draw_input_hand_preview(int cx,int cy,unsigned size)
 {
     int width,height,tx,ty,px,py;pointer_metrics(&width,&height,&tx,&ty,&px,&py);
-    const unsigned scale=input_pointer_scale(control_prefs.pointer_size);
+    const unsigned scale=input_pointer_scale(size);
     int h=(int)(24*scale/100),w=width*h/height;
     if(w<1)w=1;if(h<1)h=1;
     const unsigned tw=pointer_texture_width(),th=pointer_texture_height();
@@ -5331,7 +5340,7 @@ static void draw_input_sample(Rect tile,unsigned option,unsigned value)
 {
     int x=tile.x+tile.w-16,y=tile.y+tile.h/2;
     uint32_t glow=icon_mix(cream,accent,168);
-    if(option==CONTROL_POINTER_SIZE)draw_input_hand_preview(x-12,y);
+    if(option==CONTROL_POINTER_SIZE)draw_input_hand_preview(x-12,y,value);
     else if(option==CONTROL_POINTER_LIGHT || option==CONTROL_TOUCH_CLICK || option==CONTROL_TOUCH_HOLD) {
         if(value) {
             if(option==CONTROL_POINTER_LIGHT)hud_spotlight(NULL,x-8,y,accent,input_effect_alpha(value,140),6+(int)value*2);
@@ -5408,49 +5417,25 @@ static void draw_controller_settings(const UiView *view)
     label(168,94,331,3,ink,cc_text(CC_TX_CONTROLS_0314));
     fit_label(518,108,319,1,muted,private_hand_kind==1?cc_text(CC_TX_LOCAL_PNG_POINTER_0816):
         private_hand_kind==2?cc_text(CC_TX_PRIVATE_TEST_REFERENCE_0867):cc_text(CC_TX_INCLUDED_ALTERNATE_POINTER_0817));
-    fit_label(169,127,669,1,accent,cc_text(CC_TX_CONTROLS_GENERAL));
-    const char *names[]={cc_text(CC_TX_WII_U_1217),cc_text(CC_TX_XBOX_1287),cc_text(CC_TX_PS4_1288)};
-    for(unsigned i=0;i<CONTROL_STYLE_COUNT;++i){
-        const Rect tile=controller_tile(i);
-        const bool selected=control_prefs.style==(ControllerStyle)i,focus=view->settings_selected==i;
-        card(tile,focus?accent:border,selected?beige:cream);
-        action_icon(tile.x+10,tile.y+8,2,ICON_GAMEPAD,ink);
-        fit_label(tile.x+33,tile.y+5,139,2,ink,names[i]);
-        if(selected)action_icon(tile.x+185,tile.y+9,2,ICON_CHECK,green);
-        draw_pad_button_as(tile.x+8,tile.y+26,PAD_DOWN,pad_colors(false),(ControllerStyle)i);
-        for(unsigned f=0;f<4;++f)
-            draw_pad_button_as(tile.x+38+(int)f*42,tile.y+26,(PadButton)(PAD_A+f),pad_colors(false),(ControllerStyle)i);
+    if(input_doc_last!=view->settings_selected){
+        input_doc_pos=settings_document_reveal(input_doc_pos,controller_option_rect(view->settings_selected<CONTROL_OPTION_COUNT?view->settings_selected:0),145,CONTROL_DOC_H,CONTROL_DOC_RANGE);
+        input_doc_last=view->settings_selected;
     }
-    const Rect touch=touch_pref_card;
-    const bool focus=view->settings_selected==CONTROL_TOUCH_OPTION;
-    const bool enabled=ui_touch_enabled(),allowed=view->gamepad_control;
-    card(touch,focus&&allowed?accent:border,focus&&allowed?beige:cream);
-    action_icon(touch.x+8,touch.y+10,2,ICON_STYLUS,ink);
-    fit_label(touch.x+32,touch.y+5,touch.w-89,1,ink,cc_text(CC_TX_GAMEPAD_TOUCHSCREEN_0741));
-    fit_label(touch.x+32,touch.y+22,touch.w-89,1,enabled?green:muted,
-        !allowed?cc_text(CC_TX_GAMEPAD_ONLY_0985):enabled?cc_text(CC_TX_ENABLED_0137):cc_text(CC_TX_DISABLED_0347));
-    const Rect toggle={touch.x+touch.w-55,touch.y+9,47,23};
-    pill(toggle,12,enabled&&allowed?green:border);
-    pill((Rect){toggle.x+(enabled?25:3),toggle.y+3,17,17},9,enabled?cream:ink);
-    fit_label(169,247,669,1,accent,cc_text(CC_TX_CONTROLS_STYLUS));
-    fit_label(169,344,669,1,accent,cc_text(CC_TX_CONTROLS_REMOTE));
-    static const CcTextId titles[]={CC_TX_HAND_SIZE_1012,CC_TX_HAND_TRAIL_0450,CC_TX_DARK_HAND_GLOW_0587,
-        CC_TX_TOUCH_TRAIL_0451,CC_TX_TAP_EFFECT_0382,CC_TX_LONG_PRESS_0815,CC_TX_TOUCH_VIBRATION_1070,CC_TX_REDUCED_MOTION_0614,CC_TX_POINTER_HOVER};
-    static const CcTextId levels[]={CC_TX_NO_1220,CC_TX_LOW_0210,CC_TX_MEDIUM_0598,CC_TX_HIGH_0160};
-    static const CcTextId sizes[]={CC_TX_SMALL_0758,CC_TX_NORMAL_1234,CC_TX_LARGE_0475};
-    unsigned values[]={control_prefs.pointer_size,control_prefs.pointer_trail,control_prefs.pointer_light,
-        control_prefs.touch_trail,control_prefs.touch_click,control_prefs.touch_hold,
-        control_prefs.touch_vibration,(notch_options&NOTCH_REDUCE_MOTION)?1:0,control_prefs.hover};
-    for(unsigned i=CONTROL_POINTER_SIZE;i<CONTROL_OPTION_COUNT;++i) {
-        const Rect tile=input_effect_card(i);const unsigned at=i-CONTROL_POINTER_SIZE,value=values[at];
-        const bool focused=view->settings_selected==i;
-        card(tile,focused?accent:border,focused?beige:cream);
-        fit_label(tile.x+10,tile.y+5,tile.w-56,1,ink,cc_text(titles[at]));
-        fit_label(tile.x+10,tile.y+20,tile.w-56,1,muted,i==CONTROL_POINTER_SIZE?cc_text(sizes[value]):
-            i==CONTROL_HOVER?cc_text(value==2?CC_TX_NORMAL_1234:value==1?CC_TX_LOW_0210:CC_TX_DISABLED_0348):
-            i==CONTROL_REDUCE_MOTION?(value?cc_text(CC_TX_ENABLED_0138):cc_text(CC_TX_DISABLED_0348)):cc_text(levels[value]));
-        draw_input_sample(tile,i,value);
+    Rect viewport={168,145,654,CONTROL_DOC_H};
+    input_doc_pos=(int)sc_open(SC_INPUT_SETTINGS,viewport,1,1,CONTROL_DOC_H,0,CONTROL_DOC_H+CONTROL_DOC_RANGE,(size_t)input_doc_pos);
+    if(!sc_paint)sc_clip=pane_rect(pane_wide,viewport);
+    const Palette *p=appearance_palette(current_theme,dark_mode);
+    shared_controls_headings(pane_x(pane_wide,168),145-input_doc_pos,pane_x(pane_wide,822)-pane_x(pane_wide,168),p,cc_language_mode(),145,425);
+    for(unsigned i=0;i<CONTROL_OPTION_COUNT;++i){
+        Rect r=settings_document_row(controller_option_rect(i),input_doc_pos);
+        if(!settings_document_visible(r,145,CONTROL_DOC_H))continue;
+        shared_control_tile(pane_rect(pane_wide,r),p,view->settings_selected==i, i,control_prefs,
+            (notch_options&NOTCH_REDUCE_MOTION)!=0,view->gamepad_control,cc_language_mode(),solid_style);
     }
+    sc_close();
+    pill((Rect){829,145,9,CONTROL_DOC_H},4,border);
+    const int h=CONTROL_DOC_H*CONTROL_DOC_H/CONTROL_DOC_END;
+    pill((Rect){829,145+(CONTROL_DOC_H-h)*input_doc_pos/CONTROL_DOC_RANGE,9,h},4,accent);
     shortcut_id(proto_settings_back,CC_TX_B_BACK_0208);
     fit_label(284,453,550,1,muted,view->settings_notice[0]?view->settings_notice:cc_text(CC_TX_PRESS_A_OR_TAP_TO_CHANGE_LIVE_PREVIEW_0101));
 #include "workspace_end.inc"
@@ -5966,62 +5951,38 @@ static void draw_settings(const UiView *view)
             appearance_heading(420-appearance_pos,CC_TX_STYLE_MATERIAL);
             const Rect materials[]={appearance_aero,appearance_style,appearance_enamel};
             const size_t material_ids[]={APPEARANCE_AERO,APPEARANCE_SOLID,APPEARANCE_ENAMEL};
-            const CcTextId material_names[]={CC_TX_FRUTIGER_AERO_1240,CC_TX_SOLID_1008,CC_TX_STYLE_ENAMEL};
-            const CcTextId material_details[]={CC_TX_STYLE_REFLECT,CC_TX_STYLE_OPAQUE,CC_TX_STYLE_CERAMIC};
-            for(unsigned i=0;i<MATERIAL_COUNT;i++){
+                  for(unsigned i=0;i<MATERIAL_COUNT;i++){
                 Rect r=app_display(materials[i],appearance_pos);
+                if(!settings_document_visible(r,APP_DOC_TOP,APP_DOC_HEIGHT))continue;
                 const bool selected=solid_style==i;const unsigned saved=solid_style;
+                SetupOptions staged=ui_setup_current(false,false);staged.solid=i;
                 solid_style=i;
-                card(r,view->settings_selected==material_ids[i]?accent:border,selected?beige:cream);
-                Rect sw={r.x+11,r.y+9,34,r.h-18};glossy_button_state(sw,false);
+                shared_appearance_choice(pane_rect(pane_wide,r),appearance_palette(current_theme,dark_mode),view->settings_selected==material_ids[i],1,&staged,cc_language_mode());
                 solid_style=saved;
-                fit_label(r.x+53,r.y+8,r.w-85,2,ink,cc_text(material_names[i]));
-                fit_label(r.x+53,r.y+35,r.w-59,1,muted,cc_text(material_details[i]));
-                if(selected)action_icon(r.x+r.w-26,r.y+10,2,ICON_CHECK,accent);
+                if(selected)action_icon(r.x+r.w-26,r.y+8,2,ICON_CHECK,accent);
             }
             appearance_heading(541-appearance_pos,CC_TX_STYLE_COLOR_MODE);
             for(unsigned mode=0;mode<2;mode++){
                 bool dark=mode!=0;Rect r=app_display(dark?appearance_dark:appearance_light,appearance_pos);
+                if(!settings_document_visible(r,APP_DOC_TOP,APP_DOC_HEIGHT))continue;
                 const Palette *p=appearance_palette(current_theme,dark);
-                card(r,view->settings_selected==(dark?APPEARANCE_DARK:APPEARANCE_LIGHT)?accent:border,p->surface);
-                action_icon(r.x+13,r.y+11,3,dark?ICON_MOON:ICON_SUN,p->primary);
-                fit_label(r.x+58,r.y+13,r.w-100,2,p->text,cc_text(dark?CC_TX_DARK_MODE_0607:CC_TX_LIGHT_MODE_0605));
-                if(dark==dark_mode)action_icon(r.x+r.w-27,r.y+16,2,ICON_CHECK,p->primary);
+                SetupOptions staged=ui_setup_current(false,false);staged.dark=dark;
+                shared_appearance_choice(pane_rect(pane_wide,r),p,view->settings_selected==(dark?APPEARANCE_DARK:APPEARANCE_LIGHT),0,&staged,cc_language_mode());
+                if(dark==dark_mode)action_icon(r.x+r.w-24,r.y+8,2,ICON_CHECK,p->success);
             }
             appearance_heading(660-appearance_pos,CC_TX_STYLE_DISPLAY);
-            char video[64];snprintf(video,sizeof(video),cc_text(CC_TX_RESOLUTION_UP_0892),tv_height);
-            const CcTextId clocks[]={CC_TX_CLOCK_24_HOUR_0876,CC_TX_CLOCK_12_HOUR_0875,CC_TX_CLOCK_HIDDEN_0877};
-            const char *values[]={video,cc_text(save_grid_mode?CC_TX_GRID_0330:CC_TX_CAROUSEL_0276),cc_text(clocks[clock_mode])};
-            const CcTextId captions[]={CC_TX_STYLE_TV_OUTPUT,CC_TX_SAVED_GAMES_LAYOUT_1081,CC_TX_STYLE_SYSTEM_TIME};
             const unsigned options[]={0,APPEARANCE_SAVE_GRID,APPEARANCE_CLOCK};
+            SetupOptions display=ui_setup_current(false,false);
             for(unsigned i=0;i<3;i++){
                 Rect opt=app_display(app_choice(options[i]),appearance_pos);
-                if(opt.y+opt.h<=APP_DOC_TOP||opt.y>=APP_DOC_TOP+APP_DOC_HEIGHT)continue;
-                bool focus=view->settings_selected==options[i];
-                card(opt,focus?accent:border,focus?beige:cream);
-                if(focus)focus_line(opt);
-                pill((Rect){opt.x+12,opt.y+9,26,26},8,icon_mix(cream,accent,30));
-                if(i==2){ /* clock symbol, or an eye-off mark if disabled */
-                    if(clock_mode==CLOCK_HIDDEN)action_icon(opt.x+17,opt.y+14,2,ICON_EYE_OFF,accent);
-                    else{
-                        pill((Rect){opt.x+16,opt.y+13,18,18},9,accent);
-                        pill((Rect){opt.x+18,opt.y+15,14,14},7,cream);
-                        pill((Rect){opt.x+24,opt.y+16,2,7},1,accent);
-                        pill((Rect){opt.x+24,opt.y+21,6,2},1,accent);
-                    }
-                }else action_icon(opt.x+17,opt.y+14,2,i?ICON_SAVE:ICON_DESKTOP,accent);
-                fit_label(opt.x+45,opt.y+17,opt.w-54,1,muted,cc_text(captions[i]));
-                fit_label(opt.x+13,opt.y+47,opt.w-25,2,ink,values[i]);
-                /* Segment markers mirror the available choices; these are a single
-                   tap target. Save layout opens its dedicated preview as before. */
-                const unsigned n=i==1?2:3;
-                unsigned active=i==2?clock_mode:i==1?(unsigned)save_grid_mode:tv_height<=480?0:tv_height<=720?1:2;
-                for(unsigned k=0;k<n;k++)pill((Rect){opt.x+14+(int)k*23,opt.y+71,18,3},1,k==active?accent:border);
+                if(!settings_document_visible(opt,APP_DOC_TOP,APP_DOC_HEIGHT))continue;
+                shared_appearance_display(pane_rect(pane_wide,opt),appearance_palette(current_theme,dark_mode),view->settings_selected==options[i],i,&display,cc_language_mode());
             }
             appearance_heading(810-appearance_pos,CC_TX_NAVIGATION_0625);
-            const Rect r=app_display(appearance_menu,appearance_pos);card(r,view->settings_selected==APPEARANCE_DRAWER?accent:border,cream);
-            fit_label(r.x+12,r.y+8,208,2,ink,cc_text(compact_drawer?CC_TX_RAIL_PULL:CC_TX_RAIL_CLASSIC));
-            fit_label(r.x+230,r.y+14,r.w-242,1,muted,cc_text(CC_TX_STYLE_DRAWER_HELP));
+            const Rect r=app_display(appearance_menu,appearance_pos);
+            SetupOptions staged=ui_setup_current(false,false);
+            if(settings_document_visible(r,APP_DOC_TOP,APP_DOC_HEIGHT))
+                shared_appearance_choice(pane_rect(pane_wide,r),appearance_palette(current_theme,dark_mode),view->settings_selected==APPEARANCE_DRAWER,2,&staged,cc_language_mode());
             sc_close();
             const int thumb=APP_DOC_HEIGHT*APP_DOC_HEIGHT/(APP_DOC_HEIGHT+APP_DOC_RANGE);
             pill((Rect){842,APP_DOC_TOP,4,APP_DOC_HEIGHT},2,border);
@@ -9880,6 +9841,12 @@ static void draw_launcher(const UiView *view)
     draw_notch(view);
 }
 
+enum { STORAGE_REVEAL_MS=680 };
+static void sd_skeleton_block(Rect area){
+    const Palette *p=appearance_palette(current_theme,dark_mode);
+    unsigned phase=(notch_options&NOTCH_REDUCE_MOTION)?0:(unsigned)(OSTicksToMilliseconds(OSGetSystemTime())*3/5);
+    pill(area,6,appearance_skeleton(p,phase));
+}
 static void draw_sd_scan_progress(const BrowserView *files)
 {
     static const CcTextId phases[]={
@@ -9901,8 +9868,11 @@ static void draw_sd_scan_progress(const BrowserView *files)
     else snprintf(line,sizeof(line),"%s",actual);
     fit_label(meter.x+64,178,meter.w-82,1,muted,line);
     /* Three animated loading dots represent waiting, not percentages. */
-    unsigned tick=(notch_options&NOTCH_REDUCE_MOTION)?0:(unsigned)OSTicksToMilliseconds(OSGetSystemTime())/180u;
-    for(unsigned i=0;i<3;++i)pill((Rect){meter.x+64+(int)i*16,205,9,9},4,i==tick%3?accent:beige);
+    const unsigned pulse=(notch_options&NOTCH_REDUCE_MOTION)?0:(unsigned)(OSTicksToMilliseconds(OSGetSystemTime())%1800u);
+    for(unsigned i=0;i<3;++i){
+        unsigned t=(pulse+i*600)%1800,weight=t<=900?t:1800-t;
+        pill((Rect){meter.x+64+(int)i*16,205,9,9},4,icon_mix(beige,accent,65+weight*190/900));
+    }
 }
 
 static void draw_sd_overview(const UiView *view,const BrowserView *files)
@@ -9933,7 +9903,7 @@ static void draw_sd_overview(const UiView *view,const BrowserView *files)
     amount[0]=used-app;
     char total[28],free[28],local[28],line[110];
     if(!files->scanning && view->storage_reveal &&
-       ((notch_options&NOTCH_REDUCE_MOTION)||OSGetSystemTime()-view->storage_reveal>=OSMillisecondsToTicks(320)))
+       ((notch_options&NOTCH_REDUCE_MOTION)||OSGetSystemTime()-view->storage_reveal>=OSMillisecondsToTicks(STORAGE_REVEAL_MS)))
         storage_values_revealed=view->storage_reveal;
     if(files->scanning){draw_sd_scan_progress(files);}
     else if(files->total) {
@@ -9956,7 +9926,7 @@ static void draw_sd_overview(const UiView *view,const BrowserView *files)
             previous=end;
         }
 #ifndef CREAM_PERF_BASELINE
-        if(view->storage_reveal && OSGetSystemTime()-view->storage_reveal < OSMillisecondsToTicks(320)) {
+        if(view->storage_reveal && OSGetSystemTime()-view->storage_reveal < OSMillisecondsToTicks(STORAGE_REVEAL_MS)) {
             storage_reveal_start=view->storage_reveal;
             add_motion((Rect){bar.x,bar.y,(int)previous,bar.h},base,MOTION_STORAGE);
         }
@@ -9973,7 +9943,7 @@ static void draw_sd_overview(const UiView *view,const BrowserView *files)
         pill((Rect){row.x+10,row.y+10,11,11},4,tones[i]);
         fit_label(row.x+33,row.y+8,row.w-136,2,ink,labels[i]);
         if(files->scanning){
-            skeleton_block((Rect){row.x+row.w-105,row.y+10,94,12});
+            sd_skeleton_block((Rect){row.x+row.w-105,row.y+10,94,12});
         } else {
             file_browser_size(local,sizeof(local),amount[i]);
             /* Fade real figures in after a successful scan. The prior result
@@ -9981,9 +9951,9 @@ static void draw_sd_overview(const UiView *view,const BrowserView *files)
             unsigned blend=255;
             if(view->storage_reveal&&!(notch_options&NOTCH_REDUCE_MOTION)){
                 uint64_t ms=OSTicksToMilliseconds(OSGetSystemTime()-view->storage_reveal);
-                if(ms<320)blend=(unsigned)(ms*255/320);
+                if(ms<STORAGE_REVEAL_MS){unsigned t=(unsigned)(ms*255/STORAGE_REVEAL_MS);blend=t*t*(765-2*t)/(255*255);}
             }
-            fit_label(row.x+row.w-106,row.y+8,96,2,icon_mix(cream,muted,blend),files->total?local:cc_text(CC_TX_SYMBOL_1252));
+            fit_label(row.x+row.w-106,row.y+8,96,2,icon_mix(ink,muted,blend),files->total?local:cc_text(CC_TX_SYMBOL_1252));
         }
     }
     shortcut_state_id(pane_rect(compact_drawer,sd_proto_back),CC_TX_B_BACK_0208,!view->workspace_nav&&view->storage_action==1);
@@ -10053,7 +10023,7 @@ static void draw_files(const UiView *view)
             }
         }
 #ifndef CREAM_PERF_BASELINE
-        if (view->storage_reveal && OSGetSystemTime()-view->storage_reveal < OSMillisecondsToTicks(320)) {
+        if (view->storage_reveal && OSGetSystemTime()-view->storage_reveal < OSMillisecondsToTicks(STORAGE_REVEAL_MS)) {
             storage_reveal_start = view->storage_reveal;
             add_motion((Rect){bar.x,bar.y,previous,bar.h},free_color,MOTION_STORAGE);
         }
@@ -12939,7 +12909,7 @@ bool ui_animating(const UiView *view)
     if(sd_software && settings_axis_software && !reduce_hud && view->settings_open && !view->resting &&
        !view->queue_open && !view->alerts_modal && !view->offer_open &&
        (unsigned)OSTicksToMilliseconds(now)/180u!=settings_axis_painted)return true;
-    if(sd_scan_animating(view) && now-last_present>=OSMillisecondsToTicks(125))return true;
+    if(sd_scan_animating(view) && now-last_present>=OSMillisecondsToTicks(65))return true;
     if(sd_reveal_due(view,now))return true;
     const WiiPointerCursor ir=view->controller_pointer;
     const uint64_t pointer_ms=OSTicksToMilliseconds(now);
@@ -13003,7 +12973,7 @@ bool ui_animating(const UiView *view)
         MotionKind kind = motion[i].kind;
         bool running = kind == MOTION_RESTORE_ARC ? !reduce_hud && now-last_present>=OSMillisecondsToTicks(32) : kind == MOTION_VERTICAL_PAD ? !reduce_hud && now-last_present>=OSMillisecondsToTicks(80) :
                        kind == MOTION_STORAGE ? storage_reveal_start &&
-                       now - storage_reveal_start < OSMillisecondsToTicks(320) :
+                       now - storage_reveal_start < OSMillisecondsToTicks(STORAGE_REVEAL_MS) :
                        kind != MOTION_FOCUS || (focus_start && now - focus_start < OSMillisecondsToTicks(220));
         if (running) {
             live_motion = true;
@@ -13126,7 +13096,7 @@ static void draw_frame(const UiView *view, bool redraw)
         (page!=3 || !ui_saved_grid_active(view));
     bool folder_ready = page == 53 && page == last_page && view->file_content_revision != last_file_content;
     const bool rest_change=page!=last_page && (page==80 || last_page==80);
-    bool change = !rest_change && (page != last_page || cards || folder_ready);
+    bool change = !rest_change && !(page>=74&&page<=77&&last_page>=74&&last_page<=77) && (page != last_page || cards || folder_ready);
     if (have_frame && change && !(notch_options&NOTCH_REDUCE_MOTION)) {
         if (!previous_canvas) previous_canvas = malloc(sizeof(canvas));
         if (!base_canvas) base_canvas = malloc(sizeof(canvas));
@@ -13379,8 +13349,8 @@ static unsigned draw_motions(SDL_Renderer *renderer, OSTime now)
             if(r.w<2)r.w=2;
         } else if (m->kind == MOTION_STORAGE) {
             unsigned elapsed = (unsigned)OSTicksToMilliseconds(now-storage_reveal_start);
-            if (elapsed >= 320) continue;
-            int concealed = r.w * (int)(320-elapsed) * (int)(320-elapsed) / (320*320);
+            if (elapsed >= STORAGE_REVEAL_MS) continue;
+            int concealed = r.w * (int)(STORAGE_REVEAL_MS-elapsed) * (int)(STORAGE_REVEAL_MS-elapsed) / (STORAGE_REVEAL_MS*STORAGE_REVEAL_MS);
             if (concealed <= 0) continue;
             r.x += r.w-concealed;
             r.w = concealed;
@@ -13599,7 +13569,7 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
         return 1;
     }
     unsigned elapsed = (unsigned)OSTicksToMilliseconds(now - transition_start);
-    unsigned duration = transition_local==3 || transition_local==4 || transition_local==10 ? 180u : transition_cards || transition_panel ? 165u : 240u;
+    unsigned duration = transition_local==3 || transition_local==4 || transition_local==10 || transition_local==11 ? 180u : transition_cards || transition_panel ? 165u : 240u;
     if (elapsed >= duration) {
         transition_start = 0;
         SDL_RenderCopy(renderer, texture, NULL, NULL);
@@ -13607,7 +13577,7 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
     }
     float t = (float)(duration - elapsed) / duration;
     int shift = (int)((transition_cards ? 86 : 34) * t * t * t);
-    if (!shift && transition_local!=2 && transition_local!=3 && transition_local!=4 && transition_local!=10 && transition_local!=5 && transition_local!=6 && transition_local!=7 && transition_local!=8 && transition_local!=9) { SDL_RenderCopy(renderer, texture, NULL, NULL); return 1; }
+    if (!shift && transition_local!=2 && transition_local!=3 && transition_local!=4 && transition_local!=10 && transition_local!=5 && transition_local!=6 && transition_local!=7 && transition_local!=8 && transition_local!=9 && transition_local!=11) { SDL_RenderCopy(renderer, texture, NULL, NULL); return 1; }
     SDL_Rect zone = {transition_cards ? 94 : 0, transition_cards ? CAROUSEL_Y : transition_panel ? 115 : 84,
                      transition_cards ? 664 : WIDTH, transition_cards ? CAROUSEL_H : transition_panel ? 283 : HEIGHT - 84};
     if(transition_local==10)zone=(SDL_Rect){0,70,WIDTH,HEIGHT-70};
@@ -13620,6 +13590,7 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
     else if(transition_local==7){Rect r=saved_display(saved_layout_frame);zone=(SDL_Rect){r.x,r.y,r.w,r.h};}
     else if(transition_local==8)zone=(SDL_Rect){168,139,671,257};
     else if(transition_local==9)zone=(SDL_Rect){167,162,673,239};
+    else if(transition_local==11){Rect r=pane_rect(compact_drawer,(Rect){168,139,670,285});zone=(SDL_Rect){r.x,r.y,r.w,r.h};}
     if(compact_drawer && transition_local!=10 && (transition_local==1||transition_local==3||transition_local==5||transition_local==8||transition_local==9)){
         int end=zone.x+zone.w;zone.x=34;zone.w=end-34;
     }
@@ -13701,7 +13672,7 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
         return 3;
     }
     if(transition_local==2 || transition_local==4 || transition_local==5 ||
-       transition_local==7 || transition_local==8 || transition_local==10) {
+       transition_local==7 || transition_local==8 || transition_local==10 || transition_local==11) {
         /* Keep the panels and text at native size throughout these transitions. */
         SDL_RenderCopy(renderer,texture,NULL,NULL);
         SDL_BlendMode blend=SDL_BLENDMODE_NONE;
@@ -14317,7 +14288,8 @@ static void gpu_frame(const UiView *view, bool redraw)
             last_page>=67 && last_page<=68+UI_UPDATE_PAGE && last_page!=80 && page!=last_page;
         const bool saved_preview_change=page==68+UI_SAVE_LAYOUT_PAGE && page==last_page &&
             rail_stable && focus!=last_focus && !view->queue_open;
-        const bool credit_move=page==75 && page==last_page && focus!=last_focus && !view->queue_open;
+        const bool credit_sections=page>=74&&page<=77&&last_page>=74&&last_page<=77&&page!=last_page&&!view->queue_open;
+         const bool credit_move=page==75 && page==last_page && focus!=last_focus && !view->queue_open;
         const bool filter_slide=media_grid_page_id(page) && media_grid_page_id(last_page) && page!=last_page;
         const bool media_page_move=page==last_page && media_grid_page_id(page) && rail_stable &&
             focus/MEDIA_GRID_PAGE!=last_focus/MEDIA_GRID_PAGE;
@@ -14335,7 +14307,7 @@ static void gpu_frame(const UiView *view, bool redraw)
             transition_cards=cards;transition_panel=folder;
             transition_full_film=view->gallery_full;
             transition_photo=film_move && !old_gallery_video && !gallery_video();
-        transition_local=saved_preview_change?7:credit_move?4:media_page_move?9:saved_grid_move?8:film_move?6:filter_slide?1:context_move?2:settings_slide?4:cards&&page==3?5:regular_slide?3:0;
+        transition_local=credit_sections||credit_move?11:saved_preview_change?7:media_page_move?9:saved_grid_move?8:film_move?6:filter_slide?1:context_move?2:settings_slide?4:cards&&page==3?5:regular_slide?3:0;
             const bool forward=section_changed?section<old_section:
                 (cards||context_move||media_page_move||saved_grid_move||film_move||saved_preview_change||credit_move?focus>last_focus:page>last_page);
             transition_direction=forward?1:-1;
@@ -14457,7 +14429,7 @@ void ui_animate(const UiView *view)
         bool demo_due=view->notch_demo && !gpu_notch_started && !gpu_dock_tab_started && now-demo_refresh>=OSMillisecondsToTicks(250);
         if(demo_due)demo_refresh=now;
         bool header_motion=(notch_header_changed && now-notch_header_changed<OSMillisecondsToTicks(330)) || (notch_cells_changed && now-notch_cells_changed<OSMillisecondsToTicks(330));
-        bool storage_due=(sd_scan_animating(view)&&now-last_present>=OSMillisecondsToTicks(125))||sd_reveal_due(view,now);
+        bool storage_due=(sd_scan_animating(view)&&now-last_present>=OSMillisecondsToTicks(65))||sd_reveal_due(view,now);
         gpu_frame(view,header_motion || demo_due || lan_probe_scene_changed || notch_motion_repaint || rest_repaint || storage_due);
     }
     else {video_present_picture();draw_frame(view,true);}
@@ -14535,12 +14507,15 @@ static int sc_scope(const UiView *v){
  }
  if(v->resting)return v->rest_rockola?SC_ROCKOLA:SC_NONE;
  if(v->settings_open){
-  if(v->cache_page||v->music_remove||v->update_confirm)return SC_NONE;
+  if(v->cache_page)return v->cache_page==1?SC_CACHE_SETTINGS:SC_NONE;
+   if(v->music_remove||v->update_confirm)return SC_NONE;
   switch(v->settings_page){
    case 0:return SC_SETTINGS;case 3:return SC_MUSIC_PICK;case 4:return SC_MUSIC_LIB;
    case 13:return SC_PRIVACY;case UI_UPDATE_PAGE:return v->update_notes_full?SC_NOTES_FULL:SC_NONE;
-   case 1:return SC_APPEARANCE;case 2:case 5:case 7:case 8:case 9:case 10:case 11:case 12:
-   case UI_INPUT_SETTINGS_PAGE:case UI_SAVE_LAYOUT_PAGE:case UI_DEBUG_PAGE:return SC_NONE;
+   case 1:return SC_APPEARANCE;case 5:return SC_CONNECTION_SETTINGS;
+   case UI_INPUT_SETTINGS_PAGE:return SC_INPUT_SETTINGS;
+   case UI_DEBUG_PAGE:return !v->debug.detail&&!v->debug.state?SC_DEBUG:SC_NONE;
+   case 2:case 7:case 8:case 9:case 10:case 11:case 12:case UI_SAVE_LAYOUT_PAGE:return SC_NONE;
    default:return SC_SETTINGS_OTHER;
   }
  }
@@ -14564,7 +14539,8 @@ static int sc_context(const UiView *v){
  switch(sc_scope(v)){
   case SC_DOCK_SUM:case SC_DOCK_PEER:case SC_DOCK_TX:return v->queue_open?(int)v->dock_tab:100+v->notch_preview_tab+8*v->notch_preview_scenario;
   case SC_GALLERY:case SC_RECEIVED:return (int)media_filter()+8*(int)media_source();
-  case SC_PRIVACY:return v->lan_rule_addresses?1+(int)v->lan_rule_group:0;
+  case SC_DEBUG:return (int)(v->debug.previous+2*v->debug.preview+4*v->debug.filter+16*v->debug.oldest);
+   case SC_PRIVACY:return v->lan_rule_addresses?1+(int)v->lan_rule_group:0;
   case SC_FILES:return (int)v->file_content_revision;
   case SC_HISTORY:return (int)(v->activity_tab+8*v->activity_state_filter+(v->activity_device_filter[0]?(activity_peer_hash(0,v->activity_device_filter)&0x3fffffff):0));
   case SC_SAVES:return ui_saved_grid_active(v)+2*(int)saves_location_filter()+8*(int)saves_date_filter();
@@ -14604,6 +14580,10 @@ bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
      if(v->queue_open){if(v->dock_tab==DOCK_LINKS){SC_SYNC(v->dock_peer);v->dock_link_focus=-1;}else{SC_SYNC(v->dock_transfer);}}
      else if(v->notch_preview_tab==DOCK_LINKS){SC_SYNC(v->notch_preview_peer);v->notch_preview_focus=-1;}else{SC_SYNC(v->notch_preview_transfer);}break;
     case SC_APPEARANCE:appearance_pos=sc_pos();appearance_last=(size_t)-1;break;
+     case SC_INPUT_SETTINGS:input_doc_pos=sc_pos();input_doc_last=v->settings_selected;break;
+     case SC_CONNECTION_SETTINGS:connection_doc_pos=sc_pos();connection_doc_last=v->settings_selected;break;
+     case SC_CACHE_SETTINGS:cache_doc_pos=sc_pos();cache_doc_last=v->settings_selected;break;
+     case SC_DEBUG:v->debug.offset=(unsigned)(sc_pos()/z->pitch);cc_debug_view(&v->debug);break;
     case SC_ALERTS:SC_SYNC(v->alerts_cursor);break;
     case SC_SETTINGS:{size_t slot=settings_slot(v->settings_selected);SC_SYNC(slot);v->settings_selected=proto_settings_order[slot];v->settings_top=sc_pos()/z->pitch;break;}
     case SC_SAVES:SC_SYNC(v->game_selected);break;
@@ -14630,6 +14610,14 @@ bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
  ks_tick(&sc_pan,ms);
  const int delta=sc_pos()/stride-before;
  if(!sc_pan.down && delta)audio_scroll_step(zone->horiz,delta);
+ if(sc_owner==SC_DEBUG){
+  unsigned offset=(unsigned)(sc_pos()/stride);
+  if(offset!=v->debug.offset){
+      unsigned old=v->debug.offset;v->debug.offset=offset;
+      if(cc_debug_view(&v->debug))return true;
+      v->debug.offset=old;
+  }
+ }
  if(sc_owner==SC_LAN_MAP){
   size_t row=sc_lan_target(v->connection_count+v->count,v->connection_selected,LAN_MAP_CARDS);
   sc_output_px=sc_pos(); /* static wiring; repaint only when crossing a page */

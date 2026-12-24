@@ -6114,9 +6114,9 @@ int main(int argc, char **argv)
                 if(!shown || previous.step!=w->step || previous.focus!=w->focus || previous.error!=w->error ||
                     memcmp(&previous.prefs,&w->prefs,sizeof(w->prefs))){
                     unsigned n=setup_rows(w->step),i=w->focus;
-                    unsigned id=w->step==SETUP_WELCOME?2034:i==n?(w->step==4?2033:2019):i>n?(w->step && i==n+1?2020:2032):
-                        w->step==0?(i==0?2012:i==1?1227:1226):w->step==1?2015+i:w->step==2?2025+i:2029;
-                    WHBLogPrintf("%s: %s",cc_text_in(w->step==SETUP_WELCOME?2000:2002+w->step,w->prefs.lang),cc_text_in(id,w->prefs.lang));
+                    unsigned id=w->step==SETUP_WELCOME?2034:i==n?(w->step==SETUP_REVIEW?2033:2019):i>n?(w->step && i==n+1?2020:2032):
+                        w->step==0?(i==0?2012:i==1?1227:1226):w->step==1?(i<7?2015:2016+i-7):w->step==SETUP_PRIVACY?(i<2?2025+i:CC_TX_HIGHLIGHT_ALERTS_0891):w->step==SETUP_CONTROLS?CC_TX_SETUP_CONTROL_TITLE:2029;
+                    WHBLogPrintf("%s: %s",cc_text_in(w->step==SETUP_WELCOME?2000:w->step==SETUP_CONTROLS?CC_TX_SETUP_CONTROL_TITLE:w->step==SETUP_PRIVACY?CC_TX_SETUP_PRIVACY_TITLE:w->step==SETUP_DRIVE?2005:w->step==SETUP_REVIEW?2006:2002+w->step,w->prefs.lang),cc_text_in(id,w->prefs.lang));
                     previous=*w;shown=true;
                 }
             }

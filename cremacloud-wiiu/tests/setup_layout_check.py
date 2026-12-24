@@ -13,10 +13,16 @@ int main(void){
   SetupWizard w={0};w.first=first;w.step=p;
   unsigned n=setup_rows(p),k=setup_items(&w);
   for(unsigned i=0;i<k;++i){
+   w.focus=i;w.control_scroll=w.appearance_scroll=0;setup_reveal_control(&w);setup_reveal_appearance(&w);
    Rect r=setup_box(&w,i);assert(r.x>=24&&r.y>=110&&r.x+r.w<=830&&r.y+r.h<=467&&r.h>=41);
-   if(i<n){assert(r.w>=262 && r.y+r.h<=390);if(p==1&&i<7)assert(r.w==262&&r.h==65);else if(p==2)assert(r.w==800&&r.h==41);}
+   if(i<n){assert(r.y+r.h<=391);
+      if(p==SETUP_APPEARANCE&&i<7)assert(r.w==254&&r.h==65);
+      else if(p==SETUP_PRIVACY)assert(r.w==800&&r.h==78);}
    else assert(r.y>=407 && r.w>=181);
-   for(unsigned j=i+1;j<k;++j)assert(!collides(r,setup_box(&w,j)));
+   for(unsigned j=i+1;j<k;++j){
+      Rect other=setup_box(&w,j);if((p==SETUP_CONTROLS||p==SETUP_APPEARANCE)&&j<n&&(other.y<111||other.y+other.h>391))continue;
+      assert(!collides(r,other));
+   }
    if(i>=n){
     unsigned l=setup_footer_move(&w,i,-1),h=setup_footer_move(&w,i,1);
     assert(l>=n&&l<k && h>=n&&h<k);
@@ -59,5 +65,5 @@ fits_both((2037,2038,2039),794,1,2)
 screen=(root/'setup_ui.inc').read_text()
 assert 'fit_label(' not in screen and 'font_display_text' not in screen and 'cloud_line(' in screen
 assert 'shared_palette_tile' in screen and 'shared_language_tile' in screen
-assert 'contains(setup_box(w,i)' in screen
-print('Setup layout: all 10 first-run/settings flows, hit targets, footer focus/order and complete ES/EN control labels passed.')
+assert 'Rect r=setup_box(w,i)' in screen and 'contains(r,x,y)' in screen and 'setup_control_visible(r)' in screen
+print('Setup layout: all 12 first-run/settings flows, hit targets, footer focus/order and complete ES/EN control labels passed.')

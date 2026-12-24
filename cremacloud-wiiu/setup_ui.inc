@@ -8,18 +8,22 @@ static size_t cloud_line(char line[192],const char *text,int width,int size);
 #include "setup_layout.h"
 static const char *setup_text(const SetupWizard *w,unsigned id){return cc_text_in((CcTextId)id,(CcLanguageMode)w->prefs.lang);}
 static unsigned setup_value_id(const SetupOptions *o,unsigned row,unsigned step){
-    if(step==1)return row==0?themes[o->theme].name:row==1?(o->dark?607:605):row==2?(o->solid==MATERIAL_ENAMEL?CC_TX_STYLE_ENAMEL:o->solid==MATERIAL_SOLID?1008:1240):(o->drawer?2022:2021);
-    if(!row)return o->private_ips?718:723;
-    if(row==1)return o->live?138:348;
-    if(row==2)return o->hover==0?348:o->hover==1?2023:2024;
-    if(row==3)return o->reduce?138:348;
-    if(row==5)return o->quiet_notifications?348:138;
+    if(step==SETUP_APPEARANCE)return row==0?themes[o->theme].name:row==1?(o->dark?607:605):row==2?(o->solid==MATERIAL_ENAMEL?CC_TX_STYLE_ENAMEL:o->solid==MATERIAL_SOLID?1008:1240):(o->drawer?2022:2021);
+    if(step==SETUP_PRIVACY)return row==0?(o->private_ips?718:723):row==1?(o->live?138:348):(o->quiet_notifications?348:138);
     return o->button_style==CONTROL_WIIU?1217:o->button_style==CONTROL_XBOX?1287:1288;
 }
+static const unsigned setup_titles[]={2002,2003,CC_TX_SETUP_PRIVACY_TITLE,CC_TX_SETUP_CONTROL_TITLE,2005,2006};
+static const unsigned setup_subtitles[]={2007,2008,CC_TX_SETUP_PRIVACY_HINT,CC_TX_SETUP_CONTROL_HINT,2010,CC_TX_SETUP_REVIEW_HINT_2};
+static bool setup_control_visible(Rect r){return r.y>=111 && r.y+r.h<=111+CONTROL_DOC_H;}
 static int setup_hit(const UiView *v,int x,int y){
     const SetupWizard *w=&v->setup;
     if(w->step>=SETUP_PAGES)return UI_NONE;
-    for(unsigned i=0;i<setup_items(w);++i)if(contains(setup_box(w,i),x,y))return (int)i;
+    for(unsigned i=0;i<setup_items(w);++i){
+        Rect r=setup_box(w,i);
+        if((w->step==SETUP_CONTROLS||w->step==SETUP_APPEARANCE) && i<setup_rows(w->step) && !setup_control_visible(r))continue;
+        if(contains(r,x,y))return (int)i;
+    }
+    if((w->step==SETUP_CONTROLS||w->step==SETUP_APPEARANCE) && x>=810 && y>=112 && y<391)return 100+(y-112)*(w->step==SETUP_CONTROLS?CONTROL_DOC_RANGE:SETUP_APPEARANCE_RANGE)/278;
     return UI_NONE;
 }
 /* Never shorten a button to "...". Measure the actual font and wrap whole words.
@@ -42,8 +46,10 @@ static void setup_copy(Rect r,int size,uint32_t color,const char *value,bool cen
             t->px[t->count++]=cloud_measure(line,size);at+=take;
         }
     }
-    int height=cloud_font_height(size),top=r.y+(r.h-(height+2)*t->count+2)/2;
-    for(int j=0;j<t->count;++j)cloud_top_label(r.x+(center?(r.w-t->px[j])/2:0),top+j*(height+2),r.w,size,color,t->line[j]);
+    int height=cloud_font_height(size),need=(height+2)*t->count-2;
+    if(need>r.h && size>1){setup_copy(r,size-1,color,value,center);return;}
+    int top=r.y+(r.h-need)/2;if(top<r.y)top=r.y;
+    for(int j=0;j<t->count && top+j*(height+2)+height<=r.y+r.h;++j)cloud_top_label(r.x+(center?(r.w-t->px[j])/2:0),top+j*(height+2),r.w,size,color,t->line[j]);
 }
 static void setup_outline(Rect r,const Palette *p,bool focus,unsigned material){
     uint32_t surface=material==MATERIAL_AERO?icon_mix(p->surface,p->panel,42):p->surface;
@@ -84,21 +90,87 @@ static void shared_language_tile(Rect r,const Palette *p,bool focus,bool selecte
     setup_copy((Rect){r.x+64,r.y+r.h/2,r.w-89,r.h/2-6},1,p->secondary,
         row?cc_text_in(CC_TX_LANGUAGE_SELECT_HERE,choice):system,false);
 }
+/* Common, translated settings cards. Both the setup and live screens call
+   these functions with their respective staged/live values, not globals. */
+static void shared_setting_tile_tail(Rect r,const Palette *p,bool focus,Icon icon,const char *title,const char *value,unsigned material,int tail){
+    setup_outline(r,p,focus,material);
+    const int icon_side=r.w<285?30:38;
+    pill((Rect){r.x+10,r.y+(r.h-icon_side)/2,icon_side,icon_side},10,p->panel);
+    action_icon(r.x+10+(icon_side-18)/2,r.y+(r.h-18)/2,2,icon,p->primary);
+    const int x=r.x+icon_side+21,w=r.w-icon_side-33-tail;
+    setup_copy((Rect){x,r.y+4,w,r.h/2-3},r.w<285?1:2,p->text,title,false);
+    setup_copy((Rect){x,r.y+r.h/2,w,r.h/2-4},1,p->secondary,value,false);
+}
+static void shared_setting_tile(Rect r,const Palette *p,bool focus,Icon icon,const char *title,const char *value,unsigned material){
+    shared_setting_tile_tail(r,p,focus,icon,title,value,material,0);
+}
+static void shared_appearance_choice(Rect r,const Palette *p,bool focus,unsigned field,const SetupOptions *o,CcLanguageMode locale){
+    const Icon icons[]={ICON_SUN,ICON_PALETTE,ICON_GEAR};
+    const CcTextId labels[]={CC_TX_SETUP_16,CC_TX_SETUP_17,CC_TX_SETUP_18};
+    shared_setting_tile(r,p,focus,field==0&&o->dark?ICON_MOON:icons[field],
+        cc_text_in(labels[field],locale),cc_text_in((CcTextId)setup_value_id(o,field+1,SETUP_APPEARANCE),locale),o->solid);
+}
+static void shared_appearance_display(Rect r,const Palette *p,bool focus,unsigned field,const SetupOptions *o,CcLanguageMode locale){
+    const CcTextId captions[]={CC_TX_STYLE_TV_OUTPUT,CC_TX_SAVED_GAMES_LAYOUT_1081,CC_TX_STYLE_SYSTEM_TIME};
+    const CcTextId clocks[]={CC_TX_CLOCK_24_HOUR_0876,CC_TX_CLOCK_12_HOUR_0875,CC_TX_CLOCK_HIDDEN_0877};
+    const unsigned heights[]={480,720,1080};char video[64];
+    snprintf(video,sizeof video,cc_text_in(CC_TX_RESOLUTION_UP_0892,locale),heights[o->tv]);
+    const char *values[]={video,cc_text_in(o->grid?CC_TX_GRID_0330:CC_TX_CAROUSEL_0276,locale),cc_text_in(clocks[o->clock],locale)};
+    shared_setting_tile(r,p,focus,field==0?ICON_DESKTOP:field==1?ICON_SAVE:o->clock==2?ICON_EYE_OFF:ICON_MOTION,cc_text_in(captions[field],locale),values[field],o->solid);
+}
+static void shared_control_tile(Rect r,const Palette *p,bool focus,unsigned option,InputPrefs input,bool reduced,bool allowed,CcLanguageMode locale,unsigned material){
+    if(option<CONTROL_STYLE_COUNT){
+        const CcTextId names[]={CC_TX_WII_U_1217,CC_TX_XBOX_1287,CC_TX_PS4_1288};
+        const bool active=input.style==(ControllerStyle)option;
+        setup_outline(r,p,focus,material);
+        action_icon(r.x+10,r.y+10,2,ICON_GAMEPAD,p->primary);
+        setup_copy((Rect){r.x+34,r.y+4,r.w-67,27},2,p->text,cc_text_in(names[option],locale),false);
+        if(active)action_icon(r.x+r.w-27,r.y+9,2,ICON_CHECK,p->success);
+        const PadColors colors={p->panel,p->primary,p->text};
+        int step=(r.w-34)/5;
+        draw_pad_button_as(r.x+10,r.y+35,PAD_DOWN,colors,(ControllerStyle)option);
+        for(unsigned f=0;f<4;f++)draw_pad_button_as(r.x+10+(int)(f+1)*step,r.y+35,(PadButton)(PAD_A+f),colors,(ControllerStyle)option);
+        return;
+    }
+    if(option==CONTROL_TOUCH_OPTION){
+        shared_setting_tile(r,p,focus&&allowed,ICON_STYLUS,cc_text_in(CC_TX_GAMEPAD_TOUCHSCREEN_0741,locale),
+            cc_text_in(!allowed?CC_TX_GAMEPAD_ONLY_0985:input.touch_enabled?CC_TX_ENABLED_0137:CC_TX_DISABLED_0347,locale),material);
+        return;
+    }
+    static const CcTextId names[]={CC_TX_HAND_SIZE_1012,CC_TX_HAND_TRAIL_0450,CC_TX_DARK_HAND_GLOW_0587,
+        CC_TX_TOUCH_TRAIL_0451,CC_TX_TAP_EFFECT_0382,CC_TX_LONG_PRESS_0815,CC_TX_TOUCH_VIBRATION_1070,CC_TX_REDUCED_MOTION_0614,CC_TX_POINTER_HOVER};
+    static const CcTextId levels[]={CC_TX_NO_1220,CC_TX_LOW_0210,CC_TX_MEDIUM_0598,CC_TX_HIGH_0160};
+    static const CcTextId sizes[]={CC_TX_SMALL_0758,CC_TX_NORMAL_1234,CC_TX_LARGE_0475};
+    const unsigned values[]={input.pointer_size,input.pointer_trail,input.pointer_light,input.touch_trail,input.touch_click,input.touch_hold,input.touch_vibration,reduced,input.hover};
+    unsigned i=option-CONTROL_POINTER_SIZE,v=values[i];
+    CcTextId value=option==CONTROL_POINTER_SIZE?sizes[v]:option==CONTROL_HOVER?(v==2?CC_TX_NORMAL_1234:v==1?CC_TX_LOW_0210:CC_TX_DISABLED_0348):
+        option==CONTROL_REDUCE_MOTION?(v?CC_TX_ENABLED_0138:CC_TX_DISABLED_0348):levels[v];
+    shared_setting_tile_tail(r,p,focus,option>=CONTROL_TOUCH_TRAIL&&option<=CONTROL_TOUCH_VIBRATION?ICON_STYLUS:ICON_MOTION,cc_text_in(names[i],locale),cc_text_in(value,locale),material,56);
+    draw_input_sample(r,option,v);
+}
+static void shared_controls_headings(int x,int y,int width,const Palette *p,CcLanguageMode locale,int min_y,int max_y){
+    const int ys[]={0,169,325};
+    const CcTextId labels[]={CC_TX_CONTROLS_GENERAL,CC_TX_CONTROLS_STYLUS,CC_TX_CONTROLS_REMOTE};
+    for(unsigned i=0;i<3;i++)if(y+ys[i]>=min_y&&y+ys[i]+20<=max_y){
+        setup_copy((Rect){x,y+ys[i],width,18},1,p->primary,cc_text_in(labels[i],locale),false);
+        horizontal(x,y+ys[i]+19,width,p->outline);
+    }
+}
 static void setup_footer(const SetupWizard *w,const Palette *p){
     unsigned n=setup_rows(w->step);
     horizontal(27,398,800,p->outline);
     for(unsigned i=n;i<setup_items(w);++i){
         bool primary=i==n,prev=i==n+1&&w->step,focus=w->focus==i;
-        unsigned id=primary?(w->step==4?2033:2019):prev?2020:2032;
+        unsigned id=primary?(w->step==SETUP_REVIEW?2033:2019):prev?2020:2032;
         Rect r=setup_box(w,i);
         if(primary){
             pill(r,16,focus?p->text:p->primary);
             if(focus)pill((Rect){r.x+4,r.y+4,r.w-8,r.h-8},12,p->primary);
-            draw_pad_button_as(r.x+12,r.y+18,w->step==SETUP_PAGES-1?PAD_A:render_wiimote?PAD_RIGHT:PAD_R,(PadColors){p->panel,p->surface,p->text},render_wiimote?CONTROL_WIIU:(ControllerStyle)w->prefs.button_style);
+            draw_pad_button_as(r.x+12,r.y+18,w->step==SETUP_REVIEW?PAD_A:PAD_RIGHT,(PadColors){p->panel,p->surface,p->text},render_wiimote?CONTROL_WIIU:(ControllerStyle)w->prefs.button_style);
             setup_copy((Rect){r.x+45,r.y+4,r.w-57,r.h-8},2,p->base,setup_text(w,id),true);
         }else{
             setup_outline(r,p,focus,w->prefs.solid);
-            draw_pad_button_as(r.x+9,r.y+18,prev?(render_wiimote?PAD_LEFT:PAD_L):PAD_B,(PadColors){p->surface,p->primary,p->text},render_wiimote?CONTROL_WIIU:(ControllerStyle)w->prefs.button_style);
+            draw_pad_button_as(r.x+9,r.y+18,prev?PAD_LEFT:PAD_B,(PadColors){p->surface,p->primary,p->text},render_wiimote?CONTROL_WIIU:(ControllerStyle)w->prefs.button_style);
             setup_copy((Rect){r.x+40,r.y+4,r.w-49,r.h-8},2,p->text,setup_text(w,id),true);
         }
     }
@@ -115,35 +187,42 @@ static void draw_setup(const UiView *v){
     }
     const unsigned saved_material=solid_style;solid_style=o->solid;
     unsigned page=w->step,n=setup_rows(page);char ordinal[20];
-    static const Icon marks[]={ICON_LANGUAGE,ICON_PALETTE,ICON_EYE_OFF,ICON_CLOUD,ICON_CHECK};
+    static const Icon marks[]={ICON_LANGUAGE,ICON_PALETTE,ICON_EYE_OFF,ICON_GAMEPAD,ICON_CLOUD,ICON_CHECK};
     snprintf(ordinal,sizeof ordinal,"%u / %u",page+1,SETUP_PAGES);
     pill((Rect){27,20,60,60},18,p->panel);action_icon(41,34,4,marks[page],p->primary);
     setup_copy((Rect){103,8,542,26},1,p->secondary,setup_text(w,2000),false);
-    setup_copy((Rect){103,32,625,33},3,p->text,setup_text(w,2002+page),false);
-    setup_copy((Rect){103,64,717,33},1,p->secondary,setup_text(w,2007+page),false);
+    setup_copy((Rect){103,32,625,33},3,p->text,setup_text(w,setup_titles[page]),false);
+    setup_copy((Rect){103,64,717,33},1,p->secondary,setup_text(w,setup_subtitles[page]),false);
     pill((Rect){752,16,75,37},16,p->panel);
     setup_copy((Rect){758,18,63,33},2,p->primary,ordinal,true);
-    for(unsigned i=0;i<SETUP_PAGES;++i)pill((Rect){27+(int)i*161,101,156,5},2,i<=page?p->primary:p->outline);
+    for(unsigned i=0;i<SETUP_PAGES;++i)pill((Rect){27+(int)i*134,101,129,5},2,i<=page?p->primary:p->outline);
     for(unsigned i=0;i<n;++i){
         Rect r=setup_box(w,i);bool focus=w->focus==i;
+        if(page==SETUP_APPEARANCE&&!setup_control_visible(r))continue;
         bool selected=!page && o->lang==(i==0?0:i==1?2:1);
         if(!page){
             shared_language_tile(r,p,focus,selected,i,(CcLanguageMode)o->lang,setup_text(w,2013),o->solid);
         }else if(page==1 && i<7){
             shared_palette_tile(r,appearance_palette(i,o->dark!=0),o->theme==i,focus,(CcLanguageMode)o->lang);
-        }else if(page==1){
+        }else if(page==SETUP_APPEARANCE){
+            if(i<10)shared_appearance_choice(r,p,focus,i-7,o,(CcLanguageMode)o->lang);
+            else shared_appearance_display(r,p,focus,i-10,o,(CcLanguageMode)o->lang);
+        }else if(page==SETUP_PRIVACY){
+            static const unsigned title[]={2025,2026,CC_TX_HIGHLIGHT_ALERTS_0891};
+            static const unsigned help[]={CC_TX_SETUP_IP_HINT,CC_TX_SETUP_LINK_HINT,CC_TX_SETUP_ALERT_HINT};
+            static const Icon icons[]={ICON_EYE_OFF,ICON_NETWORK,ICON_BELL};
             setup_outline(r,p,focus,o->solid);
-            unsigned row=i-6;
-            action_icon(r.x+12,r.y+11,2,row==1?(o->dark?ICON_MOON:ICON_SUN):row==2?ICON_PALETTE:ICON_GEAR,p->primary);
-            setup_copy((Rect){r.x+37,r.y+4,r.w-48,24},1,p->secondary,setup_text(w,2015+row),false);
-            setup_copy((Rect){r.x+12,r.y+28,r.w-24,31},2,p->text,setup_text(w,setup_value_id(o,row,1)),false);
-        }else if(page==2){
-            setup_outline(r,p,focus,o->solid);
-            int side=266;
-            setup_copy((Rect){r.x+20,r.y+3,r.w-side-48,r.h-6},2,p->text,setup_text(w,i==4?CC_TX_SETUP_BUTTON_SCHEME:i==5?CC_TX_HIGHLIGHT_ALERTS_0891:2025+i),false);
-            Rect val={r.x+r.w-side-14,r.y+5,side,r.h-10};
-            pill(val,13,icon_mix(p->surface,p->primary,30));
-            setup_copy((Rect){val.x+9,val.y+2,val.w-18,val.h-4},2,p->text,setup_text(w,setup_value_id(o,i,page)),true);
+            pill((Rect){r.x+13,r.y+17,44,44},12,p->panel);
+            action_icon(r.x+26,r.y+30,2,icons[i],p->primary);
+            setup_copy((Rect){r.x+70,r.y+6,r.w-308,30},2,p->text,setup_text(w,title[i]),false);
+            setup_copy((Rect){r.x+70,r.y+37,r.w-308,34},1,p->secondary,setup_text(w,help[i]),false);
+            Rect val={r.x+r.w-224,r.y+15,211,r.h-30};
+            pill(val,14,p->panel);setup_copy((Rect){val.x+8,val.y+3,val.w-16,val.h-6},1,p->text,setup_text(w,setup_value_id(o,i,page)),true);
+        }else if(page==SETUP_CONTROLS){
+            if(!setup_control_visible(r))continue;
+            InputPrefs prefs=o->input_staged?o->input:input_defaults();
+            prefs.style=(ControllerStyle)o->button_style;prefs.hover=o->hover;
+            shared_control_tile(r,p,focus,control_document_order[i],prefs,o->reduce,true,(CcLanguageMode)o->lang,o->solid);
         }else{
             setup_outline(r,p,focus,o->solid);
             pill((Rect){r.x+16,r.y+17,49,49},15,p->panel);
@@ -151,7 +230,13 @@ static void draw_setup(const UiView *v){
             setup_copy((Rect){r.x+81,r.y+7,r.w-105,r.h-14},3,p->text,setup_text(w,drive_setup_ready()?2030:drive_view()->pending?2031:2029),false);
         }
     }
-    if(page==3){
+    if(page==SETUP_CONTROLS){
+        shared_controls_headings(27,111-w->control_scroll,780,p,(CcLanguageMode)o->lang,111,391);
+        const int h=165;
+        pill((Rect){813,112,13,278},6,p->outline);
+        pill((Rect){813,112+(278-h)*w->control_scroll/CONTROL_DOC_RANGE,13,h},6,p->primary);
+    }
+    if(page==SETUP_DRIVE){
         const DriveView *d=drive_view();Rect panel={27,213,800,144};setup_outline(panel,p,false,o->solid);
         if(d->pending){
             setup_copy((Rect){47,224,760,45},2,p->text,d->url,true);
@@ -163,40 +248,23 @@ static void draw_setup(const UiView *v){
             setup_copy((Rect){145,261,644,73},3,p->text,account&&*account->name?account->name:setup_text(w,2030),false);
         }else setup_copy((Rect){50,230,754,109},2,p->secondary,d->auth_error||d->busy?cc_tr(d->status):setup_text(w,2035),true);
     }
-    if(page==4){
+    if(page==SETUP_REVIEW){
         const unsigned lang=o->lang==2?1227:o->lang==1?1226:2012;
-        unsigned heads[]={2002,2003,2004,2005};
-        const Icon review_icons[]={ICON_LANGUAGE,ICON_PALETTE,ICON_GAMEPAD,ICON_CLOUD};
-        for(unsigned i=0;i<4;++i){
-            Rect r={27+(int)(i%2)*405,114+(int)(i/2)*127,395,120};
-            setup_outline(r,p,false,o->solid);
-            pill((Rect){r.x+12,r.y+9,35,35},11,p->panel);
-            action_icon(r.x+18,r.y+15,3,review_icons[i],p->primary);
-            setup_copy((Rect){r.x+57,r.y+6,r.w-69,37},2,p->text,setup_text(w,heads[i]),false);
-            if(i==0){
-                setup_copy((Rect){r.x+16,r.y+50,r.w-32,48},2,p->secondary,setup_text(w,lang),false);
-            }else if(i==1){
-                const Palette *theme=appearance_palette(o->theme,o->dark!=0);
-                const uint32_t colors[]={theme->primary,theme->secondary,theme->success,theme->base};
-                for(unsigned j=0;j<4;++j)pill((Rect){r.x+16+(int)j*29,r.y+48,24,18},5,colors[j]);
-                setup_copy((Rect){r.x+137,r.y+43,r.w-151,28},1,p->text,setup_text(w,theme->name),false);
-                char caption[160];snprintf(caption,sizeof(caption),"%s / %s",setup_text(w,setup_value_id(o,1,1)),setup_text(w,setup_value_id(o,2,1)));
-                setup_copy((Rect){r.x+16,r.y+70,r.w-32,21},1,p->secondary,caption,false);
-                setup_copy((Rect){r.x+16,r.y+94,r.w-32,21},1,p->secondary,setup_text(w,setup_value_id(o,3,1)),false);
-            }else if(i==2){
-                char line[150];
-                snprintf(line,sizeof(line),"IP: %s | %s: %s",setup_text(w,setup_value_id(o,0,2)),setup_text(w,2026),setup_text(w,setup_value_id(o,1,2)));
-                setup_copy((Rect){r.x+16,r.y+45,r.w-32,22},1,p->secondary,line,false);
-                snprintf(line,sizeof(line),"%s / %s",setup_text(w,setup_value_id(o,2,2)),setup_text(w,setup_value_id(o,4,2)));
-                setup_copy((Rect){r.x+16,r.y+69,r.w-32,22},1,p->secondary,line,false);
-                snprintf(line,sizeof(line),"%s: %s / %s: %s",setup_text(w,CC_TX_REDUCE_MOTION_0866),setup_text(w,setup_value_id(o,3,2)),setup_text(w,CC_TX_HIGHLIGHT_ALERTS_0891),setup_text(w,setup_value_id(o,5,2)));
-                setup_copy((Rect){r.x+16,r.y+91,r.w-32,28},1,p->secondary,line,false);
-            }else{
-                setup_copy((Rect){r.x+16,r.y+49,r.w-32,49},2,p->secondary,setup_text(w,drive_setup_ready()?2030:2036),false);
-            }
+        const unsigned heads[]={2002,2003,CC_TX_SETUP_PRIVACY_TITLE,CC_TX_SETUP_CONTROL_TITLE,2005};
+        const Icon marks[]={ICON_LANGUAGE,ICON_PALETTE,ICON_EYE_OFF,ICON_GAMEPAD,ICON_CLOUD};
+        char captions[5][192];
+        snprintf(captions[0],sizeof captions[0],"%s",setup_text(w,lang));
+        const unsigned heights[]={480,720,1080};
+        snprintf(captions[1],sizeof captions[1],"%s / %s / %up / %s",setup_text(w,themes[o->theme].name),setup_text(w,setup_value_id(o,1,SETUP_APPEARANCE)),heights[o->tv],setup_text(w,o->grid?CC_TX_GRID_0330:CC_TX_CAROUSEL_0276));
+        snprintf(captions[2],sizeof captions[2],"IP: %s / %s: %s",setup_text(w,setup_value_id(o,0,SETUP_PRIVACY)),setup_text(w,2026),setup_text(w,setup_value_id(o,1,SETUP_PRIVACY)));
+        snprintf(captions[3],sizeof captions[3],"%s / %s: %s",setup_text(w,setup_value_id(o,0,SETUP_CONTROLS)),setup_text(w,CC_TX_REDUCE_MOTION_0866),setup_text(w,o->reduce?138:348));
+        snprintf(captions[4],sizeof captions[4],"%s",setup_text(w,drive_setup_ready()?2030:2036));
+        for(unsigned i=0;i<5;++i){
+            Rect r=i==4?(Rect){27,292,800,85}:(Rect){27+(int)(i%2)*405,112+(int)(i/2)*90,395,85};
+            shared_setting_tile(r,p,false,marks[i],setup_text(w,heads[i]),captions[i],o->solid);
         }
     }
-    if(w->error)setup_copy((Rect){30,365,794,32},1,p->text,setup_text(w,w->error==3?2039:w->error==2?2038:2037),false);
+    if(w->error){pill((Rect){27,367,800,30},6,p->base);setup_copy((Rect){30,367,794,28},1,p->text,setup_text(w,w->error==3?2039:w->error==2?2038:2037),false);}
     setup_footer(w,p);
     solid_style=saved_material;
 }

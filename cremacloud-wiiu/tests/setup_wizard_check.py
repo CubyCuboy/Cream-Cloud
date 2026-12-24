@@ -8,19 +8,27 @@ code=r'''
 int main(int argc,char **argv){
  assert(argc==3); const char *sd=argv[1],*legacy=argv[2];SetupWizard w={0},restored={0};
  assert(setup_probe(sd,&w)==SETUP_FRESH);assert(setup_probe(NULL,&w)==SETUP_FRESH);
- assert(setup_probe(legacy,&w)==SETUP_EXISTING);assert(setup_store(legacy,&w,true));
+ assert(setup_probe(legacy,&w)==SETUP_EXISTING);
+ char oldp[512];setup_path(oldp,sizeof oldp,legacy,"setup.draft");FILE *oldf=fopen(oldp,"wb");assert(oldf);
+ fputs("CCSETUP2 4 2 6 1 0 1 1 1 2 0 2 1\n",oldf);fclose(oldf);
+ assert(setup_probe(legacy,&restored)==SETUP_RESUME && restored.step==SETUP_PRIVACY && restored.prefs.input.style==CONTROL_PS4 && restored.prefs.input.hover==2 && restored.prefs.input.touch_enabled);
+ assert(setup_store(legacy,&w,true));
  assert(setup_done(legacy));assert(setup_items(&(SetupWizard){.first=true})==4);
  w.first=true; w.prefs=(SetupOptions){.lang=0,.theme=6,.hover=1,.live=1};
  assert(setup_edit(&w,1,1) && w.prefs.lang==2);w.step=1;
  assert(setup_edit(&w,0,1)&&w.prefs.theme==0);assert(setup_edit(&w,6,-1)&&w.prefs.theme==6);
  assert(setup_edit(&w,7,1)&&w.prefs.dark);assert(setup_edit(&w,8,1)&&w.prefs.solid==1);assert(setup_edit(&w,8,1)&&w.prefs.solid==2);assert(setup_edit(&w,9,1)&&w.prefs.drawer);
- w.step=2;assert(setup_edit(&w,0,1)&&w.prefs.private_ips);assert(setup_edit(&w,3,1)&&w.prefs.reduce);assert(setup_edit(&w,4,1)&&w.prefs.button_style==1);assert(setup_edit(&w,5,1)&&w.prefs.quiet_notifications);
+ assert(setup_edit(&w,10,1)&&w.prefs.tv==1);assert(setup_edit(&w,11,1)&&w.prefs.grid==1);assert(setup_edit(&w,12,1)&&w.prefs.clock==1);
+ w.step=SETUP_PRIVACY;assert(setup_edit(&w,0,1)&&w.prefs.private_ips);assert(setup_edit(&w,2,1)&&w.prefs.quiet_notifications);
+ w.step=SETUP_CONTROLS;assert(setup_edit(&w,4,1)&&w.prefs.reduce);assert(setup_edit(&w,1,1)&&w.prefs.button_style==1);
+ assert(setup_edit(&w,3,1)&&!w.prefs.input.touch_enabled);assert(setup_edit(&w,9,1)&&w.prefs.input.pointer_size==2);
+ w.focus=12;setup_reveal_control(&w);assert(w.control_scroll==192 && w.prefs.input_staged);
  assert(setup_store(sd,&w,false));char p[512];setup_path(p,sizeof p,sd,"runtime.log");FILE *f=fopen(p,"wb");assert(f);fputs("first run log",f);fclose(f);
- assert(setup_probe(sd,&restored)==SETUP_RESUME && restored.step==2 && !memcmp(&restored.prefs,&w.prefs,sizeof(w.prefs)));
- w.step=4;assert(setup_store(sd,&w,false));assert(setup_probe(sd,&restored)==SETUP_RESUME && restored.step==4);
+ assert(setup_probe(sd,&restored)==SETUP_RESUME && restored.step==SETUP_CONTROLS && restored.prefs.input_staged && restored.prefs.input.pointer_size==2 && !restored.prefs.input.touch_enabled && restored.prefs.button_style==1 && restored.prefs.display_staged && restored.prefs.grid==1 && restored.prefs.clock==1 && restored.prefs.tv==1);
+ w.step=SETUP_REVIEW;assert(setup_store(sd,&w,false));assert(setup_probe(sd,&restored)==SETUP_RESUME && restored.step==SETUP_REVIEW);
  assert(setup_store(sd,&w,true) && setup_done(sd));assert(!setup_exists(sd,"setup.draft"));
  assert(setup_probe(sd,&restored)==SETUP_EXISTING && setup_store(sd,&w,true));
- assert(setup_items(&(SetupWizard){.step=4,.first=false})==3);assert(!setup_store(NULL,&w,false));
+ assert(setup_items(&(SetupWizard){.step=SETUP_REVIEW,.first=false})==3);assert(!setup_store(NULL,&w,false));
  return 0;
 }
 '''

@@ -1,15 +1,34 @@
 #pragma once
 /* Design coordinates are the full 854x480 GamePad surface, not the sidebar pane.
    The renderer, pointer and touch all use these exact same hitboxes. */
+/* Both contexts render the same document. x/y/w define the available pane. */
+static inline Rect control_document_box(unsigned option,int x,int y,int w){
+    if(option<CONTROL_STYLE_COUNT){int width=(w-16)/3;return (Rect){x+(int)option*(width+8),y+control_document_top(option),width,control_document_height(option)};}
+    int col=0;
+    switch(option){
+    case CONTROL_TOUCH_OPTION:break;
+    case CONTROL_REDUCE_MOTION:col=1;break;
+    case CONTROL_TOUCH_TRAIL:break;
+    case CONTROL_TOUCH_CLICK:col=1;break;
+    case CONTROL_TOUCH_HOLD:break;
+    case CONTROL_TOUCH_VIBRATION:col=1;break;
+    case CONTROL_POINTER_SIZE:break;
+    case CONTROL_POINTER_TRAIL:col=1;break;
+    case CONTROL_POINTER_LIGHT:break;
+    default:col=1;break;
+    }
+    int width=(w-8)/2;return (Rect){x+col*(width+8),y+control_document_top(option),width,control_document_height(option)};
+}
 static inline Rect setup_box(const SetupWizard *w,unsigned i){
     unsigned n=setup_rows(w->step),foot=setup_items(w)-n;
     if(i<n){
         if(w->step==0)return (Rect){27,117+(int)i*83,800,74};
         if(w->step==1){
-            if(i<7)return (Rect){27+(int)(i%3)*269,114+(int)(i/3)*70,262,65};
-            return (Rect){27+(int)(i-7)*269,326,262,64};
+            if(i<7)return (Rect){27+(int)(i%3)*262,114+(int)(i/3)*70-w->appearance_scroll,254,65};
+            return (Rect){27+(int)((i-7)%3)*262,(i<10?326:397)-w->appearance_scroll,254,64};
         }
-        if(w->step==2)return (Rect){27,114+(int)i*45,800,41};
+        if(w->step==SETUP_PRIVACY)return (Rect){27,114+(int)i*85,800,78};
+        if(w->step==SETUP_CONTROLS)return control_document_box(control_document_order[i],27,111-w->control_scroll,780);
         return (Rect){27,118,800,83};
     }
     if(i==n){

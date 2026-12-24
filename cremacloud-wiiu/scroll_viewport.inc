@@ -5,7 +5,7 @@
 enum { SC_NONE,SC_DOCK_SUM,SC_DOCK_PEER,SC_DOCK_TX,SC_ALERTS,SC_SETTINGS,
  SC_GALLERY,SC_SAVES,SC_ACCOUNTS,SC_CLOUD,SC_MUSIC_PICK,SC_MUSIC_LIB,
  SC_ROCKOLA,SC_PRIVACY,SC_FILES,SC_NOTES,SC_NOTES_FULL,SC_HISTORY,SC_ISSUES,
- SC_SETTINGS_OTHER,SC_SAVE_LEGACY,SC_RECEIVED,SC_QUEUE,SC_DRIVE,SC_DRIVE_DETAIL,SC_DEVICES,SC_TARGETS,SC_APPEARANCE,SC_LAN_MAP,SC_TOTAL };
+ SC_SETTINGS_OTHER,SC_SAVE_LEGACY,SC_RECEIVED,SC_QUEUE,SC_DRIVE,SC_DRIVE_DETAIL,SC_DEVICES,SC_TARGETS,SC_APPEARANCE,SC_LAN_MAP,SC_INPUT_SETTINGS,SC_CONNECTION_SETTINGS,SC_CACHE_SETTINGS,SC_DEBUG,SC_TOTAL };
 typedef struct {Rect r;int pitch,per,visible,horiz;size_t count,base;} ScZone;
 static ScZone sc_z[SC_TOTAL];static KineticScroll sc_pan;
 static int sc_owner,sc_key,sc_pointer,sc_paint,sc_diff,sc_extra,sc_hit,sc_output_px;
@@ -149,7 +149,7 @@ static bool sc_press(const UiView *v,int pointer,int x,int y,uint64_t ms){
  return true;
 }
 static bool sc_map(const UiView *v,int *x,int *y){
- int k=sc_owner;if(!k||k==SC_LAN_MAP||k==SC_APPEARANCE||sc_scope(v)!=k||sc_context(v)!=sc_key)return false; /* appearance uses continuous document-space targets */
+ int k=sc_owner;if(!k||k==SC_LAN_MAP||k==SC_APPEARANCE||k==SC_INPUT_SETTINGS||k==SC_CACHE_SETTINGS||k==SC_CONNECTION_SETTINGS||k==SC_DEBUG||sc_scope(v)!=k||sc_context(v)!=sc_key)return false; /* appearance uses continuous document-space targets */
  ScZone *z=&sc_z[k];Rect r=z->r;
  if(*x<r.x||*x>=r.x+r.w||*y<r.y||*y>=r.y+r.h)return false;
  int *along=z->horiz?x:y,start=z->horiz?r.x:r.y;

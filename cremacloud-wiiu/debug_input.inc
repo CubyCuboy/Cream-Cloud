@@ -16,12 +16,20 @@ if(view.settings_open && view.settings_page==UI_DEBUG_PAGE && !view.queue_open &
                 if((hit>=0 && (unsigned)hit<controls)||(buttons&VPAD_BUTTON_A)){
                     unsigned i=d->focus;
                     if(d->preview){
-                        if(i<2){prev=!i;next=i!=0;}
+                        if(i<2){
+                            const unsigned max=d->window.total>CC_DBG_ROWS?d->window.total-CC_DBG_ROWS:0;
+                            d->offset=!i?(d->offset>CC_DBG_ROWS?d->offset-CC_DBG_ROWS:0):(d->offset+CC_DBG_ROWS<max?d->offset+CC_DBG_ROWS:max);
+                            prev=next=false;
+                        }
                         else if(cc_debug_export(i==2?1:i==3?2:3)){d->state=1;snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(1824));}
                     }else if(i<3){if(!i)d->previous=!d->previous;else if(i==1)d->filter=(d->filter+1)%4;else d->oldest=!d->oldest;
                         d->offset=0;view.settings_notice[0]=0;
                     }else if(i==3){cc_debug_set_verbose(!cc_debug_verbose());}
-                    else if(i<6){prev=i==4;next=i==5;}
+                    else if(i<6){
+                        const unsigned max=d->window.total>CC_DBG_ROWS?d->window.total-CC_DBG_ROWS:0;
+                        d->offset=i==4?(d->offset>CC_DBG_ROWS?d->offset-CC_DBG_ROWS:0):(d->offset+CC_DBG_ROWS<max?d->offset+CC_DBG_ROWS:max);
+                        prev=next=false;
+                    }
                     else if(cc_debug_freeze(d)){d->focus=0;view.settings_notice[0]=0;}
                     else snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(1821));
                     audio_play(SOUND_KEY);

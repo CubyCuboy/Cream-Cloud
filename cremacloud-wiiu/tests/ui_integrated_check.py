@@ -85,13 +85,13 @@ static uint64_t OSGetSystemTime(void) { return 1000; }
     '#include "appearance_theme.h"',
     '#include "input_preferences.h"',
     line(ui_header,'enum { UI_INPUT_SETTINGS_PAGE'),
-    line(ui_header,'enum { UI_LANGUAGE_PAGE'), 'enum {UI_DEBUG_SETTINGS_TILE=11,UI_SETUP_SETTINGS_TILE=12};', line(ui_header,'enum { UI_UPDATE_PAGE'),
+    line(ui_header,'enum { UI_LANGUAGE_PAGE'), 'enum {UI_DEBUG_SETTINGS_TILE=11};', '#include "setup_wizard.h"', '#include "setup_layout.h"', line(ui_header,'enum { UI_UPDATE_PAGE'),
     line(ui_header,'enum { UI_NOTCH_PREVIEW_PAGE'),
     line(ui,'enum { CONNECTION_OPTIONS'),
     line(ui,'static const unsigned proto_settings_order'),
     line(ui,'static Rect controller_tile'),
-    line(ui,'static const Rect touch_pref_card'),
-    function(ui,'static Rect input_effect_card'),
+    line(ui,'static Rect touch_pref_card'),
+    line(ui,'static Rect input_effect_card'),
     function(ui,'static Rect controller_option_rect'),
     function(ui,'static size_t controls_move'),
     line(ui,'static const Rect appearance_resolution'),
@@ -282,21 +282,21 @@ assert(input_remote_has_button(PAD_LEFT) && input_remote_has_button(PAD_Y) && !i
     assert(ui_settings_move(0,UI_LANGUAGE_SETTINGS_TILE,1,0)==UI_UPDATE_SETTINGS_TILE);
     assert(ui_settings_move(0,UI_LANGUAGE_SETTINGS_TILE,0,-1)==4);
     assert(ui_settings_move(0,UI_UPDATE_SETTINGS_TILE,-1,0)==UI_LANGUAGE_SETTINGS_TILE);
-    assert(ui_settings_move(5,0,1,0)==2 && ui_settings_move(5,2,-1,0)==0);
-    assert(ui_settings_move(5,1,0,1)==4 && ui_settings_move(5,4,1,0)==3);
+    assert(ui_settings_move(5,0,1,0)==0 && ui_settings_move(5,2,-1,0)==2);
+    assert(ui_settings_move(5,1,0,1)==2 && ui_settings_move(5,4,1,0)==4);
     assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_WIIU,1,0)==CONTROL_XBOX);
-    assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_PS4,0,1)==CONTROL_POINTER_SIZE);
+    assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_PS4,0,1)==CONTROL_REDUCE_MOTION);
     assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_TOUCH_OPTION,0,-1)==CONTROL_WIIU);
     assert(disjoint(controller_tile(0),controller_tile(1)) && disjoint(controller_tile(1),controller_tile(2)));
-    assert(disjoint(controller_tile(2),touch_pref_card));
+    assert(disjoint(controller_tile(2),touch_pref_card()));
 assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_TOUCH_OPTION,0,1)==CONTROL_TOUCH_TRAIL);
-assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_POINTER_SIZE,-1,0)==CONTROL_TOUCH_OPTION);
-assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_POINTER_SIZE,0,1)==CONTROL_TOUCH_CLICK);
-assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_POINTER_TRAIL,0,-1)==CONTROL_TOUCH_HOLD);
+assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_POINTER_TRAIL,-1,0)==CONTROL_POINTER_SIZE);
+assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_POINTER_SIZE,0,1)==CONTROL_POINTER_LIGHT);
+assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_POINTER_TRAIL,0,-1)==CONTROL_TOUCH_VIBRATION);
 for(unsigned i=CONTROL_POINTER_SIZE;i<CONTROL_OPTION_COUNT;++i){
     Rect effect=input_effect_card(i);
-    assert(effect.x>=168 && effect.x+effect.w<=854 && effect.y+effect.h<=435);
-    assert(disjoint(effect,touch_pref_card));
+    assert(effect.x>=168 && effect.x+effect.w<=854 && effect.y+effect.h<=145+CONTROL_DOC_END);
+    assert(disjoint(effect,touch_pref_card()));
     for(unsigned j=i+1;j<CONTROL_OPTION_COUNT;++j)assert(disjoint(effect,input_effect_card(j)));
 }
 
