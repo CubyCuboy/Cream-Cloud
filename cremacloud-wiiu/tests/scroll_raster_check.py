@@ -13,6 +13,8 @@ code=r"""
 #include "appearance_theme.h"
 enum {WIDTH=330,HEIGHT=300,CAPTURE_STRIDE=WIDTH*3};
 typedef struct{int x,y,w,h;}Rect;
+#include "material_clip.h"
+static CcContentClip content_clip;
 static uint32_t canvas[WIDTH*HEIGHT],reference[WIDTH*HEIGHT],accent=0xb3642aff,background=0xf4e9daff,beige=0xecd7c3ff,border=0x344658ff;
 
 static bool sc_frame_only,dark_mode,material_shadow_skip;static unsigned solid_style,current_pattern;static uint8_t *capture;
@@ -26,6 +28,7 @@ static struct {uint32_t *pixels;size_t capacity,idx;unsigned epoch;int kind,w,h;
 static void horizontal(int x,int y,int w,uint32_t c){
     if(y<sc_clip.y||y>=sc_clip.y+sc_clip.h||w<=0)return;
     int end=x+w;if(x<sc_clip.x)x=sc_clip.x;if(end>sc_clip.x+sc_clip.w)end=sc_clip.x+sc_clip.w;
+    if(content_clip.count&&!cc_content_span(&content_clip,y,&x,&end))return;
     for(;x<end;x++){canvas[y*WIDTH+x]=c;++writes;}
 }
 """+section("static uint32_t icon_mix(uint32_t from, uint32_t to, unsigned amount)\n{","static uint32_t theme_fill(")+section("static unsigned pill_coverage(","static const uint8_t glyphs[")+section("static int material_radius(Rect r,unsigned material,bool control)\n{","static void focus_line(Rect rect)").replace("*q=shadow_over(*q,cast,alpha);","{*q=shadow_over(*q,cast,alpha);++writes;}")+section("static int sc_card_slot(","static bool dock_panel_valid;")+r"""
@@ -118,6 +121,20 @@ static void material_tests(void){
             assert(canvas[(floor+i)*WIDTH+right]==background);
 
     }
+    /* Content painted after the material must never overwrite its AA or
+     * stepped rim, nor the shadow outside. Deliberately overflow both axes. */
+    paint(background);material_control(small,border,p->surface,p->panel,style,dark_mode,true);
+    memcpy(reference,canvas,sizeof(canvas));
+    const CcContentMask mask=cc_content_mask(small,material_radius(small,style,true),
+        (style==MATERIAL_AERO?2:style==MATERIAL_ENAMEL?3:1)+1,1,style==MATERIAL_ENAMEL);
+    unsigned scope=cc_content_begin(&content_clip,mask);
+    for(int y=small.y-12;y<small.y+small.h+12;++y)horizontal(small.x-12,y,small.w+24,0x112233FF);
+    for(int y=0;y<HEIGHT;++y){
+        int lo=0,hi=WIDTH;bool inner=cc_content_span(&content_clip,y,&lo,&hi);
+        for(int x=0;x<WIDTH;++x)assert(canvas[y*WIDTH+x]==(inner&&x>=lo&&x<hi?0x112233FF:reference[y*WIDTH+x]));
+    }
+    cc_content_end(&content_clip,scope);
+    paint(background);card(large,border,p->surface);
     /* Every named footer mode is anchored to the panel and at most 16% high;
      * full opacity of text/icons elsewhere is untouched. */
     memcpy(reference,canvas,sizeof(canvas));

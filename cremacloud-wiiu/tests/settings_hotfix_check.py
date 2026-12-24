@@ -7,7 +7,7 @@ def part(src,a,b):
  i=src.index(a);return src[i:src.index(b,i+len(a))]
 geometry=part(s,'static const Rect sound_viewport=','static Rect theme_card(')
 flag=part(s,'static bool sound_control_enabled(size_t i){','static const char *music_order_caption(')
-paint=part(setup,'static void setting_switch(','static void shared_control_tile(')
+paint=part(setup,'static void setting_switch_keyed(','static void shared_control_tile(')
 c=r'''
 #include <stdbool.h>
 #include <stdint.h>
@@ -17,6 +17,11 @@ c=r'''
 #include "setup_wizard.h"
 typedef struct{int x,y,w,h;}Rect;
 #include "setup_layout.h"
+#include "switch_motion.h"
+static CcSwitchMotion switch_motion[CC_SWITCH_COUNT];static bool capture,switch_reduced=true;static uint64_t fake_now=1;
+#define OSGetSystemTime() fake_now
+#define OSTicksToMilliseconds(t) (t)
+static uint32_t icon_mix(uint32_t a,uint32_t b,unsigned f){uint32_t c=0;for(int i=0;i<=24;i+=8){unsigned x=(a>>i)&255u,y=(b>>i)&255u;c|=((x*(255-f)+y*f+127)/255)<<i;}return c;}
 static Rect painted[3];static uint32_t tint[3];static unsigned calls;
 static void pill(Rect r,int radius,uint32_t color){assert(calls<3);painted[calls]=r;tint[calls++]=color;}
 static unsigned casts,solid_style;
@@ -69,8 +74,8 @@ assert 'setup_outline((Rect){27,111,780,CONTROL_DOC_H}' in setup
 heading=part(setup,'static void settings_panel_heading(','static void shared_controls_headings(')
 assert ',3,p->text,title,false)' in heading and 'SETTINGS_SECTION_H-2' in heading
 assert 'settings_panel_heading(pane_x(pane_wide,180)' in sound
-assert 'setting_switch((Rect)' in setup and 'shared_control_tile(r,p,focus,control_document_order[i]' in setup
-assert 'if(i<7)setting_switch((Rect){r.x+r.w-65' in s and 'contains(sound_display(player_controls[i],sound_pos),x,y)' in s
+assert 'setting_switch_keyed((Rect)' in setup and 'shared_control_tile(r,p,focus,control_document_order[i]' in setup
+assert 'if(i<7)setting_switch_keyed((Rect){r.x+r.w-65' in s and 'contains(sound_display(player_controls[i],sound_pos),x,y)' in s
 appearance=part(s,'/* Scroll only the document. Fixed heading','    const char *titles[]={cc_text(CC_TX_SETTINGS_0301)')
 assert appearance.count('card(viewport,border,cream)')==1 and 'appearance_heading(APP_COLOR_HEADING-appearance_pos,CC_TX_STYLE_COLORS)' in appearance
 assert 'card(notch_doc_viewport,border,cream)' in appearance and 'notch_option_panel_row(r,p' in appearance and 'sc_open(SC_SETTINGS_OTHER,notch_doc_viewport' in appearance

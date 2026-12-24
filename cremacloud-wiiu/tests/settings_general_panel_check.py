@@ -17,7 +17,7 @@ assert 'case SC_SETTINGS:settings_visible_focus(v,(unsigned)sc_pos());break;' in
 diag=block('static void draw_up_layer(', 'static void draw_restore_feedback(')
 assert diag.count('card((Rect){24,20,806,439},accent,cream)')==1
 assert diag.count('settings_panel_heading(')==3
-assert 'settings_panel_row(r,theme,false,true)' in diag and 'setting_switch(' in diag
+assert 'settings_panel_row(r,theme,false,true)' in diag and 'setting_switch_keyed(' in diag
 assert 'settings_panel_choice(r,theme,focus,false,true)' in diag
 assert 'cloud_wrap(50,117,754,2,ink,cc_text(CC_TX_RECOVERY_DETAILS),5)' in diag
 stub=r"""

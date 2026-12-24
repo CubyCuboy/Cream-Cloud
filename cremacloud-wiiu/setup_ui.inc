@@ -50,7 +50,9 @@ static void setup_copy(Rect r,int size,uint32_t color,const char *value,bool cen
     int height=cloud_font_height(size),need=(height+2)*t->count-2;
     if(need>r.h && size>1){setup_copy(r,size-1,color,value,center);return;}
     int top=r.y+(r.h-need)/2;if(top<r.y)top=r.y;
+    const unsigned clip=cc_content_begin(&content_clip,(CcContentMask){r,0,false});
     for(int j=0;j<t->count && top+j*(height+2)+height<=r.y+r.h;++j)cloud_top_label(r.x+(center?(r.w-t->px[j])/2:0),top+j*(height+2),r.w,size,color,t->line[j]);
+    cc_content_end(&content_clip,clip);
 }
 static void setup_outline(Rect r,const Palette *p,bool focus,unsigned material){
     const bool dark=(p->base>>24)<128;
@@ -65,6 +67,7 @@ static void settings_panel_tile(Rect,const Palette*,bool,Icon,const char*,const 
 static void settings_panel_tile_contents(Rect,const Palette*,Icon,const char*,const char*);
 static void shared_palette_tile(Rect r,const Palette *p,bool selected,bool focused,CcLanguageMode locale){
     settings_panel_choice(r,p,focused,selected,true);
+    const unsigned scope=material_content_begin(r,solid_style,true,focused||selected,2);
     const uint32_t tones[]={p->primary,p->secondary,p->success,p->base};
     for(unsigned j=0;j<4;++j){
         Rect sw={r.x+13+(int)j*33,r.y+10,28,26};
@@ -74,7 +77,8 @@ static void shared_palette_tile(Rect r,const Palette *p,bool selected,bool focus
     Rect radio={r.x+r.w-32,r.y+12,20,20};pill(radio,10,selected?p->primary:p->outline);
     if(selected)action_icon(radio.x+2,radio.y+2,2,ICON_CHECK,p->surface);
     else pill((Rect){radio.x+2,radio.y+2,16,16},8,p->surface);
-    setup_copy((Rect){r.x+13,r.y+37,r.w-26,r.h-40},2,p->text,cc_text_in(p->name,locale),false);
+    setup_copy((Rect){r.x+13,r.y+37,r.w-26,r.h-43},2,p->text,cc_text_in(p->name,locale),false);
+    material_content_end(scope);
 }
 static const CcTextId wallpaper_names[WALLPAPER_COUNT]={
     CC_TX_BANK_ORIGINAL,CC_TX_WALLPAPER_BEANS,CC_TX_GRID_0330,CC_TX_WALLPAPER_PAPER,
@@ -83,14 +87,18 @@ static const CcTextId wallpaper_names[WALLPAPER_COUNT]={
 };
 static void shared_wallpaper_tile(Rect r,const Palette *p,unsigned material,unsigned id,bool selected,bool focus,CcLanguageMode locale){
     settings_panel_choice(r,p,focus,selected,true);
-    Rect sample={r.x+(r.w-WALL_THUMB_W)/2,r.y+6,WALL_THUMB_W,WALL_THUMB_H};
+    const unsigned scope=material_content_begin(r,material,true,focus||selected,2);
+    Rect sample={r.x+(r.w-WALL_THUMB_W)/2,r.y+9,WALL_THUMB_W,WALL_THUMB_H};
     pill((Rect){sample.x-1,sample.y-1,sample.w+2,sample.h+2},4,p->outline);
     draw_wallpaper_sample(sample,p,material,id);
     if(selected){
         Rect badge={sample.x+sample.w-23,sample.y+4,19,19};
         pill(badge,9,p->primary);action_icon(badge.x+2,badge.y+2,2,ICON_CHECK,p->surface);
     }
-    setup_copy((Rect){r.x+5,r.y+86,r.w-10,r.h-90},1,p->text,cc_text_in(wallpaper_names[id],locale),true);
+    /* Body font is taller than the former 20 px lane. Give the title an
+       actual full-height region in both locales, centered below the preview. */
+    setup_copy((Rect){r.x+10,r.y+94,r.w-20,r.h-102},1,p->text,cc_text_in(wallpaper_names[id],locale),true);
+    material_content_end(scope);
 }
 static const CcTextId pattern_names[PANEL_PATTERN_COUNT]={
     CC_TX_PANEL_PATTERN_NONE,CC_TX_PANEL_PATTERN_BEANS,CC_TX_PANEL_PATTERN_WAVES,
@@ -99,9 +107,10 @@ static const CcTextId pattern_names[PANEL_PATTERN_COUNT]={
 static void shared_pattern_tile(Rect r,const Palette *p,unsigned material,unsigned id,bool selected,bool focus,CcLanguageMode locale)
 {
     settings_panel_choice(r,p,focus,selected,true);
+    const unsigned scope=material_content_begin(r,material,true,focus||selected,2);
     /* Preview magnifies the bottom of a real surface for readability, using
        the actual same footer renderer. Pattern pixels stay below its label. */
-    Rect sample={r.x+(r.w-152)/2,r.y+5,152,78};
+    Rect sample={r.x+(r.w-152)/2,r.y+10,152,78};
     material_face(sample,p->outline,p->surface,p->panel,material,(p->base>>24)<128,false,false);
     /* Match a larger panel's 16% footer cropped by the 78px swatch. */
     Rect old=sc_clip,virtual_panel={sample.x,sample.y-30,sample.w,sample.h+30};
@@ -113,7 +122,8 @@ static void shared_pattern_tile(Rect r,const Palette *p,unsigned material,unsign
     horizontal(sample.x+15,sample.y+31,sample.w-74,p->outline);
     if(selected){Rect badge={sample.x+sample.w-23,sample.y+4,19,19};
         pill(badge,9,p->primary);action_icon(badge.x+2,badge.y+2,2,ICON_CHECK,p->surface);}
-    setup_copy((Rect){r.x+5,r.y+86,r.w-10,r.h-90},1,p->text,cc_text_in(pattern_names[id],locale),true);
+    setup_copy((Rect){r.x+10,r.y+94,r.w-20,r.h-102},1,p->text,cc_text_in(pattern_names[id],locale),true);
+    material_content_end(scope);
 }
 static void shared_language_tile(Rect r,const Palette *p,bool focus,bool selected,unsigned row,
                                  CcLanguageMode locale,const char *system,unsigned material,bool flat){
@@ -121,6 +131,7 @@ static void shared_language_tile(Rect r,const Palette *p,bool focus,bool selecte
     CcTextId title=row==1?CC_TX_ESPANOL_1227:row==2?CC_TX_ENGLISH_1226:CC_TX_SETUP_12;
     if(flat)settings_panel_row(r,p,focus,row<2);
     else setup_outline(r,p,focus,material);
+    const unsigned scope=material_content_begin(r,material,false,focus,1);
     Rect radio={r.x+18,r.y+(r.h-30)/2,30,30};
     pill(radio,15,selected?p->primary:p->outline);
     if(selected)action_icon(radio.x+7,radio.y+7,2,ICON_CHECK,p->base);
@@ -128,17 +139,20 @@ static void shared_language_tile(Rect r,const Palette *p,bool focus,bool selecte
     setup_copy((Rect){r.x+63,r.y+3,r.w-88,r.h/2},2,p->text,cc_text_in(title,choice),false);
     setup_copy((Rect){r.x+64,r.y+r.h/2,r.w-89,r.h/2-6},1,p->secondary,
         row?cc_text_in(CC_TX_LANGUAGE_SELECT_HERE,choice):system,false);
+    material_content_end(scope);
 }
 /* Common, translated settings cards. Both the setup and live screens call
    these functions with their respective staged/live values, not globals. */
 static void shared_setting_tile_tail(Rect r,const Palette *p,bool focus,Icon icon,const char *title,const char *value,unsigned material,int tail){
     setup_outline(r,p,focus,material);
+    const unsigned scope=material_content_begin(r,material,false,focus,1);
     const int icon_side=r.w<285?30:38;
     pill((Rect){r.x+10,r.y+(r.h-icon_side)/2,icon_side,icon_side},10,p->panel);
     action_icon(r.x+10+(icon_side-18)/2,r.y+(r.h-18)/2,2,icon,p->primary);
     const int x=r.x+icon_side+21,w=r.w-icon_side-33-tail;
     setup_copy((Rect){x,r.y+4,w,r.h/2-3},r.w<285?1:2,p->text,title,false);
     setup_copy((Rect){x,r.y+r.h/2,w,r.h/2-4},1,p->secondary,value,false);
+    material_content_end(scope);
 }
 static void shared_setting_tile(Rect r,const Palette *p,bool focus,Icon icon,const char *title,const char *value,unsigned material){
     shared_setting_tile_tail(r,p,focus,icon,title,value,material,0);
@@ -180,26 +194,44 @@ static void settings_panel_choice(Rect r,const Palette *p,bool focus,bool select
     material_control(r,marked?p->primary:p->outline,marked?p->panel:p->surface,p->panel,solid_style,(p->base>>24)<128,marked);
 }
 static void settings_panel_tile_contents(Rect r,const Palette *p,Icon icon,const char *title,const char *value){
+    const unsigned scope=material_content_begin(r,solid_style,true,false,1);
     const int side=34;
     pill((Rect){r.x+12,r.y+(r.h-side)/2,side,side},9,p->panel);
     action_icon(r.x+20,r.y+(r.h-18)/2,2,icon,p->primary);
     setup_copy((Rect){r.x+55,r.y+4,r.w-71,r.h/2-3},2,p->text,title,false);
     setup_copy((Rect){r.x+55,r.y+r.h/2,r.w-71,r.h/2-4},1,p->secondary,value,false);
+    material_content_end(scope);
 }
 static void settings_panel_tile(Rect r,const Palette *p,bool focus,Icon icon,const char *title,const char *value){
     settings_panel_row(r,p,focus,true);
     settings_panel_tile_contents(r,p,icon,title,value);
 }
-static void setting_switch(Rect r,const Palette *p,bool on,bool allowed){
-    uint32_t edge=allowed?(on?p->primary:p->outline):p->outline;
+static void setting_switch_keyed(Rect r,const Palette *p,bool on,bool allowed,unsigned key){
+    CcSwitchPose pose={on?CC_SWITCH_ONE:0,0};
+    if(!capture&&key<CC_SWITCH_COUNT)
+        pose=cc_switch_update(&switch_motion[key],on,switch_reduced||!allowed,OSTicksToMilliseconds(OSGetSystemTime()));
+    const unsigned mix=(unsigned)pose.progress*255u/CC_SWITCH_ONE;
+    uint32_t edge=allowed?icon_mix(p->outline,p->primary,mix):p->outline;
     const int radius=solid_style==MATERIAL_ENAMEL?6:r.h/2;
     if(allowed)surface_shadow_profile(r,radius,false,(p->base>>24)<128,solid_style);
     Rect inside={r.x+2,r.y+2,r.w-4,r.h-4};
-    if(solid_style==MATERIAL_ENAMEL){retro_fill(r,radius,edge);retro_fill(inside,4,on&&allowed?p->primary:p->panel);}
-    else{pill(r,radius,edge);pill(inside,(r.h-4)/2,on&&allowed?p->primary:p->panel);}
-    int knob=r.h-8;
-    pill((Rect){on?r.x+r.w-knob-4:r.x+4,r.y+4,knob,knob},knob/2,
-         allowed?(on?p->base:p->text):p->secondary);
+    const uint32_t track=allowed?icon_mix(p->panel,p->primary,mix):p->panel;
+    if(solid_style==MATERIAL_ENAMEL){retro_fill(r,radius,edge);retro_fill(inside,4,track);}
+    else{pill(r,radius,edge);pill(inside,(r.h-4)/2,track);}
+    int knob=r.h-8,span=r.w-knob-8;
+    /* Compress the thumb against the physical stop during the overshoot.
+       Its shape never crosses the stroke or the accessible hit target. */
+    int squash=(int)(pose.squash*knob/CC_SWITCH_ONE),travel=cc_switch_thumb_travel(pose,span);
+    int w=knob-squash,h=knob+squash/2;
+    Rect thumb={r.x+4+travel+(pose.progress==CC_SWITCH_ONE?squash:0),r.y+(r.h-h)/2,w,h};
+    const uint32_t tone=allowed?icon_mix(p->text,p->base,mix):p->secondary;
+    if(solid_style==MATERIAL_ENAMEL)retro_fill(thumb,3,tone);
+    else pill(thumb,w<h?w/2:h/2,tone);
+}
+/* Debug has one switch; its established four-argument entry point stays
+ * available while multi-row documents use stable independent keys. */
+static void setting_switch(Rect r,const Palette *p,bool on,bool allowed){
+    setting_switch_keyed(r,p,on,allowed,0);
 }
 static void shared_control_tile(Rect r,const Palette *p,bool focus,unsigned option,InputPrefs input,bool reduced,bool allowed,CcLanguageMode locale,unsigned material){
     (void)material;
@@ -207,6 +239,7 @@ static void shared_control_tile(Rect r,const Palette *p,bool focus,unsigned opti
         const CcTextId names[]={CC_TX_WII_U_1217,CC_TX_XBOX_1287,CC_TX_PS4_1288};
         const bool active=input.style==(ControllerStyle)option;
         settings_panel_choice(r,p,focus,active,true);
+        const unsigned scope=material_content_begin(r,solid_style,true,focus||active,1);
         if(active){pill((Rect){r.x+3,r.y+8,4,r.h-16},2,p->primary);}
         action_icon(r.x+12,r.y+10,2,ICON_GAMEPAD,p->primary);
         setup_copy((Rect){r.x+36,r.y+4,r.w-69,27},2,p->text,cc_text_in(names[option],locale),false);
@@ -215,21 +248,22 @@ static void shared_control_tile(Rect r,const Palette *p,bool focus,unsigned opti
         int step=(r.w-38)/5;
         draw_pad_button_as(r.x+12,r.y+35,PAD_DOWN,colors,(ControllerStyle)option);
         for(unsigned f=0;f<4;f++)draw_pad_button_as(r.x+12+(int)(f+1)*step,r.y+35,(PadButton)(PAD_A+f),colors,(ControllerStyle)option);
-        return;
+        material_content_end(scope);return;
     }
     if(option==CONTROL_TOUCH_OPTION||option==CONTROL_REDUCE_MOTION){
         const bool touch=option==CONTROL_TOUCH_OPTION,on=touch?input.touch_enabled:reduced,available=!touch||allowed;
         const CcTextId title=touch?CC_TX_GAMEPAD_TOUCHSCREEN_0741:CC_TX_REDUCED_MOTION_0614;
         const CcTextId details=!available?CC_TX_GAMEPAD_ONLY_0985:touch?CC_TX_TOUCH_ACCESS_DETAIL:CC_TX_MOTION_ACCESS_DETAIL;
         settings_panel_row(r,p,focus&&available,touch);
+        const unsigned scope=material_content_begin(r,solid_style,true,focus&&available,1);
         pill((Rect){r.x+12,r.y+12,34,34},9,p->panel);
         action_icon(r.x+20,r.y+20,2,touch?ICON_STYLUS:ICON_MOTION,p->primary);
         setup_copy((Rect){r.x+59,r.y+4,r.w-234,25},2,p->text,cc_text_in(title,locale),false);
         setup_copy((Rect){r.x+59,r.y+28,r.w-234,25},1,p->secondary,cc_text_in(details,locale),false);
         setup_copy((Rect){r.x+r.w-168,r.y+4,86,r.h-8},1,available?(on?p->primary:p->secondary):p->secondary,
             cc_text_in(on?CC_TX_ENABLED_0138:CC_TX_DISABLED_0348,locale),true);
-        setting_switch((Rect){r.x+r.w-66,r.y+(r.h-28)/2,52,28},p,on,available);
-        return;
+        setting_switch_keyed((Rect){r.x+r.w-66,r.y+(r.h-28)/2,52,28},p,on,available,touch?0:1);
+        material_content_end(scope);return;
     }
     static const CcTextId names[]={CC_TX_HAND_SIZE_1012,CC_TX_HAND_TRAIL_0450,CC_TX_DARK_HAND_GLOW_0587,
         CC_TX_TOUCH_TRAIL_0451,CC_TX_TAP_EFFECT_0382,CC_TX_LONG_PRESS_0815,CC_TX_TOUCH_VIBRATION_1070,CC_TX_REDUCED_MOTION_0614,CC_TX_POINTER_HOVER};
@@ -239,6 +273,7 @@ static void shared_control_tile(Rect r,const Palette *p,bool focus,unsigned opti
     unsigned i=option-CONTROL_POINTER_SIZE,v=values[i];
     CcTextId value=option==CONTROL_POINTER_SIZE?sizes[v]:option==CONTROL_HOVER?(v==2?CC_TX_NORMAL_1234:v==1?CC_TX_LOW_0210:CC_TX_DISABLED_0348):levels[v];
     settings_panel_row(r,p,focus,option==CONTROL_TOUCH_TRAIL||option==CONTROL_TOUCH_CLICK||option==CONTROL_POINTER_SIZE||option==CONTROL_POINTER_TRAIL);
+    const unsigned scope=material_content_begin(r,solid_style,true,focus,1);
     pill((Rect){r.x+12,r.y+12,34,34},9,p->panel);
     action_icon(r.x+20,r.y+20,2,option>=CONTROL_TOUCH_TRAIL&&option<=CONTROL_TOUCH_VIBRATION?ICON_STYLUS:ICON_MOTION,p->primary);
     /* The preview has its own quiet surface; title/value never compete for it. */
@@ -247,6 +282,7 @@ static void shared_control_tile(Rect r,const Palette *p,bool focus,unsigned opti
     setup_copy((Rect){r.x+55,r.y+4,r.w-122,26},2,p->text,cc_text_in(names[i],locale),false);
     setup_copy((Rect){r.x+55,r.y+30,r.w-122,22},1,p->primary,cc_text_in(value,locale),false);
     draw_input_sample(sample,option,v);
+    material_content_end(scope);
 }
 /* Internal section names use the 24pt title face, not the 16pt row face.
    The marker and divider use palette accents while the heading uses full
@@ -310,6 +346,9 @@ static void draw_setup(const UiView *v){
     for(unsigned i=0;i<SETUP_PAGES;++i)pill((Rect){27+(int)i*134,101,129,5},2,i<=page?p->primary:p->outline);
     if(page==SETUP_CONTROLS)setup_outline((Rect){27,111,780,CONTROL_DOC_H},p,false,o->solid);
     if(page==SETUP_APPEARANCE)setup_outline((Rect){27,111,780,SETUP_APPEARANCE_H},p,false,o->solid);
+    const unsigned doc_clip=content_clip.count;
+    if(page==SETUP_CONTROLS||page==SETUP_APPEARANCE)
+        material_content_begin((Rect){27,111,780,page==SETUP_CONTROLS?CONTROL_DOC_H:SETUP_APPEARANCE_H},o->solid,false,false,0);
     for(unsigned i=0;i<n;++i){
         Rect r=setup_box(w,i);bool focus=w->focus==i;
         if(page==SETUP_APPEARANCE&&!setup_control_visible(r))continue;
@@ -346,6 +385,7 @@ static void draw_setup(const UiView *v){
             setup_copy((Rect){r.x+81,r.y+7,r.w-105,r.h-14},3,p->text,setup_text(w,drive_setup_ready()?2030:drive_view()->pending?2031:2029),false);
         }
     }
+    material_content_end(doc_clip);
     if(page==SETUP_APPEARANCE){
         const CcTextId sections[]={CC_TX_STYLE_COLORS,CC_TX_STYLE_MATERIAL,CC_TX_STYLE_DISPLAY,CC_TX_WALLPAPER_SECTION,CC_TX_PANEL_PATTERN_SECTION};
         for(unsigned i=0;i<5;++i){int y=111+setup_appearance_headings[i]-w->appearance_scroll;

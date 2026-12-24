@@ -173,7 +173,13 @@ static void sc_close(void){
  if(sc_paint)sc_cached_end();
 #endif
  sc_paint=0;sc_extra=sc_diff=0;sc_clip=(Rect){0,0,WIDTH,HEIGHT};}
-static bool sc_point(int x,int y){return x>=sc_clip.x && y>=sc_clip.y && x<sc_clip.x+sc_clip.w && y<sc_clip.y+sc_clip.h;}
+static bool sc_point(int x,int y){
+    if(x<sc_clip.x||y<sc_clip.y||x>=sc_clip.x+sc_clip.w||y>=sc_clip.y+sc_clip.h)return false;
+#ifdef CC_SC_CONTENT_CLIP
+    if(content_clip.count){int lo=x,hi=x+1;return cc_content_span(&content_clip,y,&lo,&hi);}
+#endif
+    return true;
+}
 static void sc_reset(void){if(sc_pointer&&sc_pan.down)sc_revoked|=sc_bit(sc_pointer);sc_rail=false;sc_owner=0;sc_pointer=0;sc_deadline30=0;sc_pan=(KineticScroll){0};
  sc_follow=(CcScrollFollow){0};sc_follow_owned=false;sc_nav.active=false;sc_notes_running=false;sc_pacing=(CcScrollPacing){0};}
 static int sc_gesture_type(int kind){return kind>0 && kind<SC_TOTAL;}

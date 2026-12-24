@@ -54,6 +54,14 @@
 
 enum { WIDTH = 854, HEIGHT = 480, ROWS_SHOWN = 4, ROW_STEP = 46 };
 typedef struct { int x, y, w, h; } Rect;
+#include "material_clip.h"
+static CcContentClip content_clip;
+#define CC_SC_CONTENT_CLIP 1
+#include "switch_motion.h"
+static CcSwitchMotion switch_motion[CC_SWITCH_COUNT];
+static unsigned switch_context;
+static bool switch_reduced;
+
 #include "capture_layout.h"
 #include "gallery_ui_helpers.h"
 #include "scroll_plane.h"
@@ -73,8 +81,8 @@ bool ui_drawer_enabled(void){return compact_drawer;}
 static Rect rail_tab(void){Rect r=drawer_grip;r.x=rail_motion.px;return r;}
 #include "home_layout.h"
 static Rect home_tile(unsigned i){return home_tile_box(compact_drawer,i);}
-static Rect proto_nav_row(unsigned index){return (Rect){5,79+(int)index*46,153,39};}
-static const Rect proto_nav_toggle = {5,445,153,29};
+static Rect proto_nav_row(unsigned index){return (Rect){8,79+(int)index*46,146,39};}
+static const Rect proto_nav_toggle = {8,445,146,29};
 static void player_pause_glyph(int x,int y,uint32_t color);
 static void player_skip_glyph(int x,int y,bool forward,uint32_t color);
 static void player_repeat_glyph(int x,int y,uint32_t color);
@@ -663,6 +671,11 @@ static int sc_card_slot(Rect b,size_t idx){
 static void card(Rect rect,uint32_t edge,uint32_t fill);
 static void surface_shadow(Rect r,uint32_t fill);
 static int material_radius(Rect r,unsigned material,bool control);
+static unsigned material_content_begin(Rect r,unsigned material,bool control,bool focused,int pad){
+    const int rim=(material==MATERIAL_AERO?2:material==MATERIAL_ENAMEL?3:1)+(focused?1:0);
+    return cc_content_begin(&content_clip,cc_content_mask(r,material_radius(r,material,control),rim,pad,material==MATERIAL_ENAMEL));
+}
+static void material_content_end(unsigned saved){cc_content_end(&content_clip,saved);}
 static int rounded_opaque_inset(int radius,int edge);
 static int material_opaque_inset(int radius,int edge,unsigned material);
 static bool sc_card_copy(Rect b,size_t idx,uint32_t outline,uint32_t fill){
@@ -1093,13 +1106,21 @@ static int hover_id=UI_NONE,hover_x,hover_y;
 static bool hover_probe,hover_dirty;
 #include "hover_contour.h"
 #define CC_HOVER_SHAPES
-static HcPaint hover_surfaces;static int hover_radius;
+static HcPaint hover_surfaces;static int hover_radius;static bool hover_stepped;
 static Rect hover_clip={0,0,WIDTH,HEIGHT};
 static uint64_t hover_started;static unsigned hover_phase_painted;
-static void hover_gpu_line(SDL_Renderer *out,int inset,unsigned alpha){
-    HcPoint v[HC_POINTS];SDL_Point p[HC_POINTS];int n=hc_contour(hover_box,hover_radius,inset,v);
+static uint32_t icon_mix(uint32_t from,uint32_t to,unsigned amount);
+static uint32_t hover_stroke_color(HcStroke stroke){
+    /* A translucent white edge is the reflection in Aero glass, not a
+       generic white halo. Dark mode mixes toward the current visible ink. */
+    return stroke.highlight?icon_mix(accent,dark_mode?ink:0xFFFFFFFF,stroke.highlight):accent;
+}
+static void hover_gpu_line(SDL_Renderer *out,HcStroke stroke){
+    HcPoint v[HC_POINTS];SDL_Point p[HC_POINTS];
+    int n=hc_material_contour(hover_box,hover_radius,stroke.inset,hover_stepped,v);
+    uint32_t tone=hover_stroke_color(stroke);
     for(int i=0;i<n;i++)p[i]=(SDL_Point){v[i].x,v[i].y};
-    if(n>1){SDL_SetRenderDrawColor(out,accent>>24,accent>>16,accent>>8,alpha);SDL_RenderDrawLines(out,p,n);}
+    if(n>1){SDL_SetRenderDrawColor(out,tone>>24,tone>>16,tone>>8,stroke.opacity);SDL_RenderDrawLines(out,p,n);}
 }
 static void hover_gpu(SDL_Renderer *out){
     if(hover_id==UI_NONE || hover_box.w<5 || hover_box.h<5)return;
@@ -1109,10 +1130,8 @@ static void hover_gpu(SDL_Renderer *out){
     SDL_Rect c={hover_clip.x,hover_clip.y,hover_clip.w,hover_clip.h};
     if(clipped&&!SDL_IntersectRect(&previous,&c,&c)){SDL_SetRenderDrawBlendMode(out,old);return;}
     SDL_RenderSetClipRect(out,&c);
-    hover_gpu_line(out,0,control_prefs.hover==1?210:255);
-    hover_gpu_line(out,1,control_prefs.hover==1?148:224);
-    hover_gpu_line(out,2,control_prefs.hover==1?54:126);
-    if(ph)hover_gpu_line(out,3+(int)(ph/2),((15-ph)*(control_prefs.hover==1?8:14)));
+    HcStroke strokes[4];const int count=hc_strokes(solid_style,control_prefs.hover,ph,strokes);
+    for(int i=0;i<count;++i)hover_gpu_line(out,strokes[i]);
     SDL_RenderSetClipRect(out,clipped?&previous:NULL);SDL_SetRenderDrawBlendMode(out,old);
 }
 static SDL_Texture *pointer_texture[2],*grip_texture[2];
@@ -1123,6 +1142,7 @@ static uint32_t icon_mix(uint32_t from,uint32_t to,unsigned amount);
 
 static void hud_ring(SDL_Renderer *,int,int,int,unsigned,uint32_t,unsigned);
 static void hud_pixel(int,int,uint32_t,unsigned);
+static void hud_line(SDL_Renderer *,int,int,int,int,uint32_t,unsigned);
 static unsigned hud_round_stroke(SDL_Renderer *,int,int,int,int,uint32_t,unsigned,int);
 static unsigned hud_spotlight(SDL_Renderer *,int,int,uint32_t,unsigned,int);
 
@@ -1406,7 +1426,7 @@ static unsigned draw_controller_pointer(SDL_Renderer *out,const UiView *view)
         pointer_presented=cursor;
         pointer_fx_live_presented=!reduce && pointer_pending_animation(&pointer_fx,now);
     }
-    hover_phase_painted=hc_phase(hover_started,now,reduce);
+    hover_phase_painted=solid_style==MATERIAL_ENAMEL?0:hc_phase(hover_started,now,reduce);
     if(!out || !cursor.visible || (on_pad && view->rest_display.phase!=REST_DISPLAY_LIVE))return 0;
     const unsigned slot=on_pad?1:0;
     const uint32_t fill=hand_fill(),edge=accent;
@@ -1648,6 +1668,7 @@ static void horizontal(int x, int y, int width, uint32_t color)
     int right = x + width;
     if (x < sc_clip.x) x = sc_clip.x;
     if (right > sc_clip.x+sc_clip.w) right = sc_clip.x+sc_clip.w;
+    if (content_clip.count && !cc_content_span(&content_clip,y,&x,&right))return;
     if (x >= right) return;
     if (capture) {
         uint8_t *pixel = capture + (HEIGHT - 1 - y) * CAPTURE_STRIDE + x * 3;
@@ -1882,7 +1903,9 @@ static bool draw_font_mode(TTF_Font *font, int x, int y, int width, int height,
         if(y+row<sc_clip.y||y+row>=sc_clip.y+sc_clip.h)continue;
         const uint32_t *src=(const uint32_t *)((const uint8_t *)glyphs->pixels+row*glyphs->pitch);
         uint32_t *dst=canvas+(size_t)(y+row)*WIDTH;
-        for(int col=x<sc_clip.x?sc_clip.x-x:0;col<right && x+col<sc_clip.x+sc_clip.w;++col){
+        int lo=x>sc_clip.x?x:sc_clip.x,hi=x+right<sc_clip.x+sc_clip.w?x+right:sc_clip.x+sc_clip.w;
+        if(content_clip.count&&!cc_content_span(&content_clip,y+row,&lo,&hi))continue;
+        for(int col=lo-x;col<hi-x;++col){
             unsigned alpha;
             if(fit_whole_word && glyphs->w>right){
                 /* Condense only an overlong fixed sidebar label, preserving all
@@ -3268,7 +3291,9 @@ void ui_hover_sample(const UiView *view,bool valid,int x,int y,uint64_t ms){
     int rad=hc_radius(&hover_surfaces,r,-1);
     /* Back has a generous input box, but some layouts paint just a 70px cap. */
     if(rad<0 && hit==UI_BACK && r.w>70){Rect cap=r;cap.w=70;rad=hc_radius(&hover_surfaces,cap,-1);if(rad>=0)r=cap;}
-    if(rad<0)rad=12;hover_clip=(Rect){0,0,WIDTH,HEIGHT};
+    const bool stepped=hc_stepped(&hover_surfaces,r,solid_style==MATERIAL_ENAMEL);
+    if(rad<0)rad=solid_style==MATERIAL_ENAMEL?6:solid_style==MATERIAL_SOLID?5:16;
+    hover_clip=(Rect){0,0,WIDTH,HEIGHT};
     const int hover_scope=sc_scope(view);
     if(hit!=UI_NONE && hover_scope>SC_NONE && hover_scope<SC_TOTAL){
         const ScZone *z=&sc_z[hover_scope];Rect c=z->r;
@@ -3281,7 +3306,7 @@ void ui_hover_sample(const UiView *view,bool valid,int x,int y,uint64_t ms){
     }
     hover_dirty|=hit!=hover_id || (hit!=UI_NONE && memcmp(&r,&hover_box,sizeof(r)));
     if(hit!=hover_id || !hc_same(r,hover_box)){hover_started=hit!=UI_NONE?(ms?ms:1):0;}
-    hover_dirty|=hover_radius!=rad;hover_radius=rad;hover_box=r;hover_id=hit;
+    hover_dirty|=hover_radius!=rad||hover_stepped!=stepped;hover_radius=rad;hover_stepped=stepped;hover_box=r;hover_id=hit;
 }
 static int ui_touch_at(int x,int y,const UiView *view)
 {
@@ -4031,6 +4056,9 @@ static bool retro_bounds(Rect r,int radius,int y,int *lo,int *hi)
 }
 static void retro_fill(Rect r,int radius,uint32_t fill)
 {
+#ifdef CC_HOVER_SHAPES
+    if(!capture)hc_record_shape(&hover_surfaces,r,radius,true);
+#endif
     int y0=r.y>sc_clip.y?r.y:sc_clip.y,y1=r.y+r.h<sc_clip.y+sc_clip.h?r.y+r.h:sc_clip.y+sc_clip.h;
     for(int y=y0;y<y1;++y){int lo,hi;
         if(retro_bounds(r,radius,y,&lo,&hi))horizontal(lo,y,hi-lo,fill);
@@ -4048,7 +4076,9 @@ static void shadow_blend_span(int lo,int hi,int y,uint32_t cast,unsigned alpha)
 {
     if(y<sc_clip.y || y>=sc_clip.y+sc_clip.h || y<0 || y>=HEIGHT)return;
     if(lo<sc_clip.x)lo=sc_clip.x;if(hi>sc_clip.x+sc_clip.w)hi=sc_clip.x+sc_clip.w;
-    if(lo<0)lo=0;if(hi>WIDTH)hi=WIDTH;if(hi<=lo)return;
+    if(lo<0)lo=0;if(hi>WIDTH)hi=WIDTH;
+    if(content_clip.count&&!cc_content_span(&content_clip,y,&lo,&hi))return;
+    if(hi<=lo)return;
     if(capture){
         uint8_t *q=capture+(HEIGHT-1-y)*CAPTURE_STRIDE+lo*3;
         for(int x=lo;x<hi;++x,q+=3){
@@ -4102,6 +4132,63 @@ static void shadow_directional_outside(int lo,int hi,int y,int opaque_lo,int opa
     if(lo<opaque_lo)shadow_directional_span(lo,hi<opaque_lo?hi:opaque_lo,y,cast,alpha,right,fade);
     if(hi>opaque_hi)shadow_directional_span(lo>opaque_hi?lo:opaque_hi,hi,y,cast,alpha,right,fade);
 }
+/* Aero corner coverage is 4x4 per native pixel (16 sub-pixel samples),
+ * cached by radius and the same approved opacity profile. The straight
+ * portions retain the exact contact opacity and feather widths; only
+ * curved silhouettes gain continuous sample-averaged coverage. */
+enum { AERO_AA_RADIUS=20, AERO_AA_SIDE=32 };
+static uint8_t aero_shadow_aa[4][AERO_AA_RADIUS+1][AERO_AA_SIDE*AERO_AA_SIDE];
+static bool aero_shadow_aa_ready[4][AERO_AA_RADIUS+1];
+static const uint8_t *aero_corner_mask(unsigned profile,int radius,int feather,const unsigned *alpha)
+{
+    if(radius<0||radius>AERO_AA_RADIUS||profile>=4)return NULL;
+    uint8_t *mask=aero_shadow_aa[profile][radius];
+    if(aero_shadow_aa_ready[profile][radius])return mask;
+    const int limit=radius+feather+1;
+    for(int y=0;y<limit&&y<AERO_AA_SIDE;++y)for(int x=0;x<limit&&x<AERO_AA_SIDE;++x){
+        unsigned total=0;
+        for(int sy=1;sy<8;sy+=2)for(int sx=1;sx<8;sx+=2){
+            int dx=x*8+sx,dy=y*8+sy;
+            const float d=sqrtf((float)(dx*dx+dy*dy))-radius*8.f;
+            if(d<=0.f){total+=alpha[0];continue;}
+            unsigned band=(unsigned)d/8u;
+            if(band>(unsigned)feather)continue;
+            unsigned f=((unsigned)d)%8;
+            unsigned inner=alpha[band],outer=band==(unsigned)feather?0:alpha[band+1];
+            total+=(inner*(8-f)+outer*f+4)/8u;
+        }
+        mask[y*AERO_AA_SIDE+x]=(uint8_t)((total+8)/16u);
+    }
+    aero_shadow_aa_ready[profile][radius]=true;
+    return mask;
+}
+static unsigned aero_shadow_pixel(Rect moved,int radius,int feather,const unsigned *alpha,const uint8_t *corners,int x,int y)
+{
+    /* Corner indices describe distances of pixel centers from the
+       quarter-circle center. The LUT contains the exact 16-sample average. */
+    int cx=x<moved.x+radius?moved.x+radius-x-1:x>=moved.x+moved.w-radius?x-(moved.x+moved.w-radius):-1;
+    int cy=y<moved.y+radius?moved.y+radius-y-1:y>=moved.y+moved.h-radius?y-(moved.y+moved.h-radius):-1;
+    if(cx>=0&&cy>=0)return corners&&cx<AERO_AA_SIDE&&cy<AERO_AA_SIDE?corners[cy*AERO_AA_SIDE+cx]:0;
+    int dx=x<moved.x?moved.x-x:x>=moved.x+moved.w?x-(moved.x+moved.w-1):0;
+    int dy=y<moved.y?moved.y-y:y>=moved.y+moved.h?y-(moved.y+moved.h-1):0;
+    const int d=dx>dy?dx:dy;
+    return d<=feather?alpha[d]:0;
+}
+static void aero_shadow_span(Rect moved,int radius,int feather,const unsigned *alpha,const uint8_t *corners,
+                             int lo,int hi,int y,uint32_t cast,unsigned gain,int right,int fade)
+{
+    /* Runs of equal alpha (especially the long straight lower band) are
+       blended once; clipped exterior pixels never cause double opacity. */
+    if(hi>right)hi=right;if(lo>=hi)return;
+    int x=lo;
+    while(x<hi){
+        unsigned a=aero_shadow_pixel(moved,radius,feather,alpha,corners,x,y)*gain/256u;
+        int end=x+1;
+        while(end<hi && aero_shadow_pixel(moved,radius,feather,alpha,corners,end,y)*gain/256u==a)++end;
+        if(a)shadow_directional_span(x,end,y,cast,a,right,fade);
+        x=end;
+    }
+}
 /* Cast is directional, not a halo. The side shadow climbs only the
  * left edge, growing denser lower down; the bottom is smoothly feathered
  * in Aero/Solid. Each destination sample is blended once over its underlay. */
@@ -4136,6 +4223,7 @@ static void surface_shadow_profile(Rect rect,int radius,bool firm,bool dark,unsi
     const int feather=firm?9:6,shift=firm?2:1;
     const int right_fade=feather+3;
     const Rect moved={rect.x-shift,rect.y+1,rect.w,rect.h};
+    const uint8_t *aero_mask=material==MATERIAL_AERO?aero_corner_mask((firm?2u:0u)+(dark?1u:0u),radius,feather,alpha):NULL;
     int first=rect.y>sc_clip.y?rect.y:sc_clip.y,
         last=bottom+feather+1<sc_clip.y+sc_clip.h?bottom+feather+1:sc_clip.y+sc_clip.h;
     for(int y=first;y<last;++y){
@@ -4151,6 +4239,15 @@ static void surface_shadow_profile(Rect rect,int radius,bool firm,bool dark,unsi
             const int row=y-rect.y,edge=row<rect.h-1-row?row:rect.h-1-row;
             const int inset=rounded_opaque_inset(radius,edge);
             opaque_lo=rect.x+inset;opaque_hi=right-inset;
+        }
+        if(aero_mask){
+            const int lo=moved.x-feather-1,hi=moved.x+moved.w+feather+1;
+            if(opaque_lo>=opaque_hi)aero_shadow_span(moved,radius,feather,alpha,aero_mask,lo,hi,y,cast,gain,right,right_fade);
+            else{
+                if(lo<opaque_lo)aero_shadow_span(moved,radius,feather,alpha,aero_mask,lo,opaque_lo,y,cast,gain,right,right_fade);
+                if(hi>opaque_hi)aero_shadow_span(moved,radius,feather,alpha,aero_mask,opaque_hi,hi,y,cast,gain,right,right_fade);
+            }
+            continue;
         }
         int lo,hi;
         Rect outer={moved.x-feather,moved.y-feather,moved.w+2*feather,moved.h+2*feather};
@@ -4197,6 +4294,9 @@ static void material_face(Rect rect,uint32_t edge,uint32_t fill,uint32_t shine,u
      * overwrite. Preserve outer and inner AA samples exactly and keep the
      * one-pass frame cheap even for the larger Aero radius. */
     if(material==MATERIAL_ENAMEL){
+#ifdef CC_HOVER_SHAPES
+        if(!capture)hc_record_shape(&hover_surfaces,rect,radius,true);
+#endif
         /* Sharp stepped outline and flat opaque interior. Paint each row
          * just once where possible so the scroll-plane path stays cheap. */
         int y0=rect.y>sc_clip.y?rect.y:sc_clip.y,y1=rect.y+rect.h<sc_clip.y+sc_clip.h?rect.y+rect.h:sc_clip.y+sc_clip.h;
@@ -4243,9 +4343,14 @@ static void material_footer_pattern(Rect rect,unsigned pattern,uint32_t tone)
     for(int y=base;y<finish;++y){
         if(y<sc_clip.y||y>=sc_clip.y+sc_clip.h)continue;
         const int py=y-base;
-        const unsigned strength=5u+(unsigned)py*13u/(unsigned)h;
+        /* The darker plastic face has less headroom for a light line.
+         * Use an engraved chromatic shadow there instead, so the pattern
+         * remains distinguishable without reducing foreground contrast. */
+        const bool engraving=dark_mode&&solid_style==MATERIAL_ENAMEL;
+        const unsigned strength=engraving?28u+(unsigned)py*40u/(unsigned)h:10u+(unsigned)py*22u/(unsigned)h;
+        const uint32_t pigment=engraving?appearance_shadow_cast(tone,true):tone;
         if(pattern==PANEL_PATTERN_SCANLINES){
-            if(py%5==3)shadow_blend_span(left,right,y,tone,strength);
+            if(py%5==3)shadow_blend_span(left,right,y,pigment,strength);
             continue;
         }
         const int shift=(py/12)%2*13;
@@ -4272,7 +4377,7 @@ static void material_footer_pattern(Rect rect,unsigned pattern,uint32_t tone)
                  * touching pixels outside the decoration. */
                 if(pattern==PANEL_PATTERN_CIRCUIT && py%10==7 && px%26<18)n=(unsigned)(18-px%26);
                 if(x+(int)n>right)n=(unsigned)(right-x);
-                shadow_blend_span(x,x+(int)n,y,tone,strength);
+                shadow_blend_span(x,x+(int)n,y,pigment,strength);
             }
             x+=(int)n;
         }
@@ -4325,16 +4430,13 @@ static HomeHeroSurface launcher_hero_surface(Rect hero,const Palette *p)
 
 static void focus_line(Rect rect)
 {
-    const int radius = material_radius(rect,solid_style,false);
-    for (int row = 0; row < rect.h; ++row) {
-        int dy = row < radius ? radius-row : row >= rect.h-radius ? row-(rect.h-radius-1) : 0;
-        int inset = dy ? radius-(int)sqrtf((float)(radius*radius-dy*dy)) : 0;
-        if (row < 3 || row >= rect.h-3)
-            horizontal(rect.x+inset,rect.y+row,rect.w-2*inset,accent);
-        else {
-            horizontal(rect.x+inset,rect.y+row,3,accent);
-            horizontal(rect.x+rect.w-inset-3,rect.y+row,3,accent);
-        }
+    const int radius=material_radius(rect,solid_style,false);
+    HcStroke strokes[4];int count=hc_strokes(solid_style,2,0,strokes);
+    for(int k=0;k<count;++k){
+        const HcStroke stroke=strokes[k];
+        HcPoint pts[HC_POINTS];
+        int n=hc_material_contour(rect,radius,stroke.inset,solid_style==MATERIAL_ENAMEL,pts);
+        for(int i=1;i<n;++i)hud_line(NULL,pts[i-1].x,pts[i-1].y,pts[i].x,pts[i].y,hover_stroke_color(stroke),stroke.opacity);
     }
 }
 
@@ -5182,13 +5284,16 @@ static void shortcut_state_tinted(Rect rect,const char *text,const char *transla
     if(text[0]=='B' && text[1]==' ' && (strstr(text,"Volver") || strstr(text,"Cerrar") || strstr(text,"Back") || strstr(text,"Close"))) {
         Rect r={rect.x,rect.y,rect.w<70?rect.w:70,rect.h};
         glossy_button_state(r,focused);
+        const unsigned clip=material_content_begin(r,solid_style,true,focused,0);
         action_icon(r.x+8,r.y+(r.h-16)/2,2,ICON_BACK,accent);
         draw_pad_button(r.x+35,r.y+(r.h-22)/2,PAD_B,pad_colors(focused));
+        material_content_end(clip);
         return;
     }
     if(tint)glossy_button_fill(rect,focused?tint:icon_mix(border,tint,125),
         icon_mix(beige,tint,focused?79:47),icon_mix(cream,tint,29));
     else glossy_button_state(rect,focused);
+    const unsigned clip=material_content_begin(rect,solid_style,true,focused,0);
     Icon icon=shortcut_icon(text);
     PadButton buttons[2];
     const char *description;
@@ -5201,6 +5306,7 @@ static void shortcut_state_tinted(Rect rect,const char *text,const char *transla
     int pad=icon ? icon_size+14 : 10;
     if (!count) label(rect.x+pad,rect.y+(rect.h-14)/2,rect.w-pad-8,2,ink,translated);
     else draw_pad_hint_resolved(rect.x+pad,rect.y+(rect.h-22)/2,rect.w-pad-8,text,translated,focused);
+    material_content_end(clip);
 }
 static void shortcut_state_resolved(Rect rect,const char *text,const char *translated,bool focused)
 {
@@ -5231,8 +5337,10 @@ static void shortcut_id(Rect rect,CcTextId id)
 static void direction_button(Rect rect,bool forward)
 {
     glossy_button_state(rect,false);
+    const unsigned clip=material_content_begin(rect,solid_style,true,false,0);
     const PadButton key=forward?PAD_RIGHT:PAD_LEFT;
     draw_pad_button(rect.x+(rect.w-pad_width(key))/2,rect.y+(rect.h-22)/2,key,pad_colors(false));
+    material_content_end(clip);
 }
 
 /* The outer arrows of the game context are actually shoulder actions;
@@ -5241,11 +5349,13 @@ static void direction_button(Rect rect,bool forward)
 static void save_game_shoulder(Rect rect,bool forward,bool enabled)
 {
     card(rect,border,enabled?beige:cream);
+    const unsigned clip=material_content_begin(rect,solid_style,false,false,0);
     const PadButton key=forward?PAD_R:PAD_L;
     if(visible_pad_button(key))
         draw_pad_button(rect.x+(rect.w-pad_width(key))/2,rect.y+(rect.h-22)/2,key,
                         pad_colors(false));
     else draw_touch_chevron(rect.x+rect.w/2,rect.y+rect.h/2,forward,enabled?ink:muted);
+    material_content_end(clip);
 }
 
 static void small_picture(int x, int y, int size, const uint32_t *pixels, Icon fallback)
@@ -5271,10 +5381,12 @@ static bool resident_cover_blit(int x,int y,int side,const uint32_t *src,bool op
     if(left<0)left=0;if(top<0)top=0;if(right>WIDTH)right=WIDTH;if(bottom>HEIGHT)bottom=HEIGHT;
     if(left>=right || top>=bottom)return true;
     for(int row=top;row<bottom;++row){
-        uint32_t *dst=canvas+(size_t)row*WIDTH+left;
-        const uint32_t *p=src+(size_t)(row-y)*side+left-x;
-        if(opaque)memcpy(dst,p,(size_t)(right-left)*sizeof(uint32_t));
-        else for(int col=0;col<right-left;++col)if(p[col]&255)dst[col]=p[col];
+        int lo=left,hi=right;
+        if(content_clip.count&&!cc_content_span(&content_clip,row,&lo,&hi))continue;
+        uint32_t *dst=canvas+(size_t)row*WIDTH+lo;
+        const uint32_t *p=src+(size_t)(row-y)*side+lo-x;
+        if(opaque)memcpy(dst,p,(size_t)(hi-lo)*sizeof(uint32_t));
+        else for(int col=0;col<hi-lo;++col)if(p[col]&255)dst[col]=p[col];
     }
     return true;
 }
@@ -6091,6 +6203,7 @@ static void draw_controller_settings(const UiView *view)
     if(!sc_partial_rows)card(panel,border,cream); /* single parent, stationary rim */
     input_doc_pos=(int)sc_open(SC_INPUT_SETTINGS,viewport,1,1,CONTROL_DOC_H-10,0,CONTROL_DOC_H-10+CONTROL_DOC_RANGE,(size_t)input_doc_pos);
     if(!sc_paint)sc_clip=pane_rect(pane_wide,viewport);
+    const unsigned panel_clip=material_content_begin(pane_rect(pane_wide,panel),solid_style,false,false,0);
     const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
     shared_controls_headings(pane_x(pane_wide,168+CONTROL_DOC_INSET),145-input_doc_pos,pane_x(pane_wide,822-CONTROL_DOC_INSET)-pane_x(pane_wide,168+CONTROL_DOC_INSET),p,cc_language_mode(),145,425);
     for(unsigned i=0;i<CONTROL_OPTION_COUNT;++i){
@@ -6099,6 +6212,7 @@ static void draw_controller_settings(const UiView *view)
         shared_control_tile(pane_rect(pane_wide,r),p,view->settings_selected==i, i,control_prefs,
             (notch_options&NOTCH_REDUCE_MOTION)!=0,view->gamepad_control,cc_language_mode(),solid_style);
     }
+    material_content_end(panel_clip);
     sc_close();
     if(sc_partial_rows)return;
     /* Shared scrollbar is drawn once by the HUD. No second baked rail. */
@@ -6158,6 +6272,7 @@ static void draw_sound_settings(const UiView *view){
     if(!sc_partial_rows)card(sound_viewport,border,cream); /* one surface; all sound groups are internal */
     sound_pos=(int)sc_open(SC_SETTINGS_OTHER,sound_viewport,1,1,sound_viewport.h,0,sound_viewport.h+SOUND_DOC_RANGE,(size_t)sound_pos);
     if(!sc_paint)sc_clip=pane_rect(pane_wide,sound_viewport);
+    const unsigned panel_clip=material_content_begin(pane_rect(pane_wide,sound_viewport),solid_style,false,false,0);
     const int sy=sound_pos;
     const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
     const CcTextId heads[]={CC_TX_SOUND_PLAYBACK,CC_TX_JUKEBOX_0907,CC_TX_EFFECTS_0383,CC_TX_SOUND_SECTION_OUTPUT};
@@ -6223,7 +6338,7 @@ static void draw_sound_settings(const UiView *view){
             action_icon(r.x+15,r.y+20,2,ICON_SPEAKER,accent);
             fit_label(r.x+46,r.y+7,r.w-124,2,ink,cc_text(CC_TX_SOUND_SHARED_TITLE));
             fit_label(r.x+46,r.y+33,r.w-124,1,muted,cc_text(audio_shared_playback()?CC_TX_AUDIO_SHARED_ON:CC_TX_AUDIO_SHARED_OFF));
-            setting_switch((Rect){actual.x+actual.w-66,actual.y+(actual.h-28)/2,52,28},p,audio_shared_playback(),true);
+            setting_switch_keyed((Rect){actual.x+actual.w-66,actual.y+(actual.h-28)/2,52,28},p,audio_shared_playback(),true,0);
         }else if(i==9){
             settings_panel_tile(actual,p,focus,ICON_SPEAKER,cc_text(CC_TX_SOUND_BANK_TITLE),bank_names[audio_effect_bank()%4]);
         }else if(i==12){
@@ -6238,6 +6353,7 @@ static void draw_sound_settings(const UiView *view){
             draw_pad_button(r.x+582,r.y+13,PAD_RIGHT,pad_colors(false));
         }
     }
+    material_content_end(panel_clip);
     sc_close();
     if(sc_partial_rows)return;
     shortcut_id(sound_back,CC_TX_B_BACK_0208);
@@ -6963,7 +7079,7 @@ static void notch_option_panel_row(Rect logical,const Palette *p,bool focus,unsi
     const bool on=i<6?!(notch_options&(1u<<i)):!!(notch_options&NOTCH_REDUCE_MOTION);
     settings_panel_row(r,p,focus,(i%2)==0 || i<6);
     setup_copy((Rect){r.x+12,r.y+3,r.w-86,r.h-6},2,p->text,name,false);
-    if(i<7)setting_switch((Rect){r.x+r.w-65,r.y+(r.h-28)/2,52,28},p,on,true);
+    if(i<7)setting_switch_keyed((Rect){r.x+r.w-65,r.y+(r.h-28)/2,52,28},p,on,true,i);
     else draw_pad_button_as(r.x+r.w-39,r.y+(r.h-24)/2,PAD_A,(PadColors){p->panel,p->primary,p->text},render_wiimote?CONTROL_WIIU:control_prefs.style);
 }
 #include "online_export_settings.inc"
@@ -7007,6 +7123,7 @@ static void draw_settings(const UiView *view)
             if(!sc_partial_rows)card(panel,border,cream); /* one parent for all three groups */
             const int offset=(int)sc_open(SC_SETTINGS,panel,1,1,SETTINGS_DOC_H,0,SETTINGS_DOC_END,settings_top(view));
             if(!sc_paint)sc_clip=panel;
+            const unsigned panel_clip=material_content_begin(panel,solid_style,false,false,0);
             const CcTextId headings[]={CC_TX_ROOT_EXPERIENCE,CC_TX_ROOT_NETWORK_DATA,CC_TX_SYSTEM_0980};
             for(unsigned h=0;h<3;h++){
                 const int y=SETTINGS_DOC_TOP+SETTINGS_PAD+(int)h*SETTINGS_GROUP_H-offset;
@@ -7019,6 +7136,7 @@ static void draw_settings(const UiView *view)
                 const unsigned id=proto_settings_order[i];
                 settings_panel_tile(r,p,view->settings_selected==id&&!view->workspace_nav,icons[id],titles[id],sub[id]);
             }
+            material_content_end(panel_clip);
             sc_close();
             if(sc_partial_rows)return;
             if(view->settings_notice[0])fit_label(panel.x+118,444,panel.w-126,1,muted,view->settings_notice);
@@ -7033,6 +7151,7 @@ static void draw_settings(const UiView *view)
             if(!sc_partial_rows)card(viewport,border,cream); /* one scrolling appearance document */
             appearance_pos=(int)sc_open(SC_APPEARANCE,viewport,1,1,APP_DOC_HEIGHT,0,APP_DOC_HEIGHT+APP_DOC_RANGE,(size_t)appearance_pos);
             if(!sc_paint)sc_clip=pane_rect(pane_wide,viewport);
+            const unsigned panel_clip=material_content_begin(pane_rect(pane_wide,viewport),solid_style,false,false,0);
             appearance_heading(APP_COLOR_HEADING-appearance_pos,CC_TX_STYLE_COLORS);
             for(unsigned i=0;i<THEME_COUNT;i++){
                 Rect r=app_display(theme_card(i),appearance_pos);const Palette *p=appearance_material_palette(i,dark_mode,solid_style);
@@ -7104,6 +7223,7 @@ static void draw_settings(const UiView *view)
                 shared_pattern_tile(pane_rect(pane_wide,tile),wall_palette,solid_style,i,i==current_pattern,
                     view->settings_selected==APPEARANCE_PATTERN_FIRST+i,cc_language_mode());
             }
+            material_content_end(panel_clip);
             sc_close();
             if(sc_partial_rows)return;
         } else {
@@ -7117,6 +7237,7 @@ static void draw_settings(const UiView *view)
             if(!sc_partial_rows)card(notch_doc_viewport,border,cream);
             notch_doc_pos=(int)sc_open(SC_SETTINGS_OTHER,notch_doc_viewport,1,1,NOTCH_DOC_H,0,NOTCH_DOC_H+NOTCH_DOC_RANGE,(size_t)notch_doc_pos);
             if(!sc_paint)sc_clip=pane_rect(pane_wide,notch_doc_viewport);
+            const unsigned panel_clip=material_content_begin(pane_rect(pane_wide,notch_doc_viewport),solid_style,false,false,0);
             const int heads[]={NOTCH_HEAD_A,NOTCH_HEAD_B};
             const CcTextId captions[]={CC_TX_STAGES_INDICATORS_AND_DEVICES_0453,CC_TX_CONTROLS_GENERAL};
             for(unsigned h=0;h<2;h++){
@@ -7134,6 +7255,7 @@ static void draw_settings(const UiView *view)
                 action_icon(sim.x+12,sim.y+12,2,ICON_PLAY,accent);
                 fit_label(sim.x+39,sim.y+12,sim.w-54,2,ink,cc_text(CC_TX_A_TRY_NOTCH_SIMULATION_0078));
             }
+            material_content_end(panel_clip);
             sc_close();
             if(sc_partial_rows)return;
         }
@@ -7489,6 +7611,7 @@ static void save_context_backdrop(void)
 static void draw_saved_shelf_card(Rect box,bool grid,const SaveItem *game,bool focused,bool favorite,const Palette *demo_palette,Icon demo_icon){
     const uint32_t fill=focused?beige:cream;
     card(box,focused?accent:border,fill);
+    unsigned saved_clip=material_content_begin(box,solid_style,false,focused,1);
         if(grid) {
             Rect art={box.x+(box.w-58)/2,box.y+9,58,58};
             if(demo_palette){pill(art,9,demo_palette->primary);action_icon(art.x+17,art.y+17,3,demo_icon,demo_palette->base);}
@@ -7513,6 +7636,7 @@ static void draw_saved_shelf_card(Rect box,bool grid,const SaveItem *game,bool f
             draw_save_game_title(box,box.y+156,box.y+189,game);
             if(favorite)draw_favorite_star(box.x+box.w-25,box.y+10);
         } else skeleton_card(box,false);
+    material_content_end(saved_clip);
 }
 
 static void draw_proto_saves(const UiView *view)
@@ -8973,9 +9097,12 @@ static void draw_rail_ticket(const UiView *v,Rect r,bool open){
     /* Same paper as the rail: blend the left shoulder into the card instead
        of layering a second tinted handle over it. A perforated seam remains. */
     const uint32_t rail_fill=solid_style==MATERIAL_ENAMEL?beige:cream;
-    pill((Rect){r.x-6,r.y,r.w+6,r.h},10,open?accent:border);
-    pill((Rect){r.x-6,r.y+1,r.w+5,r.h-2},9,rail_fill);
-    if(open)horizontal(r.x-6,r.y+1,7,rail_fill);
+    const Rect face={r.x-6,r.y,r.w+6,r.h};
+    const int radius=material_radius(face,solid_style,true);
+    surface_shadow_profile(face,radius,false,dark_mode,solid_style);
+    material_face(face,open?accent:border,rail_fill,cream,solid_style,dark_mode,true,open);
+    if(open)horizontal(r.x-6,r.y+r.h/2,6,rail_fill);
+    const unsigned clip=material_content_begin(face,solid_style,true,open,0);
     for(int y=r.y+8;y<r.y+r.h-8;y+=7)
         pill((Rect){r.x+3,y,2,4},1,icon_mix(cream,muted,150));
     const int mid=r.x+r.w/2+1;
@@ -8989,7 +9116,7 @@ static void draw_rail_ticket(const UiView *v,Rect r,bool open){
     }
     const PadButton key=v->wiimote_control?PAD_PLUS:PAD_ZL;
     draw_pad_button(r.x+(r.w-pad_width(key))/2,r.y+r.h/2-11,key,pad_colors(open));
-
+    material_content_end(clip);
 }
 #include "elastic_rail.h"
 static NavMark nav_selection,nav_cursor;
@@ -9005,22 +9132,30 @@ static void nav_sync(const UiView *view,unsigned active,uint64_t ms,bool visible
 }
 static Rect nav_mark_rect(ElasticRail k,int slide){
     int top=(int)(k.top+.5f),bottom=(int)(k.bottom+.5f);
-    return (Rect){5+slide,top,153,bottom-top};
+    const Rect row=proto_nav_row(0);return (Rect){row.x+slide,top,row.w,bottom-top};
 }
 static bool nav_pointer_owns_outline(const UiView *view){
     return view->controller_pointer.visible&&hover_id<=UI_NAV0&&hover_id>=UI_NAV0-7;
 }
-static void nav_outline_cpu(Rect r){
-    if(r.h<10)return;
-    for(int i=0;i<2;++i){
-        horizontal(r.x+6,r.y+i,r.w-12,accent);
-        horizontal(r.x+6,r.y+r.h-1-i,r.w-12,accent);
-        for(int y=r.y+6;y<r.y+r.h-6;++y){hud_pixel(r.x+i,y,accent,255);hud_pixel(r.x+r.w-1-i,y,accent,255);}
+/* One material outline for CPU and GPU, matching the actual selected bezel.
+ * This is cursor focus only; the darker animated mark remains the active page. */
+static unsigned nav_outline(SDL_Renderer *out,Rect r){
+    if(r.h<10)return 0;
+    HcStroke strokes[4];const int count=hc_strokes(solid_style,0,0,strokes);
+    const int radius=material_radius(r,solid_style,true);
+    unsigned calls=0;
+    for(int k=0;k<count;++k){
+        HcPoint v[HC_POINTS];HcStroke stroke=strokes[k];
+        const int n=hc_material_contour(r,radius,stroke.inset,solid_style==MATERIAL_ENAMEL,v);
+        if(n<2)continue;
+        uint32_t tone=hover_stroke_color(stroke);
+        if(out){
+            SDL_Point p[HC_POINTS];for(int i=0;i<n;++i)p[i]=(SDL_Point){v[i].x,v[i].y};
+            SDL_SetRenderDrawColor(out,tone>>24,tone>>16,tone>>8,stroke.opacity);
+            SDL_RenderDrawLines(out,p,n);++calls;
+        }else for(int i=1;i<n;++i)hud_line(NULL,v[i-1].x,v[i-1].y,v[i].x,v[i].y,tone,stroke.opacity);
     }
-    for(int j=0;j<5;++j){
-        int x=5-j;hud_pixel(r.x+x,r.y+j,accent,210);hud_pixel(r.x+r.w-1-x,r.y+j,accent,210);
-        hud_pixel(r.x+x,r.y+r.h-1-j,accent,210);hud_pixel(r.x+r.w-1-x,r.y+r.h-1-j,accent,210);
-    }
+    return calls;
 }
 static void draw_workspace_rail(const UiView *view,unsigned active)
 {
@@ -9042,28 +9177,34 @@ static void draw_workspace_rail(const UiView *view,unsigned active)
         if(!capture)nav_sync(view,active,ms,true);
         ElasticRail mark=capture?nav_mark_target((int)active):nav_mark_frame(&nav_selection,ms,NAV_SELECTION_MS);
         Rect r=nav_mark_rect(mark,slide);
-        pill(r,9,icon_mix(rail_fill,0x000000FF,nav_dark_alpha()));
+        uint32_t fill=icon_mix(rail_fill,0x000000FF,nav_dark_alpha());
+        const int radius=material_radius(r,solid_style,true);
+        if(retro)retro_fill(r,radius,fill);else pill(r,radius,fill);
     }
     const char *names[]={cc_text(CC_TX_HOME_0516),cc_text(CC_TX_LAN_1243),cc_text(CC_TX_CLOUD_0713),cc_text(CC_TX_SAVED_GAMES_0481),cc_text(CC_TX_STORAGE_0157),cc_text(CC_TX_GALLERY_0471),cc_text(CC_TX_ACTIVITY_0139),cc_text(CC_TX_SETTINGS_0154)};
     for(unsigned i=0;i<8;++i) {
         Rect rect=proto_nav_row(i);rect.x+=slide;
         /* One optical centerline for all eight entries; SD is not a smaller text row. */
-        proto_glyph((Rect){rect.x+3,rect.y+(rect.h-23)/2,23,23},proto_icons[i],24,ink);
-        const int tx=rect.x+28,tw=rect.w-29;
+        const unsigned clip=material_content_begin(rect,solid_style,true,false,0);
+        proto_glyph((Rect){rect.x+6,rect.y+(rect.h-23)/2,23,23},proto_icons[i],24,ink);
+        const int tx=rect.x+34,tw=rect.w-41;
         if(!draw_font_mode(body_font,tx,rect.y,tw,rect.h,ink,names[i],false,true)){
             const int fs=strlen(names[i])*12u>(unsigned)tw?1:2;
             label(tx,rect.y+(rect.h-7*fs)/2,tw,fs,ink,names[i]);
         }
+        material_content_end(clip);
     }
     if((!renderer||capture)&&view->workspace_nav&&!nav_pointer_owns_outline(view)){
         ElasticRail focus=capture?nav_mark_target((int)view->workspace_cursor):nav_mark_frame(&nav_cursor,ms,NAV_FOCUS_MS);
-        nav_outline_cpu(nav_mark_rect(focus,slide));
+        nav_outline(NULL,nav_mark_rect(focus,slide));
     }
     if(!compact_drawer){
         Rect toggle=proto_nav_toggle;toggle.x+=slide;
         card(toggle,view->workspace_nav?accent:border,view->workspace_nav?beige:cream);
-        draw_pad_button(slide+11,448,view->wiimote_control?PAD_PLUS:PAD_ZL,pad_colors(view->workspace_nav));
-        fit_label(slide+48,452,101,1,ink,cc_text(CC_TX_NAVIGATION_0625));
+        const unsigned clip=material_content_begin(toggle,solid_style,false,view->workspace_nav,0);
+        draw_pad_button(toggle.x+7,448,view->wiimote_control?PAD_PLUS:PAD_ZL,pad_colors(view->workspace_nav));
+        fit_label(toggle.x+45,452,toggle.w-52,1,ink,cc_text(CC_TX_NAVIGATION_0625));
+        material_content_end(clip);
     }
     if(compact_drawer)draw_rail_ticket(view,rail_tab(),true);
     if(view->notch_demo)draw_sim_lock(view);
@@ -11253,19 +11394,24 @@ static void draw_launcher(const UiView *view)
     if(view->history){draw_activity(view);return;}
     draw_proto_shell(view,0);
     const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
-    const HomeHeroSurface hero=launcher_hero_surface(home_hero_box(compact_drawer),p);
+    const Rect hero_rect=home_hero_box(compact_drawer);
+    const HomeHeroSurface hero=launcher_hero_surface(hero_rect,p);
+    unsigned hero_clip=material_content_begin(hero_rect,solid_style,false,false,2);
     setup_copy(hero.kicker,1,p->primary,cc_text(CC_TX_WII_U_BACKUP_STATION_1095),false);
     setup_copy(hero.title,3,p->text,cc_text(CC_TX_YOUR_SAVES_SAFE_1034),false);
     setup_copy(hero.detail,1,p->secondary,cc_text(CC_TX_HOME_TAGLINE),false);
-    draw_home_mark(hero.mark,p);
+    draw_home_mark(hero.mark,p);material_content_end(hero_clip);
     const char *titles[]={cc_text(CC_TX_LAN_CONNECTION_0298),cc_text(CC_TX_CLOUD_0713),cc_text(CC_TX_SAVED_GAMES_0481),cc_text(CC_TX_STORAGE_0157),cc_text(CC_TX_ACTIVITY_0139),cc_text(CC_TX_SETTINGS_0154)};
     const char *details[]={cc_text(CC_TX_HOME_CONNECT),cc_text(CC_TX_HOME_DRIVE),cc_text(CC_TX_HOME_SAVES),
         cc_text(CC_TX_HOME_STORAGE),cc_text(CC_TX_HOME_ACTIVITY),cc_text(CC_TX_HOME_SETTINGS)};
     for(unsigned i=0;i<HOME_TILES;i++){
-        const HomeTileSurface skin=launcher_tile_surface(home_tile(i),p,i==view->home_selected);
+        const Rect tile=home_tile(i);
+        const HomeTileSurface skin=launcher_tile_surface(tile,p,i==view->home_selected);
+        unsigned tile_clip=material_content_begin(tile,solid_style,false,i==view->home_selected,2);
         draw_home_illustration(i,&skin,p);
         setup_copy(skin.title,3,p->text,titles[i],false);
         setup_copy(skin.detail,1,p->secondary,details[i],false);
+        material_content_end(tile_clip);
     }
     draw_notch(view);
 }
@@ -12744,19 +12890,19 @@ static void draw_pointer_os(OSScreenID screen,const UiView *view,uint32_t *work,
         pointer_fx_live_presented=!reduce && pointer_pending_animation(&pointer_fx,now);
     }
     if(!cursor.visible || (!tv && view->rest_display.phase!=REST_DISPLAY_LIVE))return;
-    hover_phase_painted=hc_phase(hover_started,now,reduce);
+    hover_phase_painted=solid_style==MATERIAL_ENAMEL?0:hc_phase(hover_started,now,reduce);
     if(hover_id!=UI_NONE && hover_box.w>=5 && hover_box.h>=5){
-        for(int k=0;k<(hover_phase_painted?4:3);k++){
-            int inset=k==3?3+(int)(hover_phase_painted/2):k;
-            unsigned opacity=k==3?(15-hover_phase_painted)*(control_prefs.hover==1?8:14):
-                k==2?(control_prefs.hover==1?54:126):k==1?(control_prefs.hover==1?148:224):(control_prefs.hover==1?210:255);
-            HcPoint pts[HC_POINTS];int n=hc_contour(hover_box,hover_radius,inset,pts);
+        HcStroke strokes[4];const int count=hc_strokes(solid_style,control_prefs.hover,hover_phase_painted,strokes);
+        for(int k=0;k<count;k++){
+            HcStroke stroke=strokes[k];
+            HcPoint pts[HC_POINTS];int n=hc_material_contour(hover_box,hover_radius,stroke.inset,hover_stepped,pts);
+            const uint32_t tone=hover_stroke_color(stroke);
             for(int i=1;i<n;i++){
                 int x=pts[i-1].x,y=pts[i-1].y,endx=pts[i].x,endy=pts[i].y;
                 int dx=abs(endx-x),sx=x<endx?1:-1,dy=-abs(endy-y),sy=y<endy?1:-1,e=dx+dy;
                 while(x!=endx||y!=endy){
                     if(x>=hover_clip.x&&x<hover_clip.x+hover_clip.w&&y>=hover_clip.y&&y<hover_clip.y+hover_clip.h)
-                        pointer_os_pixel(screen,work,stride,x,y,accent,opacity);
+                        pointer_os_pixel(screen,work,stride,x,y,tone,stroke.opacity);
                     int e2=2*e;if(e2>=dy){e+=dy;x+=sx;}if(e2<=dx){e+=dx;y+=sy;}
                 }
             }
@@ -14078,7 +14224,7 @@ static void draw_up_layer(const UiView *v){
                 settings_panel_row(r,theme,focus,true);
                 action_icon(r.x+12,r.y+13,2,icons[i],accent);
                 setup_copy((Rect){r.x+42,r.y+3,r.w-112,r.h-6},2,ink,cc_text(ids[i]),false);
-                setting_switch((Rect){r.x+r.w-64,r.y+(r.h-28)/2,52,28},theme,p->automatic,true);
+                setting_switch_keyed((Rect){r.x+r.w-64,r.y+(r.h-28)/2,52,28},theme,p->automatic,true,0);
             }else{
                 settings_panel_choice(r,theme,focus,false,true);
                 action_icon(r.x+12,r.y+13,2,icons[i],accent);
@@ -14136,8 +14282,29 @@ static void draw_restore_feedback(const UiView *view,const DriveView *d)
 }
 
 #include "online_export_modal.inc"
+static unsigned switch_scene(const UiView *view)
+{
+    if(view->setup.active)return view->setup.step==SETUP_CONTROLS?100u:0u;
+    if(view->update_layer)return 200u+(unsigned)view->update_layer;
+    if(view->settings_open&&!view->resting&&!view->queue_open&&!view->alerts_modal&&!view->offer_open)return 1u+view->settings_page;
+    return 0;
+}
+static bool switch_paint_due(const UiView *view,OSTime now){
+    if(!switch_context||switch_context!=switch_scene(view)||switch_reduced)return false;
+    const uint64_t ms=OSTicksToMilliseconds(now);
+    for(unsigned i=0;i<CC_SWITCH_COUNT;++i)if(cc_switch_due(&switch_motion[i],ms))return true;
+    return false;
+}
 static void draw_screen(const UiView *view)
 {
+    /* Every full scene starts without an inherited content mask. A scoped
+       clip is balanced locally after the surface and all its contents. */
+    content_clip.count=0;
+    if(!capture){
+        unsigned context=switch_scene(view);
+        if(context!=switch_context){memset(switch_motion,0,sizeof switch_motion);switch_context=context;}
+        switch_reduced=view->setup.active?view->setup.prefs.reduce!=0:(notch_options&NOTCH_REDUCE_MOTION)!=0;
+    }
 #ifndef CREAM_PERF_BASELINE
     if(!capture)cloud_skeleton_count=0;
 #endif
@@ -14501,13 +14668,14 @@ bool ui_animating(const UiView *view)
     if(sd_software && settings_axis_software && !reduce_hud && view->settings_open && !view->resting &&
        !view->queue_open && !view->alerts_modal && !view->offer_open &&
        (unsigned)OSTicksToMilliseconds(now)/180u!=settings_axis_painted)return true;
+    if(switch_paint_due(view,now) && now-last_present>=OSMillisecondsToTicks(renderer?26:40))return true;
     if(sd_scan_animating(view) && now-last_present>=OSMillisecondsToTicks(65))return true;
     if(sd_reveal_due(view,now))return true;
     const WiiPointerCursor ir=view->controller_pointer;
     const uint64_t pointer_ms=OSTicksToMilliseconds(now);
     wii_fx_update(&pointer_fx,ir,pointer_ms);
     const bool pointer_motion_due=!reduce_hud && pointer_pending_animation(&pointer_fx,pointer_ms);
-    if((hover_dirty || (ir.visible && hover_id!=UI_NONE && hc_phase(hover_started,pointer_ms,reduce_hud)!=hover_phase_painted) || ir.visible!=pointer_presented.visible ||
+    if((hover_dirty || (ir.visible && hover_id!=UI_NONE && (solid_style==MATERIAL_ENAMEL?0:hc_phase(hover_started,pointer_ms,reduce_hud))!=hover_phase_painted) || ir.visible!=pointer_presented.visible ||
         (ir.visible && (ir.x!=pointer_presented.x || ir.y!=pointer_presented.y ||
                        ir.grabbing!=pointer_presented.grabbing || ir.held!=pointer_presented.held || ir.pressed_ms!=pointer_presented.pressed_ms)) ||
         pointer_motion_due || pointer_motion_due!=pointer_fx_live_presented) &&
@@ -14891,7 +15059,7 @@ static void draw_frame(const UiView *view, bool redraw)
 bool ui_ready(void) {return true;}
 void ui_draw(const UiView *view) { video_present_picture();draw_frame(notch_preview_view(view), true); }
 void ui_animate(const UiView *view) { video_present_picture();draw_frame(notch_preview_view(view),!renderer || (view->settings_open&&view->settings_page==UI_NOTCH_PREVIEW_PAGE) || lan_probe_repaint ||
-    notch_motion_repaint || rest_repaint || cloud_trash_visible(view) || sd_scan_animating(view) || sd_reveal_due(view,OSGetSystemTime())); }
+    notch_motion_repaint || rest_repaint || cloud_trash_visible(view) || sd_scan_animating(view) || sd_reveal_due(view,OSGetSystemTime()) || switch_paint_due(view,OSGetSystemTime())); }
 
 void ui_idle(const UiView *view)
 {
@@ -15181,10 +15349,11 @@ static unsigned lan_render_dot(SDL_Renderer *output,int x,int y,int t,bool faile
 }
 static unsigned nav_fill_gpu(SDL_Renderer *out,Rect r,unsigned alpha){
     if(r.h<=0)return 0;
-    const int radius=r.h<18?r.h/2:9;
-    SDL_Rect spans[19];unsigned n=0;
+    const int radius=material_radius(r,solid_style,true);
+    SDL_Rect spans[65];unsigned n=0;
     for(int y=0;y<radius;++y){
-        int x=radius-(int)sqrtf((float)(radius*radius-(radius-y)*(radius-y)));
+        int x=solid_style==MATERIAL_ENAMEL?retro_inset(radius,y):
+            radius-(int)sqrtf((float)(radius*radius-(radius-y)*(radius-y)));
         spans[n++]=(SDL_Rect){r.x+x,r.y+y,r.w-2*x,1};
         if(r.h-1-y!=y)spans[n++]=(SDL_Rect){r.x+x,r.y+r.h-1-y,r.w-2*x,1};
     }
@@ -15210,13 +15379,7 @@ static unsigned draw_nav_led(SDL_Renderer *out,const UiView *v,OSTime now)
        If an IR cursor is over the menu, its existing contour owns the outline. */
     if(v->workspace_nav&&nav_cursor.ready&&!nav_pointer_owns_outline(v)){
         Rect r=nav_mark_rect(nav_mark_frame(&nav_cursor,ms,NAV_FOCUS_MS),slide);
-        if(r.h>=10){
-            SDL_SetRenderDrawColor(out,accent>>24,accent>>16,accent>>8,255);
-            SDL_Rect spans[]={{r.x+5,r.y,r.w-10,2},{r.x+5,r.y+r.h-2,r.w-10,2},
-                {r.x,r.y+5,2,r.h-10},{r.x+r.w-2,r.y+5,2,r.h-10},
-                {r.x+2,r.y+2,3,3},{r.x+r.w-5,r.y+2,3,3},{r.x+2,r.y+r.h-5,3,3},{r.x+r.w-5,r.y+r.h-5,3,3}};
-            SDL_RenderFillRects(out,spans,sizeof(spans)/sizeof(spans[0]));++calls;
-        }
+        calls+=nav_outline(out,r);
     }
     SDL_SetRenderDrawBlendMode(out,mix);return calls;
 }
@@ -16478,7 +16641,7 @@ void ui_animate(const UiView *view)
         if(demo_due)demo_refresh=now;
         bool header_motion=(notch_header_changed && now-notch_header_changed<OSMillisecondsToTicks(330)) || (notch_cells_changed && now-notch_cells_changed<OSMillisecondsToTicks(330));
         bool storage_due=(sd_scan_animating(view)&&now-last_present>=OSMillisecondsToTicks(65))||sd_reveal_due(view,now);
-        gpu_frame(view,header_motion || demo_due || lan_probe_scene_changed || notch_motion_repaint || rest_repaint || storage_due);
+        gpu_frame(view,header_motion || demo_due || lan_probe_scene_changed || notch_motion_repaint || rest_repaint || storage_due || switch_paint_due(view,now));
     }
     else {video_present_picture();draw_frame(view,update_motion_mode(view)==UP_MOTION_NONE);}
     sc_nav.active=false;

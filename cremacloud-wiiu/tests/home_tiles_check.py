@@ -19,6 +19,8 @@ base=r'''
 #include "appearance_theme.h"
 enum{WIDTH=854,HEIGHT=480,CAPTURE_STRIDE=WIDTH*3};
 typedef struct{int x,y,w,h;}Rect;
+#include "material_clip.h"
+static CcContentClip content_clip;
 #include "home_layout.h"
 static uint32_t canvas[WIDTH*HEIGHT],accent,background,beige,border;
 static bool sc_frame_only,dark_mode,material_shadow_skip,compact_drawer;
@@ -30,6 +32,7 @@ static bool sc_point(int x,int y){return x>=sc_clip.x&&x<sc_clip.x+sc_clip.w&&y>
 static void horizontal(int x,int y,int w,uint32_t c){
     if(y<sc_clip.y||y>=sc_clip.y+sc_clip.h||w<=0)return;
     int end=x+w;if(x<sc_clip.x)x=sc_clip.x;if(end>sc_clip.x+sc_clip.w)end=sc_clip.x+sc_clip.w;
+    if(content_clip.count&&!cc_content_span(&content_clip,y,&x,&end))return;
     for(;x<end;x++){canvas[y*WIDTH+x]=c;++writes;}
 }
 static void paint(uint32_t tone){for(int i=0;i<WIDTH*HEIGHT;i++)canvas[i]=tone;}

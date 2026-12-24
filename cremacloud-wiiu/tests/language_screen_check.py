@@ -46,6 +46,8 @@ enum {SETTINGS_SECTION_H=36};
 #define shortcut_id(...) ((void)0)
 #define draw_direction_caption(...) ((void)0)
 #define setup_outline(...) ((void)0)
+#define material_content_begin(...) 0u
+#define material_content_end(...) ((void)0)
 static void setup_copy(Rect r,int size,uint32_t col,const char *val,bool center){(void)center;fit_label(r.x,r.y,r.w,size,col,val);}
 '''
 # Exercise the production controller-count function, not its spelling or whether
