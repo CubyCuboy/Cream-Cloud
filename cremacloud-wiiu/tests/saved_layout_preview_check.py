@@ -25,7 +25,9 @@ settings_events = between(main,
     "        if(view.settings_open && view.settings_page==UI_UPDATE_PAGE && !view.queue_open &&")
 assert "return saved_layout_hit(view->saved_preview_grid,view->saved_preview_cursor,x,y);" in ui
 assert "if(page==UI_SAVE_LAYOUT_PAGE){draw_saved_layout(view);return;}" in ui
-assert "transition_local=saved_preview_change?7:" in ui
+transition=next(line for line in ui.splitlines() if "transition_local=" in line and "saved_preview_change?7:" in line)
+assert "saved_preview_change?7:" in transition
+assert "transition_local==7){Rect r=saved_display(saved_layout_frame)" in ui
 assert "view.settings_open && view.settings_page==UI_SAVE_LAYOUT_PAGE && !view.queue_open &&" in main
 preview_render = between(ui, "static void draw_saved_layout(", "enum { UPDATE_NOTES_WIDTH")
 assert "draw_saved_shelf_card(saved_layout_card(i,grid)" in preview_render and "draw_saved_shelf_heading(view,true)" in preview_render
