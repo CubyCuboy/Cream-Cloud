@@ -1468,7 +1468,7 @@ static bool begin_save_scope(unsigned action,bool fixed)
     if(!saves_export_info(view.game_selected,&game) || !saves_select_game(view.game_selected))return false;
     view.profile_selected=0;
     view.transfer=(UiTransfer){.page=TRANSFER_SCOPE,.fixed_action=fixed,.action=action,
-       .scope_required=true,.scope_title=game.title_id,.scope_usb=game.usb};
+       .scope_required=true,.scope_favorite_pending=true,.scope_title=game.title_id,.scope_usb=game.usb};
     return true;
 }
 
@@ -3836,7 +3836,7 @@ int main(int argc, char **argv)
         }
 
         if (!view.resting && !view.music_remove && !(view.settings_open && view.settings_page==UI_UPDATE_PAGE) &&
-            !(view.cloud_workspace && drive_view()->linked) && (buttons & VPAD_BUTTON_PLUS) && !action_plus && !view.queue_open && !view.lan_ip_open && !(view.gallery&&view.media_detail) && !view.save_search && !view.drive_rename_open) {
+            !(view.cloud_workspace && drive_view()->linked) && !(view.saved && view.save_accounts && !view.account_panel && view.transfer.page==TRANSFER_NONE) && (buttons & VPAD_BUTTON_PLUS) && !action_plus && !view.queue_open && !view.lan_ip_open && !(view.gallery&&view.media_detail) && !view.save_search && !view.drive_rename_open) {
             view.offer_open = view.queue_open = view.settings_open = false;
             view.target = NULL;
             view.connections_open = false;
@@ -5476,7 +5476,7 @@ int main(int argc, char **argv)
                     saves_filter_account(0,view.query);
                 }
                 view.save_accounts = accounts;
-                if (accounts) saves_prefetch_accounts();
+                if (accounts) {view.account_selected=0;view.account_favorite_pending=true;saves_prefetch_accounts();}
                 view.save_control = 0;
                 audio_play(SOUND_OPEN);
                 buttons = 0;
@@ -5487,11 +5487,27 @@ int main(int argc, char **argv)
                 char names[12][64];
                 size_t total = saves_accounts(ids, names);
                 size_t count = total > 1 ? total + 1 : total;
+                if(view.account_favorite_pending && !saves_loading()){
+                    uint32_t favored=saves_favorite_account();
+                    if(favored)for(size_t i=0;i<total;++i)if(ids[i]==favored){view.account_selected=i;break;}
+                    view.account_favorite_pending=false;dirty=true;
+                }
                 if (view.account_selected >= count) view.account_selected = 0;
                 if (hit == UI_BACK || (buttons & VPAD_BUTTON_B)) {
                     view.save_accounts = false;
                     audio_play(SOUND_BACK);
                     dirty = true;
+                } else if (view.account_selected<total &&
+                           (hit==UI_ACCOUNT_FAVORITE || (buttons&VPAD_BUTTON_PLUS))) {
+                    uint32_t id=ids[view.account_selected];
+                    bool removing=saves_favorite_account()==id;
+                    if(saves_toggle_favorite_account(id)){
+                        audio_play(removing?SOUND_FAVORITE_REMOVE:SOUND_FAVORITE_ADD);
+                    }else{
+                        notify_dock(cc_source(CC_TX_COULD_NOT_SAVE_FAVORITE_ON_SD_0671));
+                        audio_play(SOUND_ERROR);
+                    }
+                    dirty=true;
                 } else if (hit == UI_ACCOUNT_NETWORK || (buttons & VPAD_BUTTON_Y)) {
                     view.account_network = (view.account_network + 1) % 3;
                     audio_play(SOUND_MOVE);
@@ -5577,7 +5593,7 @@ int main(int argc, char **argv)
                     } else if(view.save_control==2) {
                         switch_saved_favorites();dirty=true;
                     } else if(view.save_control==3) {
-                        view.save_accounts=true;view.account_selected=0;view.save_control=0;
+                        view.save_accounts=true;view.account_selected=0;view.save_control=0;view.account_favorite_pending=true;
                         saves_prefetch_accounts();audio_play(SOUND_TAB);dirty=true;
                     } else {hit=UI_SAVE_LOCATION_FILTER;}
                 }
@@ -5607,7 +5623,7 @@ int main(int argc, char **argv)
                 if (hit == UI_TRANSFER || (buttons & VPAD_BUTTON_X) ||
                     (view.multi && (hit == UI_COPY || (buttons & VPAD_BUTTON_PLUS)))) {
                     view.transfer = (UiTransfer){.page = view.multi ? TRANSFER_ACTIONS : TRANSFER_SCOPE,
-                        .selection = view.multi,.scope_choice=view.multi?0:1};
+                        .selection = view.multi,.scope_favorite_pending=!view.multi};
                     buttons = 0;
                     hit = UI_NONE;
                     audio_play(SOUND_OPEN);
@@ -5627,6 +5643,14 @@ int main(int argc, char **argv)
                     audio_play(SOUND_BACK);
                 } else if(!saves_loading() && saves_profile_count()) {
                     size_t n=saves_profile_count();
+                    if(t->scope_favorite_pending){
+                        size_t preferred;
+                        if(saves_favorite_profile(&preferred)){
+                            view.profile_selected=preferred;
+                            t->scope_choice=1; /* Highlight, still require explicit accept and confirmation. */
+                        }else if(view.profile_selected>=n)view.profile_selected=0;
+                        t->scope_favorite_pending=false;dirty=true;
+                    }
                     bool step_prev=hit==UI_SCOPE_PREV || (buttons&VPAD_BUTTON_UP);
                     bool step_next=hit==UI_SCOPE_NEXT || (buttons&VPAD_BUTTON_DOWN);
                     if(step_prev||step_next){

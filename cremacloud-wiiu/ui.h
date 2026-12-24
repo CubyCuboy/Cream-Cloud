@@ -44,7 +44,7 @@ typedef enum { TRANSFER_NONE, TRANSFER_SCOPE, TRANSFER_ACTIONS, TRANSFER_TARGETS
 typedef struct {
     TransferPage page;
     bool all, profile_backup, account, selection, received, multimedia, media_many;
-    bool fixed_action, scope_required, scope_confirmed;
+    bool fixed_action, scope_required, scope_confirmed, scope_favorite_pending;
     AccountOnlineChoice account_online;
     uint32_t account_scope_ids[12];
     size_t account_scope_count, account_scope_selection;
@@ -76,7 +76,7 @@ typedef struct {
     const QueueView *queue;
     size_t count, selected, game_selected, profile_selected, account_selected, key_selected, link_count, queue_selected, queue_cursor;
     unsigned account_network;
-    bool account_games, account_panel;
+    bool account_games, account_panel, account_favorite_pending;
     uint64_t lan_error_until;
     bool home, history, cloud_source, connections_open, gallery, media_detail, media_info, media_multi;
     uint64_t storage_reveal;
@@ -258,7 +258,7 @@ enum { HISTORY_RECEIVED,HISTORY_SENT,HISTORY_PENDING,HISTORY_TAB_COUNT };
 enum { HISTORY_NONE,HISTORY_OFFER,HISTORY_INCOMING,HISTORY_CLOUD,HISTORY_SEND };
 enum { UI_HISTORY_PREV=-350,UI_HISTORY_NEXT=-351,UI_HISTORY_PAUSE=-352,
        UI_HISTORY_PRIORITY=-353,UI_HISTORY_CANCEL=-354,UI_HISTORY_ARCHIVE=-355,UI_HISTORY_FILTER_DEVICE=-356,UI_HISTORY_FILTER_STATE=-357,UI_HISTORY_CONTINUE=-358,UI_LAN_DETAIL_TEST=-359 };
-enum { UI_CLOUD_ACCOUNT=-2370, UI_CLOUD_ACCOUNT_CHANGE=-2371, UI_SCOPE_PREV=-3200, UI_SCOPE_NEXT=-3201, UI_SCOPE_CONFIRM=-3202, UI_CLOUD_CANCEL_PROGRESS=-3203, UI_ACCOUNT_WITHOUT_ONLINE=-3204, UI_ACCOUNT_WITH_ONLINE=-3205 };
+enum { UI_CLOUD_ACCOUNT=-2370, UI_CLOUD_ACCOUNT_CHANGE=-2371, UI_SCOPE_PREV=-3200, UI_SCOPE_NEXT=-3201, UI_SCOPE_CONFIRM=-3202, UI_CLOUD_CANCEL_PROGRESS=-3203, UI_ACCOUNT_WITHOUT_ONLINE=-3204, UI_ACCOUNT_WITH_ONLINE=-3205, UI_ACCOUNT_FAVORITE=-3206 };
 int ui_history_pending_kind(const UiView *view,size_t ordinal);
 bool ui_history_control_available(const UiView *view,size_t ordinal,TransferControl action);
 bool ui_history_paused(const UiView *view,size_t ordinal);

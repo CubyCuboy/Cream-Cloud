@@ -2428,7 +2428,7 @@ static const Rect proto_save_search={390,87,141,38},proto_save_favs={541,87,151,
 static const Rect proto_save_prev={169,402,43,31},proto_save_next={796,402,43,31};
 static const Rect proto_save_location={224,402,321,31};
 static const Rect proto_save_accounts={702,87,137,38};
-static const Rect proto_account_net={310,442,212,31};
+static const Rect proto_account_net={310,442,212,31},proto_account_favorite={535,442,304,31};
 static size_t proto_save_first(size_t cursor,size_t count)
 {
     size_t first=cursor?cursor-1:0,max=count>PROTO_SAVE_SLOTS?count-PROTO_SAVE_SLOTS:0;
@@ -3761,6 +3761,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
             uint32_t ids[12];char names[12][64];
             const size_t total=saves_accounts(ids,names);
             const size_t count=total>1?total+1:total;
+            if(view->account_selected<total && contains(proto_account_favorite,x,y))return UI_ACCOUNT_FAVORITE;
             if(view->account_selected && contains(proto_save_prev,x,y))return UI_PREVIOUS;
             if(view->account_selected+1<count && contains(proto_save_next,x,y))return UI_NEXT;
             size_t first=sc_index(proto_save_first(view->account_selected,count));
@@ -6760,6 +6761,8 @@ static void draw_save_tabs(bool accounts)
     }
 }
 
+static void draw_favorite_star(int x,int y);
+
 static void draw_save_accounts(const UiView *view)
 {
     if(!sc_partial_rows){
@@ -6780,7 +6783,11 @@ static void draw_save_accounts(const UiView *view)
         const bool focused=idx==selected&&!view->workspace_nav;
         Rect r=sc_box(saved_library_card(slot,false));
         uint32_t fill=focused?beige:cream;
-        if(sc_card_copy(r,idx,focused?accent:border,fill))continue;
+        const bool favorite=idx<total && ids[idx]==saves_favorite_account();
+        if(sc_card_copy(r,idx,focused?accent:border,fill)){
+            if(favorite)draw_favorite_star(r.x+r.w-28,r.y+10);
+            continue;
+        }
         card(r,focused?accent:border,fill);
         if(idx==total) {
             action_icon(r.x+(r.w-56)/2,r.y+42,7,ICON_ACCOUNT_PACK,accent);
@@ -6795,7 +6802,8 @@ static void draw_save_accounts(const UiView *view)
             char id[16];snprintf(id,sizeof(id),"%08X",(unsigned)ids[idx]);
             fit_label(r.x+10,r.y+189,r.w-20,1,muted,id);
         }
-        sc_card_store(r,idx);
+        sc_card_store(r,idx); /* Cache the card without the live favorite marker. */
+        if(favorite)draw_favorite_star(r.x+r.w-28,r.y+10);
     }
     sc_close();
     if(sc_partial_rows)return;
@@ -6804,6 +6812,8 @@ static void draw_save_accounts(const UiView *view)
     shortcut_id(proto_save_accounts,CC_TX_L_SAVED_GAMES_0526);
     const char *nets[]={cc_text(CC_TX_Y_PRETENDO_1279),cc_text(CC_TX_Y_PROTARIUM_1280),cc_text(CC_TX_Y_BOTH_1125)};
     shortcut(proto_account_net,nets[view->account_network%3]);
+    if(selected<total)shortcut_id(proto_account_favorite,ids[selected]==saves_favorite_account()?
+        CC_TX_ACCOUNT_FAVORITE_REMOVE:CC_TX_ACCOUNT_FAVORITE_SET);
     char position[35];
     if(count){snprintf(position,sizeof(position),"%u / %u",(unsigned)selected+1,(unsigned)count);
         label(230,416,68,1,muted,position);}
@@ -7169,9 +7179,17 @@ static void draw_transfer(const UiView *view)
         }else{
             card(choice_one,t->scope_choice==1?accent:border,t->scope_choice==1?beige:cream);
             card(choice_all,t->scope_choice==2?accent:border,t->scope_choice==2?beige:cream);
-            action_icon(56,197,3,ICON_MII,accent);
-            label(89,200,304,3,ink,cc_text(CC_TX_ONE_PROFILE_1039));
-            fit_label(56,250,334,2,muted,profile?profile->name:"");
+            /* Profile loader already resolves and caches the Mii raster; no decoding here. */
+            pill((Rect){54,194,92,92},14,icon_mix(t->scope_choice==1?beige:cream,accent,24));
+            small_picture(58,198,84,profile&&profile->has_icon?profile->pixels:NULL,ICON_MII);
+            fit_label(158,200,238,2,muted,cc_text(CC_TX_ONE_PROFILE_1039));
+            fit_label(158,235,238,3,ink,profile?profile->name:"");
+            uint32_t profile_id=0;const char *profile_name=NULL;
+            if(saves_export_profile(view->profile_selected,&profile_id,&profile_name) &&
+               profile_id && profile_id==saves_favorite_account()){
+                draw_favorite_star(158,268);
+                fit_label(184,270,210,1,accent,cc_text(CC_TX_ACCOUNT_FAVORITE_LABEL));
+            }
             action_icon(451,197,3,ICON_SAVE,accent);
             label(484,200,320,3,ink,cc_text(CC_TX_ALL_PROFILES_1032));
             char summary[96];snprintf(summary,sizeof(summary),cc_text(CC_TX_SCOPE_COUNT),(unsigned)count);

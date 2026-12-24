@@ -25,7 +25,7 @@ source=r'''
 #include <assert.h>
 typedef struct {uint64_t title_id;bool usb;} SaveExport;
 enum {TRANSFER_SCOPE=1};
-typedef struct {unsigned page,action,scope_choice;bool fixed_action,scope_required,scope_confirmed,scope_usb,all;uint64_t scope_title;uint32_t scope_profile_id;size_t scope_profile_count;} UiTransfer;
+typedef struct {unsigned page,action,scope_choice;bool fixed_action,scope_required,scope_confirmed,scope_usb,all,scope_favorite_pending;uint64_t scope_title;uint32_t scope_profile_id;size_t scope_profile_count;} UiTransfer;
 static struct {size_t game_selected,profile_selected;UiTransfer transfer;} view;
 static SaveExport current={.title_id=44,.usb=true};
 static bool loading=false;

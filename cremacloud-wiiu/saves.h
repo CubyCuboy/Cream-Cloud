@@ -53,6 +53,9 @@ bool saves_poll_loading(void);
 bool saves_loading(void);
 bool saves_background_busy(void);
 size_t saves_profile_count(void);
+uint32_t saves_favorite_account(void);
+bool saves_toggle_favorite_account(uint32_t id);
+bool saves_favorite_profile(size_t *index);
 const SaveItem *saves_profile(size_t index);
 bool saves_read_failed(void);
 

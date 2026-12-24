@@ -5,6 +5,7 @@
 #include "cover_residency.h"
 #include "cover_disk_policy.h"
 #include "cloud_mii.h"
+#include "favorite_account.h"
 
 #include <coreinit/thread.h>
 #include <coreinit/filesystem.h>
@@ -80,7 +81,8 @@ static GamePreference preferences[MAX_TITLES * 2];
 static size_t preference_count;
 static unsigned visit_sequence, game_order;
 static bool favorites_only;
-static char preference_path[256], cache_path[256];
+static char preference_path[256], cache_path[256],favorite_account_path[256];
+static uint32_t favorite_account;
 static uint32_t catalog_key;
 static bool names_changed, saved_query_checked;
 static pthread_mutex_t disk_cache_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -174,6 +176,22 @@ void saves_catalog_preferences(const char *mount)
         if (length < 0 || (size_t)length >= sizeof(cache_path) || !cache_directory(cache_path)) {
             cache_path[0] = 0;
             break;
+        }
+    }
+    favorite_account=0;
+    int favorite_len=snprintf(favorite_account_path,sizeof(favorite_account_path),"%s" CREAM_CONFIG_DIR "/cuenta-favorita.txt",mount);
+    if(favorite_len<0 || (size_t)favorite_len>=sizeof(favorite_account_path))favorite_account_path[0]=0;
+    if(*favorite_account_path){
+        FILE *favorite_file=fopen(favorite_account_path,"rb");
+        if(!favorite_file && errno==ENOENT){
+            char previous[280];snprintf(previous,sizeof(previous),"%s.previous",favorite_account_path);
+            favorite_file=fopen(previous,"rb");
+        }
+        if(favorite_file){
+            char serialized[11]={0};
+            if(fread(serialized,1,sizeof(serialized)-1,favorite_file)==9 && feof(favorite_file))
+                (void)favorite_account_parse(serialized,&favorite_account);
+            fclose(favorite_file);
         }
     }
     snprintf(preference_path,sizeof(preference_path),"%s" CREAM_CONFIG_DIR "/juegos.txt",mount);
@@ -1457,6 +1475,35 @@ size_t saves_accounts(uint32_t ids[12], char names[12][64])
         ++count;
     }
     return count;
+}
+
+/* Resolve against the detected local accounts, never an arbitrary saved-directory ID. */
+uint32_t saves_favorite_account(void)
+{
+    if(!opened || saves_loading() || !favorite_account)return 0;
+    for(size_t i=0;i<12;++i)
+        if(accounts[i].slot && accounts[i].id==favorite_account)return favorite_account;
+    return 0;
+}
+
+bool saves_toggle_favorite_account(uint32_t id)
+{
+    if(!opened || saves_loading() || !id || !*favorite_account_path)return false;
+    bool valid=false;
+    for(size_t i=0;i<12;++i)if(accounts[i].slot && accounts[i].id==id)valid=true;
+    if(!valid)return false;
+    uint32_t value=favorite_account==id?0:id;
+    char temporary[280];snprintf(temporary,sizeof(temporary),"%s.part",favorite_account_path);
+    FILE *file=fopen(temporary,"wb");
+    if(!file)return false;
+    bool ok=fprintf(file,"%08X\n",(unsigned)value)==9;
+    if(!cache_commit(file,temporary,favorite_account_path,ok))return false;
+    favorite_account=value;return true;
+}
+
+bool saves_favorite_profile(size_t *index)
+{
+    return favorite_account_index(saves_favorite_account(),profile_ids,saves_profile_count(),index);
 }
 
 static bool image_cache_entry(const char *name, unsigned kind)
