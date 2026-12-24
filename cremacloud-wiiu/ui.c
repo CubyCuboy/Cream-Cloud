@@ -10431,9 +10431,9 @@ static void draw_proto_gallery(const UiView *view)
         shortcut_id(gallery_send,CC_TX_X_SEND_1108);
         if(drive_view()->linked)shortcut_id(gallery_upload,CC_TX_Y_UPLOAD_1139);
         gallery_trash_button(gallery_trash);
-        if(view->gallery_action_focus==GF_SEND)nav_outline_cpu(gallery_send);
-        else if(view->gallery_action_focus==GF_UPLOAD&&drive_view()->linked)nav_outline_cpu(gallery_upload);
-        else if(view->gallery_action_focus==GF_TRASH)nav_outline_cpu(gallery_trash);
+        if(view->gallery_action_focus==GF_SEND)nav_outline(NULL,gallery_send);
+        else if(view->gallery_action_focus==GF_UPLOAD&&drive_view()->linked)nav_outline(NULL,gallery_upload);
+        else if(view->gallery_action_focus==GF_TRASH)nav_outline(NULL,gallery_trash);
     }
 }
 
@@ -10479,7 +10479,7 @@ static void draw_gallery_viewer(const UiView *view,const MediaItem *item)
     const bool image_ready=pixels || (pair && media_drc_preview(&dw,&dh));
     if(!view->media_info && (player || image_ready)){
         gallery_expand_icon(gallery_max_button,false);
-        if(view->gallery_action_focus==GF_FULL)nav_outline_cpu(gallery_max_button);
+        if(view->gallery_action_focus==GF_FULL)nav_outline(NULL,gallery_max_button);
     }
     if(view->media_info) {
         char date[96]="No disponible";
@@ -10537,9 +10537,9 @@ static void draw_gallery_viewer(const UiView *view,const MediaItem *item)
     if(player){
         draw_video_controls(false);
         const VideoLayout vl=gallery_video_layout(false);
-        if(view->gallery_action_focus==GF_REWIND)nav_outline_cpu(vl.back);
-        else if(view->gallery_action_focus==GF_PLAY)nav_outline_cpu(vl.toggle);
-        else if(view->gallery_action_focus==GF_FORWARD)nav_outline_cpu(vl.forward);
+        if(view->gallery_action_focus==GF_REWIND)nav_outline(NULL,vl.back);
+        else if(view->gallery_action_focus==GF_PLAY)nav_outline(NULL,vl.toggle);
+        else if(view->gallery_action_focus==GF_FORWARD)nav_outline(NULL,vl.forward);
     }
     draw_gallery_film(false);
     if(selected)gallery_shoulder(gallery_capture_arrow(previous_button,false),PAD_L);
@@ -10548,9 +10548,9 @@ static void draw_gallery_viewer(const UiView *view,const MediaItem *item)
     shortcut_id(viewer_send,CC_TX_X_SEND_1119);
     if(drive_view()->linked)shortcut_id(viewer_upload,CC_TX_Y_UPLOAD_1148);
     if(!media_folder_view())gallery_trash_button(viewer_delete);
-    if(view->gallery_action_focus==GF_SEND)nav_outline_cpu(viewer_send);
-    else if(view->gallery_action_focus==GF_UPLOAD&&drive_view()->linked)nav_outline_cpu(viewer_upload);
-    else if(view->gallery_action_focus==GF_TRASH&&!media_folder_view())nav_outline_cpu(viewer_delete);
+    if(view->gallery_action_focus==GF_SEND)nav_outline(NULL,viewer_send);
+    else if(view->gallery_action_focus==GF_UPLOAD&&drive_view()->linked)nav_outline(NULL,viewer_upload);
+    else if(view->gallery_action_focus==GF_TRASH&&!media_folder_view())nav_outline(NULL,viewer_delete);
     if(pair)gallery_capture_switch(view);
 }
 
@@ -10592,9 +10592,9 @@ static void draw_gallery(const UiView *view)
             shortcut_id(gallery_send,CC_TX_X_SEND_1108);
             if(drive_view()->linked)shortcut_id(gallery_upload,CC_TX_Y_UPLOAD_1139);
             gallery_trash_button(gallery_trash);
-            if(view->gallery_action_focus==GF_SEND)nav_outline_cpu(gallery_send);
-            else if(view->gallery_action_focus==GF_UPLOAD&&drive_view()->linked)nav_outline_cpu(gallery_upload);
-            else if(view->gallery_action_focus==GF_TRASH)nav_outline_cpu(gallery_trash);
+            if(view->gallery_action_focus==GF_SEND)nav_outline(NULL,gallery_send);
+            else if(view->gallery_action_focus==GF_UPLOAD&&drive_view()->linked)nav_outline(NULL,gallery_upload);
+            else if(view->gallery_action_focus==GF_TRASH)nav_outline(NULL,gallery_trash);
         }
     } else empty_panel((Rect){95,156,664,204},MASK(pattern_media),MASK(empty_received),
         media_read_failed()?cc_text(CC_TX_COULD_NOT_READ_0688):media_loading()?cc_text(CC_TX_LOADING_MEDIA_0270):cc_text(CC_TX_NO_RECEIVED_MEDIA_0955),
