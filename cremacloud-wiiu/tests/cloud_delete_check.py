@@ -7,7 +7,7 @@ ui=(root/'ui.c').read_text('utf8')
 main=(root/'main.c').read_text('utf8')
 def cut(s,a,b):
  i=s.index(a);return s[i:s.index(b,i+len(a))]
-mutate=cut(drive,'static void mutate_file(void)','static bool upload_session(')
+mutate=cut(drive,'static void trash_file(void)','static bool upload_session(')
 progress=cut(ui,'static void draw_cloud_progress(','static void cloud_skeleton_block(')
 motion=cut(ui,'static void draw_cloud_trash_motion(','static bool present_online_modal(')
 assert 'MOTION_PULSE' not in progress and 'ICON_CHECK:ICON_INFO' in progress
@@ -29,32 +29,62 @@ assert 'case 2: if(drive_trash())view.cloud_progress=2; break;' in main
 assert 'view.delete_dialog = 0;' in main and 'cloud_trash_dismiss(drive->trash_state' in main
 code=r"""
 #include "cloud_delete.h"
+#include "cloud_trash_policy.h"
 #include "third_party/cJSON.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
-enum {RENAME=1,TRASH,CURLE_OK=0,CURLE_BAD_FUNCTION_ARGUMENT=43,CURLE_OUT_OF_MEMORY=27,CURLE_REMOTE_FILE_EXISTS=73};
+enum {RENAME=1,TRASH,CURLE_OK=0,CURLE_BAD_FUNCTION_ARGUMENT=43,CURLE_OUT_OF_MEMORY=27,CURLE_REMOTE_FILE_EXISTS=73,CURLE_ABORTED_BY_CALLBACK=42};
 static int action=TRASH,result=CURLE_OK;
 static long http=0;
 static char selected_id[160]="example-id",selected_parent[160]="example-parent",new_name[32]="rename";
-static unsigned calls;
-static bool trash_confirmed,outcome;
+static unsigned gets,patches;
+static bool trash_confirmed,trash_already,trash_expected_folder,trash_patching,cancel;
+static CloudTrashError trash_preflight_error;
+#define atomic_load(x) (*(x))
+#define atomic_store(x,y) (*(x)=(y))
+static struct {char body[1500];} response;
+static const char *get_body,*patch_body;
+static long get_http=200,patch_http=200;
+static bool cancel_on_get;
+static void reset(void){
+ gets=patches=0;trash_confirmed=trash_already=trash_patching=cancel=cancel_on_get=false;
+ trash_expected_folder=false;trash_preflight_error=CLOUD_TRASH_ERROR_NONE;
+ get_http=patch_http=200;
+ get_body="{\"id\":\"example-id\",\"parents\":[\"example-parent\"],\"mimeType\":\"application/zip\",\"trashed\":false,\"ownedByMe\":true,\"isAppAuthorized\":true,\"capabilities\":{\"canTrash\":true}}";
+ patch_body="{\"id\":\"example-id\",\"trashed\":true}";
+}
+
 static bool safe_id(const char *id){return *id&&strspn(id,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")==strlen(id);}
 static cJSON *children(const char*a,bool b){(void)a;(void)b;return cJSON_CreateArray();}
 static bool taken(cJSON*a,const char*b,const char*c){(void)a;(void)b;(void)c;return false;}
+
 static bool request_method(const char *url,const char *body,const char *method){
- ++calls;assert(strstr(url,"/example-id?fields=id"));assert(!strcmp(method,"PATCH"));
- cJSON *payload=cJSON_Parse(body);assert(payload);
- assert(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(payload,"trashed")));
- assert(cJSON_GetArraySize(payload)==1);cJSON_Delete(payload);
- http=outcome?200:403;result=CURLE_OK;return outcome;
+ assert(strstr(url,"/example-id?"));
+ assert(strstr(url,"supportsAllDrives=true"));
+ if(!method){
+    ++gets;assert(body==NULL);assert(strstr(url,"capabilities(canTrash)"));assert(strstr(url,"isAppAuthorized"));
+    http=get_http;snprintf(response.body,sizeof(response.body),"%s",get_body);
+    if(cancel_on_get)cancel=true;
+ }else{
+    ++patches;assert(gets==1&&patches==1);
+    assert(strstr(url,"fields=id,trashed"));assert(!strcmp(method,"PATCH"));
+    cJSON *payload=cJSON_Parse(body);assert(payload);
+    assert(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(payload,"trashed")));
+    assert(cJSON_GetArraySize(payload)==1);cJSON_Delete(payload);
+    http=patch_http;snprintf(response.body,sizeof(response.body),"%s",patch_body);
+ }
+ result=CURLE_OK;return http>=200&&http<300;
 }
 """+mutate+r"""
 int main(void){
- outcome=false;trash_confirmed=false;mutate_file();
- assert(calls==1&&!trash_confirmed&&http==403);
+ reset();patch_http=403;patch_body="{\"error\":{\"errors\":[{\"reason\":\"insufficientFilePermissions\"}]}}";
+ mutate_file();assert(gets==1&&patches==1&&!trash_confirmed&&http==403);
+ cJSON *doc=cJSON_Parse(response.body);
+ assert(!strcmp(cloud_trash_safe_reason(cJSON_GetObjectItemCaseSensitive(doc,"error")),"insufficientFilePermissions"));cJSON_Delete(doc);
  assert(cloud_trash_error(http,true,false,"insufficientFilePermissions")==CLOUD_TRASH_ERROR_PERMISSION);
- assert(cloud_trash_error(403,true,false,"appNotAuthorizedToFile")==CLOUD_TRASH_ERROR_PERMISSION);
+ assert(cloud_trash_error(403,true,false,"appNotAuthorizedToFile")==CLOUD_TRASH_ERROR_APP);
+ assert(cloud_trash_error(403,true,false,"domainPolicy")==CLOUD_TRASH_ERROR_POLICY);
  assert(cloud_trash_error(403,true,false,"userRateLimitExceeded")==CLOUD_TRASH_ERROR_LIMIT);
  assert(cloud_trash_error(403,true,false,"")==CLOUD_TRASH_ERROR_PERMISSION);
  assert(cloud_trash_error(429,true,false,"")==CLOUD_TRASH_ERROR_LIMIT);
@@ -63,10 +93,38 @@ int main(void){
  assert(cloud_trash_error(503,true,false,"")==CLOUD_TRASH_ERROR_UNCONFIRMED);
  assert(cloud_trash_error(0,false,false,"")==CLOUD_TRASH_ERROR_UNCONFIRMED);
  assert(cloud_trash_error(0,false,true,"")==CLOUD_TRASH_ERROR_UNCONFIRMED);
- outcome=true;trash_confirmed=false;mutate_file();
- assert(calls==2&&trash_confirmed&&http==200);
- strcpy(selected_id,"../invalid");trash_confirmed=false;mutate_file();
- assert(calls==2&&!trash_confirmed&&result==CURLE_BAD_FUNCTION_ARGUMENT);
+ reset();mutate_file();assert(gets==1&&patches==1&&trash_confirmed&&http==200);
+ /* A 2xx header, stale selected row or malformed body can never be a receipt. */
+ reset();patch_body="{\"id\":\"example-id\",\"trashed\":false}";mutate_file();
+ assert(patches==1&&!trash_confirmed&&trash_preflight_error==CLOUD_TRASH_ERROR_UNCONFIRMED);
+ reset();patch_body="{\"id\":\"another-file\",\"trashed\":true}";mutate_file();
+ assert(patches==1&&!trash_confirmed&&trash_preflight_error==CLOUD_TRASH_ERROR_UNCONFIRMED);
+ reset();patch_body="{}";mutate_file();assert(patches==1&&!trash_confirmed);
+ reset();get_http=403;get_body="{\"error\":{\"errors\":[{\"reason\":\"appNotAuthorizedToFile\"}]}}";mutate_file();
+ assert(gets==1&&patches==0&&!trash_confirmed&&http==403);
+ reset();get_body="{\"id\":\"example-id\",\"parents\":[\"example-parent\"],\"mimeType\":\"application/zip\",\"trashed\":false,\"ownedByMe\":false,\"capabilities\":{\"canTrash\":false}}";
+ mutate_file();assert(gets==1&&patches==0&&trash_preflight_error==CLOUD_TRASH_ERROR_OWNER);
+ reset();get_body="{\"id\":\"example-id\",\"parents\":[\"example-parent\"],\"mimeType\":\"application/zip\",\"trashed\":false,\"ownedByMe\":true,\"isAppAuthorized\":false,\"capabilities\":{\"canTrash\":true}}";
+ mutate_file();assert(gets==1&&patches==0&&trash_preflight_error==CLOUD_TRASH_ERROR_APP);
+ reset();get_body="{\"id\":\"example-id\",\"parents\":[\"example-parent\"],\"mimeType\":\"application/zip\",\"trashed\":false,\"driveId\":\"shared-drive\",\"capabilities\":{\"canTrash\":false}}";
+ mutate_file();assert(gets==1&&patches==0&&trash_preflight_error==CLOUD_TRASH_ERROR_CAPABILITY);
+ reset();get_body="{\"id\":\"example-id\",\"parents\":[\"example-parent\"],\"mimeType\":\"application/zip\",\"trashed\":false,\"driveId\":\"shared-drive\",\"capabilities\":{\"canTrash\":true}}";
+ mutate_file();assert(gets==1&&patches==1&&trash_confirmed); /* shared organizer */
+ reset();get_body="{\"id\":\"example-id\",\"parents\":[\"new-parent\"],\"mimeType\":\"application/zip\",\"trashed\":false,\"capabilities\":{\"canTrash\":true}}";
+ mutate_file();assert(gets==1&&patches==0&&trash_preflight_error==CLOUD_TRASH_ERROR_CHANGED);
+ reset();get_body="{\"id\":\"example-id\",\"parents\":[\"example-parent\"],\"mimeType\":\"application/zip\",\"trashed\":false}";
+ mutate_file();assert(gets==1&&patches==0&&trash_preflight_error==CLOUD_TRASH_ERROR_METADATA);
+ reset();trash_expected_folder=true;mutate_file();assert(gets==1&&patches==0&&trash_preflight_error==CLOUD_TRASH_ERROR_CHANGED);
+ reset();trash_expected_folder=true;get_body="{\"id\":\"example-id\",\"parents\":[\"example-parent\"],\"mimeType\":\"application/vnd.google-apps.folder\",\"trashed\":false,\"capabilities\":{\"canTrash\":true}}";
+ mutate_file();assert(gets==1&&patches==1&&trash_confirmed); /* exactly one folder PATCH, never enumerate children */
+ reset();get_body="{\"id\":\"example-id\",\"mimeType\":\"application/zip\",\"trashed\":true}";mutate_file();
+ assert(gets==1&&patches==0&&trash_already&&trash_confirmed);
+ reset();cancel_on_get=true;mutate_file();assert(gets==1&&patches==0&&!trash_confirmed&&result==CURLE_ABORTED_BY_CALLBACK);
+ reset();strcpy(selected_id,"../invalid");mutate_file();assert(gets==0&&patches==0&&!trash_confirmed&&result==CURLE_BAD_FUNCTION_ARGUMENT);
+ doc=cJSON_Parse("{\"error\":{\"message\":\"private filename and ID\",\"errors\":[{\"reason\":\"private-ID\"}],\"status\":\"PERMISSION_DENIED\"}}");
+ assert(!strcmp(cloud_trash_safe_reason(cJSON_GetObjectItemCaseSensitive(doc,"error")),"PERMISSION_DENIED"));cJSON_Delete(doc);
+ doc=cJSON_Parse("{\"error\":{\"details\":[{\"reason\":\"ACCESS_TOKEN_SCOPE_INSUFFICIENT\"}],\"errors\":[{\"reason\":\"forbidden\"}]}}");
+ assert(!strcmp(cloud_trash_safe_reason(cJSON_GetObjectItemCaseSensitive(doc,"error")),"ACCESS_TOKEN_SCOPE_INSUFFICIENT"));cJSON_Delete(doc);
  CloudTrashVisual v={0};
  assert(cloud_trash_visual_due(&v,true,CLOUD_TRASH_RUNNING,false));
  assert(!cloud_trash_visual_due(&v,false,CLOUD_TRASH_RUNNING,false));

@@ -15,6 +15,7 @@
 #include <coreinit/thread.h>
 #include <mbedtls/sha256.h>
 #include "third_party/cJSON.h"
+#include "cloud_trash_policy.h"
 #include "third_party/qrcodegen.h"
 #include <sys/stat.h>
 #include <time.h>
@@ -100,7 +101,9 @@ static char opened_path[600], upload_path[600], slot_source_path[600];
 static bool replace_slot_all;
 static unsigned remote_kind;
 static bool remote_account_online;
-static bool trash_confirmed; /* Worker result, observed only after join. */
+static bool trash_confirmed,trash_already,trash_expected_folder; /* Worker result, observed only after join. */
+static CloudTrashError trash_preflight_error;
+static atomic_bool trash_patching;
 static bool media_upload, media_ready;
 static char completed_receipt[65];
 static MediaItem media_batch[64];
@@ -661,8 +664,39 @@ static bool default_slot(const char *parent, char name[160])
     return false;
 }
 
+/* Read only the selected item in its verified parent, after explicit confirmation.
+ * Never escalate OAuth scopes or change sharing. A blocked capability means
+ * no PATCH is sent, and an ambiguous PATCH is never retried. */
+static void trash_file(void)
+{
+    if(!safe_id(selected_id)||!safe_id(selected_parent)){
+        result=CURLE_BAD_FUNCTION_ARGUMENT;http=0;trash_preflight_error=CLOUD_TRASH_ERROR_CHANGED;return;
+    }
+    char url[560];
+    snprintf(url,sizeof(url),"https://www.googleapis.com/drive/v3/files/%s"
+        "?supportsAllDrives=true&fields=id,parents,mimeType,trashed,ownedByMe,driveId,isAppAuthorized,capabilities(canTrash)",selected_id);
+    http=0; /* A failed curl initialization must not inherit token-refresh status. */
+    if(!request_method(url,NULL,NULL))return;
+    cJSON *item=cJSON_Parse(response.body);
+    trash_preflight_error=cloud_trash_preflight(item,selected_id,selected_parent,trash_expected_folder,&trash_already);
+    cJSON_Delete(item);
+    if(trash_preflight_error!=CLOUD_TRASH_ERROR_NONE)return;
+    if(trash_already){trash_confirmed=true;return;}
+    if(atomic_load(&cancel)){result=CURLE_ABORTED_BY_CALLBACK;return;}
+    snprintf(url,sizeof(url),"https://www.googleapis.com/drive/v3/files/%s"
+        "?supportsAllDrives=true&fields=id,trashed",selected_id);
+    atomic_store(&trash_patching,true);
+    http=0; /* Do not mistake the GET receipt for a PATCH response. */
+    if(!request_method(url,"{\"trashed\":true}","PATCH"))return;
+    item=cJSON_Parse(response.body);
+    trash_confirmed=cloud_trash_receipt(item,selected_id);
+    cJSON_Delete(item);
+    if(!trash_confirmed)trash_preflight_error=CLOUD_TRASH_ERROR_UNCONFIRMED;
+}
+
 static void mutate_file(void)
 {
+    if(action==TRASH){trash_file();return;}
     if (!safe_id(selected_id)) { result = CURLE_BAD_FUNCTION_ARGUMENT; return; }
     if (action == RENAME) {
         cJSON *entries = children(selected_parent, false);
@@ -672,15 +706,13 @@ static void mutate_file(void)
         if (duplicate) { result = CURLE_REMOTE_FILE_EXISTS; return; }
     }
     cJSON *data = cJSON_CreateObject();
-    bool built=data&&(action==RENAME?cJSON_AddStringToObject(data,"name",new_name)!=NULL:
-                                      cJSON_AddBoolToObject(data,"trashed",true)!=NULL);
+    bool built=data&&cJSON_AddStringToObject(data,"name",new_name)!=NULL;
     char *body=built?cJSON_PrintUnformatted(data):NULL;
     cJSON_Delete(data);
     if(!body){result=CURLE_OUT_OF_MEMORY;http=0;return;}
     char url[330];
     snprintf(url,sizeof(url),"https://www.googleapis.com/drive/v3/files/%s?fields=id",selected_id);
-    bool sent=request_method(url,body,"PATCH");
-    if(action==TRASH)trash_confirmed=sent; /* Token refresh alone is not a trash receipt. */
+    request_method(url,body,"PATCH");
     cJSON_free(body);
 }
 
@@ -1962,7 +1994,9 @@ static bool start(int job)
     if(active) return false;
     home_menu_protect();
     action=job;
-    if(job==TRASH){trash_confirmed=false;view.trash_error=CLOUD_TRASH_ERROR_NONE;view.trash_http=0;++view.trash_serial;}
+    if(job==TRASH){trash_confirmed=false;trash_already=false;trash_preflight_error=CLOUD_TRASH_ERROR_NONE;
+        atomic_store(&trash_patching,false);view.trash_checking=true;view.trash_already=false;
+        view.trash_reason[0]=0;view.trash_error=CLOUD_TRASH_ERROR_NONE;view.trash_http=0;++view.trash_serial;}
     if(job==APPLY)view.restore_title_id=view.backup.title_id;
     else if(job==RETRY){
         view.restore_title_id=restore_result.title_id;view.usb=restore_result.usb;
@@ -2743,10 +2777,15 @@ bool drive_tick(void)
         if(action==TRASH){
             view.trash_state=trash_confirmed&&ok()?CLOUD_TRASH_OK:CLOUD_TRASH_FAILED;
             view.trash_http=http;
+            view.trash_checking=false;view.trash_already=trash_already&&view.trash_state==CLOUD_TRASH_OK;
             if(view.trash_state==CLOUD_TRASH_FAILED){
-                char reason[96]={0};field(response.body,"reason",reason,sizeof(reason));
-                view.trash_error=cloud_trash_error(http,result==CURLE_OK,atomic_load(&cancel)||
-                    result==CURLE_ABORTED_BY_CALLBACK,reason);
+                cJSON *doc=cJSON_Parse(response.body);
+                const char *reason=cloud_trash_safe_reason(cJSON_GetObjectItemCaseSensitive(doc,"error"));
+                snprintf(view.trash_reason,sizeof(view.trash_reason),"%s",reason);
+                cJSON_Delete(doc);
+                view.trash_error=trash_preflight_error!=CLOUD_TRASH_ERROR_NONE?trash_preflight_error:
+                    cloud_trash_error(http,result==CURLE_OK,atomic_load(&cancel)||
+                    result==CURLE_ABORTED_BY_CALLBACK,view.trash_reason);
             }
         }
         view.transfer_cancelling=false;
@@ -2896,7 +2935,7 @@ bool drive_tick(void)
             if (view.page == DRIVE_CLOUD || from_console) drive_refresh();
         } else if((action==RENAME&&ok()) || (action==TRASH&&view.trash_state==CLOUD_TRASH_OK)) {
             const bool trashed=action==TRASH;
-            snprintf(view.status,sizeof(view.status),action==RENAME?"Nombre actualizado.":"Elemento enviado a la papelera de Drive.");
+            snprintf(view.status,sizeof(view.status),"%s",action==RENAME?cc_tr("Nombre actualizado."):drive_trash_result_message());
             drive_refresh();
             /* A failed launch of the refreshed listing cannot expose the old
              * selected row as a fresh, user-actionable deletion target. */
@@ -2965,7 +3004,10 @@ bool drive_tick(void)
                 snprintf(view.status,sizeof(view.status),"Ya existe un slot con ese nombre o una carpeta duplicada.");
             if (action == REPLACE_SLOT && result == CURLE_BAD_FUNCTION_ARGUMENT)
                 snprintf(view.status,sizeof(view.status),"El respaldo y el slot deben pertenecer al mismo juego.");
-            if(action==TRASH)snprintf(view.status,sizeof(view.status),"%s",drive_trash_result_message());
+            if(action==TRASH){
+                if(*view.trash_reason)snprintf(view.status,sizeof(view.status),"HTTP %ld / %s: %.76s",view.trash_http,view.trash_reason,drive_trash_result_message());
+                else snprintf(view.status,sizeof(view.status),"%s",drive_trash_result_message());
+            }
             if (action == UPLOAD || action == REPLACE_SLOT || action == DOWNLOAD || action == LIST || action == RENAME || action == TRASH) {
                 if ((action == UPLOAD || action == REPLACE_SLOT || action == DOWNLOAD) &&
                     !atomic_load(&cancel) && result != CURLE_ABORTED_BY_CALLBACK)
@@ -3024,6 +3066,9 @@ bool drive_tick(void)
             drive_refresh();
         }
         return true;
+    }
+    if(active && action==TRASH && view.trash_checking && atomic_load(&trash_patching)){
+        view.trash_checking=false;return true;
     }
     if (view.restoring) {
         unsigned value = restore_progress();
@@ -3330,7 +3375,8 @@ bool drive_trash(void)
     if (!drive_trash_available()) return false;
     const char *id = file_ids[view.selected];
     strcpy(selected_id,id);
-    strcpy(selected_parent,file_parents[view.selected]);
+    snprintf(selected_parent,sizeof(selected_parent),"%s",folder_depth?folders[folder_depth-1].id:library_ids[cloud_library]);
+    trash_expected_folder=view.kinds[view.selected]==DRIVE_FOLDER||view.kinds[view.selected]==DRIVE_SAVE_FOLDER;
     snprintf(filename,sizeof(filename),"%s",view.files[view.selected]);
     snprintf(view.trash_name,sizeof(view.trash_name),"%s",filename);
     start(TRASH);
@@ -3339,11 +3385,17 @@ bool drive_trash(void)
 
 const char *drive_trash_result_message(void)
 {
-    if(view.trash_state==CLOUD_TRASH_OK)return cc_text(CC_TX_TRASH_CONFIRMED);
+    if(view.trash_state==CLOUD_TRASH_OK)return cc_text(view.trash_already?CC_TX_TRASH_ALREADY:CC_TX_TRASH_CONFIRMED);
     if(view.trash_state==CLOUD_TRASH_RUNNING)return cc_text(CC_TX_CLOUD_TRASH_ACTIVE);
     switch(view.trash_error){
         case CLOUD_TRASH_ERROR_START:return cc_text(CC_TX_TRASH_START_ERROR);
         case CLOUD_TRASH_ERROR_PERMISSION:return cc_text(CC_TX_TRASH_PERMISSION);
+        case CLOUD_TRASH_ERROR_APP:return cc_text(CC_TX_TRASH_APP_PERMISSION);
+        case CLOUD_TRASH_ERROR_OWNER:return cc_text(CC_TX_TRASH_OWNER);
+        case CLOUD_TRASH_ERROR_CAPABILITY:return cc_text(CC_TX_TRASH_CAPABILITY);
+        case CLOUD_TRASH_ERROR_POLICY:return cc_text(CC_TX_TRASH_POLICY);
+        case CLOUD_TRASH_ERROR_CHANGED:return cc_text(CC_TX_TRASH_CHANGED);
+        case CLOUD_TRASH_ERROR_METADATA:return cc_text(CC_TX_TRASH_METADATA);
         case CLOUD_TRASH_ERROR_LIMIT:return cc_text(CC_TX_TRASH_LIMIT);
         case CLOUD_TRASH_ERROR_AUTH:return cc_text(CC_TX_TRASH_AUTH);
         case CLOUD_TRASH_ERROR_NOT_FOUND:return cc_text(CC_TX_TRASH_NOT_FOUND);

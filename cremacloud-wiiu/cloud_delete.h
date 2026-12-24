@@ -6,14 +6,19 @@
 enum { CLOUD_TRASH_IDLE, CLOUD_TRASH_RUNNING, CLOUD_TRASH_OK, CLOUD_TRASH_FAILED };
 typedef enum { CLOUD_TRASH_ERROR_NONE,CLOUD_TRASH_ERROR_START,CLOUD_TRASH_ERROR_PERMISSION,
     CLOUD_TRASH_ERROR_LIMIT,CLOUD_TRASH_ERROR_AUTH,CLOUD_TRASH_ERROR_NOT_FOUND,
-    CLOUD_TRASH_ERROR_UNCONFIRMED,CLOUD_TRASH_ERROR_OTHER } CloudTrashError;
+    CLOUD_TRASH_ERROR_UNCONFIRMED,CLOUD_TRASH_ERROR_OTHER,CLOUD_TRASH_ERROR_APP,
+    CLOUD_TRASH_ERROR_OWNER,CLOUD_TRASH_ERROR_CAPABILITY,CLOUD_TRASH_ERROR_POLICY,
+    CLOUD_TRASH_ERROR_CHANGED,CLOUD_TRASH_ERROR_METADATA } CloudTrashError;
 static inline CloudTrashError cloud_trash_error(long http,bool transport_ok,bool cancelled,const char *reason)
 {
     if(cancelled)return CLOUD_TRASH_ERROR_UNCONFIRMED;
     if(http==403){
         if(reason&&(!strcmp(reason,"rateLimitExceeded")||!strcmp(reason,"userRateLimitExceeded")||
-                    !strcmp(reason,"dailyLimitExceeded")||!strcmp(reason,"quotaExceeded")))
+                    !strcmp(reason,"dailyLimitExceeded")||!strcmp(reason,"quotaExceeded")||!strcmp(reason,"RESOURCE_EXHAUSTED")))
             return CLOUD_TRASH_ERROR_LIMIT;
+        if(reason&&(!strcmp(reason,"appNotAuthorizedToFile")||!strcmp(reason,"insufficientPermissions")||
+                    !strcmp(reason,"ACCESS_TOKEN_SCOPE_INSUFFICIENT")))return CLOUD_TRASH_ERROR_APP;
+        if(reason&&!strcmp(reason,"domainPolicy"))return CLOUD_TRASH_ERROR_POLICY;
         return CLOUD_TRASH_ERROR_PERMISSION;
     }
     if(http==429)return CLOUD_TRASH_ERROR_LIMIT;

@@ -53,7 +53,8 @@ typedef struct {
     unsigned trash_serial;
     long trash_http;
     CloudTrashError trash_error;
-    char trash_name[160];
+    bool trash_checking,trash_already;
+    char trash_name[160],trash_reason[64];
     bool transfer_cancelling;
     unsigned transfer_outcome; /* 1 active, 2 success, 3 error, 4 cancelled */
     bool create_profile, downloading;

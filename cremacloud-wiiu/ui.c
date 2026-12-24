@@ -11064,7 +11064,7 @@ static void draw_cloud_progress(const UiView *view,const DriveView *d)
     bool trash=view->cloud_progress==2;
     bool active=trash?d->trash_state==CLOUD_TRASH_RUNNING:d->transfer;
     bool success=trash?d->trash_state==CLOUD_TRASH_OK:!active&&d->transfer_outcome==2;
-    const char *caption=trash?cc_text(active?CC_TX_CLOUD_TRASH_ACTIVE:success?CC_TX_CLOUD_TRASH_OK:CC_TX_CLOUD_TRASH_ERROR):
+    const char *caption=trash?cc_text(active?(d->trash_checking?CC_TX_TRASH_CHECKING:CC_TX_CLOUD_TRASH_ACTIVE):success?CC_TX_CLOUD_TRASH_OK:CC_TX_CLOUD_TRASH_ERROR):
         cc_text(active?d->transfer_cancelling?CC_TX_CLOUD_CANCEL_ACTIVE:d->transfer_bytes?CC_TX_CLOUD_UPLOADING:CC_TX_CLOUD_PREPARING:
         success?CC_TX_CLOUD_DONE:CC_TX_CLOUD_RESULT);
     if(trash) {
@@ -11080,13 +11080,15 @@ static void draw_cloud_progress(const UiView *view,const DriveView *d)
     if(trash){
         if(!active){
             if(d->trash_http>=400){
-                char stat[32];snprintf(stat,sizeof(stat),"HTTP %ld",d->trash_http);
+                char stat[100];
+                if(*d->trash_reason)snprintf(stat,sizeof(stat),"HTTP %ld / %s",d->trash_http,d->trash_reason);
+                else snprintf(stat,sizeof(stat),"HTTP %ld",d->trash_http);
                 centered_notch_label(center,panel.x+18,panel.x+panel.w-18,panel.y+193,1,theme_error(),stat);
             }
             cloud_wrap(panel.x+24,panel.y+(d->trash_http>=400?211:195),panel.w-48,1,
                 success?muted:ink,drive_trash_result_message(),2);
         }else centered_notch_label(center,panel.x+18,panel.x+panel.w-18,panel.y+199,1,muted,
-            cc_text(CC_TX_TRASH_WAIT_CONFIRM));
+            cc_text(d->trash_checking?CC_TX_TRASH_CHECKING:CC_TX_TRASH_WAIT_CONFIRM));
     }
     if(!trash && active && !d->transfer_cancelling){
         if(d->transfer_bytes){
