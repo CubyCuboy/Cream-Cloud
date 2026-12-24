@@ -41,7 +41,7 @@ static char mount_path[192]="fixture";
 static void audio_path(char path[440],const char *name){snprintf(path,440,"%s",name);}
 static unsigned previews;
 void audio_play(SoundCue cue){assert(cue==SOUND_ACCEPT);++previews;}
-void audio_notice(AudioNotice notice){assert(notice==AUDIO_NOTICE_INFO);}
+void audio_notice(AudioNotice notice){assert(!"Volume preview must not emit a global notice");}
 static int fat_rename(const char *src,const char *dst){
     FILE *exists=fopen(dst,"rb");if(exists){fclose(exists);return -1;}
     return rename(src,dst);
@@ -53,7 +53,7 @@ int main(void){
     assert(!audio_effect_bank() && !audio_remote_speaker_level());
     audio_next_effect_bank();audio_next_effect_bank();audio_next_remote_speaker();
     atomic_store(&effect_bank,0);atomic_store(&remote_gain,0);sound_prefs_load();
-    assert(audio_effect_bank()==2 && audio_remote_speaker_level()==1 && previews==3);
+    assert(audio_effect_bank()==2 && audio_remote_speaker_level()==1 && previews==2);
     assert(rename("effect-bank.cfg","effect-bank.cfg.bak")==0);
     atomic_store(&effect_bank,0);atomic_store(&remote_gain,0);sound_prefs_load();
     assert(audio_effect_bank()==2 && audio_remote_speaker_level()==1);

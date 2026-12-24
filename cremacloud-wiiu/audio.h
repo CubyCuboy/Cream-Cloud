@@ -21,7 +21,10 @@ unsigned audio_effect_bank(void);
 unsigned audio_remote_speaker_level(void);
 void audio_next_effect_bank(void);
 void audio_next_remote_speaker(void);
+bool audio_adjust_remote_speaker(int direction);
 void audio_remote_channel(int channel);
+/* Settings-only sample destination; distinct from normal notification routing. */
+void audio_remote_preview_channel(int channel);
 /* Idempotent continuous low-volume cue while the rest cup is being held. */
 void audio_rest_fill(bool active);
 void audio_rest_mode(bool entering);

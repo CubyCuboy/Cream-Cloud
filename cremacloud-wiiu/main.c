@@ -638,6 +638,23 @@ static void controller_external_battery(int channel,unsigned kind,bool charging,
         external_battery_poll[channel]=now+2000;
     } else external_battery[channel].charging=charging;
 }
+/* When changing speaker volume with another controller or touch, use the
+ * active/recently observed Wii Remote only for this settings sample. Normal
+ * notification ownership stays with controller_select. */
+static int controller_preview_remote(uint64_t now)
+{
+    if(active_controller_kind==CC_PAD_REMOTE&&active_controller_channel>=0&&active_controller_channel<4){
+        const uint64_t seen=external_seen[active_controller_channel];
+        if(external_battery[active_controller_channel].kind==CC_PAD_REMOTE&&
+           seen&&now>=seen&&now-seen<=750u)return active_controller_channel;
+    }
+    int channel=-1;uint64_t recent=0;
+    for(int i=0;i<4;++i)if(external_battery[i].kind==CC_PAD_REMOTE&&external_seen[i]>recent&&
+        now>=external_seen[i]&&now-external_seen[i]<=750u){
+        channel=i;recent=external_seen[i];
+    }
+    return channel;
+}
 static void external_plus_lost(int channel)
 {
     if(external_plus_channel==channel){external_plus_channel=-1;wiimote_plus_held=false;++external_plus_epoch;}
@@ -3225,6 +3242,7 @@ int main(int argc, char **argv)
                 (active_controller_kind!=CC_PAD_GAMEPAD && !active_external_live)){
             controller_select(gamepad_live?CC_PAD_GAMEPAD:CC_PAD_UNKNOWN,-1);
         }
+        audio_remote_preview_channel(controller_preview_remote(controller_now));
         const bool gamepad_current=active_controller_kind==CC_PAD_GAMEPAD;
         remote_current=active_controller_kind==CC_PAD_REMOTE;
         if(view.gamepad_control!=gamepad_current || view.wiimote_control!=remote_current)dirty=true;
@@ -4903,6 +4921,7 @@ int main(int argc, char **argv)
             }
             if(!view.cache_page && !view.settings_page)ui_settings_reveal(&view);
             bool level = view.settings_page==2 && view.settings_selected>=3 && view.settings_selected<=5;
+            bool remote_level=view.settings_page==2&&view.settings_selected==10;
             /* Acerca de: ←/→ cambia entre Acerca / Agradecimientos / Licencia / Términos. */
             if(view.settings_page>=7 && view.settings_page<=10 && hit==UI_CREDIT_SECTION_NEXT){
                 buttons|=VPAD_BUTTON_RIGHT;hit=UI_NONE;
@@ -4922,7 +4941,7 @@ int main(int argc, char **argv)
             const bool connection_back=(view.settings_page==UI_LANGUAGE_PAGE || view.settings_page==5 || view.settings_page==12 || view.settings_page==13) &&
                 (hit==UI_BACK || (buttons&VPAD_BUTTON_B));
             if (elements && !connection_back && !(view.settings_page==2 && (view.settings_selected<4 || view.settings_selected==8) && (!audio_has_tracks() || !audio_music_output_available())) &&
-                (hit >= 0 || (buttons & VPAD_BUTTON_A) || (level && (buttons & (VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT))))) {
+                (hit >= 0 || (buttons & VPAD_BUTTON_A) || ((level||remote_level) && (buttons & (VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT))))) {
                 size_t index = view.settings_selected;
                 if (!view.settings_page && !view.cache_page && index == 1) {
                     cache_begin(false);audio_play(SOUND_OPEN);
@@ -5109,7 +5128,9 @@ int main(int argc, char **argv)
                     audio_toggle_shared_playback();
                     view.settings_notice[0]=0;audio_play(SOUND_TAB);dirty=true;
                 } else if(view.settings_page==2 && index>=9 && index<=10) {
-                    if(index==9)audio_next_effect_bank();else audio_next_remote_speaker();
+                    if(index==9)audio_next_effect_bank();
+                    else if(hit>=0||(buttons&VPAD_BUTTON_A))audio_next_remote_speaker();
+                    else audio_adjust_remote_speaker((buttons&VPAD_BUTTON_LEFT)?-1:1);
                     view.settings_notice[0]=0;dirty=true;
                 } else if(view.settings_page==2 && index==8) {
                     audio_toggle_music_loop();

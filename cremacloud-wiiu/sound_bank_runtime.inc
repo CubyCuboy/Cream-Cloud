@@ -3,7 +3,9 @@
 static atomic_uint effect_bank, remote_gain, remote_request, remote_born;
 
 static void remote_audio_forget(void){atomic_store(&remote_request,0);}
-static atomic_int effect_remote_chan=-1;
+enum { REMOTE_PREVIEW_FLAG=1u<<9,REMOTE_SERIAL_SHIFT=10 };
+static atomic_int effect_remote_chan=-1,remote_preview_chan=-1;
+static void remote_audio_preview(void);
 static const uint8_t bank_role[SOUND_CUE_COUNT]={
  [SOUND_KEY]=0,[SOUND_MOVE]=1,[SOUND_ACCEPT]=2,[SOUND_BACK]=3,[SOUND_START]=4,
  [SOUND_SUCCESS]=5,[SOUND_ERROR]=6,[SOUND_OPEN]=7,[SOUND_TAB]=8,[SOUND_MARK]=9,
@@ -58,11 +60,22 @@ static void sound_prefs_save(void){
 unsigned audio_effect_bank(void){return atomic_load(&effect_bank);}
 unsigned audio_remote_speaker_level(void){return atomic_load(&remote_gain);}
 void audio_next_effect_bank(void){atomic_store(&effect_bank,(audio_effect_bank()+1)%4);sound_prefs_save();audio_play(SOUND_ACCEPT);}
-void audio_next_remote_speaker(void){atomic_store(&remote_gain,(audio_remote_speaker_level()+1)%4);sound_prefs_save();audio_play(SOUND_ACCEPT);
- if(audio_remote_speaker_level())audio_notice(AUDIO_NOTICE_INFO);else remote_audio_forget();
+bool audio_adjust_remote_speaker(int direction){
+ const unsigned old=audio_remote_speaker_level();
+ const unsigned next=direction<0?(old?old-1:0):direction>0?(old<3?old+1:3):(old+1)%4;
+ if(next==old)return false; /* No click at the limits; no redundant SD writes. */
+ atomic_store(&remote_gain,next);
+ if(next)remote_audio_preview();else remote_audio_forget();
+ sound_prefs_save();return true;
 }
+void audio_next_remote_speaker(void){(void)audio_adjust_remote_speaker(0);}
 void audio_remote_channel(int channel){int c=channel>=0&&channel<4?channel:-1;
- if(atomic_exchange(&effect_remote_chan,c)!=c)remote_audio_forget();
+ if(atomic_exchange(&effect_remote_chan,c)!=c&&!(atomic_load(&remote_request)&REMOTE_PREVIEW_FLAG))
+    remote_audio_forget();
+}
+void audio_remote_preview_channel(int channel){int c=channel>=0&&channel<4?channel:-1;
+ if(atomic_exchange(&remote_preview_chan,c)!=c&&(atomic_load(&remote_request)&REMOTE_PREVIEW_FLAG))
+    remote_audio_forget();
 }
 #ifdef __WIIU__
 #include <padscore/wpad.h>
@@ -79,7 +92,7 @@ static void *remote_audio_worker(void *arg){
    const unsigned gain=atomic_load(&remote_gain);
    const uint32_t now=SDL_GetTicks();
    const unsigned r=atomic_load_explicit(&remote_request,memory_order_acquire);
-   const int channel=atomic_load(&effect_remote_chan);
+   const int channel=atomic_load((r&REMOTE_PREVIEW_FLAG)?&remote_preview_chan:&effect_remote_chan);
    const bool allowed=gain&&!atomic_load(&os_audio_suspended)&&!atomic_load(&video_focus);
    const int desired=r&&remote_notice_live(now,atomic_load(&remote_born),(r>>7)&3u,channel,allowed)?channel:-1;
    if(owned!=desired){
@@ -119,23 +132,42 @@ static void *remote_audio_worker(void *arg){
  if(owned>=0)WPADControlSpeaker((WPADChan)owned,WPAD_SPEAKER_CMD_OFF,NULL);
  return NULL;
 }
-static void remote_audio_request(AudioNotice notice){
- static RemoteNoticeGate gate;static unsigned serial;
- const int channel=atomic_load(&effect_remote_chan);const uint32_t now=SDL_GetTicks();
- if(channel<0 || !atomic_load(&remote_gain) || atomic_load(&os_audio_suspended) ||
-    atomic_load(&video_focus) || !remote_notice_accept(&gate,notice,now))return;
- const SoundCue cue=remote_notice_cue(notice);
+/* Both request types share one worker/serial so a same-cue adjustment
+ * restarts cleanly, while real alerts retain their independent gate. */
+static void remote_audio_enqueue(SoundCue cue,int channel,uint32_t now,bool preview){
+ static unsigned serial;
  if(!remote_running){
     atomic_store(&stop_remote,false);
     remote_running=pthread_create(&remote_worker,NULL,remote_audio_worker,NULL)==0;
  }
  if(remote_running){
     atomic_store(&remote_born,now);
-    atomic_store_explicit(&remote_request,(++serial<<9)|((unsigned)channel<<7)|(audio_effect_bank()<<5)|(unsigned)cue,memory_order_release);
+    atomic_store_explicit(&remote_request,(++serial<<REMOTE_SERIAL_SHIFT)|(preview?REMOTE_PREVIEW_FLAG:0u)|
+        ((unsigned)channel<<7)|(audio_effect_bank()<<5)|(unsigned)cue,memory_order_release);
  }
+}
+static void remote_audio_request(AudioNotice notice){
+ static RemoteNoticeGate gate;
+ const int channel=atomic_load(&effect_remote_chan);const uint32_t now=SDL_GetTicks();
+ if(channel<0 || !atomic_load(&remote_gain) || atomic_load(&os_audio_suspended) ||
+    atomic_load(&video_focus) || !remote_notice_accept(&gate,notice,now))return;
+ remote_audio_enqueue(remote_notice_cue(notice),channel,now,false);
+}
+static void remote_audio_preview(void){
+ static RemotePreviewGate gate;
+ const int channel=atomic_load(&remote_preview_chan);const uint32_t now=SDL_GetTicks();
+ if(channel<0||!atomic_load(&remote_gain)||atomic_load(&os_audio_suspended)||
+    atomic_load(&video_focus)||!WPADGetSpeakerVolume())return;
+ /* Do not cut a real active alert just because its gain was adjusted. Real
+  * notifications may always preempt the quieter settings sample. */
+ unsigned r=atomic_load(&remote_request);
+ if(r&&!(r&REMOTE_PREVIEW_FLAG)&&now-atomic_load(&remote_born)<=950u)return;
+ if(!remote_preview_accept(&gate,channel,now))return;
+ remote_audio_enqueue(remote_notice_cue(AUDIO_NOTICE_INFO),channel,now,true);
 }
 static void remote_audio_stop(void){if(remote_running){atomic_store(&stop_remote,true);pthread_join(remote_worker,NULL);remote_running=false;}}
 #else
 static void remote_audio_request(AudioNotice notice){(void)notice;}
+static void remote_audio_preview(void){}
 static void remote_audio_stop(void){}
 #endif

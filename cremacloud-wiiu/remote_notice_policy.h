@@ -17,3 +17,11 @@ static inline bool remote_notice_accept(RemoteNoticeGate *g,AudioNotice n,uint32
 static inline bool remote_notice_live(uint32_t now,uint32_t born,int to,int current,bool enabled){
     return enabled && current>=0 && current<4 && to==current && now-born<=950u;
 }
+/* Volume previews use their own cadence; they never consume the real
+ * notification priority/coalescing gate. */
+typedef struct {uint32_t since;int channel;bool used;} RemotePreviewGate;
+static inline bool remote_preview_accept(RemotePreviewGate *g,int channel,uint32_t now){
+    if(channel<0||channel>=4)return false;
+    if(g->used&&g->channel==channel&&now-g->since<180u)return false;
+    g->since=now;g->channel=channel;g->used=true;return true;
+}
