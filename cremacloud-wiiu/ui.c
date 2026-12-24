@@ -10855,8 +10855,8 @@ static void draw_launcher(const UiView *view)
     setup_copy(hero.detail,1,p->secondary,cc_text(CC_TX_HOME_TAGLINE),false);
     draw_home_mark(hero.mark,p);
     const char *titles[]={cc_text(CC_TX_LAN_CONNECTION_0298),cc_text(CC_TX_CLOUD_0713),cc_text(CC_TX_SAVED_GAMES_0481),cc_text(CC_TX_STORAGE_0157),cc_text(CC_TX_ACTIVITY_0139),cc_text(CC_TX_SETTINGS_0154)};
-    const char *details[]={cc_text(CC_TX_FIND_DEVICES_ON_YOUR_NETWORK_0222),cc_text(CC_TX_YOUR_BACKUPS_ON_GOOGLE_DRIVE_1036),cc_text(CC_TX_GAMES_ACCOUNTS_AND_PROFILES_0523),
-        cc_text(CC_TX_SD_CARD_AND_CREAMCLOUD_USAGE_1017),cc_text(CC_TX_RECEIVED_SENT_AND_QUEUED_0852),cc_text(CC_TX_THEME_AUDIO_AND_STORAGE_1020)};
+    const char *details[]={cc_text(CC_TX_HOME_CONNECT),cc_text(CC_TX_HOME_DRIVE),cc_text(CC_TX_HOME_SAVES),
+        cc_text(CC_TX_HOME_STORAGE),cc_text(CC_TX_HOME_ACTIVITY),cc_text(CC_TX_HOME_SETTINGS)};
     for(unsigned i=0;i<HOME_TILES;i++){
         const HomeTileSurface skin=launcher_tile_surface(home_tile(i),p,i==view->home_selected);
         draw_home_illustration(i,&skin,p);

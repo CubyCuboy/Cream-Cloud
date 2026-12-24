@@ -127,7 +127,7 @@ for line in (root/'localization_catalog.inc').read_text(encoding='utf8').splitli
  m=re.fullmatch(r'CC_ITEM\((\w+), (\d+), (.*)\)',line)
  entries[m[1]]=json.loads('['+m[3]+']')
 titles=['CC_TX_LAN_CONNECTION_0298','CC_TX_CLOUD_0713','CC_TX_SAVED_GAMES_0481','CC_TX_STORAGE_0157','CC_TX_ACTIVITY_0139','CC_TX_SETTINGS_0154']
-details=['CC_TX_FIND_DEVICES_ON_YOUR_NETWORK_0222','CC_TX_YOUR_BACKUPS_ON_GOOGLE_DRIVE_1036','CC_TX_GAMES_ACCOUNTS_AND_PROFILES_0523','CC_TX_SD_CARD_AND_CREAMCLOUD_USAGE_1017','CC_TX_RECEIVED_SENT_AND_QUEUED_0852','CC_TX_THEME_AUDIO_AND_STORAGE_1020']
+details=['CC_TX_HOME_CONNECT','CC_TX_HOME_DRIVE','CC_TX_HOME_SAVES','CC_TX_HOME_STORAGE','CC_TX_HOME_ACTIVITY','CC_TX_HOME_SETTINGS']
 hero=['CC_TX_WII_U_BACKUP_STATION_1095','CC_TX_YOUR_SAVES_SAFE_1034','CC_TX_HOME_TAGLINE']
 font_root=Path(os.environ.get('WINDIR','C:/Windows'))/'Fonts'
 try:
@@ -158,7 +158,7 @@ def wrap(font,text,width):
 for key in details:
  for value in entries[key]:
     lines=wrap(body,value,196)
-    assert len(lines)<=2 and len(lines)*sum(body.getmetrics())+2*(len(lines)-1)<=48,(key,lines)
+    assert len(lines)==1 and sum(body.getmetrics())<=48,(key,lines)
 for key in titles:
  for value in entries[key]:
     # setup_copy falls back to the body font for a lengthy 24pt title.
@@ -207,4 +207,4 @@ with tempfile.TemporaryDirectory(prefix='cream-home-') as tmp:
         page.paste(frame.crop((hx-8,72,850,479)),(x,y+24))
     page.save(Path(sys.argv[2]))
  else:subprocess.run([str(exe)],cwd=d,check=True)
-print("All six Spanish/English labels fit at the new native tile widths with full two-line descriptions.")
+print("All six Spanish/English descriptions fit on one line at the new native tile widths.")
