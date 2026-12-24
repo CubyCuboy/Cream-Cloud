@@ -411,21 +411,32 @@ internal actual object CemuSaves {
 
     actual suspend fun extractGame(
         install: CemuInstall, game: CemuTitle, profile: String, includeCommon: Boolean
-    ): ReceivedBackup = export(install, game, profile, includeCommon)
+    ): ReceivedBackup = extractGameProfiles(install,game,setOf(profile),includeCommon)
 
     actual suspend fun extractProfile(
         install: CemuInstall, profile: String, includeCommon: Boolean
-    ): ReceivedBackup = export(install, null, profile, includeCommon)
+    ): ReceivedBackup = extractProfiles(install,setOf(profile),includeCommon)
 
-    private suspend fun export(install: CemuInstall, game: CemuTitle?, profile: String, includeCommon: Boolean) =
-        withContext(Dispatchers.IO) {
+    actual suspend fun extractGameProfiles(
+        install:CemuInstall,game:CemuTitle,profiles:Set<String>,includeCommon:Boolean
+    ):ReceivedBackup = exportScope(install,game,profiles,includeCommon)
+
+    actual suspend fun extractProfiles(
+        install:CemuInstall,profiles:Set<String>,includeCommon:Boolean
+    ):ReceivedBackup = exportScope(install,null,profiles,includeCommon)
+
+    private suspend fun exportScope(install:CemuInstall,game:CemuTitle?,profiles:Set<String>,includeCommon:Boolean):ReceivedBackup {
+        val confirmed=profiles.toSet()
+        return withContext(Dispatchers.IO) {
             operations.withLock {
-                val (root, current) = openInstall(install)
-                val entries = collectSaves(root, current, game, profile, includeCommon)
-                val name = game?.name ?: "Perfil $profile"
-                ReceivedBackups.receiveProfile("$name.zip", install.emulator.label, entries)
+                val (root,current)=openInstall(install)
+                val entries=collectSaveScope(root,install,current,game,confirmed,includeCommon)
+                val name=game?.name ?: confirmed.singleOrNull()?.let { "Perfil $it" }
+                    ?: tr("profile_scope_all_filename")
+                ReceivedBackups.receiveProfile("$name.zip",install.emulator.label,entries)
             }
         }
+    }
 
     actual suspend fun compareVersion(install: CemuInstall, backup: ReceivedBackup, game: BackupGame,
         source: String, target: String): SaveVersionComparison = withContext(Dispatchers.IO) {
@@ -464,6 +475,52 @@ internal actual object CemuSaves {
             }
         }
     }
+}
+
+/** Verify the confirmed scope against the actual reopened emulator, including
+ * names for selected IDs and the exact expected title/profile coverage.
+ * No system/ACT tree enters the save collector, and shared data is emitted
+ * once per selected title even when multiple profiles were requested. */
+internal fun collectSaveScope(
+    root:CemuEntry,expected:CemuInstall,current:CemuInstall,game:CemuTitle?,
+    profiles:Set<String>,includeCommon:Boolean
+):List<SaveItem> {
+    check(root.storageId==expected.rootId && current.rootId==expected.rootId &&
+        current.emulator==expected.emulator && current.location==expected.location) { tr("core_install_changed") }
+    require(profiles.isNotEmpty() && ("common" !in profiles || profiles.size==1&&game!=null&&!includeCommon)) {
+        tr("core_select_one_profile")
+    }
+    profiles.filter { it!="common" }.forEach { id ->
+        require(persistentProfileId.matches(id)) { tr("core_source_profile_missing") }
+        val before=expected.profiles.singleOrNull { it.id==id }
+        val after=current.profiles.singleOrNull { it.id==id }
+        check(before!=null && after!=null && before.name==after.name) { tr("profile_scope_changed") }
+    }
+    if(game!=null)check(expected.titles.singleOrNull { it.id==game.id }?.saves==game.saves) { tr("profile_scope_changed") }
+    fun pairs(install:CemuInstall)=install.titles.filter { game==null||it.id==game.id }.flatMap { title ->
+        profiles.filter { it in title.saves }.map { title.id to it }
+    }.toSet()
+    val desired=pairs(expected)
+    check(desired.isNotEmpty() && desired.map { it.second }.toSet()==profiles && desired==pairs(current)) {
+        tr("profile_scope_changed")
+    }
+    val entries=desired.groupBy { it.first }.flatMap { (titleId,pairs) ->
+        val title=current.titles.single { it.id==titleId }
+        val prior=expected.titles.single { it.id==titleId }
+        val user=checkNotNull(root.path("usr","save","00050000",title.id.takeLast(8),"user"))
+        if(includeCommon)check(("common" in prior.saves)==("common" in title.saves)) { tr("profile_scope_changed") }
+        val selected=pairs.map { it.second }.sorted()
+        selected.flatMapIndexed { index,id ->
+            gatherProfile(user,title,id,includeCommon&&index==0&&"common" in title.saves,
+                current.profiles.singleOrNull { it.id==id }?.name ?: "Perfil")
+        }
+    }
+    val allowed=desired.toMutableSet()
+    if(includeCommon)desired.map { it.first }.distinct().forEach { id ->
+        if("common" in current.titles.single { it.id==id }.saves)allowed += id to "common"
+    }
+    check(entries.map { it.game to it.profile }.toSet()==allowed) { tr("profile_scope_changed") }
+    return entries
 }
 
 internal fun collectSaves(

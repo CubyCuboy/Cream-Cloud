@@ -54,6 +54,9 @@ internal expect object CemuSaves {
     suspend fun consoleProfile(game: String, profile: String): String?
     suspend fun extractProfile(install: CemuInstall, profile: String, includeCommon: Boolean): ReceivedBackup
     suspend fun extractGame(install: CemuInstall, game: CemuTitle, profile: String, includeCommon: Boolean): ReceivedBackup
+    /** Scope contains only explicitly chosen, currently registered IDs (or shared-only). */
+    suspend fun extractGameProfiles(install:CemuInstall,game:CemuTitle,profiles:Set<String>,includeCommon:Boolean):ReceivedBackup
+    suspend fun extractProfiles(install:CemuInstall,profiles:Set<String>,includeCommon:Boolean):ReceivedBackup
     suspend fun restoreProfile(
         install: CemuInstall, backup: ReceivedBackup, games: List<BackupGame>,
         source: String, target: String, includeCommon: Boolean

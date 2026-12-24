@@ -134,6 +134,18 @@ internal actual object AccountBackups {
         override fun removeEldestEntry(eldest:MutableMap.MutableEntry<AccountCacheKey,AccountBackupSummary>?)=size>24
     }
 
+    internal fun profilePortraitsFromZip(zip:ZipFile,profileIds:Collection<String>):Map<String,ByteArray> {
+        // Exact per-ID raster only. Bound work and memory for large archives.
+        var totalBytes=0
+        val portraits=linkedMapOf<String,ByteArray>()
+        for(id in profileIds.distinct().take(16)) {
+            val bytes=runCatching { profileRaster(zip,id)?.second?.let(::miiRasterPng) }.getOrNull()
+            if(bytes!=null && totalBytes+bytes.size<=768*1024) {
+                portraits[id]=bytes;totalBytes+=bytes.size
+            }
+        }
+        return portraits
+    }
     // Legacy archives are indexed by entry name. Only the public manifest and Mii thumbnail are decoded.
     private fun summary(backup: ReceivedBackup): AccountBackupSummary? {
         val archive = ReceivedBackups.archiveFile(backup.id)
@@ -142,6 +154,7 @@ internal actual object AccountBackups {
         synchronized(summaries) { summaries[key] }?.let { return it }
         var manifestText: String? = null
         var avatar: ByteArray? = null
+        val portraits=linkedMapOf<String,ByteArray>()
         val discoveredProfiles = linkedMapOf<String, String>()
         var hasOtp = false
         var hasSeeprom = false
@@ -163,7 +176,8 @@ internal actual object AccountBackups {
                     certPathRegex.matches(name) -> hasCerts = true
                 }
             }
-            avatar = runCatching { profileRaster(zip,null)?.second?.let(::miiRasterPng) }.getOrNull()
+            portraits.putAll(profilePortraitsFromZip(zip,discoveredProfiles.keys))
+            avatar=discoveredProfiles.keys.singleOrNull()?.let(portraits::get)
         }
         if (discoveredProfiles.isEmpty()) return null
         val manifest = manifestText?.let(::parsePublicManifest)
@@ -175,7 +189,7 @@ internal actual object AccountBackups {
             if (id in discoveredProfiles && !label.isNullOrBlank()) discoveredProfiles[id]=label
         }
 
-        val profiles = discoveredProfiles.map { (id, name) -> AccountProfileInfo(id, name) }
+        val profiles = discoveredProfiles.map { (id, name) -> AccountProfileInfo(id,name,portraits[id]) }
         val title = backup.name.removeSuffix(".zip")
         return AccountBackupSummary(backup.id, title, backup.source, backup.receivedAt,
             network, profiles, hasOtp, hasSeeprom, hasCerts, emptyList(), profiles.firstOrNull()?.name ?: title, avatar).also {

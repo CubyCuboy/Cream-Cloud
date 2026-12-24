@@ -62,6 +62,10 @@ import com.cremacloud.core.ReceivedBackup
 import com.cremacloud.core.CemuInstall
 import com.cremacloud.core.CemuSaves
 import com.cremacloud.core.CemuTitle
+import com.cremacloud.core.ALL_LOCAL_PROFILES
+import com.cremacloud.core.favoriteScopeId
+import com.cremacloud.core.localSaveScope
+import com.cremacloud.core.profilesWithSaves
 import com.cremacloud.core.SaveVersionComparison
 import com.cremacloud.core.ReceivedBackups
 import com.cremacloud.core.GoogleDrive
@@ -221,6 +225,8 @@ private fun SavesSection(
 ) {
     val androidLibrary = com.cremacloud.core.getPlatformInfo().deviceType.isAndroid
     val available = install?.titles.orEmpty().filter { it.saves.isNotEmpty() }
+    val (profileFavorite,toggleProfileFavorite)=rememberFavoriteProfile(install?.favoriteScopeId().orEmpty(),
+        install?.profiles.orEmpty().map { it.id to it.name })
     val favorites = if (androidLibrary) androidSaveFavorites.collectAsState(emptySet()).value else emptySet()
     val scope = rememberCoroutineScope()
     var favoritesOnly by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
@@ -270,7 +276,7 @@ private fun SavesSection(
                                 catch (cancelled: CancellationException) { throw cancelled }
                                 catch (_: Exception) { onNotify(tr("ui_no_se_pudo_guardar_6bacea09")) }
                             }
-                        }) else null)
+                        }) else null,profileFavorite=profileFavorite,onToggleProfileFavorite=toggleProfileFavorite)
                 }
                 if (wide) {
                     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -357,18 +363,24 @@ private fun SaveRow(
     onNotify: (String) -> Unit,
     detailPane: Boolean = false,
     favorite: Boolean = false,
-    onToggleFavorite: (() -> Unit)? = null
+    onToggleFavorite: (() -> Unit)? = null,
+    profileFavorite:String?=null,
+    onToggleProfileFavorite:((String)->Unit)?=null
 ) {
     val scope = rememberCoroutineScope()
-    var busy by remember(title.id) { mutableStateOf(false) }
-    var expanded by remember(title.id, detailPane) { mutableStateOf(detailPane) }
-    val profiles = remember(title.saves) { title.saves.filter { it != "common" } }
-    var profile by remember(install.rootId, title.id, title.saves) {
-        mutableStateOf(title.saves.singleOrNull().orEmpty())
+    var busy by remember(install.rootId,title.id) { mutableStateOf(false) }
+    var expanded by remember(install.rootId,title.id,detailPane) { mutableStateOf(detailPane) }
+    val eligible=install.profilesWithSaves(title)
+    val identities=eligible.map { it.id to it.name }
+    var explicit by remember(install.rootId,title.id,title.saves,identities) { mutableStateOf(false) }
+    var profile by remember(install.rootId,title.id,title.saves,identities) {
+        mutableStateOf(eligible.singleOrNull()?.id ?: "common".takeIf { title.saves==listOf("common") }.orEmpty())
     }
-    var includeCommon by remember(install.rootId, title.id, profile) { mutableStateOf(false) }
-    suspend fun extractPortable(): ReceivedBackup =
-        CemuSaves.extractGame(install, title, profile, includeCommon)
+    LaunchedEffect(profileFavorite,title.id,install.rootId,identities) {
+        if(!explicit&&!busy&&eligible.any { it.id==profileFavorite })profile=profileFavorite.orEmpty()
+    }
+    val selectedIds=localSaveScope(profile,eligible,"common" in title.saves)
+    var includeCommon by remember(install.rootId,title.id,profile) { mutableStateOf(false) }
 
     fun runSaveAction(error: String, action: suspend () -> Unit) {
         if (busy) return
@@ -386,7 +398,17 @@ private fun SaveRow(
         }
     }
 
-    var restoreTarget by remember(title.id) { mutableStateOf<String?>(null) }
+    fun runExportAction(error:String,action:suspend (ReceivedBackup)->Unit) {
+        val confirmed=selectedIds.toSet()
+        val shared=includeCommon&&"common" !in confirmed
+        if(confirmed.isEmpty())return
+        runSaveAction(error) {
+            val backup=CemuSaves.extractGameProfiles(install,title,confirmed,shared)
+            action(backup)
+        }
+    }
+
+    var restoreTarget by remember(install.rootId,title.id,identities) { mutableStateOf<String?>(null) }
     restoreTarget?.let { target ->
         RestoreReceivedSaveDialog(
             title, target, install, onDismiss = { restoreTarget = null },
@@ -480,19 +502,28 @@ private fun SaveRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                title.saves.forEach { id ->
-                    FilterChip(
-                        selected = profile == id,
-                        onClick = { profile = id },
-                        enabled = !busy,
-                        label = { Text(profileLabel(id)) }
-                    )
+                eligible.forEach { account ->
+                    val id=account.id
+                    FilterChip(selected=profile==id,onClick={explicit=true;profile=id},enabled=!busy,
+                        leadingIcon={ProfileChoicePortrait(account.portrait,account.displayName)},
+                        label={Text(profileLabel(id)+(if(id==profileFavorite)" · "+tr("profile_scope_favorite")else ""))})
                 }
+                if(eligible.size>1)FilterChip(selected=profile==ALL_LOCAL_PROFILES,enabled=!busy,
+                    onClick={explicit=true;profile=ALL_LOCAL_PROFILES},label={Text(tr("profile_scope_all",eligible.size))})
+                if("common" in title.saves)FilterChip(selected=profile=="common",enabled=!busy,
+                    onClick={explicit=true;profile="common"},label={Text(profileLabel("common"))})
             }
-
-            if (profile.isEmpty()) {
+            val omitted=title.saves.count { id -> id!="common"&&eligible.none { it.id==id } }
+            if(omitted>0)Text(tr("profile_scope_orphan",omitted),style=MaterialTheme.typography.bodySmall)
+            if(selectedIds.isEmpty()) {
                 Text(tr("ui_selecciona_el_perfil_de_7079afc6"))
                 return@GlassSurface
+            }
+            if(profile==ALL_LOCAL_PROFILES)Text(eligible.joinToString { it.displayName+" · "+it.id },
+                style=MaterialTheme.typography.bodySmall)
+            if(onToggleProfileFavorite!=null&&eligible.any { it.id==profile })TextButton(enabled=!busy,
+                onClick={onToggleProfileFavorite(profile)}) {
+                Text(tr(if(profile==profileFavorite)"profile_scope_unfavorite" else "profile_scope_set_favorite"))
             }
             if (profile != "common" && "common" in title.saves) Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(includeCommon, { includeCommon = it }, enabled = !busy)
@@ -509,8 +540,7 @@ private fun SaveRow(
                     enabled = !busy && onSendBackup != null
                 ) send@{
                     val sendBackup = onSendBackup ?: return@send
-                    runSaveAction(tr("ui_no_se_pudo_enviar_50e23670")) {
-                        val backup = extractPortable()
+                    runExportAction(tr("ui_no_se_pudo_enviar_50e23670")) { backup ->
                         val game = checkNotNull(backup.games.firstOrNull()) { tr("ui_el_respaldo_no_contiene_b2299b17") }
                         driveConnection.sendBackupOverLan(backup, game, game.profiles.map { it.id }.toSet(), sendBackup)
                         onNotify(tr("ui_envio_por_lan_preparado_c6377c8f"))
@@ -521,16 +551,14 @@ private fun SaveRow(
                     if (driveConnection.account == null) tr("ui_vincula_google_drive_para_3f14c542") else tr("ui_crea_un_slot_en_220e4e6b"),
                     enabled = !busy && driveConnection.account != null && !driveConnection.busy
                 ) {
-                    runSaveAction(tr("ui_no_se_pudo_subir_bc0956af")) {
-                        val backup = extractPortable()
+                    runExportAction(tr("ui_no_se_pudo_subir_bc0956af")) { backup ->
                         driveConnection.uploadSaveToDrive(backup, emulator.label)
                         onNotify(tr("ui_subida_solicitada_consulta_el_667b8329"))
                         onRefresh()
                     }
                 }
                 SaveAction(tr("ui_compartir_zip_579fc030"), tr("ui_exporta_un_archivo_para_b124233f"), enabled = !busy) {
-                    runSaveAction(tr("ui_no_se_pudo_exportar_a22429d4")) {
-                        val backup = extractPortable()
+                    runExportAction(tr("ui_no_se_pudo_exportar_a22429d4")) { backup ->
                         driveConnection.loadReceived()
                         driveConnection.exportSaveZip(backup)
                     }
@@ -539,16 +567,16 @@ private fun SaveRow(
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 SectionLabel(tr("ui_copias_y_restauracion_a9e8bdd8"))
                 SaveAction(tr("ui_extraer_copia_db62af55"), tr("ui_guarda_una_copia_en_b2fa173e"), enabled = !busy, leadingActionIcon = InteriorIcon.COPIAR) {
-                    runSaveAction(tr("ui_no_se_pudo_extraer_e81f8f4c")) {
-                        val backup = extractPortable()
+                    runExportAction(tr("ui_no_se_pudo_extraer_e81f8f4c")) { backup ->
                         driveConnection.loadReceived()
                         onNotify(tr("ui_guardado_extraido_3648d62b", backup.name))
                         onRefresh()
                     }
                 }
-                SaveAction(tr("ui_sobrescribir_desde_recibidos_0c0b0f85"), tr("ui_elige_un_respaldo_compatible_771dc03a"),
-                    enabled = !busy, restore = true) {
-                    restoreTarget = profile
+                SaveAction(tr("ui_sobrescribir_desde_recibidos_0c0b0f85"),
+                    tr(if(selectedIds.size==1)"ui_elige_un_respaldo_compatible_771dc03a" else "profile_scope_restore_one"),
+                    enabled=!busy&&selectedIds.size==1,restore=true) {
+                    restoreTarget=selectedIds.singleOrNull()
                 }
             }
         }
@@ -732,10 +760,19 @@ private fun AccountsSection(
     onNotify: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    var busy by remember { mutableStateOf(false) }
-    var selected by androidx.compose.runtime.saveable.rememberSaveable(install?.rootId) { mutableStateOf<String?>(null) }
-    var common by remember(selected) { mutableStateOf(false) }
-    var closed by remember(selected) { mutableStateOf(false) }
+    var busy by remember(install?.rootId) { mutableStateOf(false) }
+    val identities=install?.profiles.orEmpty().map { it.id to it.name }
+    val eligible=install?.profilesWithSaves().orEmpty()
+    val (favorite,toggleFavorite)=rememberFavoriteProfile(install?.favoriteScopeId().orEmpty(),identities)
+    var explicit by remember(install?.rootId,identities) { mutableStateOf(false) }
+    var selected by remember(install?.rootId,identities) { mutableStateOf(eligible.singleOrNull()?.id) }
+    LaunchedEffect(favorite,install?.rootId,identities) {
+        if(!explicit&&!busy&&install?.profiles?.any { it.id==favorite }==true)selected=favorite
+    }
+    val selectedIds=if(selected==ALL_LOCAL_PROFILES)localSaveScope(selected,eligible)
+        else localSaveScope(selected,install?.profiles.orEmpty())
+    var common by remember(install?.rootId,selected,identities) { mutableStateOf(false) }
+    var closed by remember(install?.rootId,selected,selectedIds,common) { mutableStateOf(false) }
     var reviewing by remember(install?.rootId) { mutableStateOf<AccountBackupSummary?>(null) }
     var directImport by remember { mutableStateOf<AccountBackupSummary?>(null) }
     directImport?.let { account -> DirectAccountImportDialog(account,onClose={directImport=null},onImported=onRefresh) }
@@ -750,8 +787,12 @@ private fun AccountsSection(
                         verticalArrangement=Arrangement.spacedBy(8.dp)){
                 Text(tr("profile_import_scope"))
                 Text(review.title,style=MaterialTheme.typography.titleSmall)
-                CemuChoice(tr("profile_from"),review.profiles.map { it.id to (it.displayName+" · "+it.id) },from){from=it}
-                CemuChoice(tr("profile_into",emulator.label),install.profiles.map { it.id to (it.displayName+" · "+it.id) },to){to=it}
+                CemuChoice(tr("profile_from"),review.profiles.map { it.id to (it.displayName+" · "+it.id) },from,
+                    portraits=review.profiles.associate { it.id to it.portrait },enabled=!busy){from=it;offline=false}
+                CemuChoice(tr("profile_into",emulator.label),install.profiles.map { profile ->
+                    profile.id to (profile.displayName+" · "+profile.id+
+                        if(profile.id==favorite)" · "+tr("profile_scope_favorite")else "")
+                },to,portraits=install.profiles.associate { it.id to it.portrait },enabled=!busy){to=it;offline=false}
                 Text(install.location,style=MaterialTheme.typography.bodySmall)
                 Row(verticalAlignment=Alignment.CenterVertically){
                     Checkbox(offline,{offline=it},enabled=!busy);Text(tr("ui_cerre_5bbe9760",emulator.label))
@@ -774,22 +815,37 @@ private fun AccountsSection(
     }
     GlassSurface(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            Text(if (install == null) tr("ui_perfil_del_emulador_71501e9c") else tr("ui_perfil_completo_de_9d532846", emulator.label), style = MaterialTheme.typography.titleMedium)
+            Text(if(install==null)tr("ui_perfil_del_emulador_71501e9c") else tr("profile_scope_saved_profiles",emulator.label),
+                style=MaterialTheme.typography.titleMedium)
             Text(tr("ui_se_conservan_el_nombre_98ca6025"))
+            Text(tr("profile_scope_no_online"),style=MaterialTheme.typography.bodySmall,
+                color=MaterialTheme.colorScheme.onSurfaceVariant)
             if (install == null || install.profiles.isEmpty()) {
                 Text(tr("ui_busca_el_emulador_y_b825aa86"))
             } else {
-                if (!busy) CemuChoice(tr("ui_cuenta_de_origen_b7c24160"), install.profiles.map { p ->
-                    p.id to ("${p.displayName} · ${p.id}" + if (p.id == install.activeProfileId) tr("ui_activa_103336a6") else "")
-                }, selected) { selected = it }
-                val id = selected
-                if (id != null) {
-                    val games = install.titles.filter { id in it.saves }
-                    val profile = install.profiles.firstOrNull { it.id == id }
-                    val mii=remember(profile) { profile?.portrait?.let { decodeImagePreviewOrNull(it,"mii.png","image/png") } }
-                    if(mii!=null)MiiPortrait(mii,profile?.displayName,Modifier.size(56.dp))
-                    Text(profile?.name ?: id, style = MaterialTheme.typography.titleMedium)
-                    if (install.activeProfileId == id) Text(tr("ui_cuenta_activa_ea3bd751"), color = MaterialTheme.colorScheme.primary)
+                val options=install.profiles.map { p ->
+                    p.id to ("${p.displayName} · ${p.id}"+
+                        (if(p.id==install.activeProfileId)tr("ui_activa_103336a6")else "")+
+                        (if(p.id==favorite)" · "+tr("profile_scope_favorite")else ""))
+                }.toMutableList()
+                if(eligible.size>1)options+=ALL_LOCAL_PROFILES to tr("profile_scope_all",eligible.size)
+                CemuChoice(tr("ui_cuenta_de_origen_b7c24160"),options,selected,
+                    portraits=install.profiles.associate { it.id to it.portrait },enabled=!busy){explicit=true;selected=it}
+                if(selectedIds.isNotEmpty()) {
+                    val games=install.titles.filter { game -> selectedIds.any { it in game.saves } }
+                    val profile=install.profiles.singleOrNull { selectedIds.size==1&&it.id in selectedIds }
+                    if(profile!=null) {
+                        val mii=remember(profile.portrait){profile.portrait?.let { decodeImagePreviewOrNull(it,"mii.png","image/png") }}
+                        if(mii!=null)MiiPortrait(mii,profile.displayName,Modifier.size(56.dp))
+                        Text(profile.displayName,style=MaterialTheme.typography.titleMedium)
+                        if(profile.id==install.activeProfileId)Text(tr("ui_cuenta_activa_ea3bd751"),color=MaterialTheme.colorScheme.primary)
+                        TextButton(enabled=!busy,onClick={toggleFavorite(profile.id)}) {
+                            Text(tr(if(profile.id==favorite)"profile_scope_unfavorite" else "profile_scope_set_favorite"))
+                        }
+                    }else {
+                        Text(tr("profile_scope_all",selectedIds.size),style=MaterialTheme.typography.titleMedium)
+                        Text(eligible.joinToString { it.displayName+" · "+it.id },style=MaterialTheme.typography.bodySmall)
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         InteriorGlyph(InteriorIcon.PARTIDAS, Modifier.size(21.dp), MaterialTheme.colorScheme.primary)
@@ -812,14 +868,20 @@ private fun AccountsSection(
                         Checkbox(closed, { closed = it }, enabled = !busy)
                         Text(tr("ui_cerre_5bbe9760", emulator.label))
                     }
-                    fun export(send: Boolean) {
-                        if (busy) return
-                        busy = true
+                    fun export(send:Boolean) {
+                        if(busy||!closed||games.isEmpty())return
+                        val confirmed=selectedIds.toSet()
+                        val shared=common
+                        busy=true
                         scope.launch {
                             try {
-                                val backup = CemuSaves.extractProfile(install, id, common)
+                                // The receipt is already strictly limited to the explicit
+                                // selected registered accounts; it contains save paths only.
+                                val backup=CemuSaves.extractProfiles(install,confirmed,shared)
                                 driveConnection.loadReceived()
-                                if (send) driveConnection.sendBackupOverLan(backup, null, emptySet(), checkNotNull(onSendBackup))
+                                if(send)driveConnection.sendBackupOverLan(backup,null,
+                                    backup.games.flatMap { it.profiles }.mapTo(linkedSetOf()) { it.id },
+                                    checkNotNull(onSendBackup))
                                 onNotify(if (send) tr("ui_perfil_preparado_para_lan_d6ade8ad") else tr("ui_perfil_guardado_en_recibidos_f851282e"))
                                 onRefresh()
                             } catch (e: CancellationException) { throw e }

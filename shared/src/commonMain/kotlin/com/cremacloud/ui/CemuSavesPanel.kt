@@ -6,12 +6,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import com.cremacloud.ui.FeedbackMaterialButton as Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import com.cremacloud.ui.FeedbackMaterialOutlinedButton as OutlinedButton
 import com.cremacloud.core.emulatorOptions
 import androidx.compose.material3.Text
@@ -27,6 +29,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.cremacloud.core.BackupGame
+import com.cremacloud.core.ALL_LOCAL_PROFILES
+import com.cremacloud.core.favoriteScopeId
+import com.cremacloud.core.localSaveScope
+import com.cremacloud.core.profilesWithSaves
+import com.cremacloud.testtransfer.decodeImagePreviewOrNull
 import com.cremacloud.core.CemuInstall
 import com.cremacloud.core.CemuSaves
 import com.cremacloud.core.CemuTitle
@@ -41,9 +48,20 @@ internal fun CemuExtractDialog(install: CemuInstall, connection: DriveConnection
     val titles = install.titles.filter { it.saves.isNotEmpty() }
     var gameId by remember { mutableStateOf(titles.singleOrNull()?.id) }
     val game: CemuTitle? = titles.firstOrNull { it.id == gameId }
-    var profile by remember(gameId) { mutableStateOf(game?.saves?.filter { it != "common" }?.singleOrNull() ?: game?.saves?.singleOrNull()) }
-    var includeCommon by remember(gameId) { mutableStateOf(false) }
-    var closed by remember { mutableStateOf(false) }
+    val eligible=game?.let(install::profilesWithSaves).orEmpty()
+    val identities=install.profiles.map { it.id to it.name }
+    val (favorite,toggleFavorite)=rememberFavoriteProfile(install.favoriteScopeId(),identities)
+    val sharedOnly=game?.saves?.contains("common")==true
+    var explicit by remember(install.rootId,gameId,identities,game?.saves) { mutableStateOf(false) }
+    var profile by remember(install.rootId,gameId,identities,game?.saves) {
+        mutableStateOf(eligible.singleOrNull()?.id ?: "common".takeIf { game?.saves==listOf("common") })
+    }
+    LaunchedEffect(favorite,gameId,identities) {
+        if(!explicit&&eligible.any { it.id==favorite })profile=favorite
+    }
+    val selectedIds=localSaveScope(profile,eligible,sharedOnly)
+    var includeCommon by remember(gameId,profile) { mutableStateOf(false) }
+    var closed by remember(install.rootId,gameId,profile,includeCommon) { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var done by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<String?>(null) }
@@ -56,14 +74,25 @@ internal fun CemuExtractDialog(install: CemuInstall, connection: DriveConnection
                 result?.let { Text(it) }
                 if (busy) LinearProgressIndicator()
                 if (!done) {
-                    CemuChoice(tr("ui_juego_de9aa2bb"), titles.map { it.id to "${it.name} · ${it.id}" }, gameId) { gameId = it }
-                    if (game != null) CemuChoice(tr("ui_perfil_en_d0466f61", emulatorName), game.saves.map { id ->
-                        id to (install.profiles.firstOrNull { it.id == id }?.let { "${it.name} · $id" } ?: id)
-                    }, profile) { profile = it }
-                    if (profile != null && profile != "common") {
+                    CemuChoice(tr("ui_juego_de9aa2bb"),titles.map { it.id to "${it.name} · ${it.id}" },gameId,enabled=!busy) { gameId=it }
+                    if(game!=null) {
+                        val options=eligible.map { it.id to ("${it.displayName} · ${it.id}" +
+                            if(it.id==favorite)" · "+tr("profile_scope_favorite")else "") }.toMutableList()
+                        if(eligible.size>1)options+=ALL_LOCAL_PROFILES to tr("profile_scope_all",eligible.size)
+                        if(sharedOnly)options+="common" to tr("ui_datos_compartidos_446bdd11")
+                        CemuChoice(tr("ui_perfil_en_d0466f61",emulatorName),options,profile,
+                            portraits=eligible.associate { it.id to it.portrait },enabled=!busy) { explicit=true;profile=it }
+                        val omitted=game.saves.count { id -> id!="common"&&eligible.none { it.id==id } }
+                        if(omitted>0)Text(tr("profile_scope_orphan",omitted))
+                        if(profile in eligible.map { it.id }) TextButton(enabled=!busy,onClick={profile?.let(toggleFavorite)}) {
+                            Text(tr(if(profile==favorite)"profile_scope_unfavorite" else "profile_scope_set_favorite"))
+                        }
+                        if(profile==ALL_LOCAL_PROFILES)Text(eligible.joinToString { it.displayName+" · "+it.id })
+                    }
+                    if (selectedIds.isNotEmpty() && profile != "common") {
                         Text(tr("ui_se_conserva_el_id_c9708e15"))
                         if (game?.saves?.contains("common") == true) Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(includeCommon, { includeCommon = it })
+                            Checkbox(includeCommon, { includeCommon = it }, enabled=!busy)
                             Text(tr("ui_incluir_datos_compartidos_del_0ebb8233"))
                         }
                     }
@@ -76,13 +105,14 @@ internal fun CemuExtractDialog(install: CemuInstall, connection: DriveConnection
         },
         confirmButton = {
             if (done) TextButton(onClick = onClose) { Text(tr("ui_cerrar_4b0816bb")) }
-            else Button(enabled = !busy && closed && game != null && profile != null, onClick = {
-                val title = game ?: return@Button
-                val account = profile ?: return@Button
-                busy = true
+            else Button(enabled=!busy&&closed&&game!=null&&selectedIds.isNotEmpty(),onClick={
+                val title=game?:return@Button
+                val accounts=selectedIds.toSet().takeIf { it.isNotEmpty() }?:return@Button
+                val shared=includeCommon&&"common" !in accounts
+                busy=true
                 scope.launch {
                     try {
-                        val backup = CemuSaves.extractGame(install, title, account, includeCommon)
+                        val backup=CemuSaves.extractGameProfiles(install,title,accounts,shared)
                         connection.loadReceived()
                         result = tr("ui_esta_en_recibidos_desde_464b3d3a", backup.name)
                         done = true
@@ -134,6 +164,8 @@ internal fun CemuRestoreDialog(backup: ReceivedBackup, game: BackupGame, onClose
 
     LaunchedEffect(emulator) { discover() }
     val current = install?.takeIf { it.emulator == emulator }
+    val (favorite,_)=rememberFavoriteProfile(current?.favoriteScopeId().orEmpty(),
+        current?.profiles.orEmpty().map { it.id to it.name })
     val origin = source
     val destination = if (origin == "common") "common" else target
     val matching = backup.games.filter { g -> g.profiles.any { it.id == origin } }
@@ -166,9 +198,11 @@ internal fun CemuRestoreDialog(backup: ReceivedBackup, game: BackupGame, onClose
                     }
                     if (current != null && origin != null && origin != "common") {
                         if (current.profiles.isEmpty()) Text(tr("ui_crea_o_selecciona_una_ddd196b3"))
-                        else CemuChoice(tr("ui_cuenta_local_b16bd3b3"), current.profiles.map { p ->
-                            p.id to ("${p.displayName} · ${p.id}" + if (p.id == current.activeProfileId) tr("ui_activa_103336a6") else "")
-                        }, target) { target = it; closed = false }
+                        else CemuChoice(tr("ui_cuenta_local_b16bd3b3"),current.profiles.map { p ->
+                            p.id to ("${p.displayName} · ${p.id}"+
+                                (if(p.id==current.activeProfileId)tr("ui_activa_103336a6")else "")+
+                                (if(p.id==favorite)" · "+tr("profile_scope_favorite")else ""))
+                        },target,portraits=current.profiles.associate { it.id to it.portrait }) { target=it;closed=false }
                         if (matching.size > 1) Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(all, { all = it; closed = false; common = false })
                             Text(tr("ui_todo_el_perfil_juegos_a90f8e41", matching.size))
@@ -217,17 +251,37 @@ internal fun CemuRestoreDialog(backup: ReceivedBackup, game: BackupGame, onClose
     )
 }
 
+/** Render a true decoded portrait when available. A neutral account symbol
+ * is never presented as an invented Mii. */
 @Composable
-internal fun CemuChoice(label: String, options: List<Pair<String, String>>, selected: String?, onSelect: (String) -> Unit) {
+internal fun ProfileChoicePortrait(bytes:ByteArray?,description:String?) {
+    val bitmap=remember(bytes) { bytes?.let { decodeImagePreviewOrNull(it,"mii.png","image/png") } }
+    if(bitmap!=null)MiiPortrait(bitmap,description,Modifier.size(34.dp))
+    else InteriorGlyph(InteriorIcon.CUENTA,Modifier.size(23.dp),MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+internal fun CemuChoice(label:String,options:List<Pair<String,String>>,selected:String?,
+    portraits:Map<String,ByteArray?> = emptyMap(),enabled:Boolean=true,onSelect:(String)->Unit) {
     var expanded by remember { mutableStateOf(false) }
+    LaunchedEffect(enabled) { if(!enabled)expanded=false }
     Text(label)
     Column {
-        OutlinedButton(onClick = { expanded = true }) {
-            Text(options.firstOrNull { it.first == selected }?.second ?: tr("ui_seleccionar_2b83192b"))
+        OutlinedButton(enabled=enabled&&options.isNotEmpty(),onClick={expanded=true}) {
+            val choice=options.firstOrNull { it.first==selected }
+            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)) {
+                if(choice!=null&&choice.first in portraits)ProfileChoicePortrait(portraits[choice.first],choice.second)
+                Text(choice?.second?:tr("ui_seleccionar_2b83192b"))
+            }
         }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, modifier = Modifier.heightIn(max = 320.dp)) {
-            options.forEach { (id, name) ->
-                DropdownMenuItem(text = { Text(name) }, onClick = { expanded = false; onSelect(id) })
+        DropdownMenu(expanded=expanded&&enabled,onDismissRequest={expanded=false},modifier=Modifier.heightIn(max=320.dp)) {
+            options.forEach { (id,name) ->
+                DropdownMenuItem(text={
+                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        if(id in portraits)ProfileChoicePortrait(portraits[id],name)
+                        Text(name)
+                    }
+                },onClick={expanded=false;onSelect(id)})
             }
         }
     }

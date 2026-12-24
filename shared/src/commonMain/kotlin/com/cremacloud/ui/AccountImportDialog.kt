@@ -107,8 +107,11 @@ internal fun DirectAccountImportDialog(
         install != null && it.backupId == account.backupId && it.sourceId == source &&
             it.install.rootId == install.rootId && it.install.emulator == install.emulator
     }
-    val bitmap=remember(plan?.sourceFingerprint,account.avatar) {
-        (plan?.portrait?:account.avatar)?.let { decodeImagePreviewOrNull(it,"mii.png","image/png") }
+    val selectedProfile=account.profiles.singleOrNull { it.id==source }
+    val soleAvatar=account.avatar.takeIf { account.profiles.singleOrNull()?.id==source }
+    val sourcePortrait=plan?.portrait?:selectedProfile?.portrait?:soleAvatar
+    val bitmap=remember(plan?.sourceFingerprint,source,sourcePortrait) {
+        sourcePortrait?.let { decodeImagePreviewOrNull(it,"mii.png","image/png") }
     }
 
     AlertDialog(
@@ -118,10 +121,10 @@ internal fun DirectAccountImportDialog(
             Column(Modifier.fillMaxWidth().heightIn(max=510.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                    if(bitmap!=null) MiiPortrait(bitmap,plan?.sourceName?:account.accountName,Modifier.size(68.dp))
+                    if(bitmap!=null) MiiPortrait(bitmap,plan?.sourceName?:selectedProfile?.displayName?:account.accountName,Modifier.size(68.dp))
                     else InteriorGlyph(InteriorIcon.CUENTA,Modifier.size(40.dp),MaterialTheme.colorScheme.primary)
                     Column {
-                        Text(plan?.sourceName?:account.accountName,style=MaterialTheme.typography.titleMedium)
+                        Text(plan?.sourceName?:selectedProfile?.displayName?:account.accountName,style=MaterialTheme.typography.titleMedium)
                         Text(account.title,style=MaterialTheme.typography.bodySmall)
                     }
                 }
@@ -134,7 +137,9 @@ internal fun DirectAccountImportDialog(
                     Text(tr("account_direct_scope"))
                     if(account.profiles.isNotEmpty() && !busy) CemuChoice(tr("profile_from"),account.profiles.map {
                         it.id to "${it.displayName} · ${it.id.uppercase()}"
-                    },source){source=it}
+                    },source,portraits=account.profiles.associate { it.id to it.portrait }){source=it}
+                    if(account.hasOtp||account.hasSeeprom||account.hasCerts)
+                        Text(tr("profile_scope_online_ignored"),style=MaterialTheme.typography.bodySmall)
                     when {
                         scanError!=null->Text(scanError.orEmpty(),color=MaterialTheme.colorScheme.error)
                         inventory==null->LinearProgressIndicator(Modifier.fillMaxWidth())
