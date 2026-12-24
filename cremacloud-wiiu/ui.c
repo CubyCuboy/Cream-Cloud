@@ -4901,14 +4901,10 @@ static int draw_pad_hint_resolved(int x,int y,int width,const char *text,const c
     text=translated;
     if(render_wiimote)count=input_remote_shortcut(buttons,count,join);
     if(original && !count) {
-        if(*description){
-            /* Touchable action without corresponding physical Wiimote button. */
-            const int cy=y+10;
-            pill((Rect){x+5,cy-9,5,13},2,ink);
-            pill((Rect){x+5,cy,13,11},5,ink);
-            pill((Rect){x+1,cy+1,6,7},3,ink);
-            label(x+24,y+4,width-24,2,ink,description);
-        }
+        /* An unmapped action is still a normal clickable button. Its own
+         * caption (and optional semantic icon from the caller) is sufficient;
+         * do not add a pointing-finger badge or reserve space for one. */
+        if(*description)label(x,y+4,width,2,ink,description);
         else if(first==PAD_L || first==PAD_R)draw_touch_chevron(x+width/2,y+11,first==PAD_R,ink);
         return 0;
     }

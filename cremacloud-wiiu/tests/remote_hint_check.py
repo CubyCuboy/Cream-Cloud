@@ -1,0 +1,59 @@
+"""Actual shortcut renderer: no hand/finger fallback for Wiimote actions."""
+from pathlib import Path
+import os,shutil,subprocess,tempfile
+r=Path(__file__).resolve().parents[1];u=(r/"ui.c").read_text(encoding="utf8")
+def extract(a,b):return u[u.index(a):u.index(b,u.index(a))]
+renderer=extract("static int draw_pad_hint_resolved(","static int draw_pad_hint(")
+assert "pill(" not in renderer
+assert "if(*description)label(x,y+4,width,2,ink,description);" in renderer
+assert "if(visible_pad_button(key))" in u and "else draw_touch_chevron" in u
+assert "draw_controller_pointer(renderer,view)" in u and "draw_pointer_os(screen,view" in u
+source=r'''
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+#include <assert.h>
+#include <stdlib.h>
+#include "input_preferences.h"
+typedef struct{uint32_t surface,outline,legend;}PadColors;
+static uint32_t ink=1,accent=2,cream=3;
+static bool render_wiimote=true;
+static unsigned badges,arrows,labels;
+static PadButton button;
+static int tx,tw,ty;
+static char caption[64];
+static void label(int x,int y,int width,int size,uint32_t c,const char *text){
+    ++labels;tx=x;ty=y;tw=width;snprintf(caption,sizeof(caption),"%s",text);
+}
+static void draw_pad_button(int x,int y,PadButton b,PadColors c){++badges;button=b;}
+static void horizontal(int x,int y,int width,uint32_t c){}
+static void draw_touch_chevron(int x,int y,bool forward,uint32_t c){++arrows;}
+static void reset(void){badges=arrows=labels=0;caption[0]=0;button=PAD_NONE;}
+'''
+source+=extract("static PadButton pad_button(","static void draw_pad_symbol(").split('#include "control_symbols.h"')[0]
+# Keep only parser, badge width and color helper (before the high-DPI glyphs).
+source+=extract("static size_t shortcut_buttons(","static int draw_pad_hint(")
+source+=r'''
+int main(void){
+    reset();
+    assert(draw_pad_hint_resolved(22,50,150,"ZR  Ver detalles","ZR  More details",false)==0);
+    assert(!badges&&!arrows&&labels==1&&tx==22&&ty==54&&tw==150&&!strcmp(caption,"More details"));
+    reset();assert(draw_pad_hint_resolved(10,20,120,"A + ZL  Restaurar","A + ZL  Restore",true)==0);
+    assert(!badges&&!arrows&&labels==1&&tx==10&&tw==120&&!strcmp(caption,"Restore"));
+    reset();assert(draw_pad_hint_resolved(10,20,120,"A / ZL  Elegir","A / ZL  Choose",true)>0);
+    assert(badges==1&&button==PAD_A&&!arrows&&labels==1&&!strcmp(caption,"Choose"));
+    reset();assert(draw_pad_hint_resolved(5,5,80,"R","R",false)==0&&arrows==1&&!badges&&!labels);
+    reset();assert(draw_pad_hint_resolved(5,5,80,"Stylus  Toque","Stylus  Tap",false)==0);
+    assert(!badges&&!arrows&&labels==1&&tw==80&&!strcmp(caption,"Tap"));
+    render_wiimote=false;reset();
+    assert(draw_pad_hint_resolved(22,50,150,"ZR  Ver detalles","ZR  More details",false)>0);
+    assert(badges==1&&button==PAD_ZR&&!arrows&&labels==1&&tx>22&&tw<150);
+    return 0;
+}
+'''
+with tempfile.TemporaryDirectory() as d:
+ p=Path(d);(p/"check.c").write_text(source,encoding="utf8");exe="check.exe" if os.name=="nt" else "check"
+ cc=["cl","/nologo","/std:c11","/utf-8","/I"+str(r),"check.c"] if shutil.which("cl") else ["cc","-std=c11","-I"+str(r),"check.c","-o",exe]
+ subprocess.run(cc,cwd=p,check=True);subprocess.run([str(p/exe)],cwd=p,check=True)
+print("Wiimote unmapped shortcuts use full captions, preserving physical badges, alternatives, and semantic arrows.")
