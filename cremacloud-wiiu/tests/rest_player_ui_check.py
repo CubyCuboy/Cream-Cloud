@@ -52,7 +52,7 @@ for x in ('rockola_back','rockola_parent','rockola_library'):assert in_rect(boxe
 for x in ('rest_volume_down','rest_volume_up'):assert in_rect(boxes[x],boxes['rest_volume_panel'])
 assert 'if(view.rest_rockola)' in main and 'audio_rockola_select(index)' in main
 assert 'audio_rockola_stop();view.rest_rockola=false' not in main
-assert 'if(imported==1)view.rest_rockola=false' in main
+assert 'if(imported==1&&!automatic_rockola)view.rest_rockola=false' in main
 assert 'media_cache_slice(&maintenance,group)' in main and 'maintenance_group==4' in main
 assert 'view.media_cache_count=maintenance.files[4]' in main
 assert 'if(view->resting && fill==100u)rest_steam(out,rest_hold_button,100u,ms)' in ui and 'steam_due || meter_due' in ui

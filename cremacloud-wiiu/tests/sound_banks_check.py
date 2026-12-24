@@ -51,16 +51,19 @@ static int fat_rename(const char *src,const char *dst){
 #undef rename
 int main(void){
     assert(!audio_effect_bank() && !audio_remote_speaker_level());
+    FILE *old=fopen("effect-bank.cfg","wb");assert(old);fputs("2 2\n",old);fclose(old);
+    sound_prefs_load();assert(audio_effect_bank()==2&&audio_remote_speaker_level()==70);
+    atomic_store(&effect_bank,0);atomic_store(&remote_gain,0);
     audio_next_effect_bank();audio_next_effect_bank();audio_next_remote_speaker();
     atomic_store(&effect_bank,0);atomic_store(&remote_gain,0);sound_prefs_load();
-    assert(audio_effect_bank()==2 && audio_remote_speaker_level()==1 && previews==2);
+    assert(audio_effect_bank()==2 && audio_remote_speaker_level()==10 && previews==2);
     assert(rename("effect-bank.cfg","effect-bank.cfg.bak")==0);
     atomic_store(&effect_bank,0);atomic_store(&remote_gain,0);sound_prefs_load();
-    assert(audio_effect_bank()==2 && audio_remote_speaker_level()==1);
+    assert(audio_effect_bank()==2 && audio_remote_speaker_level()==10);
     audio_remote_channel(2);assert(atomic_load(&effect_remote_chan)==2);
     audio_remote_channel(4);assert(atomic_load(&effect_remote_chan)==-1);
     audio_next_effect_bank();audio_next_effect_bank();assert(audio_effect_bank()==0);
-    for(unsigned i=0;i<3;++i)audio_next_remote_speaker();
+    for(unsigned i=0;i<10;++i)audio_next_remote_speaker();
     assert(audio_remote_speaker_level()==0);
     return 0;
 }

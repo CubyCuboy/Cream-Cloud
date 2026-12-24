@@ -2,6 +2,10 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "music_order.h"
+
+typedef enum { REMOTE_SAMPLE_IDLE, REMOTE_SAMPLE_PENDING, REMOTE_SAMPLE_SENT,
+               REMOTE_SAMPLE_NO_REMOTE, REMOTE_SAMPLE_MUTED, REMOTE_SAMPLE_UNAVAILABLE } RemoteSampleStatus;
 
 typedef enum { SOUND_KEY, SOUND_MOVE, SOUND_ACCEPT, SOUND_BACK, SOUND_START,
                SOUND_SUCCESS, SOUND_ERROR, SOUND_OPEN, SOUND_TAB, SOUND_MARK, SOUND_UNMARK,
@@ -18,7 +22,8 @@ void audio_pointer_hover(bool soft);
 void audio_scroll_step(bool horizontal,int direction);
 void audio_notch_change(unsigned before,unsigned after);
 unsigned audio_effect_bank(void);
-unsigned audio_remote_speaker_level(void);
+unsigned audio_remote_speaker_level(void); /* 0–100 percent */
+RemoteSampleStatus audio_remote_sample_status(void);
 void audio_next_effect_bank(void);
 void audio_next_remote_speaker(void);
 bool audio_adjust_remote_speaker(int direction);
@@ -71,6 +76,8 @@ bool audio_adjust(unsigned kind,int direction);
 bool audio_paused_music(void);
 bool audio_toggle_music(void);
 bool audio_loop_music(void);
+MusicOrder audio_music_order(void);
+bool audio_cycle_music_order(int direction);
 bool audio_music_tick(void);
 bool audio_music_silenced(void);
 void audio_toggle_music_loop(void);
@@ -112,6 +119,7 @@ void audio_rockola_stop(void);
 bool audio_picker_busy(void);
 /* Classify an import before audio_picker_tick commits it, even after page changes. */
 bool audio_picker_rockola_pending(void);
+bool audio_picker_rockola_automatic(void);
 /* Read-only folder scan: 1 published, -1 failed, -2 cancelled, 0 unchanged. */
 bool audio_picker_scanning(void);
 int audio_picker_scan_tick(void);

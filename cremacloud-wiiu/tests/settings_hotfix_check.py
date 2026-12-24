@@ -6,7 +6,7 @@ s=(root/'ui.c').read_text('utf8'); setup=(root/'setup_ui.inc').read_text('utf8')
 def part(src,a,b):
  i=src.index(a);return src[i:src.index(b,i+len(a))]
 geometry=part(s,'static const Rect sound_viewport=','static Rect theme_card(')
-flag=part(s,'static bool sound_control_enabled(size_t i){','static void draw_sound_settings(')
+flag=part(s,'static bool sound_control_enabled(size_t i){','static const char *music_order_caption(')
 paint=part(setup,'static void setting_switch(','static void shared_control_tile(')
 c=r'''
 #include <stdbool.h>
@@ -34,7 +34,7 @@ int main(void){
   calls=casts=0;setting_switch(r,p,true,false);assert(casts==0&&calls==3&&painted[2].x==128&&tint[2]==p->secondary);
  }
  for(unsigned h=0;h<2;++h)for(unsigned o=0;o<2;++o){has=h;output=o;
-  for(unsigned i=0;i<12;++i)assert(sound_control_enabled(i)==((i>=4&&i!=8)||(h&&o)));}
+  for(unsigned i=0;i<SOUND_OPTION_COUNT;++i)assert(sound_control_enabled(i)==((i>=4&&i!=8)||(h&&o)));}
  assert(SETTINGS_SECTION_H>=35);
  for(unsigned g=0;g<4;++g){
     const unsigned first[]={CONTROL_WIIU,CONTROL_TOUCH_OPTION,CONTROL_TOUCH_TRAIL,CONTROL_POINTER_SIZE};
@@ -46,7 +46,7 @@ int main(void){
   assert(r.x>=168&&r.x+r.w<=822&&r.h>=44);
   if(i==CONTROL_TOUCH_OPTION||i==CONTROL_REDUCE_MOTION)assert(r.x==168+CONTROL_DOC_INSET&&r.w==654-2*CONTROL_DOC_INSET);
  }
- for(unsigned i=0;i<12;++i){Rect r=player_controls[i];assert(r.x>=sound_viewport.x&&r.x+r.w<=sound_viewport.x+sound_viewport.w&&r.h>=44);bool visible=false;
+ for(unsigned i=0;i<SOUND_OPTION_COUNT;++i){Rect r=player_controls[i];assert(r.x>=sound_viewport.x&&r.x+r.w<=sound_viewport.x+sound_viewport.w&&r.h>=44);bool visible=false;
   for(int y=0;y<=SOUND_DOC_RANGE;++y){Rect item=sound_display(r,y);if(item.y>=sound_viewport.y&&item.y+item.h<=sound_viewport.y+sound_viewport.h){visible=true;assert(item.y+item.h<=sound_back.y);}}
   assert(visible);
  }

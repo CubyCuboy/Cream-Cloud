@@ -201,11 +201,11 @@ assert(input_remote_has_button(PAD_LEFT) && input_remote_has_button(PAD_Y) && !i
     assert(notch_toggle.y+notch_toggle.h<DOCK_TOP);
     assert(ui_settings_move(2,0,0,1)==3 && ui_settings_move(2,2,0,1)==3);
     assert(ui_settings_move(2,3,0,-1)==1 && ui_settings_move(2,5,0,1)==5);
-    assert(ui_settings_move(2,6,1,0)==7 && ui_settings_move(2,7,0,-1)==3);
+    assert(ui_settings_move(2,6,1,0)==7 && ui_settings_move(2,7,0,-1)==12);
     /* All deeper rows are reachable in their actual document ordering. */
-    const int sound_order[]={3,6,11,4,9,10,5};
-    for(int i=0;i<6;++i)assert(ui_settings_move(2,sound_order[i],0,1)==sound_order[i+1]);
-    for(int i=6;i>0;--i)assert(ui_settings_move(2,sound_order[i],0,-1)==(i==2?7:sound_order[i-1]));
+    const int sound_order[]={3,12,6,11,4,9,10,5};
+    for(int i=0;i<7;++i)assert(ui_settings_move(2,sound_order[i],0,1)==sound_order[i+1]);
+    for(int i=7;i>0;--i)assert(ui_settings_move(2,sound_order[i],0,-1)==(i==3?7:sound_order[i-1]));
     assert(ui_settings_move(2,3,1,0)==3);
     assert(ui_settings_move(2,2,1,0)==8 && ui_settings_move(2,8,1,0)==0);
     assert(ui_settings_move(2,8,-1,0)==2 && ui_settings_move(2,8,0,1)==3);

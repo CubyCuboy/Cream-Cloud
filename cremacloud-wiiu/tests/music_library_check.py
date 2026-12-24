@@ -42,6 +42,8 @@ source=r"""
 #include "cream_paths.h"
 #include "rockola_rules.h"
 #include "music_cycle.h"
+#include "music_order.h"
+MusicOrder audio_music_order(void);
 static MusicCycle music_cycle;
 """ + dirs + r"""
 #ifndef _WIN32
@@ -69,6 +71,7 @@ bool audio_toggle_music(void);
 static struct {bool active,builtin;char name[160],entry[256];} rockola;
 static RockolaRules rockola_rules;
 static unsigned music_session;static bool shared_playback;
+static MusicOrder play_order[2];static uint32_t play_order_random;static bool auto_advance_tried;
 static bool audio_rockola_active(void){return rockola.active;}
 static void audio_rockola_stop(void){rockola.active=false;}
 static bool rockola_skip(int direction){(void)direction;return false;}
@@ -193,6 +196,16 @@ int main(void) {
     discover_system_music();assert(audio_list_tracks()==1 && !audio_library_builtin(0));
     assert(!audio_library_remove("@system:../../escape"));
     assert(audio_restore_system_music() && audio_list_tracks()==3 && !audio_has_hidden_system_music());
+    repeat_track=false;muted=false;music_finished=true;auto_advance_tried=false;
+    assert(audio_music_order()==MUSIC_ORDER_SEQUENTIAL);
+    assert(audio_cycle_music_order(1)&&audio_music_order()==MUSIC_ORDER_SHUFFLE);
+    assert(audio_cycle_music_order(1)&&audio_music_order()==MUSIC_ORDER_MANUAL);
+    assert(!audio_music_tick() && music_finished);
+    assert(audio_cycle_music_order(1)&&audio_music_order()==MUSIC_ORDER_SEQUENTIAL);
+    assert(audio_music_tick()&&!music_finished);
+    char previous[160];snprintf(previous,sizeof(previous),"%s",selected_track);
+    assert(audio_cycle_music_order(1)&&audio_music_order()==MUSIC_ORDER_SHUFFLE);
+    music_finished=true;assert(audio_music_tick()&&!music_finished&&!music_same_system(previous,selected_track));
     select_music(NULL,true,false);
     return 0;
 }

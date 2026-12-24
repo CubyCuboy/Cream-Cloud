@@ -92,7 +92,7 @@ static const Rect rest_music_prev={68,414,91,38},rest_music_play={167,414,91,38}
                   rest_music_loop={516,414,123,38},rest_music_rockola={647,414,139,38};
 static const Rect rest_volume_panel={179,277,496,67},rest_volume_down={193,295,54,35},rest_volume_up={607,295,54,35};
 static const Rect rockola_frame={87,78,680,386},rockola_back={101,417,128,34},
-                  rockola_parent={237,417,189,34},rockola_library={433,417,318,34};
+                  rockola_parent={237,417,189,34},rockola_library={433,417,318,34},rockola_order={492,94,246,38};
 static Rect rockola_row(size_t i){return (Rect){102,149+(int)i*48,634,42};}
 static Rect rockola_favorite(Rect row){return (Rect){row.x+row.w-171,row.y+5,75,row.h-10};}
 static Rect rockola_exclude(Rect row){return (Rect){row.x+row.w-90,row.y+5,84,row.h-10};}
@@ -1961,15 +1961,16 @@ static bool contains(Rect rect, int x, int y)
 static const Rect sound_viewport={168,145,654,280},player_card={180,201,630,120},player_art={192,214,82,94},sound_back={168,442,101,32};
 static const Rect player_controls[] = {
     {282,267,126,44},{414,267,126,44},{546,267,126,44},
-    {180,331,630,48},{180,609,630,48},{180,833,630,48},
-    {180,387,311,50},{499,387,311,50},{678,267,131,44},
-    {180,665,630,52},{180,773,630,52},{180,493,630,60}
+    {180,331,630,48},{180,665,630,48},{180,889,630,48},
+    {180,443,311,50},{499,443,311,50},{678,267,131,44},
+    {180,721,630,52},{180,829,630,52},{180,549,630,60},
+    {180,387,630,48}
 };
-enum { SOUND_DOC_END=891, SOUND_DOC_RANGE=SOUND_DOC_END-425 };
-static const int sound_heading_tops[]={155,447,563,727};
+enum { SOUND_OPTION_COUNT=13, SOUND_DOC_END=947, SOUND_DOC_RANGE=SOUND_DOC_END-425 };
+static const int sound_heading_tops[]={155,503,619,783};
 static int sound_pos;
 static size_t sound_last=(size_t)-1;
-static const unsigned sound_order[]={0,1,2,8,3,6,7,11,4,9,10,5};
+static const unsigned sound_order[]={0,1,2,8,3,12,6,7,11,4,9,10,5};
 static Rect sound_display(Rect r,int pos){r.y-=pos;return r;}
 static bool sound_control_enabled(size_t i);
 static bool sound_visible(Rect r){return r.y+r.h>sound_viewport.y && r.y<sound_viewport.y+sound_viewport.h;}
@@ -2257,10 +2258,10 @@ size_t ui_settings_move(unsigned page,size_t current,int dx,int dy)
     }
     if(page==UI_INPUT_SETTINGS_PAGE)return controls_move(current,dx,dy);
     if(page==2) {
-        const size_t rows[]={0,1,2,8,3,6,7,11,4,9,10,5};
+        const size_t rows[]={0,1,2,8,3,12,6,7,11,4,9,10,5};
         size_t at=0;while(at+1<sizeof(rows)/sizeof(rows[0]) && rows[at]!=current)++at;
-        if(dy<0){if(at<4)return current;if(at==4)return 1;if(at==6)return 3;return rows[at-1];}
-        if(dy>0){if(at<4)return 3;if(at==5||at==6)return 11;return at+1<sizeof(rows)/sizeof(rows[0])?rows[at+1]:current;}
+        if(dy<0){if(at<4)return current;if(at==4)return 1;if(at==6||at==7)return 12;return rows[at-1];}
+        if(dy>0){if(at<4)return 3;if(at==6||at==7)return 11;return at+1<sizeof(rows)/sizeof(rows[0])?rows[at+1]:current;}
         if(dx && at<4)return rows[(at+(dx<0?3:1))%4];
         if(dx && (current==6||current==7))return current==6?7:6;
         return current;
@@ -3399,6 +3400,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
             if(audio_picker_busy())return UI_NONE;
             if(contains(rockola_parent,x,y))return UI_REST_ROCKOLA_PARENT;
             if(contains(rockola_library,x,y))return UI_REST_ROCKOLA_LIBRARY;
+            if(contains(rockola_order,x,y))return UI_REST_ROCKOLA_ORDER;
             size_t count=audio_rockola_count(),first=sc_index(ui_rockola_first(view->rest_rockola_cursor,count));
             for(size_t i=0;i<UI_ROCKOLA_ROWS && first+i<count;++i) {
                 const Rect row=rockola_row(i);
@@ -3650,7 +3652,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
         if (!view->cache_page && view->settings_page==2) {
             if(contains(sound_back,x,y))return UI_BACK;
             if(!contains(sound_viewport,x,y))return UI_NONE;
-            for(int i=0;i<12;++i)
+            for(int i=0;i<SOUND_OPTION_COUNT;++i)
                 if(contains(sound_display(player_controls[i],sound_pos),x,y))return sound_control_enabled((size_t)i)?i:UI_NONE;
             return UI_NONE;
         }
@@ -5512,7 +5514,7 @@ size_t ui_settings_count(const UiView *v)
     if (v->settings_page==13) return privacy_count(v);
     if (v->settings_page==UI_INPUT_SETTINGS_PAGE) return CONTROL_OPTION_COUNT;
     if (v->settings_page==6) return 2;
-    if (v->settings_page == 2) return 12;
+    if (v->settings_page == 2) return SOUND_OPTION_COUNT;
     if (v->settings_page == 4) return v->music_count;
     if (v->settings_page == 3) return audio_picker_count();
     /* Acerca de / Créditos / Licencia / Términos: solo lectura. */
@@ -6062,6 +6064,34 @@ static void draw_controller_settings(const UiView *view)
 static bool sound_control_enabled(size_t i){
     return (i>=4&&i!=8)||(audio_has_tracks()&&audio_music_output_available());
 }
+static const char *music_order_caption(void)
+{
+    const CcTextId labels[]={CC_TX_ORDER_SEQUENTIAL,CC_TX_ORDER_SHUFFLE,CC_TX_ORDER_MANUAL};
+    return cc_text(labels[audio_music_order()%MUSIC_ORDER_COUNT]);
+}
+static void music_order_glyph(int x,int y,uint32_t tone)
+{
+    /* Independent order icon: sequential queue, crossing arrows, or hand-off
+       to explicit next. Distinct from the repeat-loop controls. */
+    if(audio_music_order()==MUSIC_ORDER_SEQUENTIAL){
+        for(int i=0;i<3;++i)horizontal(x-9,y-6+6*i,11,tone);
+        action_icon(x+3,y-5,1,ICON_PLAY,tone);
+    }else if(audio_music_order()==MUSIC_ORDER_SHUFFLE){
+        for(int i=-7;i<=7;++i){horizontal(x+i,y+i,2,tone);horizontal(x+i,y-i,2,tone);}
+        horizontal(x+5,y-6,4,tone);horizontal(x+5,y+6,4,tone);
+    }else action_icon(x-8,y-8,2,ICON_STOP,tone);
+}
+static const char *remote_sample_hint(void)
+{
+    switch(audio_remote_sample_status()){
+    case REMOTE_SAMPLE_PENDING:return cc_text(CC_TX_REMOTE_SAMPLE_PENDING);
+    case REMOTE_SAMPLE_SENT:return cc_text(CC_TX_REMOTE_SAMPLE_SENT);
+    case REMOTE_SAMPLE_NO_REMOTE:return cc_text(CC_TX_REMOTE_SAMPLE_NO_REMOTE);
+    case REMOTE_SAMPLE_MUTED:return cc_text(audio_remote_speaker_level()?CC_TX_REMOTE_SAMPLE_SYSTEM_MUTED:CC_TX_REMOTE_SAMPLE_MUTED);
+    case REMOTE_SAMPLE_UNAVAILABLE:return cc_text(CC_TX_REMOTE_SAMPLE_UNAVAILABLE);
+    default:return cc_text(CC_TX_REMOTE_SAMPLE_HINT);
+    }
+}
 static void draw_sound_settings(const UiView *view){
 #include "workspace_begin.inc"
     if(!sc_partial_rows){
@@ -6071,7 +6101,7 @@ static void draw_sound_settings(const UiView *view){
     fit_label(208,96,608,3,ink,cc_text(CC_TX_SOUND_AND_VIBRATION_0992));
     fit_label(168,126,650,1,muted,cc_text(CC_TX_SOUND_SETTINGS_DETAIL));
     }
-    if(sound_last!=view->settings_selected && view->settings_selected<12){
+    if(sound_last!=view->settings_selected && view->settings_selected<SOUND_OPTION_COUNT){
         sound_pos=settings_document_reveal(sound_pos,player_controls[view->settings_selected],sound_viewport.y,sound_viewport.h,SOUND_DOC_RANGE);
         sound_last=view->settings_selected;
     }
@@ -6103,7 +6133,7 @@ static void draw_sound_settings(const UiView *view){
         cc_text(CC_TX_MUSIC_0621),cc_text(CC_TX_EFFECTS_0383),cc_text(CC_TX_VIBRATION_1069),cc_text(CC_TX_LIBRARY_0211),cc_text(CC_TX_ADD_FROM_SD_0150),
         audio_loop_music()?cc_text(CC_TX_REPEAT_ON_0884):cc_text(CC_TX_REPEAT_OFF_0883)};
     const char *bank_names[]={cc_text(CC_TX_BANK_ORIGINAL),"Qvantor","DAEDAL","NSFRL"};
-    for(size_t i=0;i<12;++i){
+    for(size_t i=0;i<SOUND_OPTION_COUNT;++i){
         Rect r=sound_display(player_controls[i],sy);if(!sound_visible(r))continue;
         bool allowed=sound_control_enabled(i),focus=view->settings_selected==i&&allowed;
         if(i<3||i==8){
@@ -6117,16 +6147,16 @@ static void draw_sound_settings(const UiView *view){
             fit_label(r.x+35,cy-7,r.w-42,1,tone,names[i]);
             continue;
         }
-        if(i>=3&&i<=5){
+        if((i>=3&&i<=5)||i==10){
             settings_panel_row(pane_rect(pane_wide,r),p,focus,i!=5);
             const uint32_t tone=allowed?ink:muted;
             pill((Rect){r.x+9,r.y+8,33,32},8,beige);
             if(i==5)action_icon(r.x+13,r.y+12,3,ICON_VIBRATE,tone);
             else action_icon(r.x+17,r.y+16,2,ICON_SPEAKER,tone);
-            fit_label(r.x+53,r.y+5,204,2,tone,names[i]);
+            fit_label(r.x+53,r.y+5,i==10?276:204,2,tone,i==10?cc_text(CC_TX_SOUND_REMOTE_TITLE):names[i]);
             const CcTextId hints[]={CC_TX_SOUND_MUSIC_HINT,CC_TX_SOUND_EFFECT_HINT,CC_TX_SOUND_RUMBLE_HINT};
-            fit_label(r.x+53,r.y+27,255,1,muted,cc_text(hints[i-3]));
-            const int level=audio_level(i-3),x=r.x+332,y=r.y+24;
+            fit_label(r.x+53,r.y+27,255,1,muted,i==10?remote_sample_hint():cc_text(hints[i-3]));
+            const int level=i==10?(int)audio_remote_speaker_level():audio_level(i-3),x=r.x+332,y=r.y+24;
             pill((Rect){x,y-3,190,6},3,border);
             if(level>0)pill((Rect){x,y-3,190*level/100,6},3,allowed?accent:muted);
             pill((Rect){x+190*level/100-6,y-6,12,12},6,allowed?accent:muted);
@@ -6146,9 +6176,16 @@ static void draw_sound_settings(const UiView *view){
             setting_switch((Rect){actual.x+actual.w-66,actual.y+(actual.h-28)/2,52,28},p,audio_shared_playback(),true);
         }else if(i==9){
             settings_panel_tile(actual,p,focus,ICON_SPEAKER,cc_text(CC_TX_SOUND_BANK_TITLE),bank_names[audio_effect_bank()%4]);
-        }else{
-            char speaker[16];snprintf(speaker,sizeof speaker,"%u%%",audio_remote_speaker_level()*100/3);
-            settings_panel_tile(actual,p,focus,ICON_GAMEPAD,cc_text(CC_TX_SOUND_REMOTE_TITLE),speaker);
+        }else if(i==12){
+            settings_panel_row(actual,p,focus,true);
+            pill((Rect){r.x+9,r.y+8,33,32},8,beige);
+            music_order_glyph(pane_x(pane_wide,r.x+25),r.y+24,accent);
+            fit_label(r.x+53,r.y+5,270,2,ink,cc_text(CC_TX_MUSIC_ORDER_TITLE));
+            fit_label(r.x+53,r.y+27,270,1,muted,cc_text(CC_TX_MUSIC_ORDER_HINT));
+            card((Rect){r.x+332,r.y+5,285,38},focus?accent:border,beige);
+            draw_pad_button(r.x+341,r.y+13,PAD_LEFT,pad_colors(false));
+            fit_label(r.x+378,r.y+15,200,1,ink,music_order_caption());
+            draw_pad_button(r.x+582,r.y+13,PAD_RIGHT,pad_colors(false));
         }
     }
     sc_close();
@@ -12026,9 +12063,14 @@ static void draw_rockola(const UiView *view)
     pill((Rect){103,88,644,51},12,icon_mix(cream,accent,29));
     action_icon(114,99,3,ICON_SPEAKER,accent);
     label(146,90,335,3,ink,cc_text(CC_TX_JUKEBOX_0907));
-    fit_label(515,98,231,1,muted,cc_text(CC_TX_SYSTEM_AND_SD_MUSIC_0623));
+    card(rockola_order,border,beige);
+    music_order_glyph(rockola_order.x+20,rockola_order.y+19,accent);
+    fit_label(rockola_order.x+36,rockola_order.y+4,176,1,muted,cc_text(CC_TX_MUSIC_ORDER_TITLE));
+    fit_label(rockola_order.x+36,rockola_order.y+20,176,1,ink,music_order_caption());
+    if(visible_pad_button(PAD_R))draw_pad_button(rockola_order.x+204,rockola_order.y+10,PAD_R,pad_colors(false));
+    else draw_pad_button(rockola_order.x+207,rockola_order.y+10,PAD_RIGHT,pad_colors(false));
     const char *folder=audio_picker_folder();
-    fit_label(146,119,590,1,muted,*folder?folder:cc_text(CC_TX_SD_UNAVAILABLE_0913));
+    fit_label(146,119,335,1,muted,*folder?folder:cc_text(CC_TX_SD_UNAVAILABLE_0913));
     size_t count=audio_rockola_count(), first=sc_open(SC_ROCKOLA,(Rect){102,149,634,UI_ROCKOLA_ROWS*48-6},48,1,UI_ROCKOLA_ROWS,0,count,ui_rockola_first(view->rest_rockola_cursor,count));
     for(size_t i=0;i<(UI_ROCKOLA_ROWS+sc_extra) && first+i<count;++i) {
         size_t index=first+i;Rect r=sc_box(rockola_row(i));
@@ -16608,9 +16650,9 @@ bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
     case SC_GALLERY:case SC_RECEIVED:{size_t i=media_selected(),t=i;SC_SYNC(t);if(i!=t)media_select(t);break;}
     case SC_SETTINGS_OTHER:if(v->settings_page==2){
         sound_pos=sc_pos();
-        if(v->settings_selected>=12||!sound_control_enabled(v->settings_selected)||
+        if(v->settings_selected>=SOUND_OPTION_COUNT||!sound_control_enabled(v->settings_selected)||
            !settings_document_fully_visible(player_controls[v->settings_selected],sound_viewport.y,sound_viewport.h,sound_pos))
-            for(unsigned j=0;j<12;++j){unsigned i=sound_order[j];if(sound_control_enabled(i)&&
+            for(unsigned j=0;j<SOUND_OPTION_COUNT;++j){unsigned i=sound_order[j];if(sound_control_enabled(i)&&
                 settings_document_fully_visible(player_controls[i],sound_viewport.y,sound_viewport.h,sound_pos)){v->settings_selected=i;break;}}
         sound_last=v->settings_selected;
     }else if(v->settings_page==11){

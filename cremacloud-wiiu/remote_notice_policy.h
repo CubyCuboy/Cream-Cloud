@@ -15,13 +15,15 @@ static inline bool remote_notice_accept(RemoteNoticeGate *g,AudioNotice n,uint32
     g->since=now;g->priority=p;g->used=true;return true;
 }
 static inline bool remote_notice_live(uint32_t now,uint32_t born,int to,int current,bool enabled){
-    return enabled && current>=0 && current<4 && to==current && now-born<=950u;
+    return enabled && current>=0 && current<4 && to==current && now-born<=2600u;
 }
-/* Volume previews use their own cadence; they never consume the real
- * notification priority/coalescing gate. */
-typedef struct {uint32_t since;int channel;bool used;} RemotePreviewGate;
-static inline bool remote_preview_accept(RemotePreviewGate *g,int channel,uint32_t now){
-    if(channel<0||channel>=4)return false;
-    if(g->used&&g->channel==channel&&now-g->since<180u)return false;
-    g->since=now;g->channel=channel;g->used=true;return true;
+static inline unsigned remote_volume_read(unsigned level,unsigned version)
+{
+    return version==100u?(level<=100u?level:0u):level<=3u?(level*100u+15u)/30u*10u:0u;
+}
+static inline unsigned remote_volume_step(unsigned level,int direction)
+{
+    if(direction<0)return level>=10u?level-10u:0u;
+    if(direction>0)return level<=90u?level+10u:100u;
+    return level>=100u?0u:level+10u;
 }

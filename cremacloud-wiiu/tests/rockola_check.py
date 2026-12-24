@@ -120,6 +120,17 @@ static bool pref_is(const char *file,const char *expected){
     bool ok=fgets(line,sizeof(line),f) && !strcmp(line,expected);fclose(f);return ok;
 }
 int main(void){
+    /* Shuffle is a permutation of eligible alternatives, never repeats a
+       candidate and reaches all first slots over independent seeds. */
+    unsigned seen_first=0;
+    for(uint32_t seed=1;seed<=256;++seed){
+        uint16_t slots[]={0,2,4,8,9};uint32_t state=seed*0x9e3779b9u;
+        music_order_shuffle(slots,5,&state);unsigned seen=0;
+        for(unsigned i=0;i<5;++i){assert(!(seen&(1u<<slots[i])));seen|=1u<<slots[i];}
+        assert(seen==((1u<<0)|(1u<<2)|(1u<<4)|(1u<<8)|(1u<<9)));
+        seen_first|=1u<<slots[0];
+    }
+    assert(seen_first==((1u<<0)|(1u<<2)|(1u<<4)|(1u<<8)|(1u<<9)));
     assert(!mkdir("fixture",0777));assert(!mkdir("fixture/wiiu",0777));assert(!mkdir("fixture/wiiu/apps",0777));
     assert(!mkdir("fixture/wiiu/apps/Cream_Cloud",0777));assert(!mkdir("fixture" CREAM_CONFIG_DIR,0777));
     assert(!mkdir("fixture" CREAM_CONFIG_DIR "/music",0777));assert(!mkdir("fixture/CreamCloud SD",0777));
@@ -192,7 +203,8 @@ int main(void){
     assert(audio_rockola_toggle_rule(find("B.opus"),AUDIO_ROCKOLA_EXCLUDED));
     assert(!audio_rockola_select(find("B.opus")));
     assert(audio_rockola_select(find("A.wav")) && audio_picker_tick()==1);
-    assert(audio_skip_track(1) && audio_picker_tick()==1 && !strcmp(audio_current(),"C.wav"));
+    music_finished=true;assert(audio_music_tick() && audio_picker_rockola_automatic());
+    assert(audio_picker_tick()==1 && !strcmp(audio_current(),"C.wav"));
     assert(audio_rockola_toggle_rule(find("C.wav"),AUDIO_ROCKOLA_EXCLUDED));
     assert(!audio_rockola_active() && !audio_has_tracks()); /* exclusion stops the playing track */
     assert(audio_rockola_toggle_rule(0,AUDIO_ROCKOLA_EXCLUDED));
@@ -235,6 +247,7 @@ int main(void){
     audio_toggle_music_loop();
     assert(audio_music_tick() && audio_picker_rockola_pending());
     assert(audio_picker_tick()==1 && !strcmp(audio_current(),"Quiet Library"));
+    assert(audio_music_order()==MUSIC_ORDER_SEQUENTIAL);
     assert(pref_is("music.cfg","@system:puzzle-loops-02\n"));
     assert(!audio_loop_music() && audio_music_silenced());
     audio_rockola_stop();
@@ -242,16 +255,24 @@ int main(void){
     assert(audio_set_music("@system:puzzle-loops-01",false));
     assert(audio_toggle_music());assert(audio_paused_music());
     drmp3 *menu=decoder;phase=995;decoded_index=5;
+    assert(audio_cycle_music_order(1)&&audio_music_order()==MUSIC_ORDER_SHUFFLE);
     audio_rest_mode(true);assert(decoder!=menu && audio_paused_music());
+    assert(audio_music_order()==MUSIC_ORDER_SEQUENTIAL);
+    assert(audio_cycle_music_order(-1)&&audio_music_order()==MUSIC_ORDER_MANUAL);
     assert(audio_rockola_select(find("A.wav")));assert(audio_picker_tick()==1);
     FILE *rest=music;phase=197;music_cursor=3;
     assert(!audio_paused_music());
+    music_finished=true;assert(!audio_music_tick() && !audio_picker_busy());
+    music_finished=false;
     audio_rest_mode(false);assert(decoder==menu && phase==995 && decoded_index==5 && audio_paused_music());
-    audio_rest_mode(true);assert(music==rest && phase==197 && music_cursor==3 && !audio_paused_music());
+    assert(audio_music_order()==MUSIC_ORDER_SHUFFLE);
+    audio_rest_mode(true);assert(audio_music_order()==MUSIC_ORDER_MANUAL);
+    assert(music==rest && phase==197 && music_cursor==3 && !audio_paused_music());
     assert(audio_toggle_music());assert(audio_paused_music());
     audio_rest_mode(false);assert(decoder==menu && audio_paused_music());
     audio_toggle_shared_playback();assert(audio_shared_playback());
-    audio_rest_mode(true);assert(decoder==menu && !music_session);
+    audio_rest_mode(true);assert(decoder==menu && !music_session && audio_music_order()==MUSIC_ORDER_SHUFFLE);
+    assert(pref_is("music-order.cfg","1 2\n"));
     audio_rest_mode(false);assert(decoder==menu && pref_is("music-playback.cfg","1 0 1\n"));
     free(picker_entries);
     return 0;
@@ -263,4 +284,4 @@ with tempfile.TemporaryDirectory() as d:
     cmd=['cl','/nologo','/std:c11','/utf-8',f'/I{root}','check.c'] if shutil.which('cl') else ['cc','-std=c11','-I',str(root),'check.c','-o',exe]
     subprocess.run(cmd,cwd=d,check=True)
     subprocess.run([str(d/exe)],cwd=d,check=True)
-print("Rockola: direct SD playback, temporary conversion ownership, cancellation, exact restoration, system track, persistent independent favorites/exclusions, skip and empty library passed.")
+print("Rockola: direct SD playback, temporary conversion ownership, cancellation, exact restoration, system track, persistent independent favorites/exclusions, raw SD EOF, manual/shared mode, shuffle permutation and empty library passed.")
