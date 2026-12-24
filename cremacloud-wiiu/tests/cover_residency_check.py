@@ -17,6 +17,9 @@ source=r'''
 #include "cover_disk_policy.h"
 enum {WIDTH=64,HEIGHT=64,SAVE_ICON=96,SAVE_GRID_COVER=58};
 typedef struct {int x,y,w,h;} SDL_Rect;
+typedef SDL_Rect Rect;
+#include "material_clip.h"
+static CcContentClip content_clip;
 typedef struct {uint32_t pixels[WIDTH*HEIGHT];} SDL_Texture;
 static SDL_Texture textures[4],*texture=&textures[0],*pad_texture=&textures[1],*previous_texture=&textures[2];
 static uint32_t canvas[WIDTH*HEIGHT];static unsigned uploads,fulls;static int fail_once;
@@ -45,6 +48,20 @@ static void test_pixels(void){
         if(x>=9 && x<43 && y>=6 && y<44)c=icon_job.pixels[((y-2)*SAVE_ICON/SAVE_GRID_COVER)*SAVE_ICON+(x+4)*SAVE_ICON/SAVE_GRID_COVER];
         assert(canvas[y*WIDTH+x]==c);
     }
+    /* The direct resident-cover memcpy must respect both the existing
+       rectangular scroll viewport and the new stepped material interior. */
+    for(unsigned k=0;k<sizeof(canvas)/sizeof(*canvas);++k)canvas[k]=42;
+    const Rect box={10,7,32,35};
+    const CcContentMask mask=cc_content_mask(box,6,2,1,true);
+    const unsigned scope=cc_content_begin(&content_clip,mask);
+    assert(resident_cover_blit(-4,2,SAVE_GRID_COVER,icon_job.grid,true));
+    for(int y=0;y<HEIGHT;++y)for(int x=0;x<WIDTH;++x){
+        int lo=x,hi=x+1;unsigned c=42;
+        if(x>=9 && x<43 && y>=6 && y<44&&cc_content_span(&content_clip,y,&lo,&hi))
+            c=icon_job.pixels[((y-2)*SAVE_ICON/SAVE_GRID_COVER)*SAVE_ICON+(x+4)*SAVE_ICON/SAVE_GRID_COVER];
+        assert(canvas[y*WIDTH+x]==c);
+    }
+    cc_content_end(&content_clip,scope);
     icon_job.pixels[0]=0x12345622;prepare_cover_rasters();assert(!icon_job.opaque && !icon_job.grid[0]);
     sc_clip=(SDL_Rect){0,0,WIDTH,HEIGHT};canvas[0]=72;
     assert(resident_cover_blit(0,0,58,icon_job.grid,false) && canvas[0]==72);

@@ -56,6 +56,9 @@ source=r"""
 #include <stdio.h>
 #include "input_preferences.h"
 typedef struct{int x,y,w,h;} Rect;
+#include "appearance_theme.h"
+#include "material_clip.h"
+static CcContentClip content_clip;static unsigned solid_style;
 typedef struct{uint32_t surface,outline,legend;} PadColors;
 static Rect last;
 static int dx,dy,chevron_calls,button_calls;
@@ -69,11 +72,16 @@ static void glossy_button_state(Rect r,bool focused){(void)focused;last=r;}
 static void card(Rect r,uint32_t edge,uint32_t fill){(void)edge;(void)fill;last=r;}
 static void draw_pad_button(int x,int y,PadButton key,PadColors c){
     (void)c;dx=x;dy=y;last_key=key;++button_calls;
+    assert(content_clip.count>0);
+    int lo=x,hi=x+pad_width(key);
+    assert(cc_content_span(&content_clip,y+11,&lo,&hi)&&lo==x&&hi==x+pad_width(key));
 }
 static void draw_touch_chevron(int x,int y,bool forward,uint32_t c){
     (void)c;dx=x;dy=y;chevron_forward=forward;++chevron_calls;
+    assert(content_clip.count>0);
+    int lo=x-1,hi=x+2;assert(cc_content_span(&content_clip,y,&lo,&hi)&&lo==x-1&&hi==x+2);
 }
-"""+function('static void direction_button(')+"\n"+function('static void save_game_shoulder(')+extras+r"""
+"""+function('static int material_radius(Rect r,unsigned material,bool control)\n{')+"\n"+function('static unsigned material_content_begin(')+"\n"+next(l for l in ui.splitlines() if l.startswith('static void material_content_end('))+"\n"+function('static void direction_button(')+"\n"+function('static void save_game_shoulder(')+extras+r"""
 int main(void){
     assert(!thumb(0,0)&&!thumb(5,0)); /* no phantom rail when everything fits */
     assert(thumb(10,0)&&last.h==117&&last.y==149&&last.x==743);
@@ -115,6 +123,12 @@ int main(void){
     remote=false;
     save_game_shoulder((Rect){795,227,40,34},true,true);
     assert(last_key==PAD_R && dx==801 && dy==233);
+    for(solid_style=0;solid_style<MATERIAL_COUNT;++solid_style){
+        direction_button(r,true);assert(content_clip.count==0);
+        save_game_shoulder((Rect){795,227,40,34},true,true);assert(content_clip.count==0);
+        remote=true;save_game_shoulder((Rect){173,227,40,34},false,true);
+        assert(content_clip.count==0&&dx==193&&dy==244);remote=false;
+    }
     puts("Guardados and Cuentas: centered D-pad hints, unchanged touch zones, matching game-context shoulder mapping and no cloud shortcut hit.");
 }
 """

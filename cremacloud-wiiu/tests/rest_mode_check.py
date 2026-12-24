@@ -73,6 +73,7 @@ c = """
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include "audio.h"
 static uint32_t icon_mix(uint32_t a,uint32_t b,unsigned t)
 {
     uint32_t c=255;
@@ -192,7 +193,7 @@ with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp)
     (path / 'check.c').write_text(spanish_c(c), encoding='utf-8')
     exe = 'check.exe' if os.name == 'nt' else 'check'
-    args = ['cl', '/nologo', '/std:c11', '/utf-8', 'check.c'] if shutil.which('cl') else ['cc', '-std=c11', 'check.c', '-o', exe]
+    args = ['cl', '/nologo', '/std:c11', '/utf-8', f'/I{root}', 'check.c'] if shutil.which('cl') else ['cc', '-std=c11', f'-I{root}', 'check.c', '-o', exe]
     subprocess.run(args, cwd=path, check=True)
     subprocess.run([str(path / exe)], cwd=path, check=True)
 print('Rest gesture, original shortcut, touch cancellation and shared welcome atlas passed.')

@@ -7,6 +7,7 @@ def cut(a,b):
     start=ui.index(a);return ui[start:ui.index(b,start)]
 geo=cut('enum { ALERT_VIEWS=','static const Rect restore_leave=')
 panel=cut('static void draw_notice_empty(', 'static void draw_issues(')
+semantic=cut('static uint32_t icon_mix(uint32_t from, uint32_t to, unsigned amount)', 'typedef struct { uint16_t x,y,width; uint8_t shade; } VisualRun;')
 modal=cut('static void draw_alerts_modal(', 'static void draw_drop(')
 assert 'if(v->alerts_modal)return v->inbox.popup||!ui_alert_item_count(v)?SC_NONE:SC_ALERTS;' in ui
 assert 'draw_notice_empty((Rect){36,157,782,188},!dock&&view->issue_filter&&view->issue_count);' in ui
@@ -23,7 +24,7 @@ enum {ICON_BELL,ICON_CHECK,ICON_TRAY,NV_WARNING,NV_OPEN,NV_CLOSED,NV_BIN,NV_WAIT
 static unsigned sc_extra;
 static Rect sc_clip;
 static uint32_t cream=0xffeeddff,border=0x978877ff,accent=0x553322ff,ink=0x112233ff,muted=0x556677ff,beige=0x998877ff;
-static bool english;
+static bool english,dark_mode;
 const char *cc_text(CcTextId id){
  switch(id){
 #define CC_ITEM(id,num,es,en) case id:return english?en:es;
@@ -41,8 +42,7 @@ static bool eq(Rect a,Rect b){return a.x==b.x&&a.y==b.y&&a.w==b.w&&a.h==b.h;}
 static bool inside(Rect a,Rect b){return b.x>=a.x&&b.y>=a.y&&b.x+b.w<=a.x+a.w&&b.y+b.h<=a.y+a.h;}
 static void card(Rect b,uint32_t edge,uint32_t fill){assert(card_n<32);cards[card_n]=b;card_fill[card_n]=fill;card_edge[card_n++]=edge;}
 static void pill(Rect b,int rad,uint32_t fill){assert(pill_n<32);pills[pill_n++]=b;}
-static uint32_t icon_mix(uint32_t a,uint32_t b,unsigned n){return b;}
-static uint32_t theme_error(void){return 0xff0000ff;}
+
 static void action_icon(int x,int y,int size,unsigned icon,uint32_t tone){
  if(icon==ICON_BELL){bell_tone[bell_n]=tone;bells[bell_n++]=(Rect){x,y,size*8,size*8};}
 }
@@ -71,7 +71,7 @@ static size_t sc_open(int kind,Rect clip,int pitch,int cols,int rows,int offset,
 }
 static Rect sc_box(Rect b){return b;}
 static void sc_close(void){}
-"""+geo+panel+modal+r"""
+"""+semantic+geo+panel+modal+r"""
 static void reset(void){card_n=pill_n=bell_n=close_n=center_n=scroll_n=probe_n=0;}
 static void empty_frame(UiView *v){
  reset();draw_alerts_modal(v);
@@ -97,7 +97,7 @@ int main(void){
  empty_frame(&v);english=true;empty_frame(&v);
  v.notch_demo=true;empty_frame(&v); /* simulated view uses precisely same renderer */
  // Different palette exercises the theme roles, not a hardcoded gray card.
- cream=0x191919ff;border=0x555555ff;accent=0xffaa88ff;ink=0xffffffFF;muted=0xaaaaaaff;
+ cream=0x191919ff;border=0x555555ff;accent=0xffaa88ff;ink=0xffffffFF;muted=0xaaaaaaff;dark_mode=true;
  empty_frame(&v);
  // A real in-flight probe is still shown even if its error notification has resolved.
  v.inbox.popup=NP_PROBE;reset();draw_alerts_modal(&v);
@@ -106,6 +106,21 @@ int main(void){
  v.inbox.popup=NP_NONE;v.issue_count=1;reset();draw_alerts_modal(&v);
  assert(!painted_alerts_empty&&scroll_n==1&&center_n==0&&painted_notices[0]&&painted_row_buttons[0]);
  assert(painted_foot_buttons&(1u<<NC_ALL));
+ assert(card_fill[1]==cream&&card_edge[1]==accent);
+ // Draw the same actual notification with a recorded error, both focused
+ // and not focused. Its surface is mixed (never solid red), contour is
+ // semantic, and the same check covers light and dark palettes.
+ for(unsigned light=0;light<2;++light){
+   if(light){dark_mode=false;cream=0xffeeddff;border=0x978877ff;accent=0x553322ff;}
+   v.issues[0].notice_error=true;v.inbox.footer=false;reset();draw_alerts_modal(&v);
+   uint32_t focus_fill=card_fill[1];
+   assert(card_edge[1]==theme_error()&&focus_fill==error_surface(cream,true));
+   assert(focus_fill!=cream&&focus_fill!=theme_error());
+   v.inbox.footer=true;reset();draw_alerts_modal(&v);
+   assert(card_edge[1]==icon_mix(border,theme_error(),105));
+   assert(card_fill[1]==error_surface(cream,false)&&card_fill[1]!=focus_fill&&card_fill[1]!=theme_error());
+ }
+ v.inbox.footer=false;v.issues[0].notice_error=false;
  v.issue_count=0;empty_frame(&v); /* clears all stale rows on transition */
  reset();draw_notice_empty((Rect){36,157,782,188},true);
  assert(centered[0]==cc_text(CC_TX_NC_EMPTY_FILTER)&&centered[1]==cc_text(CC_TX_NC_EMPTY_FILTER_HINT));

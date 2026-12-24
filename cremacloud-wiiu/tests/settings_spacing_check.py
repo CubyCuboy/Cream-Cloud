@@ -125,8 +125,24 @@ int main(void){
     gap(sound_heading_tops[2],player_controls[4].y,player_controls[9].y+player_controls[9].h,sound_heading_tops[3]);
     gap(sound_heading_tops[3],player_controls[10].y,player_controls[5].y+player_controls[5].h,SOUND_DOC_END);
     gap(connection_headings[0],connection_options[0].y,connection_options[2].y+connection_options[2].h,connection_headings[1]);
-    assert(connection_options[3].y-connection_headings[1]-SETTINGS_SECTION_H==SETTINGS_PAD);
-    assert(connection_options[4].y+connection_options[4].h==CONNECTION_DOC_TOP+CONNECTION_DOC_H+CONNECTION_DOC_RANGE);
+    gap(connection_headings[1],connection_options[3].y,connection_options[4].y+connection_options[4].h,connection_headings[2]);
+    assert(CONNECTION_OPTIONS==8&&sizeof(connection_headings)/sizeof(connection_headings[0])==3);
+    assert(connection_options[5].y-connection_headings[2]-SETTINGS_SECTION_H==SETTINGS_PAD);
+    assert(connection_options[CONNECTION_OPTIONS-1].y+connection_options[CONNECTION_OPTIONS-1].h==CONNECTION_DOC_TOP+CONNECTION_DOC_H+CONNECTION_DOC_RANGE);
+    for(unsigned wide=0;wide<2;wide++){
+        compact_drawer=wide;
+        int pos=0;
+        for(unsigned i=0;i<CONNECTION_OPTIONS;i++){
+            Rect a=connection_options[i];
+            if(i&&i!=3&&i!=5)assert(a.y-connection_options[i-1].y-connection_options[i-1].h==SETTINGS_ROW_GAP);
+            for(unsigned j=0;j<i;j++)assert(!overlap(a,connection_options[j]));
+            pos=settings_document_reveal(pos,a,CONNECTION_DOC_TOP,CONNECTION_DOC_H,CONNECTION_DOC_RANGE);
+            assert(settings_document_fully_visible(a,CONNECTION_DOC_TOP,CONNECTION_DOC_H,pos));
+            Rect shown=pane_rect(wide,settings_document_row(a,pos));
+            assert(shown.x>=pane_x(wide,168)&&shown.x+shown.w<=pane_x(wide,822));
+        }
+        assert(pos==CONNECTION_DOC_RANGE);
+    }
     assert(CACHE_DOC_TOP-(140+SETTINGS_SECTION_H)==SETTINGS_PAD);
     assert(language_choice(0).y-(170+SETTINGS_SECTION_H)==SETTINGS_PAD);
     const unsigned first[]={0,7,9,SETUP_WALLPAPER_FIRST,SETUP_PATTERN_FIRST},last[]={6,8,12,SETUP_PATTERN_FIRST-1,SETUP_APPEARANCE_ROWS-1};

@@ -17,7 +17,7 @@ assert "WIDTH-HUD_SIDE-HUD_EDGE,HUD_TOP,HUD_SIDE,HUD_SIDE" in notice
 assert "rest_hold_button={HUD_EDGE,1,HUD_SIDE,48}" in source
 assert "HUD_EDGE=8, HUD_TOP=4, HUD_SIDE=44" in source
 lcd=next(line for line in source.splitlines() if line.startswith("static const Rect rest_lcd_button="))
-contains=span("static bool contains(Rect", "static const Rect sound_viewport")
+contains=span("static bool contains(Rect rect, int x, int y)", "\n}\n")+"\n}\n"
 assert "if(contains(rest_lcd_button,x,y))return UI_REST_SLEEP;" in source
 assert "TTF_" not in notice and "fit_label" not in notice
 assert "ui_video_needs_redraw(&view)" in main

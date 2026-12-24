@@ -2,7 +2,7 @@
 from pathlib import Path
 import os, shutil, subprocess, tempfile
 root=Path(__file__).resolve().parents[1]
-ui=(root/'ui.c').read_text(encoding='utf8');main=(root/'main.c').read_text(encoding='utf8')
+ui=(root/'ui.c').read_text(encoding='utf8');main=(root/'main.c').read_text(encoding='utf8');header=(root/'ui.h').read_text(encoding='utf8')
 def cut(s,a,b): i=s.index(a);return s[i:s.index(b,i)]
 def line(s,a):return next(x for x in s.splitlines() if x.startswith(a))
 source=r'''
@@ -13,19 +13,20 @@ source=r'''
 #include <stddef.h>
 #include <assert.h>
 #include "localization.h"
+#include "audio.h"
 #include "credits_catalog.h"
 typedef struct {int x,y,w,h;} Rect;
 #include "workspace_width.h"
 #include "appearance_theme.h"
 static bool pane_wide,dark_mode;static unsigned solid_style,current_theme;
 typedef struct {size_t settings_selected,music_count;unsigned settings_page;char settings_notice[120];} UiView;
-enum {UI_NONE=-4,UI_BACK=-8,UI_LANGUAGE_PAGE=18,UI_LANGUAGE_SETTINGS_TILE=9,
-      SOUND_OPEN,SOUND_ACCEPT,SOUND_KEY,ICON_GAMEPAD,ICON_LANGUAGE,ICON_CHECK,PAD_UP,PAD_DOWN};
+enum {UI_NONE=-4,UI_BACK=-8,UI_LANGUAGE_SETTINGS_TILE=9,
+      ICON_GAMEPAD,ICON_LANGUAGE,ICON_CHECK,PAD_UP,PAD_DOWN};
 static unsigned muted,accent,ink,border,beige,cream;
 static bool contains(Rect r,int x,int y){return x>=r.x&&y>=r.y&&x<r.x+r.w&&y<r.y+r.h;}
 static UiView view;static bool dirty;static int cue;
 static char labels[48][160];static unsigned n, panels, dividers;
-static void audio_play(int v){cue=v;}
+void audio_play(SoundCue v){cue=v;}
 static void fit_label(int x,int y,int w,int size,uint32_t c,const char *t){
     assert(x>=0&&y>=0&&x+w<=854&&y<480&&size>0&&n<48);
     snprintf(labels[n++],sizeof(labels[0]),"%s",t);
@@ -53,13 +54,15 @@ static void setup_copy(Rect r,int size,uint32_t col,const char *val,bool center)
 # Exercise the production controller-count function, not its spelling or whether
 # the three-choice case happens to share a branch with another page.
 source+=r'''
-enum {UI_MOVEMENT_PAGE=20,UI_UPDATE_PAGE=15,UI_NOTCH_PREVIEW_PAGE=17,UI_INPUT_SETTINGS_PAGE=14,
+enum {UI_UPDATE_PAGE=15,UI_NOTCH_PREVIEW_PAGE=17,UI_INPUT_SETTINGS_PAGE=14,
       CONNECTION_OPTIONS=6,CONTROL_OPTION_COUNT=8};
 static const int proto_settings_order[]={0};
 static size_t privacy_count(const UiView *v){(void)v;return 0;}
 static size_t audio_picker_count(void){return 0;}
 '''
+source+=line(header,'enum { UI_LANGUAGE_PAGE=')+'\n'
 source+=line(ui,'enum { SOUND_OPTION_COUNT=')+'\n'
+source+=line(ui,'enum { EFFECT_SETTINGS_COUNT=')+'\n'
 source+=cut(ui,'size_t ui_settings_count(', '\n}\n')+'\n}\n'
 source+=line(ui,'static const Rect proto_settings_back')+'\n'+cut(ui,'static Rect language_choice(', 'static Rect touch_pref_card')
 setup=(root/'setup_ui.inc').read_text('utf8')
@@ -72,6 +75,7 @@ source+='static void choose(size_t index){if(0){\n'+cut(main,'                } 
 source+=r'''
 int main(int argc,char **argv){
     assert(argc==2);
+    view.settings_page=UI_EFFECTS_PAGE;assert(ui_settings_count(&view)==EFFECT_SETTINGS_COUNT);view.settings_page=0;
     cc_language_init(argv[1]);assert(cc_language_set(CC_LANG_SPANISH));
     choose(UI_LANGUAGE_SETTINGS_TILE);assert(view.settings_page==18 && view.settings_selected==1 && cue==SOUND_OPEN);
     assert(cc_language_mode()==CC_LANG_SPANISH); /* opening a tile must never cycle */
