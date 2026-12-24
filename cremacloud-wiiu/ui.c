@@ -1922,8 +1922,9 @@ static const Rect about_qr={683,187,143,143},about_link={182,370,486,40};
 static const Rect credit_prev={182,342,156,38},credit_next={348,342,156,38},credit_qr={685,174,138,138};
 
 #include "setup_layout.h"
-static Rect cache_list_card(unsigned row){return (Rect){168,156+(int)row*70,654,63};}
-enum { CACHE_DOC_H=242,CACHE_DOC_RANGE=343-CACHE_DOC_H, CONNECTION_DOC_H=215,CONNECTION_DOC_RANGE=376-CONNECTION_DOC_H };
+enum { CACHE_DOC_H=224,CACHE_DOC_TOP=174,CACHE_ROW_H=60,CACHE_ROW_PITCH=64,
+       CACHE_DOC_RANGE=4*CACHE_ROW_PITCH+CACHE_ROW_H-CACHE_DOC_H, CONNECTION_DOC_H=215,CONNECTION_DOC_RANGE=376-CONNECTION_DOC_H };
+static Rect cache_list_card(unsigned row){return (Rect){180,CACHE_DOC_TOP+(int)row*CACHE_ROW_PITCH,634,CACHE_ROW_H};}
 static int input_doc_pos,cache_doc_pos,connection_doc_pos;
 static size_t input_doc_last=(size_t)-1;
 static size_t cache_doc_last=(size_t)-1,connection_doc_last=(size_t)-1;
@@ -1963,7 +1964,7 @@ static const int connection_headings[]={214,430};
 static const Rect connection_options[CONNECTION_OPTIONS]={
     {180,252,642,56}, {180,310,642,56}, {180,368,642,56}, {180,468,642,56}, {180,526,642,56}
 };
-static Rect privacy_row(unsigned slot){return (Rect){168,205+(int)slot*46,658,42};}
+static Rect privacy_row(unsigned slot){return (Rect){180,205+(int)slot*46,640,42};}
 static Rect internet_metric(unsigned slot){return (Rect){180+(int)slot*216,248,206,98};}
 static bool connection_speed_testing(void)
 {
@@ -3416,7 +3417,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
             if(view->cache_page>=4)return UI_NONE;
             if(contains(proto_settings_back,x,y))return UI_BACK;
             if(view->cache_page==1){
-                for(unsigned i=0;i<5;++i)if(y>=156&&y<156+CACHE_DOC_H&&contains(settings_document_row(cache_list_card(i),cache_doc_pos),x,y))return (int)i;
+                for(unsigned i=0;i<5;++i)if(y>=CACHE_DOC_TOP&&y<CACHE_DOC_TOP+CACHE_DOC_H&&contains(settings_document_row(cache_list_card(i),cache_doc_pos),x,y))return (int)i;
             } else if(view->cache_page==2 && contains(cache_detail_action,x,y))return 0;
             else if(view->cache_page==3){
                 if(contains(cache_cancel,x,y))return 0;
@@ -4884,6 +4885,7 @@ static void shared_setting_tile(Rect,const Palette*,bool,Icon,const char*,const 
 static void settings_panel_heading(int,int,int,const Palette*,const char*);
 static void settings_panel_row(Rect,const Palette*,bool,bool);
 static void settings_panel_tile(Rect,const Palette*,bool,Icon,const char*,const char*);
+static void settings_panel_choice(Rect,const Palette*,bool,bool,bool);
 static void draw_cache_settings(const UiView *v)
 {
 #include "workspace_begin.inc"
@@ -4897,13 +4899,15 @@ static void draw_cache_settings(const UiView *v)
     const bool overview=v->cache_page==1,ask=v->cache_page==3,busy=v->cache_page>=4;
     const bool can_clear=v->cache.ready && count[g]>0;
     char size[48],detail[156];
+    const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
     draw_proto_shell(v,7);draw_notch(v);
     fit_label(169,81,642,1,muted,cc_text(CC_TX_SETTINGS_0154));
     fit_label(169,101,628,3,ink,cc_text(CC_TX_CACHE_AND_STORAGE_0241));
     if(busy){
         card((Rect){168,165,670,211},border,cream);
-        pill((Rect){191,191,47,47},15,beige);action_icon(201,201,3,ICON_SAVE,accent);
-        fit_label(256,187,551,2,ink,cc_text(v->cache_page==4?CC_TX_CACHE_CLEANING:CC_TX_CACHE_MEASURE));
+        settings_panel_heading(pane_x(pane_wide,182),172,pane_x(pane_wide,823)-pane_x(pane_wide,182),p,
+            cc_text(v->cache_page==4?CC_TX_CACHE_CLEANING:CC_TX_CACHE_MEASURE));
+        pill((Rect){191,214,35,35},9,beige);action_icon(197,221,3,ICON_SAVE,accent);
         if(v->cache_page==4){
             format_cache_size(size,sizeof(size),v->cache_reclaimed);
             snprintf(detail,sizeof(detail),cc_text(CC_TX_CACHE_FILE_PROGRESS),(unsigned)v->cache_processed,(unsigned)v->cache_expected,size);
@@ -4920,22 +4924,23 @@ static void draw_cache_settings(const UiView *v)
     }
     format_cache_size(size,sizeof(size),overview?bytes[0]+bytes[1]+bytes[2]+bytes[4]:bytes[g]);
     if(overview){
-        fit_label(170,135,468,1,muted,cc_text(CC_TX_CACHE_OVERVIEW));
+        const Rect viewport={180,CACHE_DOC_TOP,634,CACHE_DOC_H};
+        card((Rect){168,130,670,270},border,cream); /* one panel for all cache categories */
+        settings_panel_heading(pane_x(pane_wide,180),132,pane_x(pane_wide,823)-pane_x(pane_wide,180),p,cc_text(CC_TX_CACHE_OVERVIEW));
         snprintf(detail,sizeof(detail),"%s: %s",cc_text(CC_TX_TOTAL_1218),size);
-        fit_label(654,135,180,1,accent,detail);
-        const Rect viewport={168,156,654,CACHE_DOC_H};
+        fit_label(654,146,165,1,accent,detail);
         if(cache_doc_last!=v->settings_selected){
-            cache_doc_pos=settings_document_reveal(cache_doc_pos,cache_list_card(v->settings_selected<5?v->settings_selected:0),156,CACHE_DOC_H,CACHE_DOC_RANGE);
+            cache_doc_pos=settings_document_reveal(cache_doc_pos,cache_list_card(v->settings_selected<5?v->settings_selected:0),CACHE_DOC_TOP,CACHE_DOC_H,CACHE_DOC_RANGE);
             cache_doc_last=v->settings_selected;
         }
         cache_doc_pos=(int)sc_open(SC_CACHE_SETTINGS,viewport,1,1,CACHE_DOC_H,0,CACHE_DOC_H+CACHE_DOC_RANGE,(size_t)cache_doc_pos);
         if(!sc_paint)sc_clip=pane_rect(pane_wide,viewport);
         for(unsigned i=0;i<5;++i){
             Rect r=settings_document_row(cache_list_card(i),cache_doc_pos);
-            if(!settings_document_visible(r,156,CACHE_DOC_H))continue;
+            if(!settings_document_visible(r,CACHE_DOC_TOP,CACHE_DOC_H))continue;
             format_cache_size(size,sizeof(size),bytes[i]);
             snprintf(detail,sizeof(detail),cc_text(CC_TX_U_FILES_S_0023),(unsigned)count[i],size);
-            shared_setting_tile(pane_rect(pane_wide,r),appearance_material_palette(current_theme,dark_mode,solid_style),v->settings_selected==i,icons[i],cc_text(names[i]),detail,solid_style);
+            settings_panel_tile(pane_rect(pane_wide,r),p,v->settings_selected==i&&!v->workspace_nav,icons[i],cc_text(names[i]),detail);
         }
         sc_close();
         if(v->settings_notice[0]){
@@ -4950,8 +4955,8 @@ static void draw_cache_settings(const UiView *v)
         } else cloud_wrap(172,404,659,1,muted,cc_text(v->cache.ready?help[v->settings_selected<5?v->settings_selected:0]:CC_TX_COULD_NOT_READ_THE_ENTIRE_CACHE_CHECK_0692),2);
     } else {
         card((Rect){168,147,670,272},ask?theme_warning():border,cream);
-        action_icon(186,165,3,ask?ICON_INFO:icons[g],ask?theme_warning():accent);
-        fit_label(227,161,590,2,ink,cc_text(ask?CC_TX_CONFIRM_CLEANUP_0307:names[g]));
+        settings_panel_heading(pane_x(pane_wide,182),154,pane_x(pane_wide,823)-pane_x(pane_wide,182),p,
+            cc_text(ask?CC_TX_CONFIRM_CLEANUP_0307:names[g]));
         if(ask){
             fit_label(186,205,626,1,muted,cc_text(CC_TX_CACHE_SCOPE));
             fit_label(186,232,628,2,ink,cc_text(names[g]));
@@ -4960,12 +4965,14 @@ static void draw_cache_settings(const UiView *v)
         fit_label(186,263,624,2,accent,detail);
         cloud_wrap(186,303,625,1,muted,cc_text(CC_TX_CACHE_SAFETY),2);
         if(ask){
-            shortcut_state_id(cache_cancel,CC_TX_CANCEL_0254,v->settings_selected==0);
-            shortcut_state_id(cache_confirm,CC_TX_CONFIRM_CLEANUP_0307,v->settings_selected==1);
-        } else if(can_clear)shortcut_state_id(cache_detail_action,CC_TX_CLEAR_THIS_CATEGORY_0574,true);
-        else {
-            card(cache_detail_action,border,beige);
-            fit_label(199,372,604,1,muted,cc_text(v->cache.ready?CC_TX_CACHE_NO_FILES:CC_TX_COULD_NOT_READ_THE_ENTIRE_CACHE_CHECK_0692));
+            settings_panel_choice(pane_rect(pane_wide,cache_cancel),p,v->settings_selected==0,false,true);
+            settings_panel_choice(pane_rect(pane_wide,cache_confirm),p,v->settings_selected==1,false,true);
+            fit_label(cache_cancel.x+16,cache_cancel.y+12,cache_cancel.w-32,2,ink,cc_text(CC_TX_CANCEL_0254));
+            fit_label(cache_confirm.x+16,cache_confirm.y+12,cache_confirm.w-32,2,theme_warning(),cc_text(CC_TX_CONFIRM_CLEANUP_0307));
+        } else {
+            settings_panel_choice(pane_rect(pane_wide,cache_detail_action),p,can_clear,false,can_clear);
+            fit_label(199,372,604,can_clear?2:1,can_clear?ink:muted,cc_text(can_clear?CC_TX_CLEAR_THIS_CATEGORY_0574:
+                v->cache.ready?CC_TX_CACHE_NO_FILES:CC_TX_COULD_NOT_READ_THE_ENTIRE_CACHE_CHECK_0692));
         }
     }
     shortcut_id(proto_settings_back,CC_TX_B_BACK_0208);
@@ -5158,13 +5165,12 @@ static void draw_privacy_settings(const UiView *view)
     const char *subtitle=rule?cc_text(CC_TX_THE_GLOBAL_RULE_TAKES_PRECEDENCE_OVER_0550):detail?
         cc_text(CC_TX_EVERY_ADDRESS_HAS_ITS_OWN_RULE_PERMISS_0242):
         cc_text(CC_TX_THE_DEVICE_RULE_APPLIES_IF_NONE_EXISTS_0916);
-    card(privacy_policy,border,cream);
-    pill((Rect){180,148,39,39},10,beige);
-    action_icon(188,156,3,ICON_LAN,accent);
+    const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
+    card((Rect){privacy_policy.x,privacy_policy.y,privacy_policy.w,251},border,cream);
     char info[96];snprintf(info,sizeof(info),cc_text(CC_TX_RECEPTION_S_0846),connection_global_rule(rule));
-    fit_label(231,143,593,2,ink,info);
-    fit_label(231,170,593,1,muted,subtitle);
-    const size_t count=privacy_count(view),first=sc_open(SC_PRIVACY,(Rect){168,205,658,180},46,1,4,0,count,privacy_first(view->settings_selected,count));
+    settings_panel_heading(pane_x(pane_wide,180),140,pane_x(pane_wide,824)-pane_x(pane_wide,180),p,info);
+    fit_label(184,180,635,1,muted,subtitle);
+    const size_t count=privacy_count(view),first=sc_open(SC_PRIVACY,(Rect){180,205,640,180},46,1,4,0,count,privacy_first(view->settings_selected,count));
     for(unsigned i=0;i<(PRIVACY_ROWS+sc_extra) && first+i<count;++i) {
         const size_t index=first+i;
         const size_t addresses=detail?1:lan_permission_group_size(index);
@@ -5173,15 +5179,14 @@ static void draw_privacy_settings(const UiView *view)
                     lan_permission_group_peer(index,0,&peer)))continue;
         const bool focus=index==view->settings_selected && !view->workspace_nav;
         const Rect row=sc_box(privacy_row(i)),badge={row.x+row.w-188,row.y+6,174,30};
-        card(row,focus?accent:border,focus?beige:cream);
-        if(focus)focus_line(row);
+        settings_panel_row(pane_rect(pane_wide,row),p,focus,index+1<count);
         action_icon(row.x+12,row.y+12,2,ICON_LAN,accent);
         char title[100],marker[40];
         if(detail)snprintf(title,sizeof(title),cc_text(CC_TX_SAVED_ADDRESS_U_0371),(unsigned)index+1);
         else snprintf(title,sizeof(title),"%s",*peer.name?peer.name:cc_text(CC_TX_UNNAMED_DEVICE_0425));
         fit_label(row.x+40,row.y+10,274,2,ink,title);
         if(show_ip && addresses==1 && *peer.host)
-            fit_label(row.x+324,row.y+11,130,1,muted,peer.host);
+            fit_label(row.x+324,row.y+11,126,1,muted,peer.host);
         if(addresses>1) {
             snprintf(marker,sizeof(marker),cc_text(CC_TX_U_ADDRESSES_0028),(unsigned)addresses);
             pill(badge,10,icon_mix(focus?beige:cream,accent,44));
@@ -5195,15 +5200,7 @@ static void draw_privacy_settings(const UiView *view)
         }
     }
     sc_close();
-    if(count>PRIVACY_ROWS) {
-        const Rect track={833,210,5,PRIVACY_ROWS*46-11};
-        const int height=track.h*PRIVACY_ROWS/(int)count;
-        const int y=track.y+(track.h-height)*(int)first/(int)(count-PRIVACY_ROWS);
-        pill(track,2,border);
-        pill((Rect){track.x,y,track.w,height},2,accent);
-    }
     if(!count) {
-        card((Rect){168,215,671,149},border,cream);
         action_icon(191,241,3,ICON_LAN,accent);
         fit_label(233,235,569,2,ink,cc_text(CC_TX_NO_SAVED_PERMISSIONS_0637));
         fit_label(233,264,560,1,muted,cc_text(CC_TX_THEY_APPEAR_WHEN_YOU_REMEMBER_A_LAN_RE_0169));
@@ -14600,8 +14597,8 @@ bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
      }
      case SC_CACHE_SETTINGS:{
          cache_doc_pos=sc_pos();
-         if(v->settings_selected>=5 || !settings_document_fully_visible(cache_list_card(v->settings_selected),156,CACHE_DOC_H,cache_doc_pos))
-             for(unsigned i=0;i<5;++i)if(settings_document_fully_visible(cache_list_card(i),156,CACHE_DOC_H,cache_doc_pos)){v->settings_selected=i;break;}
+         if(v->settings_selected>=5 || !settings_document_fully_visible(cache_list_card(v->settings_selected),CACHE_DOC_TOP,CACHE_DOC_H,cache_doc_pos))
+             for(unsigned i=0;i<5;++i)if(settings_document_fully_visible(cache_list_card(i),CACHE_DOC_TOP,CACHE_DOC_H,cache_doc_pos)){v->settings_selected=i;break;}
          cache_doc_last=v->settings_selected;break;
      }
      case SC_DEBUG:v->debug.offset=(unsigned)(sc_pos()/z->pitch);cc_debug_view(&v->debug);break;

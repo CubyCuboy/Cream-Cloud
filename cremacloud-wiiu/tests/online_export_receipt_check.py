@@ -12,6 +12,8 @@ scope_guard=ui[ui.index('static int sc_scope(const UiView *v){'):].split('return
 assert 'v->online_exporting' in scope_guard and 'update_view()->phase==UPDATE_READY' in scope_guard and '||' in scope_guard
 assert 'if(ui_update_sheet(view)||view->online_exporting)return -1;' in ui
 assert 'sc_open(' not in page and 'sc_open(' not in modal
+assert page.count('card(')==1 and 'card(online_settings_panel,border,cream)' in page
+assert page.count('settings_panel_heading(')==2 and page.count('settings_panel_row(')==2
 assert 'online_show_until' not in main # terminal result displayed at actual completion
 assert 'online_exporting=false;dirty=true;' in main and 'online_exporting=false;view.online_export_phase=0;' not in main
 worker=main[main.index('static bool prepare_online_export('):main.index('static void *online_export_run(')]
@@ -51,6 +53,12 @@ static const char *cc_text(CcTextId id){
  }
 }
 enum {ICON_SAVE,ICON_INFO,ICON_TRASH,ICON_PLAY,ICON_CHECK,ICON_STOP,ICON_FOLDER};
+typedef struct {uint32_t primary,outline,text,surface,panel;} Palette;
+static const Palette palette={5,2,7,3,4};
+static unsigned current_theme,solid_style;static bool dark_mode,pane_wide;
+static const Palette *appearance_material_palette(unsigned t,bool d,unsigned s){return &palette;}
+static int pane_x(bool wide,int x){return x;}
+static Rect pane_rect(bool wide,Rect r){return r;}
 static uint32_t background=1,border=2,cream=3,beige=4,accent=5,green=6,ink=7,muted=8;
 static uint32_t theme_error(void){return 9;}
 static uint32_t icon_mix(uint32_t a,uint32_t b,int m){return b;}
@@ -60,20 +68,23 @@ typedef struct {
  OnlineExportReceipt online_export_receipt;
  char online_export_message[256],settings_notice[120];
 } UiView;
-static char texts[96][256];static unsigned text_n,buttons,last_button;
+static char texts[96][256];static unsigned text_n,buttons,last_button,outer_cards;
 static Rect last_box;
 static bool contains(Rect r,int x,int y){return x>=r.x&&x<r.x+r.w&&y>=r.y&&y<r.y+r.h;}
 static void record(const char *s){assert(text_n<96);snprintf(texts[text_n++],256,"%s",s);}
 static bool shown(const char *s){for(unsigned i=0;i<text_n;i++)if(!strcmp(texts[i],s))return true;return false;}
-static void new_frame(void){text_n=buttons=last_button=0;last_box=(Rect){0};}
+static void new_frame(void){text_n=buttons=last_button=outer_cards=0;last_box=(Rect){0};}
 static void horizontal(int x,int y,int w,uint32_t c){}
-static void card(Rect r,uint32_t tone,uint32_t bg){assert(r.x>=0&&r.y>=0&&r.x+r.w<=WIDTH&&r.y+r.h<=HEIGHT);}
-static void pill(Rect r,int radius,uint32_t c){card(r,c,c);}
+static void bounded(Rect r){assert(r.x>=0&&r.y>=0&&r.x+r.w<=WIDTH&&r.y+r.h<=HEIGHT);}
+static void card(Rect r,uint32_t tone,uint32_t bg){bounded(r);++outer_cards;}
+static void pill(Rect r,int radius,uint32_t c){bounded(r);}
 static void action_icon(int x,int y,int n,int i,uint32_t c){assert(x>=0&&x<WIDTH&&y>=0&&y<HEIGHT);}
 static void fit_label(int x,int y,int w,int n,uint32_t c,const char *s){assert(x>=0&&x+w<=WIDTH&&y>=0&&y<HEIGHT);record(s);}
 static void label(int x,int y,int w,int n,uint32_t c,const char *s){fit_label(x,y,w,n,c,s);}
 static int cloud_wrap(int x,int y,int w,int n,uint32_t c,const char *s,int max){fit_label(x,y,w,n,c,s);return 16;}
-static void shortcut_id(Rect r,CcTextId id){card(r,0,0);last_box=r;last_button=id;++buttons;}
+static void shortcut_id(Rect r,CcTextId id){bounded(r);last_box=r;last_button=id;++buttons;}
+static void settings_panel_heading(int x,int y,int w,const Palette *p,const char *title){fit_label(x,y,w,3,p->text,title);}
+static void settings_panel_row(Rect r,const Palette *p,bool focus,bool divider){bounded(r);}
 static void focus_line(Rect r){}
 static void activity_line(int x,int y,int w){}
 static void draw_proto_shell(const UiView *v,unsigned page){}
@@ -124,11 +135,12 @@ int main(void){
   assert(online_export_action(phase,false,true,false,false,true,false)==ONLINE_ACTION_DISMISS);
   assert(online_export_action(phase,false,true,false,false,false,true)==ONLINE_ACTION_DISMISS);
   v.online_exporting=false;new_frame();draw_online_settings(&v);
+  assert(outer_cards==1&&shown("CC_TX_ONLINE_SECTION_ACTIONS")&&shown("CC_TX_ONLINE_SECTION_RESULT"));
   assert(shown("CC_TX_ONLINE_LAST_READY")==(phase==ONLINE_OK));
   assert(shown("CC_TX_ONLINE_LAST_FAILED")==(phase==ONLINE_FAILED));
   assert(shown("CC_TX_ONLINE_LAST_CANCELED")==(phase==ONLINE_CANCELED));
-  assert(touch(180,220,&v)==0&&touch(180,293,&v)==1);
-  assert(touch(180,377,&v)==UI_NONE&&touch(180,170,&v)==UI_NONE&&touch(180,450,&v)==UI_BACK);
+  assert(touch(online_settings_export.x+2,online_settings_export.y+2,&v)==0&&touch(online_settings_cache.x+2,online_settings_cache.y+2,&v)==1);
+  assert(touch(online_settings_status.x+2,online_settings_status.y+2,&v)==UI_NONE&&touch(online_settings_info.x+2,online_settings_info.y+2,&v)==UI_NONE&&touch(180,450,&v)==UI_BACK);
   v.online_exporting=true;
  }
  /* Account ZIP is labeled different from full Dumpling, and exact name is
