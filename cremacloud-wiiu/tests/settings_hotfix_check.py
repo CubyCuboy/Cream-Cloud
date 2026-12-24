@@ -34,7 +34,7 @@ int main(void){
   for(unsigned i=0;i<12;++i)assert(sound_control_enabled(i)==((i>=4&&i!=8)||(h&&o)));}
  for(unsigned i=0;i<CONTROL_OPTION_COUNT;++i){Rect r=control_document_box(i,168,145,654);
   assert(r.x>=168&&r.x+r.w<=822&&r.h>=44);
-  if(i==CONTROL_TOUCH_OPTION||i==CONTROL_REDUCE_MOTION)assert(r.x==168&&r.w==654);
+  if(i==CONTROL_TOUCH_OPTION||i==CONTROL_REDUCE_MOTION)assert(r.x==168+CONTROL_DOC_INSET&&r.w==654-2*CONTROL_DOC_INSET);
  }
  for(unsigned i=0;i<12;++i){Rect r=player_controls[i];assert(r.x>=sound_viewport.x&&r.x+r.w<=sound_viewport.x+sound_viewport.w&&r.h>=44);bool visible=false;
   for(int y=0;y<=SOUND_DOC_RANGE;++y){Rect item=sound_display(r,y);if(item.y>=sound_viewport.y&&item.y+item.h<=sound_viewport.y+sound_viewport.h){visible=true;assert(item.y+item.h<=sound_back.y);}}
@@ -51,6 +51,11 @@ sound=part(s,'static void draw_sound_settings(','static void draw_saved_shelf_ca
 assert 'sc_open(SC_INPUT_SETTINGS' in controller and 'sc_close();' in controller
 assert 'sc_open(SC_SETTINGS_OTHER' in sound and 'sc_close();' in sound
 assert 'pill((Rect){829,' not in controller and 'pill((Rect){807,' not in sound
+assert controller.count('card(viewport,border,cream)')==1 and sound.count('card(sound_viewport,border,cream)')==1
+assert 'card(pc,border,cream)' not in sound and 'settings_panel_row(' in sound and 'settings_panel_choice(' in sound
+shared=part(setup,'static void shared_control_tile(','static void shared_controls_headings(')
+assert 'setup_outline(' not in shared and 'settings_panel_choice(' in shared and 'settings_panel_row(' in shared
+assert 'setup_outline((Rect){27,111,780,CONTROL_DOC_H}' in setup
 assert 'setting_switch((Rect)' in setup and 'shared_control_tile(r,p,focus,control_document_order[i]' in setup
 assert 'setting_switch(pane_rect(pane_wide' in s and 'contains(sound_display(player_controls[i],sound_pos),x,y)' in s
 print('Settings Fix: real switch positions in all fourteen palettes, exact enabled audio controls, full-width accessible rows and scroll bounds.')

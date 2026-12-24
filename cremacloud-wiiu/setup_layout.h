@@ -2,7 +2,9 @@
 /* Design coordinates are the full 854x480 GamePad surface, not the sidebar pane.
    The renderer, pointer and touch all use these exact same hitboxes. */
 /* Both contexts render the same document. x/y/w define the available pane. */
+enum { CONTROL_DOC_INSET=12 };
 static inline Rect control_document_box(unsigned option,int x,int y,int w){
+    x+=CONTROL_DOC_INSET;w-=2*CONTROL_DOC_INSET;
     if(option<CONTROL_STYLE_COUNT){int width=(w-16)/3;return (Rect){x+(int)option*(width+8),y+control_document_top(option),width,control_document_height(option)};}
     if(option==CONTROL_TOUCH_OPTION||option==CONTROL_REDUCE_MOTION)
         return (Rect){x,y+control_document_top(option),w,control_document_height(option)};

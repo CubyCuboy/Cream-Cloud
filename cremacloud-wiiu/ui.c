@@ -1878,12 +1878,12 @@ static bool contains(Rect rect, int x, int y)
 
 /* Sound is a continuous, scrollable document in the same pane as Language.
    Keep actual button indices stable for audio.c/main.c and D-pad actions. */
-static const Rect sound_viewport={168,145,654,280},player_card={168,169,654,120},player_art={181,182,90,94},sound_back={168,442,101,32};
+static const Rect sound_viewport={168,145,654,280},player_card={180,169,630,120},player_art={192,182,82,94},sound_back={168,442,101,32};
 static const Rect player_controls[] = {
     {282,235,126,44},{414,235,126,44},{546,235,126,44},
-    {168,301,654,48},{168,556,654,48},{168,778,654,48},
-    {168,361,323,50},{499,361,323,50},{678,235,131,44},
-    {168,616,654,52},{168,714,654,52},{168,456,654,60}
+    {180,301,630,48},{180,556,630,48},{180,778,630,48},
+    {180,361,311,50},{499,361,311,50},{678,235,131,44},
+    {180,616,630,52},{180,714,630,52},{180,456,630,60}
 };
 enum { SOUND_DOC_END=834, SOUND_DOC_RANGE=SOUND_DOC_END-425 };
 static int sound_pos;
@@ -5475,10 +5475,11 @@ static void draw_controller_settings(const UiView *view)
         input_doc_last=view->settings_selected;
     }
     Rect viewport={168,145,654,CONTROL_DOC_H};
+    card(viewport,border,cream); /* single parent for the complete controls document */
     input_doc_pos=(int)sc_open(SC_INPUT_SETTINGS,viewport,1,1,CONTROL_DOC_H,0,CONTROL_DOC_H+CONTROL_DOC_RANGE,(size_t)input_doc_pos);
     if(!sc_paint)sc_clip=pane_rect(pane_wide,viewport);
     const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
-    shared_controls_headings(pane_x(pane_wide,168),145-input_doc_pos,pane_x(pane_wide,822)-pane_x(pane_wide,168),p,cc_language_mode(),145,425);
+    shared_controls_headings(pane_x(pane_wide,168+CONTROL_DOC_INSET),145-input_doc_pos,pane_x(pane_wide,822-CONTROL_DOC_INSET)-pane_x(pane_wide,168+CONTROL_DOC_INSET),p,cc_language_mode(),145,425);
     for(unsigned i=0;i<CONTROL_OPTION_COUNT;++i){
         Rect r=settings_document_row(controller_option_rect(i),input_doc_pos);
         if(!settings_document_visible(r,145,CONTROL_DOC_H))continue;
@@ -5510,22 +5511,25 @@ static void draw_sound_settings(const UiView *view){
         sound_pos=settings_document_reveal(sound_pos,player_controls[view->settings_selected],sound_viewport.y,sound_viewport.h,SOUND_DOC_RANGE);
         sound_last=view->settings_selected;
     }
+    card(sound_viewport,border,cream); /* one surface; all sound groups are internal */
     sound_pos=(int)sc_open(SC_SETTINGS_OTHER,sound_viewport,1,1,sound_viewport.h,0,sound_viewport.h+SOUND_DOC_RANGE,(size_t)sound_pos);
     if(!sc_paint)sc_clip=pane_rect(pane_wide,sound_viewport);
     const int sy=sound_pos;
     const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
     const struct {int y;CcTextId label;} heads[]={
-        {145,CC_TX_SOUND_PLAYBACK},{432,CC_TX_JUKEBOX_0907},{532,CC_TX_EFFECTS_0383},{690,CC_TX_SOUND_SECTION_OUTPUT}
+        {149,CC_TX_SOUND_PLAYBACK},{432,CC_TX_JUKEBOX_0907},{532,CC_TX_EFFECTS_0383},{690,CC_TX_SOUND_SECTION_OUTPUT}
     };
     for(unsigned h=0;h<sizeof(heads)/sizeof(heads[0]);++h){
         int y=heads[h].y-sy;
-        if(y>=sound_viewport.y&&y+20<=sound_viewport.y+sound_viewport.h)
-            fit_label(168,y,654,1,accent,cc_text(heads[h].label));
+        if(y>=sound_viewport.y&&y+20<=sound_viewport.y+sound_viewport.h){
+            fit_label(180,y+2,630,1,accent,cc_text(heads[h].label));
+            horizontal(pane_x(pane_wide,180),y+19,pane_x(pane_wide,810)-pane_x(pane_wide,180),p->outline);
+        }
     }
     const bool output=audio_music_output_available(),has_music=audio_has_tracks()&&output;
     Rect pc=sound_display(player_card,sy);
     if(sound_visible(pc)){
-        card(pc,border,cream);
+        /* Transport belongs to the document, not another elevated panel. */
         draw_music_identity(pane_rect(pane_wide,sound_display(player_art,sy)));
         fit_label(282,177-sy,334,1,muted,cc_text(CC_TX_CURRENT_TRACK_0738));
         const char *track=audio_current();
@@ -5544,7 +5548,7 @@ static void draw_sound_settings(const UiView *view){
         bool allowed=sound_control_enabled(i),focus=view->settings_selected==i&&allowed;
         if(i<3||i==8){
             bool repeating=i==8&&audio_loop_music()&&allowed;
-            card(r,focus||repeating?accent:border,!allowed?icon_mix(cream,border,38):focus||repeating?beige:cream);
+            settings_panel_choice(pane_rect(pane_wide,r),p,focus,repeating,allowed);
             const int cy=r.y+r.h/2,cx=pane_x(pane_wide,r.x+19);
             uint32_t tone=!allowed?muted:repeating?accent:ink;
             if(i==1){if(audio_paused_music())action_icon(r.x+11,cy-8,2,ICON_PLAY,tone);else player_pause_glyph(cx,cy,tone);}
@@ -5554,7 +5558,7 @@ static void draw_sound_settings(const UiView *view){
             continue;
         }
         if(i>=3&&i<=5){
-            card(r,focus?accent:border,!allowed?icon_mix(cream,border,38):cream);
+            settings_panel_row(pane_rect(pane_wide,r),p,focus,i!=5);
             const uint32_t tone=allowed?ink:muted;
             pill((Rect){r.x+9,r.y+8,33,32},8,beige);
             if(i==5)action_icon(r.x+13,r.y+12,3,ICON_VIBRATE,tone);
@@ -5567,25 +5571,24 @@ static void draw_sound_settings(const UiView *view){
             if(level>0)pill((Rect){x,y-3,190*level/100,6},3,allowed?accent:muted);
             pill((Rect){x+190*level/100-6,y-6,12,12},6,allowed?accent:muted);
             char value[16];snprintf(value,sizeof value,"%d%%",level);
-            fit_label(r.x+555,r.y+10,77,2,tone,value);
-            if(focus)focus_line(r);
+            fit_label(r.x+545,r.y+10,75,2,tone,value);
             continue;
         }
         const Rect actual=pane_rect(pane_wide,r);
         if(i==6||i==7){
-            shared_setting_tile(actual,p,focus,i==6?ICON_SPEAKER:ICON_FOLDER, names[i],
-                cc_text(i==6?CC_TX_SOUND_LIBRARY_HINT:CC_TX_SOUND_IMPORT_HINT),solid_style);
+            settings_panel_tile(actual,p,focus,i==6?ICON_SPEAKER:ICON_FOLDER,names[i],
+                cc_text(i==6?CC_TX_SOUND_LIBRARY_HINT:CC_TX_SOUND_IMPORT_HINT));
         }else if(i==11){
-            setup_outline(actual,p,focus,solid_style);
+            settings_panel_row(actual,p,focus,false);
             action_icon(r.x+15,r.y+20,2,ICON_SPEAKER,accent);
             fit_label(r.x+46,r.y+7,r.w-124,2,ink,cc_text(CC_TX_SOUND_SHARED_TITLE));
             fit_label(r.x+46,r.y+33,r.w-124,1,muted,cc_text(audio_shared_playback()?CC_TX_AUDIO_SHARED_ON:CC_TX_AUDIO_SHARED_OFF));
             setting_switch((Rect){actual.x+actual.w-66,actual.y+(actual.h-28)/2,52,28},p,audio_shared_playback(),true);
         }else if(i==9){
-            shared_setting_tile(actual,p,focus,ICON_SPEAKER,cc_text(CC_TX_SOUND_BANK_TITLE),bank_names[audio_effect_bank()%4],solid_style);
+            settings_panel_tile(actual,p,focus,ICON_SPEAKER,cc_text(CC_TX_SOUND_BANK_TITLE),bank_names[audio_effect_bank()%4]);
         }else{
             char speaker[16];snprintf(speaker,sizeof speaker,"%u%%",audio_remote_speaker_level()*100/3);
-            shared_setting_tile(actual,p,focus,ICON_GAMEPAD,cc_text(CC_TX_SOUND_REMOTE_TITLE),speaker,solid_style);
+            settings_panel_tile(actual,p,focus,ICON_GAMEPAD,cc_text(CC_TX_SOUND_REMOTE_TITLE),speaker);
         }
     }
     sc_close();

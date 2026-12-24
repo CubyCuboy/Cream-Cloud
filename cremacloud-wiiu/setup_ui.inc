@@ -120,6 +120,34 @@ static void shared_appearance_display(Rect r,const Palette *p,bool focus,unsigne
 }
 /* Binary preferences are switches, not cycling value cards. Position, color and
    a readable state label communicate the state even without motion or color. */
+/* A settings document has one raised outer surface. Its internal rows are
+   separated by quiet rules, with a flat focus tint and narrow accent marker.
+   Choices and transport buttons remain clearly actionable, never raised cards. */
+static void settings_panel_row(Rect r,const Palette *p,bool focus,bool separator){
+    if(focus){
+        pill(r,9,icon_mix(p->surface,p->panel,160));
+        pill((Rect){r.x+3,r.y+6,3,r.h-12},1,p->primary);
+    }
+    if(separator)horizontal(r.x+8,r.y+r.h-1,r.w-16,icon_mix(p->surface,p->outline,190));
+}
+static void settings_panel_choice(Rect r,const Palette *p,bool focus,bool selected,bool available){
+    if(!available){pill(r,8,icon_mix(p->surface,p->panel,64));return;}
+    if(focus||selected){
+        pill(r,9,p->primary);
+        pill((Rect){r.x+2,r.y+2,r.w-4,r.h-4},7,p->panel);
+    }else{
+        pill(r,9,p->outline);
+        pill((Rect){r.x+1,r.y+1,r.w-2,r.h-2},8,p->surface);
+    }
+}
+static void settings_panel_tile(Rect r,const Palette *p,bool focus,Icon icon,const char *title,const char *value){
+    settings_panel_row(r,p,focus,true);
+    const int side=34;
+    pill((Rect){r.x+10,r.y+(r.h-side)/2,side,side},9,p->panel);
+    action_icon(r.x+18,r.y+(r.h-18)/2,2,icon,p->primary);
+    setup_copy((Rect){r.x+53,r.y+3,r.w-70,r.h/2-2},2,p->text,title,false);
+    setup_copy((Rect){r.x+53,r.y+r.h/2,r.w-70,r.h/2-3},1,p->secondary,value,false);
+}
 static void setting_switch(Rect r,const Palette *p,bool on,bool allowed){
     uint32_t edge=allowed?(on?p->primary:p->outline):p->outline;
     pill(r,r.h/2,edge);
@@ -129,10 +157,11 @@ static void setting_switch(Rect r,const Palette *p,bool on,bool allowed){
          allowed?(on?p->base:p->text):p->secondary);
 }
 static void shared_control_tile(Rect r,const Palette *p,bool focus,unsigned option,InputPrefs input,bool reduced,bool allowed,CcLanguageMode locale,unsigned material){
+    (void)material;
     if(option<CONTROL_STYLE_COUNT){
         const CcTextId names[]={CC_TX_WII_U_1217,CC_TX_XBOX_1287,CC_TX_PS4_1288};
         const bool active=input.style==(ControllerStyle)option;
-        setup_outline(r,p,focus,material);
+        settings_panel_choice(r,p,focus,active,true);
         if(active){pill((Rect){r.x+3,r.y+8,4,r.h-16},2,p->primary);}
         action_icon(r.x+10,r.y+10,2,ICON_GAMEPAD,p->primary);
         setup_copy((Rect){r.x+34,r.y+4,r.w-67,27},2,p->text,cc_text_in(names[option],locale),false);
@@ -147,7 +176,7 @@ static void shared_control_tile(Rect r,const Palette *p,bool focus,unsigned opti
         const bool touch=option==CONTROL_TOUCH_OPTION,on=touch?input.touch_enabled:reduced,available=!touch||allowed;
         const CcTextId title=touch?CC_TX_GAMEPAD_TOUCHSCREEN_0741:CC_TX_REDUCED_MOTION_0614;
         const CcTextId details=!available?CC_TX_GAMEPAD_ONLY_0985:touch?CC_TX_TOUCH_ACCESS_DETAIL:CC_TX_MOTION_ACCESS_DETAIL;
-        setup_outline(r,p,focus&&available,material);
+        settings_panel_row(r,p,focus&&available,touch);
         pill((Rect){r.x+12,r.y+12,34,34},9,p->panel);
         action_icon(r.x+20,r.y+20,2,touch?ICON_STYLUS:ICON_MOTION,p->primary);
         setup_copy((Rect){r.x+59,r.y+4,r.w-234,25},2,p->text,cc_text_in(title,locale),false);
@@ -164,7 +193,7 @@ static void shared_control_tile(Rect r,const Palette *p,bool focus,unsigned opti
     const unsigned values[]={input.pointer_size,input.pointer_trail,input.pointer_light,input.touch_trail,input.touch_click,input.touch_hold,input.touch_vibration,reduced,input.hover};
     unsigned i=option-CONTROL_POINTER_SIZE,v=values[i];
     CcTextId value=option==CONTROL_POINTER_SIZE?sizes[v]:option==CONTROL_HOVER?(v==2?CC_TX_NORMAL_1234:v==1?CC_TX_LOW_0210:CC_TX_DISABLED_0348):levels[v];
-    setup_outline(r,p,focus,material);
+    settings_panel_row(r,p,focus,option==CONTROL_TOUCH_TRAIL||option==CONTROL_TOUCH_CLICK||option==CONTROL_POINTER_SIZE||option==CONTROL_POINTER_TRAIL);
     pill((Rect){r.x+10,r.y+12,34,34},9,p->panel);
     action_icon(r.x+18,r.y+20,2,option>=CONTROL_TOUCH_TRAIL&&option<=CONTROL_TOUCH_VIBRATION?ICON_STYLUS:ICON_MOTION,p->primary);
     /* The preview has its own quiet surface; title/value never compete for it. */
@@ -178,7 +207,8 @@ static void shared_controls_headings(int x,int y,int width,const Palette *p,CcLa
     const int ys[]={0,108,280,450};
     const CcTextId labels[]={CC_TX_SETUP_BUTTON_SCHEME,CC_TX_CONTROL_ACCESSIBILITY,CC_TX_CONTROLS_STYLUS,CC_TX_CONTROLS_REMOTE};
     for(unsigned i=0;i<4;i++)if(y+ys[i]>=min_y&&y+ys[i]+20<=max_y){
-        setup_copy((Rect){x,y+ys[i],width,20},1,p->primary,cc_text_in(labels[i],locale),false);
+        setup_copy((Rect){x+3,y+ys[i]+2,width-6,17},1,p->primary,cc_text_in(labels[i],locale),false);
+        horizontal(x,y+ys[i]+20,width,p->outline);
     }
 }
 static void setup_footer(const SetupWizard *w,const Palette *p){
@@ -226,6 +256,7 @@ static void draw_setup(const UiView *v){
     pill((Rect){752,16,75,37},16,p->panel);
     setup_copy((Rect){758,18,63,33},2,p->primary,ordinal,true);
     for(unsigned i=0;i<SETUP_PAGES;++i)pill((Rect){27+(int)i*134,101,129,5},2,i<=page?p->primary:p->outline);
+    if(page==SETUP_CONTROLS)setup_outline((Rect){27,111,780,CONTROL_DOC_H},p,false,o->solid);
     for(unsigned i=0;i<n;++i){
         Rect r=setup_box(w,i);bool focus=w->focus==i;
         if(page==SETUP_APPEARANCE&&!setup_control_visible(r))continue;
@@ -261,7 +292,7 @@ static void draw_setup(const UiView *v){
         }
     }
     if(page==SETUP_CONTROLS){
-        shared_controls_headings(27,111-w->control_scroll,780,p,(CcLanguageMode)o->lang,111,391);
+        shared_controls_headings(27+CONTROL_DOC_INSET,111-w->control_scroll,780-2*CONTROL_DOC_INSET,p,(CcLanguageMode)o->lang,111,391);
         const int h=278*CONTROL_DOC_H/CONTROL_DOC_END;
         pill((Rect){813,112,13,278},6,p->outline);
         pill((Rect){813,112+(278-h)*w->control_scroll/CONTROL_DOC_RANGE,13,h},6,p->primary);
