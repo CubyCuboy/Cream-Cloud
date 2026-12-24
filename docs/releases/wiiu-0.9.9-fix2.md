@@ -5,7 +5,11 @@
 - Se verifica el permiso de papelera de Drive y el elemento/ubicación exactos antes de solicitarla, incluyendo soporte de unidades compartidas. El resultado requiere confirmación remota del estado trashed. Los rechazos se explican sin ampliar permisos ni reintentar la eliminación automáticamente.
 - El visor de notas evita la superposición entre selector y contador de líneas, con desplazamiento continuo al mantener la cruceta.
 
+- Selector de versiones: izquierda para anteriores, derecha para recientes, con notas de la versión seleccionada.
+- Actualizador con secuencia de etapas visual ligada al proceso real, línea animada, aviso de versión encontrada y fallo identificado.
+
 ## Retoques
+- Las sombras intensas conservan mayor opacidad con un difuminado más gradual.
 - Márgenes simétricos entre títulos de secciones, controles y paneles, con scroll real en Notch cuando sea necesario.
 - Contador de juegos separado visualmente de las sombras, tanto en el menú clásico como ocultable.
 - Estado vacío real de Notificaciones, sin acciones fantasma.
