@@ -34,7 +34,7 @@ enum { THEME_COUNT=sizeof(themes)/sizeof(themes[0]),
 enum { CLOCK_24H, CLOCK_12H, CLOCK_HIDDEN, CLOCK_MODE_COUNT };
 _Static_assert(sizeof(themes_dark)==sizeof(themes),"both modes must carry the same palettes");
 
-/* Keep the existing on-disk style slot compatible: 0 Aero, 1 Solid; 2 is Enamel.
+/* Keep the existing on-disk style slot compatible: 0 Aero, 1 Solid; 2 is Retro (legacy Enamel slot).
  * Palette and light/dark remain independent. */
 enum { MATERIAL_AERO, MATERIAL_SOLID, MATERIAL_ENAMEL, MATERIAL_COUNT };
 typedef struct { unsigned theme, notch, solid; bool dark, save_grid; unsigned clock; bool drawer; } AppearancePrefs;

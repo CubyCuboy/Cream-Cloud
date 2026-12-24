@@ -10,7 +10,7 @@ code=r"""
 #include <assert.h>
 enum {WIDTH=180,HEIGHT=120};
 typedef struct{int x,y,w,h;}Rect;
-static uint32_t canvas[WIDTH*HEIGHT],reference[WIDTH*HEIGHT],accent=0xb3642aff;
+static uint32_t canvas[WIDTH*HEIGHT],reference[WIDTH*HEIGHT],accent=0xb3642aff,background=0xf4e9daff,beige=0xecd7c3ff,border=0x344658ff;
 enum { MATERIAL_AERO, MATERIAL_SOLID, MATERIAL_ENAMEL, MATERIAL_COUNT };
 static bool sc_frame_only,dark_mode;static unsigned solid_style;static uint8_t *capture;
 static unsigned writes;static Rect sc_clip;
@@ -19,7 +19,7 @@ static void horizontal(int x,int y,int w,uint32_t c){
     int end=x+w;if(x<sc_clip.x)x=sc_clip.x;if(end>sc_clip.x+sc_clip.w)end=sc_clip.x+sc_clip.w;
     for(;x<end;x++){canvas[y*WIDTH+x]=c;++writes;}
 }
-"""+section("static uint32_t icon_mix(uint32_t from, uint32_t to, unsigned amount)\n{","static uint32_t theme_fill(")+section("static unsigned pill_coverage(","static const uint8_t glyphs[")+section("static void card(Rect rect, uint32_t edge, uint32_t fill)\n{","static void " + ui.split("static void card(Rect rect, uint32_t edge, uint32_t fill)\n{")[1].split("\nstatic void ")[1].split("(")[0]+"(")+r"""
+"""+section("static uint32_t icon_mix(uint32_t from, uint32_t to, unsigned amount)\n{","static uint32_t theme_fill(")+section("static unsigned pill_coverage(","static const uint8_t glyphs[")+section("static void surface_shadow(Rect r, uint32_t fill)\n{","static void " + ui.split("static void card(Rect rect, uint32_t edge, uint32_t fill)\n{")[1].split("\nstatic void ")[1].split("(")[0]+"(")+r"""
 int main(void){
  Rect cards[]={{5,4,150,90},{-6,-10,90,61},{31,48,80,26},{-7,33,20,57},{20,-4,26,27}};
  Rect clips[]={{0,0,WIDTH,HEIGHT},{12,8,44,33},{31,27,18,68},{0,0,7,40},{0,0,0,0}};

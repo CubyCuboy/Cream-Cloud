@@ -943,6 +943,7 @@ static void draw_sim_lock(const UiView *view);
 static void dim_zone(Rect,uint32_t,unsigned);
 static void draw_rest_controls_layer(SDL_Renderer *,const UiView *,OSTime);
 static void draw_clock_layer(SDL_Renderer *,const UiView *,OSTime);
+static unsigned draw_shared_scroll(SDL_Renderer *,const UiView *);
 static unsigned pour_overlay(const UiView *,SDL_Renderer *,OSTime);
 
 static WiiPointerCursor pointer_presented;
@@ -1384,6 +1385,7 @@ static void present_flat(const UiView *view)
     clear_output(renderer);
     SDL_RenderCopy(renderer,texture,NULL,NULL);
     const OSTime now=OSGetSystemTime();
+    draw_shared_scroll(renderer,view);
     draw_clock_layer(renderer,view,now);
     draw_rest_controls_layer(renderer,view,now);
     pour_overlay(view,renderer,now);
@@ -1392,6 +1394,7 @@ static void present_flat(const UiView *view)
     if (pad_renderer) {
         clear_output(pad_renderer);
         SDL_RenderCopy(pad_renderer,pad_texture,NULL,NULL);
+        draw_shared_scroll(pad_renderer,view);
         draw_clock_layer(pad_renderer,view,now);
         draw_rest_controls_layer(pad_renderer,view,now);
         pour_overlay(view,pad_renderer,now);
@@ -2450,6 +2453,7 @@ unsigned ui_dock_tabs(const UiView *view, unsigned tabs[3])
     if(view->connection_count && !(notch_options&NOTCH_NO_DEVICES))tabs[n++]=DOCK_LINKS;
     return n;
 }
+bool ui_dock_has_content(const UiView *view){unsigned tabs[3];return ui_dock_tabs(view,tabs)!=0;}
 unsigned ui_dock_step(const UiView *view,unsigned from,int direction)
 {
     unsigned list[3],n=ui_dock_tabs(view,list);
@@ -3002,7 +3006,8 @@ int ui_touch(int x, int y, const UiView *view)
         else if(view->settings_open&&view->settings_page==UI_NOTCH_PREVIEW_PAGE&&view->notch_preview_level){
             panel=notch_preview_view(view);detail=view->notch_preview_level==2;
         }
-        if(panel && panel->dock_tab!=DOCK_ALERTS && contains(detail?dock_detail_footer(panel):dock_summary_footer(dock_summary_height(panel)),x,y))return UI_DOCK_DETAILS;
+        unsigned available[3];
+        if(panel && ui_dock_tabs(panel,available) && panel->dock_tab!=DOCK_ALERTS && contains(detail?dock_detail_footer(panel):dock_summary_footer(dock_summary_height(panel)),x,y))return UI_DOCK_DETAILS;
     }
     sc_map(view,&x,&y);
     if(y>=70 && !view->queue_open && legacy_pane(view) &&
@@ -3087,7 +3092,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
         const unsigned level=ui_dock_allows_expansion()?view->notch_preview_level:0;
         if(!(notch_options&NOTCH_HIDE)){
             NotchTransfer item;
-            if(ui_dock_allows_expansion()&&contains(notch_toggle,x,y))return UI_NOTCH_DEMO_PLAY;
+            if(ui_dock_allows_expansion()&&(demo->queue_open||ui_dock_has_content(demo))&&contains(notch_toggle,x,y))return UI_NOTCH_DEMO_PLAY;
             if(!(notch_options&NOTCH_NO_PIN)&&contains(notch_pin_header,x,y)&&notch_header_transfer(demo,&item))return UI_NOTCH_DEMO_PIN;
             if(contains(notch_bell,x,y))return UI_NOTCH_DEMO_ALERT;
         }
@@ -3161,7 +3166,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
     }
     if(view->resting && !view->queue_open) {
         if(contains(notch_bell,x,y))return UI_DOCK_ALERTS;
-        if(contains(notch_toggle,x,y))return UI_QUEUE;
+        if(ui_dock_allows_expansion() && (view->queue_open||ui_dock_has_content(view)) && contains(notch_toggle,x,y))return UI_QUEUE;
         if(contains(rest_lcd_button,x,y))return UI_REST_SLEEP;
         if(view->rest_rockola){
             if(contains(rockola_back,x,y))return UI_REST_ROCKOLA_CLOSE;
@@ -3196,7 +3201,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
     }
     if (view->gallery && view->media_detail && view->gallery_full && !view->queue_open && !view->settings_open) {
         if (y < DOCK_TOP && contains(notch_bell,x,y)) return UI_DOCK_ALERTS;
-        if (y < DOCK_TOP && contains(notch_toggle,x,y)) return UI_QUEUE;
+        if (y < DOCK_TOP && ui_dock_allows_expansion() && ui_dock_has_content(view) && contains(notch_toggle,x,y)) return UI_QUEUE;
         if (OSGetSystemTime() >= view->gallery_controls_until) return UI_MEDIA_CONTROLS;
         if (contains(gallery_min_button,x,y)) return UI_MEDIA_FULL;
         if (gallery_pair_ready() && contains(viewer_pair,x,y)) return UI_GALLERY_PAIR;
@@ -3208,7 +3213,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
         return UI_MEDIA_CONTROLS;
     }
     if (contains(notch_bell,x,y)) return UI_DOCK_ALERTS;
-    if (contains(notch_toggle,x,y)) return UI_QUEUE;
+    if (ui_dock_allows_expansion() && (view->queue_open||ui_dock_has_content(view)) && contains(notch_toggle,x,y)) return UI_QUEUE;
     if(!(notch_options&(NOTCH_HIDE|NOTCH_NO_PIN)) && contains(notch_pin_header,x,y)) {
         NotchTransfer candidate;
         if(notch_header_transfer(view,&candidate))return UI_DOCK_PIN_HEADER;
@@ -3726,8 +3731,25 @@ static int ui_touch_at(int x,int y,const UiView *view)
     return UI_NONE;
 }
 
+/* Subtle contact shadow for every material, a firmer foot on Retro.
+ * Draw only the exposed rows: no additional filled-card raster pass. */
+static void surface_shadow(Rect r, uint32_t fill)
+{
+    if(r.w<=24 || r.h<=12)return;
+    const uint32_t d=icon_mix(fill,0x000000FF,dark_mode?85:42);
+    const uint32_t near=icon_mix(background,d,dark_mode?166:110);
+    horizontal(r.x+9,r.y+r.h,r.w-18,near);
+    horizontal(r.x+13,r.y+r.h+1,r.w-26,icon_mix(background,near,132));
+    if(solid_style==MATERIAL_ENAMEL && r.w>30)
+        horizontal(r.x+16,r.y+r.h+2,r.w-32,icon_mix(background,near,74));
+}
 static void card(Rect rect, uint32_t edge, uint32_t fill)
 {
+    surface_shadow(rect,fill);
+    if(solid_style==MATERIAL_ENAMEL && rect.w>28 && rect.h>12){
+        if(edge==border)edge=icon_mix(fill,dark_mode?0x000000FF:0xBAAFA1FF,90);
+        if(fill==beige && edge!=accent)edge=icon_mix(edge,accent,118);
+    }
     /* A scrolled card's straight body is opaque. Only the outer pixel at
        each side survives the interior fill; retain both complete rounded
        caps so AA is bit-identical over patterned backgrounds. */
@@ -3745,11 +3767,13 @@ static void card(Rect rect, uint32_t edge, uint32_t fill)
     }else pill(rect, 12, edge);
     pill((Rect){rect.x + 1, rect.y + 1, rect.w - 2, rect.h - 2}, 11, fill);
     if(solid_style!=MATERIAL_SOLID && rect.w>28)
-        horizontal(rect.x+14,rect.y+2,rect.w-28,dark_mode?icon_mix(fill,accent,58):0xFFFFFFB0);
+        horizontal(rect.x+14,rect.y+2,rect.w-28,solid_style==MATERIAL_ENAMEL?
+            icon_mix(fill,0xFFFFFFFF,dark_mode?42:162):dark_mode?icon_mix(fill,accent,58):0xFFFFFFB0);
     if(solid_style==MATERIAL_ENAMEL && rect.w>28 && rect.h>8){
-        /* Opaque ceramic: thin lower lip, not a second translucent surface
-           or a newly allocated background. Shared by every card. */
-        horizontal(rect.x+13,rect.y+rect.h-3,rect.w-26,icon_mix(fill,edge,85));
+        /* Raised matte plastic lip and a precise light edge; palette
+           and light/dark preferences remain independent. */
+        horizontal(rect.x+13,rect.y+rect.h-3,rect.w-26,icon_mix(fill,0x000000FF,dark_mode?110:47));
+        horizontal(rect.x+16,rect.y+rect.h-2,rect.w-32,icon_mix(fill,edge,146));
     }
 }
 
@@ -4186,14 +4210,15 @@ static Icon shortcut_icon(const char *text)
 
 static void glossy_button_fill(Rect rect,uint32_t edge,uint32_t fill,uint32_t shine)
 {
+    surface_shadow(rect,fill);
     pill(rect,13,edge);
     pill((Rect){rect.x+2,rect.y+2,rect.w-4,rect.h-4},11,fill);
     if(solid_style==MATERIAL_SOLID)return;
     if(solid_style==MATERIAL_AERO)
         pill((Rect){rect.x+3,rect.y+3,rect.w-6,rect.h/2+3},10,shine);
-    if(rect.w>24)horizontal(rect.x+12,rect.y+4,rect.w-24,solid_style==MATERIAL_ENAMEL?icon_mix(fill,shine,160):0xFFFCF8FF);
+    if(rect.w>24)horizontal(rect.x+12,rect.y+4,rect.w-24,solid_style==MATERIAL_ENAMEL?icon_mix(fill,0xFFFFFFFF,dark_mode?46:174):0xFFFCF8FF);
     if(solid_style==MATERIAL_ENAMEL && rect.w>26 && rect.h>9)
-        horizontal(rect.x+13,rect.y+rect.h-4,rect.w-26,icon_mix(fill,edge,95));
+        horizontal(rect.x+13,rect.y+rect.h-4,rect.w-26,icon_mix(fill,0x000000FF,dark_mode?125:56));
 }
 static void glossy_button_state(Rect rect, bool focused)
 {
@@ -7215,15 +7240,19 @@ static void draw_notch_controls(const UiView *view)
         pill((Rect){badge.x+1,badge.y+1,badge.w-2,badge.h-2},7,0x972F3AFF);
         notch_badge_text(badge,0xFFFFFFFF,text);
     }
-    if(ui_dock_allows_expansion()) {
-        card(notch_toggle,border,view->queue_open?beige:cream);
-        const int cy=notch_toggle.y+15,cx=notch_toggle.x+32;
-        pill((Rect){notch_toggle.x+8,cy,9,2},1,ink);
-        for(int i=0;i<=5;++i) {
-            int yy=cy+(view->queue_open?-i:i);
-            horizontal(cx-6+i,yy,2,accent);
-            horizontal(cx+5-i,yy,2,accent);
+    unsigned tabs[3];
+    if(ui_dock_allows_expansion() && (view->queue_open || ui_dock_tabs(view,tabs))) {
+        /* The horizontal counterpart of the ZL paper ticket. */
+        const Rect r=notch_toggle;
+        pill(r,9,border);pill((Rect){r.x+1,r.y,r.w-2,r.h-1},8,cream);
+        for(int x=r.x+7;x<r.x+r.w-5;x+=7)horizontal(x,r.y+2,4,icon_mix(cream,muted,148));
+        int cx=r.x+r.w/2,cy=r.y+r.h/2;
+        if(visible_pad_button(PAD_ZR)){
+            draw_pad_button(cx-pad_width(PAD_ZR)/2,cy-14,PAD_ZR,pad_colors(view->queue_open));
+            cy=r.y+r.h-6;
         }
+        for(int i=-4;i<=4;i++)
+            pill((Rect){cx+i,cy+(view->queue_open?-1:1)*(4-abs(i)),2,2},1,accent);
     }
 }
 
@@ -7750,6 +7779,14 @@ static void draw_rail_ticket(const UiView *v,Rect r,bool open){
     draw_pad_button(r.x+(r.w-pad_width(key))/2,r.y+r.h/2-11,key,pad_colors(open));
 
 }
+static int nav_led_from,nav_led_goal=-1;
+static OSTime nav_led_started;
+static int nav_led_position(OSTime now)
+{
+    unsigned elapsed=nav_led_started?(unsigned)OSTicksToMilliseconds(now-nav_led_started):220u;
+    if(elapsed>=220u || notch_options&NOTCH_REDUCE_MOTION)return nav_led_goal;
+    const int t=220-(int)elapsed;return nav_led_goal+(nav_led_from-nav_led_goal)*t*t/(220*220);
+}
 static void draw_workspace_rail(const UiView *view,unsigned active)
 {
     const bool reuse=!compact_drawer && sc_frame_only && !capture && !view->workspace_nav && !view->notch_demo;
@@ -7760,6 +7797,10 @@ static void draw_workspace_rail(const UiView *view,unsigned active)
     }
     sc_rail_ready=false;
     const int slide=compact_drawer?rail_motion.px-DRAWER_TRAVEL:0;
+    const int goal=79+(int)(view->workspace_nav?view->workspace_cursor:active)*46+8;
+    OSTime now=OSGetSystemTime();
+    if(nav_led_goal<0 || notch_options&NOTCH_REDUCE_MOTION){nav_led_goal=goal;nav_led_started=0;}
+    else if(goal!=nav_led_goal){nav_led_from=nav_led_position(now);nav_led_goal=goal;nav_led_started=now;}
     card((Rect){slide-13,70,175,408},view->workspace_nav?accent:border,cream);
     const char *names[]={cc_text(CC_TX_HOME_0516),cc_text(CC_TX_LAN_1243),cc_text(CC_TX_CLOUD_0713),cc_text(CC_TX_SAVED_GAMES_0481),cc_text(CC_TX_STORAGE_0157),cc_text(CC_TX_GALLERY_0471),cc_text(CC_TX_ACTIVITY_0139),cc_text(CC_TX_SETTINGS_0154)};
     for(unsigned i=0;i<8;++i) {
@@ -7768,7 +7809,7 @@ static void draw_workspace_rail(const UiView *view,unsigned active)
         uint32_t fill=i==active||focused?beige:cream;
         if(i==active || focused) {
             card(rect,focused?accent:border,fill);
-            if(i==active)pill((Rect){rect.x+3,rect.y+8,3,19},2,accent);
+            if(i==active && (!renderer||capture))pill((Rect){rect.x+3,rect.y+8,3,19},2,accent);
             if(focused && !(notch_options&NOTCH_REDUCE_MOTION))
                 add_motion((Rect){rect.x+37,rect.y+rect.h-6,68,2},ink,MOTION_FOCUS);
         }
@@ -9625,7 +9666,7 @@ static void draw_clock_layer(SDL_Renderer *out,const UiView *view,OSTime now)
     if(view && (view->setup.active||view->update_layer))return;
     if(update_view()->phase==UPDATE_READY)return;
     char time[8],meridiem[3];
-    if(!view || ((ui_update_sheet(view)||view->drop_plan||(compact_drawer&&view->workspace_nav)||(view->alerts_modal&&!view->offer_open))&&!alerts_composing) || !status_clock_text(clock_mode,view->clock_hour,view->clock_minute,view->clock_valid,time,meridiem))return;
+    if(!view || ((ui_update_sheet(view)||view->drop_plan||(view->alerts_modal&&!view->offer_open))&&!alerts_composing) || !status_clock_text(clock_mode,view->clock_hour,view->clock_minute,view->clock_valid,time,meridiem))return;
     /* The stylus warning owns this exact corner for two seconds. Do not obscure it. */
     if(touch_fx_warning(&view->touch_fx,OSTicksToMilliseconds(now)))return;
     if(!view->resting && view->gallery_full && now>=view->gallery_controls_until && !view->queue_open)return;
@@ -11329,8 +11370,9 @@ static unsigned dock_summary_height(const UiView *view)
 static void draw_dock_more(Rect r,bool detailed)
 {
     const char *text=cc_text(detailed?CC_TX_VIEW_FEWER_DETAILS_1048:CC_TX_VIEW_MORE_DETAILS_1049);
-    const uint32_t paper=icon_mix(cream,accent,46),edge=icon_mix(ink,accent,115);
-    glossy_button_fill(r,edge,paper,icon_mix(cream,paper,82));
+    const uint32_t paper=cream,edge=icon_mix(ink,accent,115);
+    pill(r,10,border);pill((Rect){r.x+1,r.y+1,r.w-2,r.h-2},9,paper);
+    for(int x=r.x+8;x<r.x+r.w-7;x+=7)horizontal(x,r.y+2,4,icon_mix(cream,muted,150));
     const bool show_zr=visible_pad_button(PAD_ZR);
     int badge=show_zr?pad_width(PAD_ZR)+7:0,width=cloud_measure(text,1);
     if(width>r.w-badge-41)width=r.w-badge-41;
@@ -11342,7 +11384,7 @@ static void draw_dock_more(Rect r,bool detailed)
     const uint32_t glyph=0xFFFFFFFF;
     for(int i=-4;i<=4;i++)
         pill((Rect){cx+i,cy-3+(detailed?-1:1)*(3-abs(i)),2,2},1,glyph);
-    horizontal(cx-4,cy+5,9,glyph);
+    /* No grip bars: the paired chevron and paper seam carry the affordance. */
 }
 static void dock_rail(int y,int h,size_t visible,size_t count,size_t first){
     if(count<=visible||!visible)return;
@@ -11357,11 +11399,11 @@ static void dock_footer(const UiView *view,unsigned n,Rect more,bool detailed){
     pill((Rect){50,y+2,9,22},2,ink);pill((Rect){43,y+9,23,8},2,ink);
     fit_label(72,y+5,118,1,muted,cc_text(CC_TX_NAVIGATION_0625));
     draw_pad_button(192,y,PAD_A,pad_colors(false));fit_label(220,y+5,104,1,muted,cc_text(CC_TX_CHOOSE_0392));
-    if(n>1&&visible_pad_button(PAD_L)&&visible_pad_button(PAD_R)){
+    if(n>1&&!(detailed&&view->dock_tab==DOCK_LINKS)&&visible_pad_button(PAD_L)&&visible_pad_button(PAD_R)){
         draw_pad_button(600,y,PAD_L,pad_colors(false));draw_pad_button(640,y,PAD_R,pad_colors(false));
         fit_label(680,y+5,126,1,muted,cc_text(CC_TX_NAVIGATION_0625));
     }
-    draw_dock_more(more,detailed);
+    if(n)draw_dock_more(more,detailed);
     (void)view;
 }
 typedef struct {uint64_t key;Rect visible;} DockVisibleTransfer;
@@ -11900,7 +11942,7 @@ static int notch_goal(const UiView *view)
 static void blur_backdrop(uint32_t **pixels,bool *ready,unsigned shade);
 static void dim_zone(Rect r,uint32_t tone,unsigned alpha);
 
-static void draw_notch_backdrop(const UiView *view)
+static void notch_backdrop_sync(const UiView *view)
 {
     static unsigned revision;
     static int section=-2;
@@ -11910,6 +11952,11 @@ static void draw_notch_backdrop(const UiView *view)
     if(capture || revision!=appearance_rev || section!=now_section || detailed!=expanded)
         notch_backdrop_ready=false;
     revision=appearance_rev;section=now_section;expanded=detailed;
+}
+static void draw_notch_backdrop(const UiView *view)
+{
+    notch_backdrop_sync(view);
+    const bool detailed=view->dock_details || view->dock_tab==DOCK_ALERTS;
     /* The shading is baked into the same cached last blur pass. Changing
        levels costs one filter, never a 410k-pixel dim on each scroll frame. */
     blur_backdrop(&notch_backdrop,&notch_backdrop_ready,detailed?148u:220u);
@@ -11926,6 +11973,12 @@ static void render_notch_overlay(const UiView *view)
         notch_motion_to=goal;notch_motion_started=0;
         const bool reuse=sc_frame_only && opened && !view->resting && !view->offer_open &&
             (sc_owner==SC_DOCK_SUM || sc_owner==SC_DOCK_PEER || sc_owner==SC_DOCK_TX);
+        notch_backdrop_sync(view);
+        if(opened && notch_backdrop_ready && !reuse){
+            if(notch_backdrop)memcpy(canvas,notch_backdrop,sizeof(canvas));
+            draw_dock_panel(view);
+            return;
+        }
         if(reuse && sc_under_ready && dock_under){
             memcpy(canvas,dock_under,sizeof(canvas));
 #ifndef CREAM_PERF_BASELINE
@@ -12462,6 +12515,7 @@ static void draw_screen(const UiView *view)
 #endif
     render_wiimote=view->wiimote_control;
     pane_wide=legacy_pane(view);
+    if(!capture&&!sc_frame_only)memset(sc_z,0,sizeof(sc_z));
     if(view->online_exporting){sc_close();draw_online_export(view);return;}
     if(view->setup.active){sc_close();draw_setup(view);return;}
     if(view->cloud && (drive_view()->restoring || drive_view()->restore_finished)){
@@ -12506,7 +12560,18 @@ static void draw_screen(const UiView *view)
     const bool drawer=!modal && !view->queue_open && !view->notch_demo && compact_drawer && (view->workspace_nav || rail_motion.px) && ui_workspace_section(view)>=0;
     static unsigned last_overlay;unsigned overlay=detected?6:sheet?2u+sheet:modal?1:drawer?2:0;
     static int last_section=-1;int section=drawer?ui_workspace_section(view):-1;
-    if(!overlay || overlay!=last_overlay || section!=last_section)alerts_backdrop_ready=false;
+    static unsigned last_media_revision, last_appearance;
+    static size_t last_count, last_cursor;
+    static bool last_loading;
+    unsigned revision=section==5?media_revision():0;
+    size_t count=section==5?media_count():section==6?ui_activity_count(view):section==2?drive_view()->count:0;
+    size_t cursor=section==5?media_selected():section==6?view->activity_cursor:section==2?drive_view()->selected:0;
+    bool loading=section==5?media_loading():section==6||section==2?drive_view()->busy:false;
+    if(!overlay || overlay!=last_overlay || section!=last_section ||
+       (drawer && (revision!=last_media_revision || count!=last_count || cursor!=last_cursor ||
+                   loading!=last_loading || appearance_rev!=last_appearance)))alerts_backdrop_ready=false;
+    last_media_revision=revision;last_count=count;last_cursor=cursor;
+    last_loading=loading;last_appearance=appearance_rev;
     last_section=section;
     last_overlay=overlay;
     if(!view->queue_open || modal)notch_backdrop_ready=false;
@@ -12514,7 +12579,7 @@ static void draw_screen(const UiView *view)
         draw_scene(view);
         if(overlay){
             alerts_composing=true;
-            draw_clock_layer(NULL,view,OSGetSystemTime());
+            if(!drawer)draw_clock_layer(NULL,view,OSGetSystemTime());
             draw_rest_controls_layer(NULL,view,OSGetSystemTime());
             alerts_composing=false;
         }
@@ -12786,7 +12851,8 @@ bool ui_animating(const UiView *view)
         (view->notch_preview_changed&&now-view->notch_preview_changed<OSMillisecondsToTicks(250)));
     const bool notice_cpu_pulse=!renderer&&!reduce_hud&&view->alerts_modal&&view->inbox.popup==NP_PROBE&&nc_probe_active(&view->inbox.probe);
     if(notice_cpu_pulse&&now-last_present>=OSMillisecondsToTicks(40))return true;
-    bool live_motion = lid_motion || gallery_scroll_running(view,now);
+    bool live_motion = lid_motion || gallery_scroll_running(view,now) ||
+        (nav_led_started && now-nav_led_started<OSMillisecondsToTicks(220));
     static bool lan_probe_was_visible = false,lan_scan_was_visible=false;
     const bool lan_scan_motion=!reduce_hud && view->connections_open && !view->lan_ip_open &&
         !view->target && !view->settings_open && !view->resting && !view->queue_open && !view->alerts_modal &&
@@ -12962,6 +13028,7 @@ static void draw_frame(const UiView *view, bool redraw)
     bool settling = transition_start && elapsed >= 180;
     if (settling) transition_start = 0;
     slide(elapsed);
+    if(!renderer && !transition_start)draw_shared_scroll(NULL,view);
     if(!renderer)draw_clock_layer(NULL,view,now);
     if(!renderer)draw_rest_controls_layer(NULL,view,now);
     if(!renderer)pour_overlay(view,NULL,now);
@@ -13226,6 +13293,45 @@ static unsigned lan_render_dot(SDL_Renderer *output,int x,int y,int t,bool faile
     }
     return calls;
 }
+static unsigned draw_nav_led(SDL_Renderer *out,const UiView *v,OSTime now)
+{
+    if(!out || nav_led_goal<0 || ui_workspace_section(v)<0 || v->queue_open || v->alerts_modal ||
+        (compact_drawer&&!rail_motion.px))return 0;
+    int x=8+(compact_drawer?rail_motion.px-DRAWER_TRAVEL:0);
+    if(x+3<0)return 0;
+    int pos=nav_led_position(now),end=pos+19;
+    unsigned ms=nav_led_started?(unsigned)OSTicksToMilliseconds(now-nav_led_started):220;
+    if(ms<220 && !(notch_options&NOTCH_REDUCE_MOTION)){
+        int distance=nav_led_goal-nav_led_from;
+        int stretch=(distance<0?-distance:distance)*(int)(ms<110?ms:220-ms)/260;
+        if(stretch>60)stretch=60;
+        if(distance>=0)pos-=stretch;else end+=stretch;
+    }
+    lan_render_fill(out,(Rect){x,pos,4,end-pos},accent);
+    return 1;
+}
+static unsigned draw_shared_scroll(SDL_Renderer *out,const UiView *v)
+{
+    int k=sc_scope(v);if(!sc_gesture_type(k)||k==SC_LAN_MAP)return 0;
+    const ScZone *z=&sc_z[k];if(z->per<=0 || z->pitch<=0 || !z->r.w || !z->r.h ||
+       (z->count+z->per-1)/(size_t)z->per<=(size_t)z->visible)return 0;
+    const Rect track=sc_track(k,&z->r);
+    const bool hot=(sc_owner==k&&sc_rail&&sc_pointer) ||
+        (v->controller_pointer.visible&&sc_is_rail(k,&z->r,v->controller_pointer.x,v->controller_pointer.y)) ||
+        (v->touch_fx.accepted&&sc_is_rail(k,&z->r,v->touch_fx.x,v->touch_fx.y));
+    if(!hot && (k==SC_GALLERY||k==SC_RECEIVED||k==SC_DOCK_SUM||k==SC_DOCK_PEER||k==SC_DOCK_TX||k==SC_ALERTS))return 0;
+    Rect thumb=sc_rail_thumb(k,hot);
+    if(out) {
+        lan_render_fill(out,track,border);lan_render_fill(out,thumb,accent);
+        if(hot){
+            if(z->horiz)lan_render_fill(out,(Rect){thumb.x+thumb.w/2-1,thumb.y+3,2,thumb.h-6},ink);
+            else lan_render_fill(out,(Rect){thumb.x+3,thumb.y+thumb.h/2-1,thumb.w-6,2},ink);
+        }
+    }else{
+        pill(track,2,border);pill(thumb,hot?6:2,accent);
+    }
+    return hot?3:2;
+}
 static unsigned draw_gallery_scroll(SDL_Renderer *output,const UiView *view,OSTime now)
 {
     if(!gallery_scroll_visible(view) || (notch_options&NOTCH_REDUCE_MOTION))return 0;
@@ -13344,7 +13450,7 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
     if (!shift && transition_local!=2 && transition_local!=3 && transition_local!=4 && transition_local!=10 && transition_local!=5 && transition_local!=6 && transition_local!=7 && transition_local!=8 && transition_local!=9) { SDL_RenderCopy(renderer, texture, NULL, NULL); return 1; }
     SDL_Rect zone = {transition_cards ? 94 : 0, transition_cards ? CAROUSEL_Y : transition_panel ? 115 : 84,
                      transition_cards ? 664 : WIDTH, transition_cards ? CAROUSEL_H : transition_panel ? 283 : HEIGHT - 84};
-    if(transition_local==10)zone=(SDL_Rect){168,78,672,HEIGHT-78};
+    if(transition_local==10)zone=(SDL_Rect){0,70,WIDTH,HEIGHT-70};
     else if(transition_local==1)zone=(SDL_Rect){167,162,673,266};
     else if(transition_local==2){Rect f=pane_rect(compact_drawer,proto_save_feature);zone=(SDL_Rect){f.x,f.y,f.w,f.h};}
     else if(transition_local==3)zone=(SDL_Rect){167,78,673,352};
@@ -13364,13 +13470,34 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
         int left=compact_drawer?(rail_motion.px?rail_motion.px+DRAWER_GRIP_W:48):167;
         zone=(SDL_Rect){left,74,WIDTH-left,HEIGHT-74};SDL_RenderCopy(renderer,texture,NULL,NULL);
         SDL_RenderSetClipRect(renderer,&zone);SDL_Rect dst=zone;
-        dst.y+=transition_direction*(int)(16.f*t*t);SDL_RenderCopy(renderer,texture,&zone,&dst);
+        dst.y+=transition_direction*(int)(44.f*t*t);SDL_RenderCopy(renderer,texture,&zone,&dst);
         SDL_BlendMode blend;Uint8 alpha;SDL_GetTextureBlendMode(previous_texture,&blend);
         SDL_GetTextureAlphaMod(previous_texture,&alpha);SDL_SetTextureBlendMode(previous_texture,SDL_BLENDMODE_BLEND);
         SDL_SetTextureAlphaMod(previous_texture,(Uint8)(255*t*t*(3.f-2.f*t)));
-        dst=zone;dst.y-=transition_direction*(int)(16.f*(1.f-t)*(1.f-t));
+        dst=zone;dst.y-=transition_direction*(int)(44.f*(1.f-t)*(1.f-t));
         SDL_RenderCopy(renderer,previous_texture,&zone,&dst);SDL_SetTextureAlphaMod(previous_texture,alpha);
         SDL_SetTextureBlendMode(previous_texture,blend);SDL_RenderSetClipRect(renderer,NULL);return 3;
+    }
+    if(transition_local==10){
+        /* Move only the disappearing/appearing classic rail and crossfade
+           the reflowed scene at native text size. No stretched fonts. */
+        SDL_RenderCopy(renderer,texture,NULL,NULL);
+        SDL_BlendMode blend;Uint8 alpha;
+        SDL_GetTextureBlendMode(previous_texture,&blend);SDL_GetTextureAlphaMod(previous_texture,&alpha);
+        SDL_SetTextureBlendMode(previous_texture,SDL_BLENDMODE_BLEND);
+        SDL_SetTextureAlphaMod(previous_texture,(Uint8)(255*t*t*(3.f-2.f*t)));
+        const int delta=(int)(120.f*(1.f-t)*(1.f-t));
+        if(compact_drawer){
+            const SDL_Rect rail={0,70,164,378},body={164,70,690,HEIGHT-70};
+            SDL_Rect rd=rail;rd.x-=delta;SDL_Rect bd=body;bd.x-=delta;
+            SDL_RenderCopy(renderer,previous_texture,&rail,&rd);
+            SDL_RenderCopy(renderer,previous_texture,&body,&bd);
+        }else{
+            const SDL_Rect body={40,70,814,HEIGHT-70};
+            SDL_Rect bd=body;bd.x+=delta;SDL_RenderCopy(renderer,previous_texture,&body,&bd);
+        }
+        SDL_SetTextureBlendMode(previous_texture,blend);SDL_SetTextureAlphaMod(previous_texture,alpha);
+        return 3;
     }
     if(transition_local==6) {
         SDL_RenderCopy(renderer,texture,NULL,NULL);
@@ -13749,7 +13876,18 @@ static unsigned composite_notch(SDL_Renderer *output,SDL_Texture *front,SDL_Text
             SDL_SetTextureAlphaMod(back,alpha);SDL_SetTextureBlendMode(back,blend);
         }
     }
-    return (patch.h>0?3:2)+(background_tail.h>0);
+    /* A drawer has a moving bottom edge, not merely a disappearing slab.
+       Carry its entire footer/corners with the expanding/contracting panel.
+       When transfers finish, the dedicated row-exit compositor owns it. */
+    unsigned footer=0;
+    const int extent=opening?gpu_notch_goal:gpu_notch_from;
+    if(!gpu_dock_exit_started && extent>=48 && h>=48 && h!=extent){
+        SDL_Rect source={NOTCH_REGION_X,DOCK_TOP+extent-48,NOTCH_REGION_W,48};
+        SDL_Rect dest=source;dest.y=DOCK_TOP+h-48;
+        SDL_RenderCopy(output,opening?front:back,&source,&dest);
+        footer=1;
+    }
+    return (patch.h>0?3:2)+(background_tail.h>0)+footer;
 }
 
 /* The Wii U SDL 16-bit component mapping does not reliably deliver RGB.
@@ -13948,7 +14086,7 @@ static void gpu_frame(const UiView *view, bool redraw)
             (unsigned)OSTicksToMilliseconds(start-gpu_notch_started)):gpu_notch_goal;
         gpu_dock_tab_started=0;
         gpu_notch_from=current;gpu_notch_goal=notch;
-        gpu_notch_started=(retarget&&!transfer_exit)?0:start;
+        gpu_notch_started=start;
         if((!retarget||transfer_exit)&&!(transfer_exit&&kept_warning))swap_scene_buffers();
         gpu_dock_exit_started=transfer_exit?start:0;
         transition_start=0;
@@ -14026,7 +14164,7 @@ static void gpu_frame(const UiView *view, bool redraw)
         const bool saved_grid_move=page==3 && page==last_page && rail_stable && !view->save_panel &&
             ui_saved_grid_active(view) && focus/SAVE_GRID_SLOTS!=last_focus/SAVE_GRID_SLOTS;
         const bool rest_change=page!=last_page && (page==80 || last_page==80);
-        const bool regular_slide=page!=last_page && !rest_change && page!=13 && last_page!=13 && !notch && !view->save_panel;
+        const bool regular_slide=(page!=last_page || section_changed) && !rest_change && page!=13 && last_page!=13 && !notch && !view->save_panel;
         const bool cards=page==last_page && (page==3 || page==4 || page==11 || page==12) && focus!=last_focus &&
             !view->save_panel && rail_stable && (page!=3 || !ui_saved_grid_active(view));
         const bool film_move=page==46 && page==last_page && rail_stable && focus!=last_focus && view->media_detail && !view->media_info;
@@ -14092,6 +14230,8 @@ static void gpu_frame(const UiView *view, bool redraw)
     unsigned visible_clip=draw_gpu_clip(renderer);
     draws += visible_clip + draw_gpu_clip_progress(renderer,view,start);
     if(!view->alerts_modal && !(compact_drawer&&view->workspace_nav))draws += draw_settings_music_meter(renderer,view) + draw_gallery_scroll(renderer,view,start) + draw_rest_wave(renderer,view);
+    draws+=draw_nav_led(renderer,view,start);
+    if(!transition_start&&!gpu_notch_started&&!gpu_dock_tab_started)draws+=draw_shared_scroll(renderer,view);
     draw_clock_layer(renderer,view,start);
     draw_rest_controls_layer(renderer,view,start);
     draws += pour_overlay(view,renderer,start);
@@ -14111,6 +14251,8 @@ static void gpu_frame(const UiView *view, bool redraw)
         visible_clip|=pad_clip;
         draws += pad_clip + draw_gpu_clip_progress(pad_renderer,view,start);
         if(!view->alerts_modal && !(compact_drawer&&view->workspace_nav))draws += draw_settings_music_meter(pad_renderer,view) + draw_gallery_scroll(pad_renderer,view,start) + draw_rest_wave(pad_renderer,view);
+        draws+=draw_nav_led(pad_renderer,view,start);
+        if(!transition_start&&!gpu_notch_started&&!gpu_dock_tab_started)draws+=draw_shared_scroll(pad_renderer,view);
         draw_clock_layer(pad_renderer,view,start);
         draw_rest_controls_layer(pad_renderer,view,start);
         draws += pour_overlay(view,pad_renderer,start);
@@ -14191,6 +14333,7 @@ bool ui_save_capture(const char *path, const UiView *view)
     capture = calloc(1, bytes);
     if (!capture) return false;
     draw_screen(view);
+    draw_shared_scroll(NULL,view);
     draw_clock_layer(NULL,view,OSGetSystemTime());
     draw_rest_controls_layer(NULL,view,OSGetSystemTime());
     FILE *file = fopen(path, "wb");
@@ -14218,7 +14361,7 @@ bool ui_save_capture(const char *path, const UiView *view)
 static int sc_scope(const UiView *v){
     if(update_view()->phase==UPDATE_READY)return SC_NONE;
     if(ui_update_sheet(v))return v->update_notes_full?SC_NOTES_FULL:SC_NONE;
-    if(v->drop_plan || (compact_drawer && v->workspace_nav))return 0;
+    if(v->drop_plan || (compact_drawer && (v->workspace_nav||rail_motion.px)))return 0;
  if(v->offer_open||v->delete_dialog||v->issue_actions||v->dock_close_confirm||v->dock_stop_confirm||
     v->file_delete||v->lan_ip_open||v->drive_rename_open)return SC_NONE;
  if(v->alerts_modal)return v->inbox.popup?SC_NONE:SC_ALERTS;
@@ -14280,6 +14423,10 @@ void ui_draw_scroll(const UiView *view){
 bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
  sc_dock_target=false;
  if(!sc_owner)return false;
+ if(compact_drawer && (v->workspace_nav||rail_motion.px)){
+    if(sc_pointer)ui_scroll_abort(sc_pointer);
+    sc_pan.v=0;sc_output_px=sc_pos();return false;
+ }
  if(sc_scope(v)!=sc_owner||sc_context(v)!=sc_key){
   if(v->gallery&&v->media_detail&&(sc_owner==SC_GALLERY||sc_owner==SC_RECEIVED)){
    /* sc_context(view) is NONE in detail; save the live list key instead. */

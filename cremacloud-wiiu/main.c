@@ -2532,7 +2532,8 @@ int main(int argc, char **argv)
             VPAD_BUTTON_L|VPAD_BUTTON_R|VPAD_BUTTON_B|VPAD_BUTTON_A|VPAD_BUTTON_ZL|VPAD_BUTTON_ZR;
         uint32_t sc_keys=(pad_sample?pad.trigger:0)|(ir.visible?(external_buttons&~VPAD_BUTTON_A):external_buttons);
         if(ui_drawer_frame(&view,scroll_now))dirty=true;
-        if(ui_scroll_frame(&view,scroll_now,(sc_keys&scroll_nav)!=0))dirty=true;
+        if(ui_scroll_frame(&view,scroll_now,(sc_keys&scroll_nav)!=0 &&
+             !(ui_drawer_enabled() && (sc_keys&VPAD_BUTTON_ZL))))dirty=true;
         if(pad_sample) {
 #ifdef CREAM_PERF
             profile_modifier |= (pad.hold & VPAD_BUTTON_B) != 0;
@@ -2869,7 +2870,7 @@ int main(int argc, char **argv)
         static MediaHoldToken ir_gallery;
         static uint64_t ir_gallery_started;
         static int ir_gallery_x,ir_gallery_y;
-        static bool ir_scroll,ir_defer,ir_grip;
+        static bool ir_scroll,ir_defer,ir_grip,ir_rail_grip;
         static int ir_start_x,ir_start_y,ir_start_target;static uint64_t ir_notice_id;static bool ir_notice;
         const bool ir_drawer=ui_drawer_pointer(&view,2,ir.grabbing&&!ir_grip,ir.grabbing,
             gamepad_action||!ir.visible,ir.x,ir.y,controller_now);
@@ -2878,7 +2879,7 @@ int main(int argc, char **argv)
         if(gamepad_action||!ir.visible||ir_drawer){
             if(ir_scroll)ui_scroll_abort(2);
             ir_scroll=ir_defer=ir_grip=false;
-        }else if(ir.grab_block){
+        }else if(ir.grab_block && !ir_rail_grip){
             if(ir.grabbing && !ir_grip){
                 ir_scroll=ui_scroll_begin(&view,2,ir.x,ir.y,controller_now);ir_grip=true;
             }
@@ -2890,6 +2891,20 @@ int main(int argc, char **argv)
         }else if(ir_grip){
             if(ir_scroll)(void)ui_scroll_release(2,controller_now,ui_notice_reduced_motion());
             ir_scroll=ir_defer=ir_grip=false;
+        }
+        if(gamepad_action || !ir.visible || ir_drawer) {
+            if(ir_rail_grip)ui_scroll_abort(2);
+            ir_rail_grip=false;
+        }else if(!ir_grip && ir.clicked && ir.held && ui_scroll_handle_at(&view,ir.x,ir.y)){
+            ir_rail_grip=ui_scroll_begin(&view,2,ir.x,ir.y,controller_now);
+        }
+        if(ir_rail_grip){
+            buttons&=~(VPAD_BUTTON_A|VPAD_BUTTON_B);ir.clicked=false;ir_defer=false;
+            if(ir.held){
+                if(!ui_scroll_lock_pointer(2,&ir.x,&ir.y))ir_rail_grip=false;
+                else (void)ui_scroll_drag(2,ir.x,ir.y,controller_now);
+            }
+            else {(void)ui_scroll_release(2,controller_now,ui_notice_reduced_motion());ir_rail_grip=false;}
         }
         const int remote_target=graphics && ir.visible && !gamepad_action && !ir.grab_block &&
             (ir.clicked || ir.held || ir_hold_target>=0 || ir_issue_serial || ir_gallery.path[0])?
@@ -2973,7 +2988,7 @@ int main(int argc, char **argv)
             }
         }
         if(gamepad_action)ir=(WiiPointerCursor){0};
-        ir.grabbing=ir_drawer_grip || (ir_scroll && ir.grabbing && !gamepad_action);
+        ir.grabbing=ir_drawer_grip || ir_rail_grip || (ir_scroll && ir.grabbing && !gamepad_action);
         view.controller_pointer=ir;
         if(view.online_exporting){
             if(hit==UI_BACK || (buttons&VPAD_BUTTON_B)){atomic_store(&online_stop,true);dirty=true;}
@@ -3257,13 +3272,13 @@ int main(int argc, char **argv)
                 view.preview_queue.last_ms=OSTicksToMilliseconds(now);
                 view.notch_preview_changed=now;dirty=true;audio_play(SOUND_TAB);
             }else if(hit==UI_NOTCH_DEMO_PLAY || (buttons&VPAD_BUTTON_MINUS)){
-                if(ui_dock_allows_expansion()){
+                if(ui_dock_allows_expansion() && (view.notch_preview_level || ui_dock_has_content(ui_inbox_model(&view)))){
                     view.notch_preview_level=view.notch_preview_level?0:1;
                     if(view.notch_preview_level&&view.notch_preview_tab==DOCK_ALERTS)view.notch_preview_tab=ui_notch_preview_step(&view,1);
                     view.notch_preview_changed=now;dirty=true;
                 }
             }else if((hit==UI_DOCK_DETAILS || ((buttons&VPAD_BUTTON_ZR)&&view.notch_preview_level)) && view.notch_preview_tab!=DOCK_ALERTS){
-                if(ui_dock_allows_expansion()){
+                if(ui_dock_allows_expansion() && ui_dock_has_content(ui_inbox_model(&view))){
                     view.notch_preview_level=view.notch_preview_level==2?1:2;view.notch_preview_focus=-1;
                     view.notch_preview_changed=now;dirty=true;
                 }
@@ -3406,7 +3421,7 @@ int main(int argc, char **argv)
                     view.settings_open=true;view.settings_page=view.cache_page=0;view.settings_selected=0;
                     view.music_count=audio_list_tracks();
                     view.settings_notice[0]=0;
-                } else {
+                } else if(choose!=rail){
                     view.settings_open=false;
                     open_section(sections[choose]);
                 }
@@ -3441,7 +3456,7 @@ int main(int argc, char **argv)
             buttons=0;hit=UI_NONE;
         }
         if (!view.offer_open && !view.delete_dialog && !view.update_confirm && !view.music_remove &&
-            ((view.queue_open || ui_dock_allows_expansion()) && hit==UI_QUEUE)) {
+            ((view.queue_open || (ui_dock_allows_expansion() && ui_dock_has_content(&view))) && hit==UI_QUEUE)) {
             view.workspace_nav = false;
             view.dock_show_ip = false;
             view.queue_open = !view.queue_open;
@@ -4795,7 +4810,7 @@ int main(int argc, char **argv)
                 dock_had_live_content=false;hit=UI_NONE;buttons=0;dirty=true;
             }
             if(n)dock_had_live_content=true;
-            if(!view.dock_close_confirm && !view.queue_detail && ui_dock_allows_expansion() && (hit==UI_DOCK_DETAILS || (buttons&VPAD_BUTTON_ZR))) {
+            if(n && !view.dock_close_confirm && !view.queue_detail && ui_dock_allows_expansion() && (hit==UI_DOCK_DETAILS || (buttons&VPAD_BUTTON_ZR))) {
                 view.dock_details=!view.dock_details;view.dock_transfer_focus=-1;view.queue_detail=false;view.dock_show_ip=false;view.dock_focus=view.dock_link_focus=-1;
                 hit=UI_NONE;buttons=0;dirty=true;
             } else if(view.dock_details && !view.queue_detail && (hit==UI_BACK || (buttons&VPAD_BUTTON_B))) {

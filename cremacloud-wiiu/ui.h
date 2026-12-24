@@ -205,6 +205,7 @@ bool ui_scroll_draw_due(uint64_t);
 bool ui_scroll_overlay_allowed(uint64_t ms);
 void ui_scroll_did_animate(uint64_t ms);
 void ui_scroll_did_draw(uint64_t);
+bool ui_scroll_handle_at(const UiView *v,int x,int y);
 bool ui_scroll_at(const UiView *,int,int);
 bool ui_scroll_lock_pointer(int,int *,int *);
 void ui_draw_scroll(const UiView *);
@@ -330,6 +331,7 @@ void ui_settings_reveal(UiView *v);
 size_t ui_settings_move(unsigned page,size_t current,int dx,int dy);
 bool ui_toggle_notch_setting(const char *mount,unsigned setting);
 bool ui_dock_allows_expansion(void);
+bool ui_dock_has_content(const UiView *view);
 bool ui_notice_reduced_motion(void);
 bool ui_toggle_tv_hd(const char *mount);
 

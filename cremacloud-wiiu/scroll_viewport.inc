@@ -14,11 +14,47 @@ static size_t sc_hit_first,sc_mapped_base;
 static bool sc_dock_target,sc_rail;static unsigned sc_revoked; /* bit per physical source */
 static unsigned sc_bit(int id){return id==1?1u:id==2?2u:0u;}
 static void sc_reset(void);
-static bool sc_is_rail(int k,const Rect *r,int x,int y){
- return (k==SC_DOCK_SUM||k==SC_DOCK_PEER||k==SC_DOCK_TX)&&x>=811&&x<=829&&y>=104&&y<104+r->h;
+/* The track and thumb derive from exactly the same virtual viewport
+ * as the rows. A 24 px hit strip stays friendly to IR at any distance.
+ * Direct rail drags never fling or react to the orthogonal axis. */
+static int sc_rail_offset;
+static Rect sc_track(int k,const Rect *r){
+ if(k==SC_DOCK_SUM||k==SC_DOCK_PEER||k==SC_DOCK_TX)return (Rect){815,104,5,r->h};
+ if(sc_z[k].horiz){int y=r->y+r->h+2;if(y>HEIGHT-8)y=HEIGHT-8;return(Rect){r->x,y,r->w,5};}
+ int x=r->x+r->w-4;if(k==SC_GALLERY)x=841;
+ if(k==SC_ALERTS)x=810;
+ if(k==SC_RECEIVED)x=r->x==48?841:769;
+ if(x>WIDTH-8)x=WIDTH-8;return(Rect){x,r->y,5,r->h};
 }
-static void sc_rail_position(const ScZone *z,int y){
- sc_pan.p=ks_clamp((y-104)*sc_pan.limit/(z->r.h>1?z->r.h-1:1),sc_pan.limit);sc_pan.v=0;sc_pan.drag=true;
+static bool sc_is_rail(int k,const Rect *r,int x,int y){
+ Rect t=sc_track(k,r);bool h=sc_z[k].horiz;
+ if(k==SC_LAN_MAP)return false;
+ return h?(x>=t.x&&x<t.x+t.w&&y>=t.y-10&&y<t.y+t.h+10):
+    (x>=t.x-8&&x<t.x+t.w+12&&y>=t.y&&y<t.y+t.h);
+}
+static int sc_rail_length(const ScZone *z){
+ size_t rows=(z->count+(size_t)z->per-1)/(size_t)z->per;
+ int length=z->horiz?z->r.w:z->r.h;
+ int thumb=rows?(int)((float)length*(float)z->visible/(float)rows):length;
+ return thumb<18?(length<18?length:18):thumb;
+}
+static Rect sc_rail_thumb(int k,bool wide){
+ ScZone *z=&sc_z[k];Rect track=sc_track(k,&z->r),thumb=track;
+ size_t rows=(z->count+(size_t)z->per-1)/(size_t)z->per;
+ float limit=rows>(size_t)z->visible?(float)(rows-z->visible)*z->pitch:0;
+ float p=sc_owner==k?sc_pan.p:(float)(z->base/z->per)*z->pitch;
+ int len=sc_rail_length(z),along=(z->horiz?track.w:track.h)-len;
+ int off=limit>0?(int)(ks_clamp(p,limit)*along/limit):0;
+ if(z->horiz){thumb.x+=off;thumb.w=len;if(wide){thumb.y-=4;thumb.h+=8;}}
+ else{thumb.y+=off;thumb.h=len;if(wide){thumb.x-=4;thumb.w+=8;}}
+ return thumb;
+}
+bool ui_scroll_handle_at(const UiView *v,int x,int y);
+static void sc_rail_position(const ScZone *z,int along){
+ Rect r=sc_track(sc_owner,&z->r);
+ int length=(z->horiz?r.w:r.h)-sc_rail_length(z),start=z->horiz?r.x:r.y;
+ sc_pan.p=length>0?ks_clamp((along-start-sc_rail_offset)*sc_pan.limit/length,sc_pan.limit):0;
+ sc_pan.v=0;sc_pan.drag=true;
 }
 static Rect sc_clip={0,0,WIDTH,HEIGHT};
 static int sc_scope(const UiView *v);
@@ -74,6 +110,11 @@ bool ui_scroll_at(const UiView *v,int x,int y){
  return ((x>=r.x&&y>=r.y&&x<r.x+r.w&&y<r.y+r.h)||sc_is_rail(k,&r,x,y))&&z->pitch>0&&z->per>0&&
         (z->count+z->per-1)/(size_t)z->per>(size_t)z->visible;
 }
+bool ui_scroll_handle_at(const UiView *v,int x,int y){
+ int k=sc_scope(v);if(!sc_gesture_type(k))return false;
+ const ScZone *z=&sc_z[k];
+ return z->pitch>0&&z->per>0&&(z->count+z->per-1)/(size_t)z->per>(size_t)z->visible&&sc_is_rail(k,&z->r,x,y);
+}
 /* Clamp the rendered pointer and the sampled drag to the same orthogonal
  * anchor, without changing raw IR tracking. Releasing restores both axes. */
 bool ui_scroll_lock_pointer(int pointer,int *x,int *y){
@@ -99,7 +140,11 @@ static bool sc_press(const UiView *v,int pointer,int x,int y,uint64_t ms){
  sc_rail=sc_is_rail(k,&r,x,y);sc_deadline30=0;sc_owner=k;sc_key=ctx;sc_pointer=pointer;
  ks_begin(&sc_pan,p,(float)(rows-z->visible)*z->pitch,z->horiz?x:y,z->horiz?y:x,ms);
  if(!same)sc_output_px=sc_pos();
- if(sc_rail){const int before=sc_pos()/z->pitch;sc_rail_position(z,y);
+ if(sc_rail){const int before=sc_pos()/z->pitch;
+  Rect thumb=sc_rail_thumb(k,false);int along=z->horiz?x:y;
+  int start=z->horiz?thumb.x:thumb.y,len=z->horiz?thumb.w:thumb.h;
+  sc_rail_offset=along>=start&&along<start+len?along-start:len/2;
+  sc_rail_position(z,along);
   const int delta=sc_pos()/z->pitch-before;if(delta)audio_scroll_step(z->horiz,delta);}
  return true;
 }
@@ -121,7 +166,7 @@ bool ui_scroll_drag(int id,int x,int y,uint64_t ms){
  const int stride=z->pitch>0?z->pitch:1;
  const int before=sc_pos()/stride;
  const bool used=sc_rail || ks_drag(&sc_pan,z->horiz?x:y,z->horiz?y:x,ms);
- if(sc_rail)sc_rail_position(z,y);
+ if(sc_rail)sc_rail_position(z,z->horiz?x:y);
  const int after=sc_pos()/stride;
  if(after!=before)audio_scroll_step(z->horiz,after-before);
  return used;
