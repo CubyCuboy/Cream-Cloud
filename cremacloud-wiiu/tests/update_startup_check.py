@@ -39,8 +39,8 @@ static void closedir(DIR *dir){FindClose(dir->h);free(dir);}
 #else
 #include <dirent.h>
 #endif
-typedef struct {unsigned part[3];} Version;
-typedef struct{unsigned tag;} UpdateOffer;
+typedef struct {unsigned part[4];} Version;
+typedef struct{unsigned tag;char version[32];} UpdateOffer;
 static CcUpdatePolicy policy;static CcUpdateSession boot_session;
 static bool active,install_job,boot_marked,auto_job,legacy_result,foreground_seen,offer_dismissed_this_session,recovery_job,recovery_ready,recovery_authorized;
 static char recovery_candidate[768];

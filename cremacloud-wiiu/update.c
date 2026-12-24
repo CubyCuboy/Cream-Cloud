@@ -32,7 +32,7 @@ typedef struct {
     uint64_t bytes;
     unsigned char sha[32];
 } UpdateOffer;
-typedef struct { unsigned part[3]; } Version;
+typedef struct { unsigned part[4]; } Version;
 typedef enum { OFFER_BAD,OFFER_CURRENT,OFFER_AVAILABLE } OfferResult;
 typedef struct { char *data; size_t length,capacity; bool overflow; } Metadata;
 typedef struct { FILE *file; uint64_t bytes,limit; bool failed; } Download;
@@ -106,7 +106,7 @@ static uint64_t download_start_ms;
 
 static bool parse_version(const char *text,Version *v)
 {
-    if(!text || !*text)return false;
+    if(!text || !*text || strlen(text)>=sizeof(((UpdateOffer*)0)->version))return false;
     for(unsigned i=0;i<3;++i) {
         if(*text<'0' || *text>'9' || (*text=='0' && text[1]>='0' && text[1]<='9'))return false;
         unsigned part=0,digits=0;
@@ -117,12 +117,26 @@ static bool parse_version(const char *text,Version *v)
         v->part[i]=part;
         if(i<2 && *text++!='.')return false;
     }
-    return !*text;
+    /* A stable same-release hotfix is an explicitly numbered revision. Other
+       suffixes, prereleases, ambiguous numbers and trailing text stay invalid. */
+    v->part[3]=0;
+    if(!*text)return true;
+    if(strncmp(text,"-fix",4))return false;
+    text+=4;
+    if(*text<'1'||*text>'9')return false;
+    unsigned revision=0,digits=0;
+    while(*text>='0'&&*text<='9'){
+        if(++digits>3)return false;
+        revision=revision*10u+(unsigned)(*text++-'0');
+    }
+    if(*text||revision<2)return false;
+    v->part[3]=revision;
+    return true;
 }
 
 static int compare_version(Version a,Version b)
 {
-    for(unsigned i=0;i<3;++i)
+    for(unsigned i=0;i<4;++i)
         if(a.part[i]!=b.part[i])return a.part[i]<b.part[i]?-1:1;
     return 0;
 }

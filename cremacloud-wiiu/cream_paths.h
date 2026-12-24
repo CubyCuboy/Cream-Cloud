@@ -2,7 +2,7 @@
 
 /* Versión mostrada en Configuración → Acerca de. Mantener sincronizada con
  * CREAM_CLOUD_VERSION en shared/.../ui/SettingsScreen.kt (Android/PC). */
-#define CREAM_CLOUD_VERSION "0.9.8 Fix"
+#define CREAM_CLOUD_VERSION "0.9.8 Fix 2"
 
 #define CREAM_APP_DIR "/wiiu/apps/Cream_Cloud"
 #define CREAM_SD_DIR "/CreamCloud SD"
