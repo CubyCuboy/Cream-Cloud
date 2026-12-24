@@ -11,7 +11,7 @@ decl=r"""
 #include "update.h"
 #include "concentration.h"
 enum{UI_NONE=-1,UI_BACK=-8,UI_UPDATE_CANCEL=-205,UI_UP_ACTION0=-3101,UI_UP_DIAG=-3100,UI_UPDATE_PAGE=16,UPDATE_LAYER_OFFER=1,UPDATE_LAYER_DIAGNOSTICS=2,UPDATE_LAYER_RECOVERY=3,
- VPAD_CHAN_0,VPAD_TP_854X480,TRANSFER_NONE=0,VIDEO_PLAYING=2,VIDEO_LOADING=1,
+ VPAD_CHAN_0,VPAD_TP_854X480,TRANSFER_NONE=0,TRANSFER_LAN_REVIEW=7,VIDEO_PLAYING=2,VIDEO_LOADING=1,
  SOUND_RESULTS,SOUND_OPEN,SOUND_MOVE,SOUND_ERROR,SOUND_BACK,SOUND_ACCEPT,CC_TX_OFFLINE_CHECK_THE_WII_U_CONNECTION_AND_0965,CC_TX_NOTICE_VERSION_MISSING,CC_TX_COULD_NOT_START_SEARCH_0683,CC_TX_WAIT_FOR_TASKS_TO_FINISH_BEFORE_EXITIN_0439,CC_TX_NOTICE_VERSION_CHECK,UI_IDLE=0,SPEED_LATENCY=1,SPEED_UPLOAD=3};
 enum{VPAD_BUTTON_A=1,VPAD_BUTTON_B=2,VPAD_BUTTON_Y=4,VPAD_BUTTON_LEFT=8,VPAD_BUTTON_RIGHT=16,VPAD_BUTTON_UP=32,VPAD_BUTTON_DOWN=64,VPAD_BUTTON_X=128,VPAD_BUTTON_R=256};
 typedef struct{int x,y,touched;} VPADTouchData;
@@ -20,13 +20,13 @@ static struct{bool visible,held,clicked,grab_block;int x,y;} ir;
 static struct{
  bool home,settings_open,queue_open,workspace_nav,alerts_modal,offer_open,offer_pending,drop_plan,delete_dialog,resting,target,
  toast_started,gallery,media_detail,files_open,file_preview,online_exporting,lan_incoming,update_save_error,update_confirm,update_notes_full,update_notes_current,update_notes_from_offer,wiimote_control;
- bool rest_controller_menu,now_playing,alerts_motion_closing,alerts_motion_drain,update_previous_request,update_notice_started,update_notice_notes;char update_notice_request[32];
+ bool rest_controller_menu,rest_sleep_prompt,now_playing,alerts_motion_closing,alerts_motion_drain,update_previous_request,update_notice_started,update_notice_notes;char update_notice_request[32];
  unsigned online_plan_stage,activity;CcFocusModal concentration;
  struct{bool active;}setup;struct{unsigned page;}transfer;
  unsigned update_layer,update_choice,settings_page,update_scroll,settings_selected;char settings_notice[192];
  typeof(ir) controller_pointer;
 }view;
-static struct{bool busy,restoring;}drive;
+static struct{bool busy,restoring,slot_chooser;}drive;
 static struct{bool loading,scanning;}files;
 static struct{bool started;}discovery;
 static struct{bool active;}link_job,online_job;
@@ -88,7 +88,7 @@ update_input_finished:scroll_now+=1001;pad.trigger=0;ir.clicked=false;
 }
 """
 # Replace GNU typeof to keep this harness portable to MSVC C11.
-decl=decl.replace('static struct{bool visible,held,clicked,grab_block;int x,y;} ir;', 'typedef struct{bool visible,held,clicked,grab_block;int x,y;} Pointer;static Pointer ir;').replace('typeof(ir)','Pointer').replace('static struct{bool busy,restoring;}drive;','typedef struct{bool busy,restoring;} Drive;static Drive drive;').replace('typeof(drive)','Drive')
+decl=decl.replace('static struct{bool visible,held,clicked,grab_block;int x,y;} ir;', 'typedef struct{bool visible,held,clicked,grab_block;int x,y;} Pointer;static Pointer ir;').replace('typeof(ir)','Pointer').replace('static struct{bool busy,restoring,slot_chooser;}drive;','typedef struct{bool busy,restoring,slot_chooser;} Drive;static Drive drive;').replace('typeof(drive)','Drive')
 # Shipping prototypes are extern; replace the fixture implementations' storage classes accordingly.
 for fn in ['update_mark_foreground_ready','update_startup_poll','update_take_prompt','update_defer_prompt','update_view','update_legacy_backup_name','update_find_legacy_backup','update_enable_legacy_backup','update_offer_action','update_policy','update_set_automatic','update_check','update_background_pause','update_promote_background']:
  import re
@@ -115,8 +115,11 @@ int main(void){
  view.online_plan_stage=1;step();assert(!offers);view.online_plan_stage=0;
  view.rest_controller_menu=true;step();assert(!offers);view.rest_controller_menu=false;
  view.now_playing=true;step();assert(!offers);view.now_playing=false;
+ view.rest_sleep_prompt=true;step();assert(!offers);view.rest_sleep_prompt=false;
+ view.transfer.page=TRANSFER_LAN_REVIEW;step();assert(!offers);view.transfer.page=TRANSFER_NONE;
+ drive.slot_chooser=true;step();assert(!offers);drive.slot_chooser=false;
  view.concentration.target.kind=CC_FOCUS_GAME;step();assert(!offers);view.concentration.target.kind=0;
- assert(pauses>=17);
+ assert(pauses>=20);
  int g=globals;step();assert(offers==1&&view.update_layer==UPDATE_LAYER_OFFER&&view.update_choice==1&&globals==g);
  doc.phase=UPDATE_AVAILABLE;strcpy(doc.version,"9.8.7");
  /* If a receive offer arrives while reading notes, release the modal. */
