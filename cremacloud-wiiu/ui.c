@@ -1920,6 +1920,7 @@ static int settings_document_reveal(int pos,Rect r,int top,int height,int range)
 }
 static Rect settings_document_row(Rect r,int pos){r.y-=pos;return r;}
 static bool settings_document_visible(Rect r,int top,int height){return r.y+r.h>top && r.y<top+height;}
+static bool settings_document_fully_visible(Rect r,int top,int height,int pos){return r.y>=top+pos && r.y+r.h<=top+pos+height;}
 static const Rect cache_detail_action={182,357,640,46};
 static const Rect cache_cancel={182,357,302,46},cache_confirm={497,357,325,46};
 static const Rect settings_scroll_axis={776,437,62,39};
@@ -14580,9 +14581,25 @@ bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
      if(v->queue_open){if(v->dock_tab==DOCK_LINKS){SC_SYNC(v->dock_peer);v->dock_link_focus=-1;}else{SC_SYNC(v->dock_transfer);}}
      else if(v->notch_preview_tab==DOCK_LINKS){SC_SYNC(v->notch_preview_peer);v->notch_preview_focus=-1;}else{SC_SYNC(v->notch_preview_transfer);}break;
     case SC_APPEARANCE:appearance_pos=sc_pos();appearance_last=(size_t)-1;break;
-     case SC_INPUT_SETTINGS:input_doc_pos=sc_pos();input_doc_last=v->settings_selected;break;
-     case SC_CONNECTION_SETTINGS:connection_doc_pos=sc_pos();connection_doc_last=v->settings_selected;break;
-     case SC_CACHE_SETTINGS:cache_doc_pos=sc_pos();cache_doc_last=v->settings_selected;break;
+     case SC_INPUT_SETTINGS:{
+         input_doc_pos=sc_pos();
+         if(v->settings_selected>=CONTROL_OPTION_COUNT || !settings_document_fully_visible(controller_option_rect(v->settings_selected),145,CONTROL_DOC_H,input_doc_pos))
+             for(unsigned j=0;j<CONTROL_OPTION_COUNT;++j){unsigned i=control_document_order[j];
+                 if(settings_document_fully_visible(controller_option_rect(i),145,CONTROL_DOC_H,input_doc_pos)){v->settings_selected=i;break;}}
+         input_doc_last=v->settings_selected;break;
+     }
+     case SC_CONNECTION_SETTINGS:{
+         connection_doc_pos=sc_pos();
+         if(v->settings_selected>=CONNECTION_OPTIONS || !settings_document_fully_visible(connection_options[v->settings_selected],212,CONNECTION_DOC_H,connection_doc_pos))
+             for(unsigned i=0;i<CONNECTION_OPTIONS;++i)if(settings_document_fully_visible(connection_options[i],212,CONNECTION_DOC_H,connection_doc_pos)){v->settings_selected=i;break;}
+         connection_doc_last=v->settings_selected;break;
+     }
+     case SC_CACHE_SETTINGS:{
+         cache_doc_pos=sc_pos();
+         if(v->settings_selected>=5 || !settings_document_fully_visible(cache_list_card(v->settings_selected),156,CACHE_DOC_H,cache_doc_pos))
+             for(unsigned i=0;i<5;++i)if(settings_document_fully_visible(cache_list_card(i),156,CACHE_DOC_H,cache_doc_pos)){v->settings_selected=i;break;}
+         cache_doc_last=v->settings_selected;break;
+     }
      case SC_DEBUG:v->debug.offset=(unsigned)(sc_pos()/z->pitch);cc_debug_view(&v->debug);break;
     case SC_ALERTS:SC_SYNC(v->alerts_cursor);break;
     case SC_SETTINGS:{size_t slot=settings_slot(v->settings_selected);SC_SYNC(slot);v->settings_selected=proto_settings_order[slot];v->settings_top=sc_pos()/z->pitch;break;}

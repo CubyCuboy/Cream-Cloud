@@ -109,6 +109,26 @@ static inline void setup_reveal_appearance(SetupWizard *w){
     if(w->appearance_scroll<0)w->appearance_scroll=0;
     if(w->appearance_scroll>SETUP_APPEARANCE_RANGE)w->appearance_scroll=SETUP_APPEARANCE_RANGE;
 }
+/* Grabbing the scroll rail never leaves a hidden option as the active
+   controller target. Select the first completely visible option if needed. */
+static inline bool setup_option_visible(const SetupWizard *w,unsigned row){
+    if(w->step==SETUP_CONTROLS && row<CONTROL_OPTION_COUNT){
+        unsigned option=control_document_order[row];
+        int top=control_document_top(option),bottom=top+control_document_height(option);
+        return top>=w->control_scroll && bottom<=w->control_scroll+CONTROL_DOC_H;
+    }
+    if(w->step==SETUP_APPEARANCE && row<13){
+        int top=row<7?114+(int)(row/3)*70:row<10?326:397;
+        int h=row<7?65:64;
+        return top>=111+w->appearance_scroll && top+h<=391+w->appearance_scroll;
+    }
+    return false;
+}
+static inline void setup_focus_visible(SetupWizard *w){
+    if(setup_option_visible(w,w->focus))return;
+    unsigned n=w->step==SETUP_CONTROLS?CONTROL_OPTION_COUNT:w->step==SETUP_APPEARANCE?13:0;
+    for(unsigned i=0;i<n;i++)if(setup_option_visible(w,i)){w->focus=i;return;}
+}
 static inline unsigned setup_rows(unsigned page){static const unsigned rows[]={3,13,3,CONTROL_OPTION_COUNT,1,0};return page<SETUP_PAGES?rows[page]:0;}
 /* Focus after options: Next, Back (unless first page), then Exit (reopened only). */
 static inline unsigned setup_items(const SetupWizard *w){return setup_rows(w->step)+1+(w->step>0)+(!w->first);}

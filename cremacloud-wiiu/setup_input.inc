@@ -25,7 +25,7 @@ if(view.setup.active){
     if((w->step==SETUP_CONTROLS||w->step==SETUP_APPEARANCE) && choice>=100){
         if(w->step==SETUP_CONTROLS && choice<=100+CONTROL_DOC_RANGE)w->control_scroll=choice-100;
         if(w->step==SETUP_APPEARANCE && choice<=100+SETUP_APPEARANCE_RANGE)w->appearance_scroll=choice-100;
-        w->scroll_grip=true;dirty=true;goto update_input_finished;
+        setup_focus_visible(w);w->scroll_grip=true;dirty=true;goto update_input_finished;
     }
     if(w->scroll_grip && (down||(ir.visible&&ir.held)))goto update_input_finished;
     bool changed=false;unsigned n=setup_rows(w->step),count=setup_items(w);
