@@ -1,4 +1,9 @@
 {
+  "upd5_versions": "Versiones disponibles",
+  "upd5_position": "{0} de {1}",
+  "upd5_select": "Seleccionar esta versión",
+  "upd5_selected": "Versión seleccionada",
+  "upd5_older": "Solo notas: el instalador del sistema no permite volver automáticamente a una compilación anterior.",
   "upd4_verify": "Verificar",
   "upd4_install": "Instalar",
   "upd4_download_install": "Descargar e instalar",
@@ -65,7 +70,7 @@
   "p2_disable": "Desactivar búsqueda automática",
   "p2_close": "Cerrar",
   "p2_channel": "GitHub · Canal de pruebas · {0}",
-  "p2_auto": "Buscar al iniciar (solo avisar)",
+  "p2_auto": "Buscar al iniciar y en reposo (solo avisar)",
   "p2_diagnostics": "Diagnóstico de actualización",
   "p2_checked": "Última consulta: {0}",
   "p2_never": "Nunca",

@@ -40,6 +40,24 @@ class ReleaseFeedTest {
         assertEquals(UpdateCheck.Current, ReleaseFeed.parse(paired, UpdateTarget.WINDOWS, 1000001))
     }
 
+    @Test fun catalogsFixesSeparatelyAndOrdersByNativeBuild() {
+        val history = feed + "\nandroid.label=0.8.1 Fix 2\nandroid.history.count=2\n" +
+            feed.lines().drop(1).joinToString("\n") {
+                it.replace("android.", "android.history.1.").replace("build=4","build=2")
+            } + "\n" + feed.lines().drop(1).joinToString("\n") {
+                it.replace("android.", "android.history.2.").replace("build=4","build=3")
+            } + "\nandroid.history.2.label=0.8.1 Fix 1"
+        val r = assertIs<UpdateCheck.Available>(ReleaseFeed.parse(history, UpdateTarget.ANDROID, 2))
+        assertEquals(listOf(2,3,4), r.catalog.map { it.build })
+        assertEquals("0.8.1 Fix 2", r.release.label)
+        assertEquals("0.8.1 Fix 1", r.catalog[1].label)
+        val current = assertIs<UpdateCheck.CatalogCurrent>(ReleaseFeed.parse(history, UpdateTarget.ANDROID, 4))
+        assertEquals(r.catalog,current.catalog)
+        assertFailsWith<IllegalArgumentException> {
+            ReleaseFeed.parse(history.replace("history.2.build=3", "history.2.build=2"), UpdateTarget.ANDROID, 2)
+        }
+    }
+
     @Test fun verifyBeforeSaving() {
         val bytes = "abc".encodeToByteArray()
         val entry = UpdateRelease("1.0.1", 4, "", "CreamCloud.apk", 3L,

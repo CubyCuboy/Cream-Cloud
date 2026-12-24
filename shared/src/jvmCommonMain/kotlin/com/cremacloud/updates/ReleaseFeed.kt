@@ -156,7 +156,23 @@ internal object ReleaseFeed {
             ?: return if (data.stringPropertyNames().none { it.startsWith(prefix) }) UpdateCheck.NoChannel
                       else UpdateCheck.Failed
         require(build > 0)
-        if (build <= installed) return UpdateCheck.Current
+        val current = parseEntry(data, prefix, target, build)
+        val count = data.getProperty(prefix + "history.count")?.let {
+            val n = it.toIntOrNull(); require(n != null && n in 0..20); n
+        } ?: 0
+        val history = (1..count).map { index ->
+            val entry = prefix + "history." + index + "."
+            val historicBuild = data.getProperty(entry + "build")?.toIntOrNull()
+            require(historicBuild != null && historicBuild in 1 until build)
+            parseEntry(data, entry, target, historicBuild)
+        }
+        require(history.map { it.build }.distinct().size == history.size)
+        val catalog = (history + current).sortedBy { it.build }
+        if (build <= installed) return if (count == 0) UpdateCheck.Current else UpdateCheck.CatalogCurrent(catalog)
+        return UpdateCheck.Available(current, catalog)
+    }
+
+    private fun parseEntry(data: Properties, prefix: String, target: UpdateTarget, build: Int): UpdateRelease {
         val version = data.getProperty(prefix + "version").orEmpty()
         val file = data.getProperty(prefix + "file").orEmpty()
         val sha = data.getProperty(prefix + "sha256").orEmpty()
@@ -166,7 +182,9 @@ internal object ReleaseFeed {
         require(file.matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,90}[.]" + target.extension)) && ".." !in file)
         require(sha.matches(Regex("[0-9a-fA-F]{64}")) && bytes in 1..1_073_741_824L)
         require(notes.length <= 4000)
-        return UpdateCheck.Available(UpdateRelease(version, build, notes, file, bytes, sha.lowercase()))
+        val label = data.getProperty(prefix + "label", version)
+        require(label.length in 1..48 && label.matches(Regex("[A-Za-z0-9 ._-]+")))
+        return UpdateRelease(version, build, notes, file, bytes, sha.lowercase(), label)
     }
 
     suspend fun check(target: UpdateTarget, installed: Int?): UpdateCheck = withContext(Dispatchers.IO) {

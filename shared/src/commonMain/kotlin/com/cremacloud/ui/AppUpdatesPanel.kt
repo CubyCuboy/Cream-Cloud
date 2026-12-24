@@ -1,5 +1,8 @@
 package com.cremacloud.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -41,7 +44,7 @@ internal fun updatePanelLayoutStep(verified: Boolean, downloading: Boolean, rece
 @Composable
 internal fun StartupUpdateHost(home: Boolean, idle: Boolean) {
     val session = LocalUpdateSession.current
-    LaunchedEffect(session) { session.startOnce() }
+    LaunchedEffect(session) { session.startOnce(); session.pollAutomatically() }
     SideEffect { session.workspaceAvailable(idle) }
     DisposableEffect(session) { onDispose { session.workspaceAvailable(false) } }
     if (!home || !idle) return
@@ -51,7 +54,7 @@ internal fun StartupUpdateHost(home: Boolean, idle: Boolean) {
         }) {
             SectionTag(tr("upd3_channel_label"))
             UpdateTitle(tr("p2_available"))
-            VersionPair(release.version)
+            VersionPair(release.label)
             NotesPreview(release)
             HorizontalDivider()
             TextButton(onClick = { session.decide(UpdateChoice.LATER) }) { Text(tr("p2_later")) }
@@ -69,6 +72,7 @@ internal fun AppUpdatesPanel(mobile: Boolean, onBack: () -> Unit) {
     val uri = LocalUriHandler.current
     var diagnostics by rememberSaveable { mutableStateOf(false) }
     var review by rememberSaveable { mutableStateOf(false) }
+    DisposableEffect(session) { session.browsingCatalog = true; onDispose { session.browsingCatalog = false } }
     val release = (session.result as? UpdateCheck.Available)?.release
     val platform = if (mobile) "Android" else "Windows"
     if (review && release != null) ReleaseReview(session, { review = false }, session.idleForInstaller)
@@ -90,9 +94,10 @@ internal fun AppUpdatesPanel(mobile: Boolean, onBack: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SectionTag(tr("p2_channel", platform))
                     UpdateTitle(tr("ui_actualizaciones_e48d6440"))
-                    VersionPair(release?.version)
+                    VersionPair(release?.label)
                 }
             }
+            if (session.catalog.isNotEmpty()) CatalogCard(session)
             val main: @Composable () -> Unit = {
                 UpdateCard {
                     SectionTag(tr("upd3_status"))
@@ -175,15 +180,54 @@ private fun installStatus(s:UpdateSession,r:UpdateRelease):String = when {
         verticalArrangement=Arrangement.spacedBy(6.dp)) {
         listOf("p2_download","upd4_verify","upd4_install").forEachIndexed { i,label ->
             val current=i==stage
-            Surface(shape=MaterialTheme.shapes.small,
-                color=if(current || i<stage) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
-                contentColor=if(current || i<stage) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant) {
-                Text((if(i<stage) "✓ " else "${i+1} · ")+tr(label),Modifier.padding(horizontal=8.dp,vertical=4.dp),
+            val failed = session.downloadFailed && current || session.gate == InstallGate.BLOCKED && i == 2
+            val color by animateColorAsState(when {
+                failed -> MaterialTheme.colorScheme.errorContainer
+                current || i < stage -> MaterialTheme.colorScheme.secondaryContainer
+                else -> MaterialTheme.colorScheme.surface
+            }, tween(180))
+            Surface(shape=MaterialTheme.shapes.small, color=color,
+                contentColor=when {
+                    failed -> MaterialTheme.colorScheme.onErrorContainer
+                    current || i<stage -> MaterialTheme.colorScheme.onSecondaryContainer
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                }) {
+                Text((if(failed) "× " else if(i<stage) "✓ " else "${i+1} · ")+tr(label),Modifier.padding(horizontal=8.dp,vertical=4.dp),
                     style=MaterialTheme.typography.labelMedium,fontWeight=if(current) FontWeight.Bold else FontWeight.Normal)
             }
         }
     }
 }
+@Composable private fun CatalogCard(session: UpdateSession) {
+    val releases = session.catalog
+    var chosenBuild by rememberSaveable(releases.last().build) { mutableIntStateOf(releases.last().build) }
+    val index = releases.indexOfFirst { it.build == chosenBuild }.takeIf { it >= 0 } ?: releases.lastIndex
+    val choice = releases[index]
+    val canInstall = choice.build > (session.installed ?: Int.MAX_VALUE)
+    val available = (session.result as? UpdateCheck.Available)?.release
+    UpdateCard {
+        SectionTag(tr("upd5_versions"))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { chosenBuild = releases[index-1].build }, enabled = index > 0) { Text("‹") }
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(choice.label, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(tr("upd5_position", index+1, releases.size), style = MaterialTheme.typography.labelMedium)
+            }
+            OutlinedButton(onClick = { chosenBuild = releases[index+1].build }, enabled = index < releases.lastIndex) { Text("›") }
+        }
+        NotesPreview(choice)
+        if (canInstall) {
+            if (available?.build != choice.build)
+                Button(onClick = { session.selectVersion(choice.build) },
+                    enabled = !session.checking && !session.downloading && !session.openingInstaller && session.path == null && session.result is UpdateCheck.Available) {
+                    Text(tr("upd5_select"))
+                }
+            else Text(tr("upd5_selected"), style = MaterialTheme.typography.labelLarge)
+        } else Text(tr("upd5_older"), style = MaterialTheme.typography.bodySmall)
+    }
+}
+
 @Composable private fun ReleaseReview(session: UpdateSession, dismiss: () -> Unit, idle: Boolean) {
     val release = (session.result as? UpdateCheck.Available)?.release ?: return
     val blocked = session.gate == InstallGate.BLOCKED
@@ -210,8 +254,8 @@ private fun installStatus(s:UpdateSession,r:UpdateRelease):String = when {
             action = { if(session.path == null) session.downloadAndInstall(consentUnsigned) else session.continueInstall() }, close = dismiss)
     }) {
         SectionTag(tr("upd3_package_label"))
-        UpdateTitle(tr("ui_disponible_61bded49", release.version))
-        VersionPair(release.version)
+        UpdateTitle(tr("ui_disponible_61bded49", release.label))
+        VersionPair(release.label)
         Text(tr("upd3_size_build", readableUpdateSize(release.bytes), release.build), style = MaterialTheme.typography.bodySmall)
         HorizontalDivider()
         InstallRail(session,release)
@@ -256,7 +300,8 @@ internal fun readableUpdateSize(bytes: Long): String {
 
 @Composable private fun DownloadProgress(session: UpdateSession, release: UpdateRelease) {
     val fraction = (session.received.toDouble() / release.bytes).toFloat().coerceIn(0f,1f)
-    LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+    val animated by animateFloatAsState(fraction, tween(160))
+    LinearProgressIndicator(progress = { animated }, modifier = Modifier.fillMaxWidth())
     Text(tr("p2_progress",(fraction * 100).toInt()), style = MaterialTheme.typography.labelLarge)
 }
 
@@ -295,7 +340,7 @@ internal fun readableUpdateSize(bytes: Long): String {
     if(full) UpdateFrame({ full = false }, footer = {
         Button(onClick = { full = false }) { Text(tr("p2_close")) }
     }) {
-        SectionTag(tr("ui_disponible_61bded49",release.version))
+        SectionTag(tr("ui_disponible_61bded49",release.label))
         UpdateTitle(tr("upd3_notes_title"))
         SelectionContainer { Text(release.notes, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodyLarge) }
     }

@@ -38,3 +38,11 @@ Generar metadatos localmente:
     python tools/prepare_updates_feed.py --android CreamCloud-Android.apk --android-build 4 --android-version 1.0.1 --windows CreamCloud-Windows.msi --windows-version 1.0.1
 
 El script no firma, valida el publicador ni sube archivos. Usar paquetes previamente firmados y probados.
+
+## Catalogo de versiones y comprobaciones en reposo
+
+El manifiesto esquema 1 admite un campo opcional `android.label` o `windows.label` (por ejemplo, 1.0.8 Fix 1), sin cambiar la version numerica del instalador ni el build nativo. Instalar requiere build superior al actual. Los bloques `<plataforma>.history.count` (0–20) y `<plataforma>.history.1.<campo>` hasta el contador registran versiones anteriores con su build, version, file, bytes, sha256, notes y label opcional. Los archivos deben seguir publicados en creamcloud-preview y comprobarse antes de incorporar los metadatos. No incluir paquetes retirados. El selector ordena por build, muestra las notas y permite seleccionar solo builds compatibles superiores; los anteriores son de consulta, no se intenta forzar downgrade del sistema operativo.
+
+El generador acepta `--history <manifiesto-verificado>` repetible, `--android-label`, `--windows-label`. Respeta el limite de 32 KiB y no cambia la compatibilidad con clientes antiguos.
+
+La comprobacion automatica se realiza al iniciar y cada 30 segundos cuando la aplicacion esta en primer plano, disponible, sin operaciones ni instaladores pendientes. Los errores aumentan el intervalo hasta 16 minutos. Los avisos no se repiten mientras el aviso esta abierto; al revisarlo o aplazarlo se pospone ese build durante 24 horas. El usuario sigue confirmando la entrega al instalador.

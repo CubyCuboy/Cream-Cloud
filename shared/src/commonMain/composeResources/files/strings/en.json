@@ -1,4 +1,9 @@
 {
+  "upd5_versions": "Available versions",
+  "upd5_position": "{0} of {1}",
+  "upd5_select": "Select this version",
+  "upd5_selected": "Selected version",
+  "upd5_older": "Notes only: the system installer does not allow an automatic rollback to a previous build.",
   "upd4_verify": "Verify",
   "upd4_install": "Install",
   "upd4_download_install": "Download and install",
@@ -65,7 +70,7 @@
   "p2_disable": "Disable automatic checks",
   "p2_close": "Close",
   "p2_channel": "GitHub · Preview channel · {0}",
-  "p2_auto": "Check at launch (notify only)",
+  "p2_auto": "Check at launch and while idle (notify only)",
   "p2_diagnostics": "Update diagnostics",
   "p2_checked": "Last check: {0}",
   "p2_never": "Never",

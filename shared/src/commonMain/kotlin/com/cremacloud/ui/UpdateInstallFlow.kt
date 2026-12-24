@@ -14,11 +14,11 @@ internal fun restoreGate(gate: InstallGate, requestedAt: Long, now: Long): Insta
 internal data class PendingUpdate(val release: UpdateRelease, val path: String, val gate: InstallGate, val at: Long)
 internal class PendingUpdateStore(private val target: UpdateTarget) {
     private fun key(k:String) = stringPreferencesKey("updates_${target.key}_verified_$k")
-    private val fields = listOf("version","build","notes","file","bytes","sha","path","gate","at")
+    private val fields = listOf("version","build","notes","file","bytes","sha","path","gate","at","label")
     fun clear(p:MutablePreferences) { fields.forEach { p.remove(key(it)) } }
     fun write(p:MutablePreferences,t:PendingUpdate) {
         val r=t.release
-        listOf(r.version,r.build.toString(),r.notes,r.file,r.bytes.toString(),r.sha256,t.path,t.gate.name,t.at.toString())
+        listOf(r.version,r.build.toString(),r.notes,r.file,r.bytes.toString(),r.sha256,t.path,t.gate.name,t.at.toString(),r.label)
             .forEachIndexed { i,v -> p[key(fields[i])] = v }
     }
     fun read(p:Preferences, installed:Int?, now:Long):PendingUpdate? {
@@ -30,8 +30,10 @@ internal class PendingUpdateStore(private val target: UpdateTarget) {
             !ver.matches(Regex("[0-9]+[.][0-9]+([.][0-9]+)?")) ||
             !file.matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,90}[.]"+target.extension)) ||
             ".." in file || !sha.matches(Regex("[a-f0-9]{64}")) || path.length !in 1..4096 || notes.length > 4000) return null
+        val label=get("label").ifBlank { ver }
+        if(label.length !in 1..48 || !label.matches(Regex("[A-Za-z0-9 ._-]+"))) return null
         val at=get("at").toLongOrNull() ?: 0L
         val gate=InstallGate.entries.firstOrNull { it.name==get("gate") } ?: InstallGate.RETRY
-        return PendingUpdate(UpdateRelease(ver,build,notes,file,size,sha),path,restoreGate(gate,at,now),at)
+        return PendingUpdate(UpdateRelease(ver,build,notes,file,size,sha,label),path,restoreGate(gate,at,now),at)
     }
 }

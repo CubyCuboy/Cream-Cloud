@@ -12,7 +12,8 @@ internal data class UpdateRelease(
     val notes: String,
     val file: String,
     val bytes: Long,
-    val sha256: String
+    val sha256: String,
+    val label: String = version
 )
 
 internal enum class UpdateProblem(val key: String) {
@@ -24,7 +25,8 @@ internal sealed interface UpdateCheck {
     data object Unsupported : UpdateCheck
     data object Current : UpdateCheck
     data object Failed : UpdateCheck
-    data class Available(val release: UpdateRelease) : UpdateCheck
+    data class Available(val release: UpdateRelease, val catalog: List<UpdateRelease> = listOf(release)) : UpdateCheck
+    data class CatalogCurrent(val catalog: List<UpdateRelease>) : UpdateCheck
 }
 
 internal expect suspend fun checkAppUpdate(target: UpdateTarget): UpdateCheck

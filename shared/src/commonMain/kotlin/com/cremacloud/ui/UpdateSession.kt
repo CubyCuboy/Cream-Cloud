@@ -45,6 +45,10 @@ internal class UpdateSession(val target: UpdateTarget, private val scope: Corout
     val settings = themeDataStore.data.map(::decode)
     val installed by lazy { installedUpdateBuild(target) }
     var result by mutableStateOf<UpdateCheck?>(null); private set
+    var catalog by mutableStateOf<List<UpdateRelease>>(emptyList()); private set
+    private var nextAutomaticCheck = 0L
+    private var automaticFailures = 0
+    var browsingCatalog by mutableStateOf(false)
     var checking by mutableStateOf(false); private set
     var offer by mutableStateOf<UpdateRelease?>(null); private set
     var reviewing by mutableStateOf(false); private set
@@ -190,14 +194,37 @@ internal class UpdateSession(val target: UpdateTarget, private val scope: Corout
         restored=true
         // A previously authorized permission return takes precedence over the startup check.
         pump()
-        if (settings.first().policy.automatic && !openingInstaller) check(true)
+    }
+    suspend fun pollAutomatically() {
+        while (currentCoroutineContext().isActive) {
+            if (foreground && idleForInstaller && !browsingCatalog && !reviewing && offer == null && path == null &&
+                !checking && !downloading && !openingInstaller && now() >= nextAutomaticCheck &&
+                settings.first().policy.automatic) {
+                check(true)
+            }
+            delay(1_000)
+        }
     }
     fun manual() { scope.launch { check(false) } }
+    fun selectVersion(build: Int) {
+        if (checking || downloading || openingInstaller || path != null || reviewing ||
+            result !is UpdateCheck.Available) return
+        val picked = catalog.firstOrNull { it.build == build } ?: return
+        if (picked.build <= (installed ?: return)) return
+        result = UpdateCheck.Available(picked, catalog)
+        offer = null
+    }
     private suspend fun check(background: Boolean) {
-        if (checking || downloading || openingInstaller) return
+        if (checking || downloading || openingInstaller || (background && (!foreground || !idleForInstaller || path != null))) return
         checking = true
         try {
             val outcome = checkAppUpdate(target)
+            if (outcome is UpdateCheck.Available) catalog = outcome.catalog
+            else if (outcome is UpdateCheck.CatalogCurrent) catalog = outcome.catalog
+            else if (outcome == UpdateCheck.NoChannel || outcome == UpdateCheck.Unsupported) catalog = emptyList()
+            val failed = outcome is UpdateCheck.Problem || outcome == UpdateCheck.Failed
+            automaticFailures = if (failed) (automaticFailures + 1).coerceAtMost(5) else 0
+            nextAutomaticCheck = now() + (30_000L shl automaticFailures)
             val candidate = (outcome as? UpdateCheck.Available)?.release
             val prior=(result as? UpdateCheck.Available)?.release
             val keepOffline=path != null && (outcome is UpdateCheck.Problem || outcome == UpdateCheck.Failed)
@@ -218,7 +245,11 @@ internal class UpdateSession(val target: UpdateTarget, private val scope: Corout
             offer = if (background && path == null && candidate != null && decode(p).policy.mayPrompt(candidate.build,
                 installed, Clock.System.now().toEpochMilliseconds())) candidate else null
         } catch (cancel: CancellationException) { throw cancel }
-          catch (_: Exception) { result = UpdateCheck.Failed }
+          catch (_: Exception) {
+              automaticFailures = (automaticFailures + 1).coerceAtMost(5)
+              nextAutomaticCheck = now() + (30_000L shl automaticFailures)
+              if (path == null) result = UpdateCheck.Failed
+          }
         finally { checking = false; pump() }
     }
     fun automatic(enabled: Boolean) {
@@ -233,11 +264,21 @@ internal class UpdateSession(val target: UpdateTarget, private val scope: Corout
                 val updated = decode(it).policy.after(action, release.build, Clock.System.now().toEpochMilliseconds())
                 it[auto] = updated.automatic; it[skip] = updated.skipped
                 it[snooze] = updated.snoozed; it[until] = updated.until
-                if (action == UpdateChoice.SKIP) it[skippedName] = release.version
+                if (action == UpdateChoice.SKIP) it[skippedName] = release.label
             }
         }
     }
-    fun review() { offer = null; reviewing = true }
+    fun review() {
+        val release = offer
+        offer = null; reviewing = true
+        // Visiting the notice counts as acknowledging it; another alert for the same build waits.
+        if (release != null) scope.launch {
+            themeDataStore.edit {
+                it[snooze] = release.build
+                it[until] = now() + 86_400_000L
+            }
+        }
+    }
     fun close() { reviewing = false }
     fun downloadAndInstall(acceptUnsigned: Boolean = false) {
         val release = (result as? UpdateCheck.Available)?.release ?: return
@@ -272,7 +313,7 @@ internal class UpdateSession(val target: UpdateTarget, private val scope: Corout
 internal fun updateStatusKey(result: UpdateCheck): String = when (result) {
     UpdateCheck.NoChannel -> "ui_todavia_no_hay_un_036e959b"
     UpdateCheck.Unsupported -> "ui_esta_compilacion_no_admite_996fca75"
-    UpdateCheck.Current -> "ui_ya_tienes_la_version_04b90313"
+    is UpdateCheck.CatalogCurrent, UpdateCheck.Current -> "ui_ya_tienes_la_version_04b90313"
     UpdateCheck.Failed -> "ui_no_se_pudo_consultar_69996628"
     is UpdateCheck.Problem -> result.kind.key
     is UpdateCheck.Available -> "p2_available"
