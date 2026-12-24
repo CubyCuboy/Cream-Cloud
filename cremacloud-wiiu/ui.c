@@ -3976,7 +3976,7 @@ static int rounded_opaque_inset(int radius,int edge)
     return radius;
 }
 /* Discrete rounded-rectangle distance profiles give a real soft cast without
- * a framebuffer blur. Each pixel is composited at most once, using <=6
+ * a framebuffer blur. Each pixel is composited at most once, using <=9
  * feather rings on the exterior. The opaque face is skipped entirely. */
 static bool shadow_bounds(Rect box,int radius,int y,int *lo,int *hi)
 {
@@ -4024,12 +4024,15 @@ static void shadow_outside(int lo,int hi,int y,int opaque_lo,int opaque_hi,uint3
 static void surface_shadow_profile(Rect rect,int radius,bool firm,bool dark)
 {
     if(material_shadow_skip||rect.w<16||rect.h<12)return;
-    /* Small surfaces recede more gently: a wider penumbra with lower peak
-       opacity. Firm containers retain their deeper, tighter cast. */
+    /* Normal controls keep their low-opacity six-pixel softness. Large
+       panels retain the denser complementary contact shadow, but now fade
+       through nine feather rings rather than a hard three-pixel edge.
+       The smaller offset eliminates the old five-pixel solid-looking band. */
     static const unsigned soft_day[]={5,12,24,42,62,82,104},soft_night[]={7,16,32,56,84,114,146};
-    static const unsigned hard_day[]={14,55,128,188},hard_night[]={19,77,156,220};
-    const unsigned *alpha=firm?(dark?hard_night:hard_day):(dark?soft_night:soft_day);
-    const int feather=firm?3:6,offset=firm?5:2;
+    static const unsigned strong_day[]={3,8,15,26,42,63,88,118,151,188};
+    static const unsigned strong_night[]={7,13,23,36,55,78,105,139,178,220};
+    const unsigned *alpha=firm?(dark?strong_night:strong_day):(dark?soft_night:soft_day);
+    const int feather=firm?9:6,offset=firm?1:2;
     const uint32_t cast=appearance_shadow_cast(accent,dark);
     Rect shifted={rect.x,rect.y+offset,rect.w,rect.h};
     int first=shifted.y-feather,last=shifted.y+shifted.h+feather;

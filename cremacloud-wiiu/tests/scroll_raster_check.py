@@ -60,10 +60,29 @@ static void material_tests(void){
     const uint32_t text[]={p->text,p->secondary,p->primary,p->success};
     for(int y=large.y+8;y<large.y+large.h-8;++y)
         for(unsigned i=0;i<4;++i)assert(contrast(canvas[y*WIDTH+large.x+large.w/2],text[i])>=4.5);
-    unsigned hard=rgb_sum(canvas[(large.y+large.h)*WIDTH+large.x+large.w/2]);
-    assert(hard<soft[0] && canvas[(large.y+large.h+6)*WIDTH+large.x+large.w/2]!=background);
-    assert(canvas[(large.y+large.h)*WIDTH+large.x+large.w/2]==shadow_over(background,appearance_shadow_cast(p->primary,dark_mode),dark_mode?220:188));
-    assert(canvas[(large.y+large.h+8)*WIDTH+large.x+large.w/2]==background);
+    /* Stronger does not mean a harder edge: nine exterior feather levels
+       with only one contact pixel, more opaque near the panel than a
+       normal button and smoothly returning to the unpainted wallpaper. */
+    const uint32_t cast=appearance_shadow_cast(p->primary,dark_mode);
+    static const unsigned strong_day[]={188,151,118,88,63,42,26,15,8,3,0};
+    static const unsigned strong_night[]={220,178,139,105,78,55,36,23,13,7,0};
+    const unsigned *strong=dark_mode?strong_night:strong_day;
+    unsigned prior=0,levels=0;
+    for(unsigned i=0;i<11;i++){
+        uint32_t actual=canvas[(large.y+large.h+(int)i)*WIDTH+large.x+large.w/2];
+        assert(actual==shadow_over(background,cast,strong[i]));
+        unsigned sum=rgb_sum(actual);
+        if(i){assert(sum>=prior);if(sum>prior)levels++;}
+        else assert(sum<soft[0]);
+        prior=sum;
+    }
+    assert(levels>=8 && canvas[(large.y+large.h+8)*WIDTH+large.x+large.w/2]!=background);
+    assert(canvas[(large.y+large.h+10)*WIDTH+large.x+large.w/2]==background);
+    /* Actual side penumbra is wider than normal, with corresponding
+       opacity levels and no extra row of maximum-opacity pixels. */
+    for(unsigned i=0;i<9;i++)
+        assert(canvas[(large.y+large.h/2)*WIDTH+large.x-1-(int)i]==shadow_over(background,cast,strong[i+1]));
+    assert(canvas[(large.y+large.h/2)*WIDTH+large.x-10]==background);
     /* The shadow, shape and material skin survive scrolling twice exactly,
        including AA corner compositing over a different patterned backdrop. */
     sc_frame_only=true;sc_card_store(large,style);
@@ -133,9 +152,9 @@ static void preview(const char *path){
 int main(int argc,char **argv){
  if(argc>1){preview(argv[1]);return 0;}
  material_tests();
- Rect cards[]={{5,4,150,90},{-6,-10,90,61},{31,48,80,26},{-7,33,20,57},{20,-4,26,27}};
+ Rect cards[]={{5,4,150,90},{-6,-10,90,61},{31,48,80,26},{-7,33,20,57},{20,-4,26,27},{30,20,210,110}};
  Rect clips[]={{0,0,WIDTH,HEIGHT},{12,8,44,33},{31,27,18,68},{0,0,7,40},{0,0,0,0}};
- for(int s=0;s<MATERIAL_COUNT*2;s++)for(int c=0;c<5;c++)for(int k=0;k<5;k++){
+ for(int s=0;s<MATERIAL_COUNT*2;s++)for(int c=0;c<6;c++)for(int k=0;k<5;k++){
     solid_style=s/2;dark_mode=(s&1)!=0;
     unsigned old=0;
     for(int fast=0;fast<2;fast++){
@@ -143,7 +162,7 @@ int main(int argc,char **argv){
         sc_clip=clips[k];sc_frame_only=fast;writes=0;card(cards[c],0x344658ff,0xdbbe83ff);
         assert(!memcmp(&sc_clip,&clips[k],sizeof(Rect)));
         if(!fast){old=writes;memcpy(reference,canvas,sizeof(canvas));}
-        else {assert(!memcmp(reference,canvas,sizeof(canvas)));assert(writes<=old);if(!c&&!k)assert(writes<old*70/100);}
+        else {assert(!memcmp(reference,canvas,sizeof(canvas)));assert(writes<=old);if((!c||c==5)&&!k)assert(writes<old*70/100);}
     }
  }
 }
@@ -186,4 +205,4 @@ with tempfile.TemporaryDirectory() as d:
                 draw.text((x,y),themes[th]+' / '+names[j%3]+(' · oscuro' if j>=3 else ' · claro'),font=small,fill='#e0e9de')
                 all_page.paste(frame,(x,y+label))
         all_page.save(proof.with_name(proof.stem+'-42-palettes.png'))
-print('150 normal/scroll raster pairs identical; 42 material/palette/mode pairs with complementary casts, feathered small controls, firm panels, tinted headings/Inicio and exact cache; large-card writes reduced by at least 30%.')
+print('180 normal/scroll raster pairs identical; 42 material/palette/mode pairs with complementary casts, soft controls and stronger feathered panels, tinted headings/Inicio and exact cache; large-card writes reduced by at least 30%.')
