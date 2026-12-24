@@ -16585,6 +16585,7 @@ static unsigned draw_lan_motion(SDL_Renderer *output,OSTime now)
     return calls;
 }
 
+static const WsRect player_chrome_bands[]={{0,DOCK_TOP,WIDTH,99-DOCK_TOP},{0,369,WIDTH,HEIGHT-369}};
 static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Texture *previous_texture, OSTime now)
 {
     if (!transition_start || !previous_texture) {
@@ -16594,7 +16595,7 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
     unsigned elapsed = (unsigned)OSTicksToMilliseconds(now - transition_start);
     unsigned duration = transition_local==CLOUD_ENTRANCE_TRANSITION?CLOUD_ENTRANCE_MS:
         transition_local==3 || transition_local==4 || transition_local==15 ? WS_SLIDE_MS :
-        (transition_local==6||transition_local==2) ? GS_SLIDE_MS : (transition_local==12||transition_local==14) ? GS_REVEAL_MS :
+        (transition_local==6||transition_local==2) ? GS_SLIDE_MS : (transition_local==12||transition_local==14||transition_local==17) ? GS_REVEAL_MS :
         transition_local==10 || transition_local==11 ? 180u : transition_cards || transition_panel ? 165u : 240u;
     if (elapsed >= duration) {
         transition_start = 0;
@@ -16603,7 +16604,7 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
     }
     float t = (float)(duration - elapsed) / duration;
     int shift = (int)((transition_cards ? 86 : 34) * t * t * t);
-    if (!shift && transition_local!=2 && transition_local!=3 && transition_local!=4 && transition_local!=10 && transition_local!=5 && transition_local!=6 && transition_local!=7 && transition_local!=8 && transition_local!=9 && transition_local!=11 && transition_local!=12 && transition_local!=14 && transition_local!=15 && transition_local!=CLOUD_ENTRANCE_TRANSITION) { SDL_RenderCopy(renderer, texture, NULL, NULL); return 1; }
+    if (!shift && transition_local!=2 && transition_local!=3 && transition_local!=4 && transition_local!=10 && transition_local!=5 && transition_local!=6 && transition_local!=7 && transition_local!=8 && transition_local!=9 && transition_local!=11 && transition_local!=12 && transition_local!=14 && transition_local!=15 && transition_local!=17 && transition_local!=CLOUD_ENTRANCE_TRANSITION) { SDL_RenderCopy(renderer, texture, NULL, NULL); return 1; }
     SDL_Rect zone = {transition_cards ? 94 : 0, transition_cards ? CAROUSEL_Y : transition_panel ? 115 : 84,
                      transition_cards ? 664 : WIDTH, transition_cards ? CAROUSEL_H : transition_panel ? 283 : HEIGHT - 84};
     if(transition_local==10)zone=(SDL_Rect){0,70,WIDTH,HEIGHT-70};
@@ -16672,6 +16673,19 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
             SDL_RenderCopy(renderer,texture,&src,&dst);
         }
         return 1+(f.old_dst.w>0)+(f.new_dst.w>0);
+    }
+    if(transition_local==17){
+        SDL_RenderCopy(renderer,texture,NULL,NULL);
+        SDL_BlendMode blend;Uint8 alpha;
+        SDL_GetTextureBlendMode(previous_texture,&blend);SDL_GetTextureAlphaMod(previous_texture,&alpha);
+        SDL_SetTextureBlendMode(previous_texture,SDL_BLENDMODE_BLEND);
+        SDL_SetTextureAlphaMod(previous_texture,(Uint8)gs_reveal_alpha(elapsed));
+        for(unsigned i=0;i<sizeof(player_chrome_bands)/sizeof(player_chrome_bands[0]);++i){
+            const WsRect b=player_chrome_bands[i];SDL_Rect band={b.x,b.y,b.w,b.h};
+            SDL_RenderCopy(renderer,previous_texture,&band,&band);
+        }
+        SDL_SetTextureAlphaMod(previous_texture,alpha);SDL_SetTextureBlendMode(previous_texture,blend);
+        return 3;
     }
     if(transition_local==12||transition_local==14){
         /* Genuine decoded image replaces its placeholder; never blend a live
@@ -16775,6 +16789,22 @@ static bool workspace_transition_source(WsRect zone,bool interrupted)
         if(!ok){workspace_snapshot_valid=false;return false;}
     }else memcpy(workspace_previous,canvas,sizeof(canvas));
     workspace_transition_zone=zone;workspace_snapshot_valid=true;
+    return true;
+}
+
+static bool player_chrome_source(bool interrupted)
+{
+    if(!workspace_previous)workspace_previous=malloc(sizeof(canvas));
+    if(!workspace_previous)return false;
+    if(interrupted){
+        if(!gallery_snapshot_valid)return false;
+        for(unsigned i=0;i<sizeof(player_chrome_bands)/sizeof(player_chrome_bands[0]);++i)
+            ws_freeze_dissolve(workspace_previous,canvas,WIDTH,player_chrome_bands[i],gs_reveal_alpha(gallery_presented_elapsed));
+        bool ok=upload_scene_part(NULL,workspace_previous);
+        for(unsigned i=0;i<2;++i)if(shelf_scene[i].tv==texture)shelf_scene[i].valid=false;
+        if(!ok)return false;
+    }else memcpy(workspace_previous,canvas,sizeof(canvas));
+    workspace_snapshot_valid=false;gallery_snapshot_valid=true;
     return true;
 }
 
@@ -17258,17 +17288,24 @@ static unsigned draw_gpu_clip(SDL_Renderer *out)
 
 static unsigned draw_gpu_clip_progress(SDL_Renderer *out,const UiView *view,OSTime now)
 {
-    if(!clip_view_playing(view) || !clip_controls_visible(view,now) ||
+    const bool visible=clip_controls_visible(view,now),fading=transition_start&&transition_local==17;
+    if(!clip_view_playing(view) || (!visible&&!fading) ||
        media_resume_busy() || media_resume_pending())return 0;
     const Rect track=gallery_video_progress_track(gallery_video_layout(view->gallery_full));
     const int pos=video_position(),duration=video_duration();
     if(duration<=0 || track.w<=0 || pos<0)return 0;
     const int at=pos>=duration?track.w:(int)((int64_t)pos*track.w/duration);
-    SDL_SetRenderDrawColor(out,(Uint8)(accent>>24),(Uint8)(accent>>16),(Uint8)(accent>>8),255);
+    SDL_BlendMode blend;SDL_GetRenderDrawBlendMode(out,&blend);
+    const unsigned old_alpha=fading?gs_reveal_alpha((unsigned)OSTicksToMilliseconds(now>=transition_start?now-transition_start:0)):0;
+    const unsigned alpha=visible?255-old_alpha:old_alpha;
+    if(!alpha)return 0;
+    if(fading)SDL_SetRenderDrawBlendMode(out,SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(out,(Uint8)(accent>>24),(Uint8)(accent>>16),(Uint8)(accent>>8),(Uint8)alpha);
     const SDL_Rect line={track.x,track.y,at,track.h};
     if(at)SDL_RenderFillRect(out,&line);
     const SDL_Rect knob={track.x+at-3,track.y-2,6,8};
     SDL_RenderFillRect(out,&knob);
+    if(fading)SDL_SetRenderDrawBlendMode(out,blend);
     return 1u+(at!=0);
 }
 static bool scroll_tile_paint(const UiView *v,unsigned now,bool changing){
@@ -17507,6 +17544,21 @@ static void gpu_frame(const UiView *view, bool redraw)
     const bool gallery_same=gallery_safe&&gallery_painted_safe&&ws_same_zone(gallery_zone,gallery_painted_zone)&&
         gallery_painted_mode==view->gallery_pair_mode;
     const bool gallery_inflight=transition_start&&(transition_local==6||transition_local==12||transition_local==14);
+    const bool player_chrome_safe=gallery_current&&gallery_video()&&view->gallery_full&&was_full&&last_page==46&&was_media==media_now&&
+        have_frame&&previous_texture&&!view->media_info&&!view->workspace_nav&&!drawer_now&&!view->queue_open&&!view->settings_open&&
+        !view->resting&&!view->offer_open&&!view->alerts_modal&&!view->drop_plan&&!view->delete_dialog&&view->transfer.page==TRANSFER_NONE&&
+        !warning_open&&!notch_changed&&!gpu_notch_started&&!gpu_dock_tab_started&&!gpu_dock_exit_started&&!transfer_exit&&!notch&&
+        !layout_change&&!reset_output&&!(notch_options&NOTCH_REDUCE_MOTION);
+    const bool player_chrome_change=player_chrome_safe&&controls_now!=was_controls;
+    const bool player_chrome_inflight=transition_start&&transition_local==17;
+    const unsigned player_chrome_ms=player_chrome_inflight?(unsigned)OSTicksToMilliseconds(start-transition_start):GS_REVEAL_MS;
+    static bool player_chrome_pending;
+    redraw=ws_repaint(player_chrome_inflight,player_chrome_safe&&!player_chrome_change,player_chrome_safe,
+        player_chrome_ms,GS_REVEAL_MS,redraw,&player_chrome_pending);
+    if(player_chrome_inflight&&!player_chrome_change&&(!player_chrome_safe||player_chrome_ms>=GS_REVEAL_MS)){
+        transition_start=0;gallery_snapshot_valid=false;redraw=true;
+    }
+    if(player_chrome_change)redraw=true;
     const unsigned gallery_ms=transition_start?
         (unsigned)OSTicksToMilliseconds(start>=transition_start?start-transition_start:0):GS_SLIDE_MS;
     const unsigned gallery_duration=(transition_local==12||transition_local==14)?GS_REVEAL_MS:GS_SLIDE_MS;
@@ -17605,15 +17657,17 @@ static void gpu_frame(const UiView *view, bool redraw)
         const bool can_transition=!warning_open && !view->alerts_modal && !gpu_notch_started && !gpu_dock_tab_started &&
             !gpu_dock_exit_started && !notch && have_frame && previous_texture && !context_edge &&
             !(notch_options&NOTCH_REDUCE_MOTION) && !layout_change && !workspace_settled;
-        bool wanted=can_transition && (context_move||filter_slide||regular_slide||cards||folder||film_move||film_reveal||film_chrome||saved_preview_change||media_page_move||saved_grid_move||credit_move);
+        bool wanted=can_transition && (context_move||filter_slide||regular_slide||cards||folder||film_move||film_reveal||film_chrome||player_chrome_change||saved_preview_change||media_page_move||saved_grid_move||credit_move);
         /* Section change outranks any local page/focus rule. */
-        unsigned kind=cloud_entry?CLOUD_ENTRANCE_TRANSITION:section_changed&&regular_slide?3:credit_sections||credit_move?11:saved_preview_change?7:media_page_move?9:saved_grid_move?8:film_chrome?14:film_move?6:film_reveal?12:filter_slide?15:context_move?2:settings_slide?4:folder?15:cards&&page==3?5:regular_slide?3:0;
+        unsigned kind=cloud_entry?CLOUD_ENTRANCE_TRANSITION:section_changed&&regular_slide?3:credit_sections||credit_move?11:saved_preview_change?7:media_page_move?9:saved_grid_move?8:player_chrome_change?17:film_chrome?14:film_move?6:film_reveal?12:filter_slide?15:context_move?2:settings_slide?4:folder?15:cards&&page==3?5:regular_slide?3:0;
         const bool body_motion=kind==3||kind==4||kind==15||kind==CLOUD_ENTRANCE_TRANSITION;
         if((body_motion&&(!workspace_safe||!workspace_same))||(interrupt&&!body_motion))wanted=false;
         if(wanted&&body_motion&&!workspace_transition_source(zone,interrupt))wanted=false;
-        const bool gallery_motion=kind==6||kind==12||kind==14||kind==2;
-        if(wanted&&gallery_motion&&!gallery_transition_source(kind==2?context_zone:kind==14?(WsRect){0,DOCK_TOP,WIDTH,HEIGHT-DOCK_TOP}:gallery_zone,
+        const bool gallery_motion=kind==6||kind==12||kind==14||kind==17||kind==2;
+        if(wanted&&kind==17&&!player_chrome_source(player_chrome_inflight))wanted=false;
+        if(wanted&&gallery_motion&&kind!=17&&!gallery_transition_source(kind==2?context_zone:kind==14?(WsRect){0,DOCK_TOP,WIDTH,HEIGHT-DOCK_TOP}:gallery_zone,
             kind==2?context_interrupt:gallery_interrupt))wanted=false;
+        if(!wanted&&player_chrome_change){transition_start=0;gallery_snapshot_valid=false;}
         if(!wanted&&gallery_inflight&&(gallery_interrupt||!gallery_same)){transition_start=0;gallery_snapshot_valid=false;}
         if(!wanted&&context_inflight&&(context_interrupt||!context_same)){transition_start=0;gallery_snapshot_valid=false;}
         if(wanted){
@@ -17692,7 +17746,7 @@ static void gpu_frame(const UiView *view, bool redraw)
     const OSTime scene_now=(cloud_entry_started||workspace_entry_started)?transition_start:start;
     const bool cloud_dissolving=transition_start&&transition_local==CLOUD_ENTRANCE_TRANSITION;
     const bool body_sliding=transition_start&&(transition_local==3||transition_local==4||transition_local==15);
-    const bool gallery_moving=transition_start&&(transition_local==6||transition_local==12||transition_local==14||transition_local==2);
+    const bool gallery_moving=transition_start&&(transition_local==6||transition_local==12||transition_local==14||transition_local==17||transition_local==2);
     const bool body_moving=cloud_dissolving||body_sliding||gallery_moving;
     if(gallery_moving)gallery_presented_elapsed=(unsigned)OSTicksToMilliseconds(scene_now>=transition_start?scene_now-transition_start:0);
     if(body_moving)workspace_presented_elapsed=(unsigned)OSTicksToMilliseconds(scene_now>=transition_start?scene_now-transition_start:0);

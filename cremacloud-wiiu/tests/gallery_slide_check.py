@@ -4,7 +4,7 @@ import os, shutil, subprocess, tempfile
 root=Path(__file__).resolve().parents[1]
 u=(root/'ui.c').read_text('utf8')
 start=u.index('    if(transition_local==6 || transition_local==2){',u.index('static unsigned copy_scene('))
-copy=u[start:u.index('    if(transition_local==12||transition_local==14)',start)]
+copy=u[start:u.index('    if(transition_local==17)',start)]
 assert 'gallery_interrupt=gallery_inflight&&((gallery_same&&last_focus!=media_now)||chrome_change)&&redraw' in u
 assert 'redraw=ws_repaint(gallery_inflight,gallery_same&&last_focus==media_now,gallery_same,' in u
 assert 'gs_freeze_slide(workspace_previous,canvas,WIDTH,from,transition_direction,gallery_presented_elapsed)' in u
