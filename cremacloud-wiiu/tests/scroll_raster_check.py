@@ -11,7 +11,7 @@ code=r"""
 #include <stdlib.h>
 #include <math.h>
 #include "appearance_theme.h"
-enum {WIDTH=330,HEIGHT=246,CAPTURE_STRIDE=WIDTH*3};
+enum {WIDTH=330,HEIGHT=300,CAPTURE_STRIDE=WIDTH*3};
 typedef struct{int x,y,w,h;}Rect;
 static uint32_t canvas[WIDTH*HEIGHT],reference[WIDTH*HEIGHT],accent=0xb3642aff,background=0xf4e9daff,beige=0xecd7c3ff,border=0x344658ff;
 
@@ -109,14 +109,15 @@ static void material_tests(void){
         assert(luminance(actual)<luminance(p->surface) && contrast(actual,p->text)>=4.5 && contrast(actual,p->primary)>=3.0);}
     assert(canvas[(head.y+head.h+1)*WIDTH+head.x+head.w/2]==p->surface);
     /* Home uses these exact shared surfaces at both real pane widths and
-       retains the original 89 px tile height, with padded, disjoint text. */
+       uses the larger 135 px tile height, with padded and disjoint regions. */
     for(unsigned wider=0;wider<2;++wider)for(unsigned focused=0;focused<2;++focused){
-        Rect tile={28,145,wider?259:218,89};paint(background);
+        Rect tile={28,145,wider?256:216,135};paint(background);
         HomeTileSurface home=launcher_tile_surface(tile,p,focused!=0);
-        assert(!large_surface(tile));
-        const Rect groups[]={home.icon,home.title,home.detail};
+        assert(large_surface(tile));
+        const Rect groups[]={home.art,home.title,home.detail};
         for(unsigned i=0;i<3;++i){Rect q=groups[i];assert(q.x>=tile.x+10&&q.y>=tile.y+8&&q.x+q.w<=tile.x+tile.w-10&&q.y+q.h<=tile.y+tile.h-10);}
-        assert(home.icon.x+home.icon.w<=home.title.x && home.title.y+home.title.h<home.detail.y);
+        assert(home.art.y+home.art.h<home.title.y && home.title.y+home.title.h<home.detail.y);
+        assert(home.detail.h>=48 && home.icon.y>=home.art.y && home.icon.y+home.icon.h<=home.art.y+home.art.h);
         assert(luminance(home.band)<luminance(home.face) && contrast(home.band,p->text)>=4.5 && contrast(home.face,p->secondary)>=4.5);
     }
  }
@@ -140,7 +141,7 @@ static void preview(const char *path){
     horizontal(31,70,268,p->outline);
     material_control((Rect){26,88,128,29},border,p->surface,p->panel,style,dark_mode,false);
     material_control((Rect){174,88,128,29},accent,p->panel,p->surface,style,dark_mode,true);
-    const HomeTileSurface home=launcher_tile_surface((Rect){56,145,218,89},p,true);
+    const HomeTileSurface home=launcher_tile_surface((Rect){56,145,216,135},p,true);
     pill((Rect){home.icon.x+5,home.icon.y+5,13,13},material_radius((Rect){home.icon.x+5,home.icon.y+5,13,13},style,true),p->primary);
     horizontal(home.title.x,home.title.y+7,home.title.w-13,p->text);
     horizontal(home.detail.x,home.detail.y+7,home.detail.w-20,p->secondary);
@@ -174,10 +175,10 @@ with tempfile.TemporaryDirectory() as d:
     if len(sys.argv)==3 and sys.argv[1]=='--preview':
         from PIL import Image, ImageDraw, ImageFont
         raw=p/'surfaces.rgb';subprocess.run([str(p/exe),str(raw)],cwd=p,check=True)
-        data=raw.read_bytes();assert len(data)==330*246*3*42
+        data=raw.read_bytes();assert len(data)==330*300*3*42
         # Typography and labels only are added here; all styled surfaces are
         # emitted by the real renderer above, including opacity and bevels.
-        factor=2;w,h=330*factor,246*factor;gap=20;margin=30;head=100;label=38
+        factor=2;w,h=330*factor,300*factor;gap=20;margin=30;head=100;label=38
         page=Image.new('RGB',(3*w+2*gap+2*margin,head+2*(h+label)+gap+margin),'#202724')
         draw=ImageDraw.Draw(page)
         font_dir=Path(os.environ.get('WINDIR','C:/Windows'))/'Fonts'
@@ -188,13 +189,13 @@ with tempfile.TemporaryDirectory() as d:
         names=['Aero: cristal','Sólido: plano','Retro: carcasa']
         for row in range(2):
             for col in range(3):
-                i=row*3+col;start=i*330*246*3;frame=Image.frombytes('RGB',(330,246),data[start:start+330*246*3])
+                i=row*3+col;start=i*330*300*3;frame=Image.frombytes('RGB',(330,300),data[start:start+330*300*3])
                 x=margin+col*(w+gap);y=head+row*(h+label+gap)
                 draw.text((x,y),f'{names[col]}   /   '+('Oscuro' if row else 'Claro'),font=small,fill='#e0e9de')
                 page.paste(frame.resize((w,h),Image.Resampling.NEAREST),(x,y+label))
         proof=Path(sys.argv[2]);page.save(proof)
         # All hues at native sample scale: use the exact same rendered bytes.
-        w,h=330,246;gap=12;margin=20;label=28;head=54
+        w,h=330,300;gap=12;margin=20;label=28;head=54
         all_page=Image.new('RGB',(6*w+5*gap+2*margin,head+7*(h+label+gap)+margin),'#202724')
         draw=ImageDraw.Draw(all_page)
         draw.text((margin,12),'CreamCloud · sombras complementarias y secciones en 42 combinaciones',font=title,fill='#f4f5ef')

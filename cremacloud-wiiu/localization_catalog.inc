@@ -404,6 +404,7 @@ CC_ITEM(CC_TX_ACCOUNT_PACK_HINT_3952, 3952, "Con o sin partidas", "With or witho
 CC_ITEM(CC_TX_ACCOUNT_WITH_ONLINE, 3905, "Con online", "With online")
 CC_ITEM(CC_TX_DBG_1829, 1829, "Condición registrada", "Recorded condition")
 CC_ITEM(CC_TX_CONNECT_YOUR_DEVICES_BACK_UP_YOUR_SAVE_0291, 291, "Conecta tus equipos, respalda tus partidas", "Connect your devices, back up your saves,")
+CC_ITEM(CC_TX_HOME_TAGLINE, 3860, "Conecta, respalda y vuelve a jugar.", "Connect, back up and keep playing.")
 CC_ITEM(CC_TX_CONNECTED_0292, 292, "Conectado", "Connected")
 CC_ITEM(CC_TX_CONNECTED_TO_75S_0293, 293, "Conectado con %.75s.", "Connected to %.75s.")
 CC_ITEM(CC_TX_CONNECTING_AND_MEASURING_THE_RESPONSE_0294, 294, "Conectando y midiendo la respuesta.", "Connecting and measuring the response.")

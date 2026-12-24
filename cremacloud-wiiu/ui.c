@@ -70,9 +70,8 @@ static DrawerMotion rail_motion;
 static const Rect drawer_grip={0,DRAWER_GRIP_Y,DRAWER_GRIP_W,DRAWER_GRIP_H};
 bool ui_drawer_enabled(void){return compact_drawer;}
 static Rect rail_tab(void){Rect r=drawer_grip;r.x=rail_motion.px;return r;}
-static const Rect launch[] = {{167,226,218,89},{394,226,218,89},{622,226,218,89},
-    {167,324,218,89},{394,324,218,89},{622,324,218,89}};
-static Rect home_tile(unsigned i){Rect r=launch[i];if(compact_drawer){r.x=48+(int)(i%3)*266;r.w=259;}return r;}
+#include "home_layout.h"
+static Rect home_tile(unsigned i){return home_tile_box(compact_drawer,i);}
 static Rect proto_nav_row(unsigned index){return (Rect){5,79+(int)index*46,153,39};}
 static const Rect proto_nav_toggle = {5,445,153,29};
 static void player_pause_glyph(int x,int y,uint32_t color);
@@ -4139,23 +4138,29 @@ static uint32_t material_header_band(Rect r,const Palette *p,uint32_t body,unsig
     }else pill(r,radius,tone);
     return tone;
 }
-/* The real home tile surface is reusable by the host pixel fixture. Content
- * rectangles reserve at least ten native pixels around each visual group. */
-typedef struct {Rect icon,title,detail;uint32_t face,band;} HomeTileSurface;
+/* Semantic illustration band, title and two-line detail occupy separate
+ * regions of the larger card. The hit target is still the whole card. */
+typedef struct {Rect art,icon,title,detail;uint32_t face,band;} HomeTileSurface;
 static HomeTileSurface launcher_tile_surface(Rect tile,const Palette *p,bool selected)
 {
     const uint32_t fill=selected?icon_mix(p->surface,p->panel,70):p->surface;
     card(tile,selected?p->primary:p->outline,fill);
-    Rect title={tile.x+10,tile.y+8,tile.w-20,35};
-    const uint32_t band=material_header_band(title,p,fill,solid_style);
-    Rect badge={title.x+6,title.y+4,27,27};
-    pill(badge,material_radius(badge,solid_style,true),icon_mix(band,fill,133));
-    /* Quiet lower-edge molded detail, outside the caption and description. */
-    for(unsigned k=0;k<3;++k)
-        pill((Rect){tile.x+tile.w-22-(int)k*5,tile.y+tile.h-7,3,2},1,icon_mix(fill,p->primary,selected?148:62));
-    return (HomeTileSurface){.icon={badge.x+2,badge.y+2,23,23},
-        .title={title.x+40,title.y+3,title.w-51,title.h-6},
-        .detail={tile.x+13,tile.y+48,tile.w-26,tile.h-59},.face=fill,.band=band};
+    const Rect art={tile.x+10,tile.y+10,tile.w-20,32};
+    const uint32_t band=material_header_band(art,p,fill,solid_style);
+    return (HomeTileSurface){.art=art,.icon={art.x+(art.w-32)/2,art.y+(art.h-32)/2,32,32},
+        .title={tile.x+10,tile.y+43,tile.w-20,33},
+        .detail={tile.x+10,tile.y+77,tile.w-20,tile.h-87},.face=fill,.band=band};
+}
+typedef struct {Rect kicker,title,detail,mark;} HomeHeroSurface;
+static HomeHeroSurface launcher_hero_surface(Rect hero,const Palette *p)
+{
+    card(hero,p->outline,p->surface);
+    pill((Rect){hero.x+11,hero.y+15,4,hero.h-30},2,p->primary);
+    const Rect bay={hero.x+hero.w-106,hero.y+9,94,hero.h-18};
+    material_header_band(bay,p,p->surface,solid_style);
+    const int x=hero.x+24,w=bay.x-x-14;
+    return (HomeHeroSurface){.kicker={x,hero.y+5,w,23},.title={x,hero.y+29,w,33},
+        .detail={x,hero.y+63,w,23},.mark={bay.x+(bay.w-72)/2,bay.y+(bay.h-72)/2,72,72}};
 }
 
 static void focus_line(Rect rect)
@@ -10745,33 +10750,117 @@ static void draw_rest_controls_layer(SDL_Renderer *out,const UiView *view,OSTime
     }
     if(out)SDL_SetRenderDrawBlendMode(out,blend);
 }
+/* Recolor the existing authentic cup/cloud mark by its luminance; retain
+   the source alpha and internal cup detail rather than flattening its outline.
+   Only this in-app rendering is themed; the WUHB/application icon is unchanged. */
+static uint32_t home_mark_tone(const Palette *p,unsigned lum)
+{
+    const bool dark=(p->base>>24)<128;
+    const uint32_t low=dark?p->base:icon_mix(p->text,p->primary,188);
+    const uint32_t high=dark?icon_mix(p->primary,p->text,90):icon_mix(p->surface,p->primary,24);
+    return icon_mix(low,high,lum);
+}
+static void draw_home_mark(Rect area,const Palette *p)
+{
+    enum { MARK_SIDE=72,SOURCE_SIDE=119 };
+    static uint32_t mark[MARK_SIDE*MARK_SIDE];static const Palette *last;
+    if(last!=p){
+        for(unsigned y=0;y<MARK_SIDE;y++)for(unsigned x=0;x<MARK_SIDE;x++){
+            unsigned alpha=0,sum=0;
+            for(unsigned dy=1;dy<=3;dy+=2)for(unsigned dx=1;dx<=3;dx+=2){
+                const unsigned xx=(4*x+dx)*SOURCE_SIDE/(4*MARK_SIDE),yy=(4*y+dy)*SOURCE_SIDE/(4*MARK_SIDE);
+                uint32_t c=proto_logo[yy*SOURCE_SIDE+xx];unsigned a=c&255u;
+                unsigned l=(54u*(c>>24)+183u*(c>>16&255u)+19u*(c>>8&255u)+128u)>>8;
+                alpha+=a;sum+=a*l;
+            }
+            mark[y*MARK_SIDE+x]=alpha?(home_mark_tone(p,sum/alpha)&0xffffff00u)|((alpha+2)/4):0;
+        }
+        last=p;
+    }
+    for(int y=0;y<area.h;y++)for(int x=0;x<area.w;x++){
+        const int px=area.x+x,py=area.y+y;
+        if(px<0||py<0||px>=WIDTH||py>=HEIGHT||!sc_point(px,py))continue;
+        uint32_t c=mark[(unsigned)y*MARK_SIDE/(unsigned)area.h*MARK_SIDE+(unsigned)x*MARK_SIDE/(unsigned)area.w];
+        unsigned a=c&255u;if(!a)continue;
+        uint32_t under=canvas[py*WIDTH+px];
+        if(capture){const uint8_t *q=capture+(HEIGHT-1-py)*CAPTURE_STRIDE+px*3;
+            under=(uint32_t)q[2]<<24|(uint32_t)q[1]<<16|(uint32_t)q[0]<<8|255;}
+        horizontal(px,py,1,icon_mix(under,c|255u,a));
+    }
+}
+/* Six quiet, semantically distinct graphic strips. Vector masks use the
+   existing system icon renderer and only palette-relative colors. All
+   artwork is contained by the tile's inset band; captions never overlap it. */
+static void draw_home_illustration(unsigned id,const HomeTileSurface *skin,const Palette *p)
+{
+    const Rect r=skin->art,icon=skin->icon;
+    const int cx=r.x+r.w/2,cy=r.y+r.h/2,L=cx-58,R=cx+58;
+    const uint32_t main=p->primary,sub=p->secondary,trace=icon_mix(skin->band,p->primary,104);
+    switch(id){
+    case 0: /* LAN: phone, network hub and PC, connected by a real diagram. */
+        horizontal(L+16,cy,cx-L-36,trace);horizontal(cx+20,cy,R-cx-36,trace);
+        pill((Rect){cx-26,cy-2,4,4},2,main);pill((Rect){cx+22,cy-2,4,4},2,main);
+        action_icon(L-12,cy-12,3,ICON_PHONE,sub);
+        action_icon(icon.x,icon.y,4,ICON_NETWORK,main);
+        action_icon(R-12,cy-12,3,ICON_DESKTOP,sub);
+        break;
+    case 1: /* Nube: data rising to and returning from the cloud. */
+        for(int k=0;k<3;k++){pill((Rect){L+16+k*6,cy+5-k*3,3,3},1,trace);pill((Rect){R-18-k*6,cy+5-k*3,3,3},1,trace);}
+        action_icon(L-12,cy-12,3,ICON_SEND,sub);
+        action_icon(icon.x,icon.y,4,ICON_CLOUD,main);
+        action_icon(R-12,cy-12,3,ICON_TRAY,sub);
+        break;
+    case 2: /* Guardados: profiles, games and save media. */
+        pill((Rect){L-16,cy-15,31,30},8,icon_mix(skin->band,p->surface,110));
+        pill((Rect){R-15,cy-15,30,30},8,icon_mix(skin->band,p->surface,110));
+        action_icon(L-12,cy-12,3,ICON_ACCOUNTS,sub);
+        action_icon(icon.x,icon.y,4,ICON_GAMEPAD,main);
+        action_icon(R-12,cy-12,3,ICON_SAVE,sub);
+        break;
+    case 3: /* SD storage: stacked data blocks, native card and folder. */
+        for(int j=0;j<3;j++){
+            Rect stack={L-15,cy-12+j*9,30,6};
+            pill(stack,3,j==1?main:trace);
+            pill((Rect){stack.x+3,stack.y+2,2,2},1,skin->band);
+        }
+        action_icon(icon.x,icon.y,4,ICON_SD_BACKUP,main);
+        action_icon(R-12,cy-12,3,ICON_FOLDER,sub);
+        break;
+    case 4: /* Activity: opposed transfers and small motion cues. */
+        action_icon(L-12,cy-12,3,ICON_TRAY,sub);
+        action_icon(icon.x,icon.y,4,ICON_REPEAT,main);
+        action_icon(R-12,cy-12,3,ICON_SEND,sub);
+        horizontal(L+15,cy-5,15,trace);horizontal(L+20,cy+5,10,trace);
+        horizontal(R-30,cy-5,10,trace);horizontal(R-30,cy+5,15,trace);
+        break;
+    case 5: /* Settings: palette, gear and three stylized preference sliders. */
+        action_icon(L-12,cy-12,3,ICON_PALETTE,sub);
+        action_icon(icon.x,icon.y,4,ICON_GEAR,main);
+        for(int j=0;j<3;j++){
+            int y=cy-10+j*10;
+            pill((Rect){R-15,y,30,3},1,trace);
+            pill((Rect){R-14+(j*11)%24,y-2,7,7},3,main);
+        }
+        break;
+    }
+}
 static void draw_launcher(const UiView *view)
 {
     if(view->history){draw_activity(view);return;}
     draw_proto_shell(view,0);
-    const int hx=compact_drawer?48:167;
-    const Rect hero={hx,79,840-hx,139};
-    static const uint32_t shades[]={0x392821FF,0x253E30FF,0x233947FF,0x362B50FF,0x492D3CFF,0x51321DFF,0x2D3B46FF};
-    const uint32_t dark=shades[current_theme<THEME_COUNT?current_theme:0];
-    card(hero,dark,dark);
-    label(hx+22,98,503,1,0xFFE8BEFF,cc_text(CC_TX_WII_U_BACKUP_STATION_1095));
-    label(hx+21,120,483,3,0xFFF5E9FF,cc_text(CC_TX_YOUR_SAVES_SAFE_1034));
-    label(hx+22,158,492,2,0xFFF5E9FF,cc_text(CC_TX_CONNECT_YOUR_DEVICES_BACK_UP_YOUR_SAVE_0291));
-    label(hx+22,178,492,2,0xFFF5E9FF,cc_text(CC_TX_AND_RETURN_TO_WHERE_YOU_LEFT_OFF_1184));
-    proto_image((Rect){693,89,119,119},proto_logo,119,dark);
+    const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
+    const HomeHeroSurface hero=launcher_hero_surface(home_hero_box(compact_drawer),p);
+    setup_copy(hero.kicker,1,p->primary,cc_text(CC_TX_WII_U_BACKUP_STATION_1095),false);
+    setup_copy(hero.title,3,p->text,cc_text(CC_TX_YOUR_SAVES_SAFE_1034),false);
+    setup_copy(hero.detail,1,p->secondary,cc_text(CC_TX_HOME_TAGLINE),false);
+    draw_home_mark(hero.mark,p);
     const char *titles[]={cc_text(CC_TX_LAN_CONNECTION_0298),cc_text(CC_TX_CLOUD_0713),cc_text(CC_TX_SAVED_GAMES_0481),cc_text(CC_TX_STORAGE_0157),cc_text(CC_TX_ACTIVITY_0139),cc_text(CC_TX_SETTINGS_0154)};
     const char *details[]={cc_text(CC_TX_FIND_DEVICES_ON_YOUR_NETWORK_0222),cc_text(CC_TX_YOUR_BACKUPS_ON_GOOGLE_DRIVE_1036),cc_text(CC_TX_GAMES_ACCOUNTS_AND_PROFILES_0523),
         cc_text(CC_TX_SD_CARD_AND_CREAMCLOUD_USAGE_1017),cc_text(CC_TX_RECEIVED_SENT_AND_QUEUED_0852),cc_text(CC_TX_THEME_AUDIO_AND_STORAGE_1020)};
-    const unsigned icons[]={1,2,3,4,6,7};
-    for(unsigned i=0;i<6;++i) {
-        Rect tile=home_tile(i);
-        bool selected=i==view->home_selected;
-        const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
-        /* Category title, optical icon bay and lighter description face form
-         * a single tactile tile. Keep its existing geometry and one focus. */
-        const HomeTileSurface skin=launcher_tile_surface(tile,p,selected);
-        proto_glyph(skin.icon,proto_icons[icons[i]],24,p->text);
-        setup_copy(skin.title,2,p->text,titles[i],false);
+    for(unsigned i=0;i<HOME_TILES;i++){
+        const HomeTileSurface skin=launcher_tile_surface(home_tile(i),p,i==view->home_selected);
+        draw_home_illustration(i,&skin,p);
+        setup_copy(skin.title,3,p->text,titles[i],false);
         setup_copy(skin.detail,1,p->secondary,details[i],false);
     }
     draw_notch(view);
