@@ -727,7 +727,7 @@ static bool renderer_vsync;
 static unsigned tv_height = HEIGHT;
 static int tv_output_width,tv_output_height;
 static char renderer_name[64] = "OSScreen";
-typedef enum { MOTION_BAR, MOTION_PACKET_OUT, MOTION_PACKET_BACK, MOTION_SKELETON, MOTION_FOCUS, MOTION_PULSE, MOTION_STORAGE, MOTION_UPDATE_ICON, MOTION_SIGNAL_SCAN, MOTION_VERTICAL_PAD, MOTION_HANDSHAKE, MOTION_CLOUD_UP, MOTION_CLOUD_DOWN, MOTION_RESTORE_ARC } MotionKind;
+typedef enum { MOTION_BAR, MOTION_PACKET_OUT, MOTION_PACKET_BACK, MOTION_SKELETON, MOTION_FOCUS, MOTION_PULSE, MOTION_STORAGE, MOTION_UPDATE_ICON, MOTION_SIGNAL_SCAN, MOTION_VERTICAL_PAD, MOTION_HANDSHAKE, MOTION_CLOUD_UP, MOTION_CLOUD_DOWN, MOTION_RESTORE_ARC, MOTION_SD_DOWN } MotionKind;
 #ifndef CREAM_PERF_BASELINE
 typedef struct { Rect area; uint32_t color; MotionKind kind; } Motion;
 static Motion motion[16];
@@ -2667,7 +2667,7 @@ static const Rect restore_leave={68,392,174,44},restore_retry_button={516,392,27
 static const Rect notch_toggle = {728,8,45,32};
 static const Rect notch_pin_header={646,9,33,30};
 static Rect notch_row_pin(Rect row){return (Rect){row.x+row.w-39,row.y+3,33,26};}
-typedef struct {uint64_t key;const char *name;int percent;unsigned tab;bool reconnecting,cloud;
+typedef struct {uint64_t key;const char *name;int percent;unsigned tab;bool reconnecting,cloud,local_copy;
     const char *source,*destination,*type;uint64_t bytes,elapsed;
     unsigned batch;size_t target;bool paused,pause_requested,can_pause,can_cancel,priority,can_priority,waiting,packing;
 } NotchTransfer;
@@ -4129,7 +4129,7 @@ static void focus_line(Rect rect)
 
 typedef enum { ICON_NONE, ICON_LAN, ICON_CLOUD, ICON_TRAY, ICON_GEAR, ICON_SEARCH, ICON_SAVE, ICON_PHOTO,
     ICON_COPY, ICON_SEND, ICON_BACK, ICON_CHECK, ICON_STOP, ICON_PLAY, ICON_INFO, ICON_TRASH, ICON_HOME,
-    ICON_PHONE, ICON_TABLET, ICON_GAMEPAD, ICON_DESKTOP, ICON_NETWORK, ICON_BELL, ICON_STYLUS, ICON_PALETTE, ICON_SPEAKER, ICON_FOLDER, ICON_MOTION, ICON_EMPTY_MEDIA, ICON_EMPTY_PHOTO, ICON_EMPTY_VIDEO, ICON_PAD_B, ICON_EYE, ICON_EYE_OFF, ICON_SUN, ICON_MOON, ICON_REPEAT, ICON_VIBRATE, ICON_UPDATE, ICON_LANGUAGE, ICON_WIIU_CONSOLE, ICON_MII, ICON_ACCOUNTS, ICON_ACCOUNT_PACK, ICON_COUNT } Icon;
+    ICON_PHONE, ICON_TABLET, ICON_GAMEPAD, ICON_DESKTOP, ICON_NETWORK, ICON_BELL, ICON_STYLUS, ICON_PALETTE, ICON_SPEAKER, ICON_FOLDER, ICON_MOTION, ICON_EMPTY_MEDIA, ICON_EMPTY_PHOTO, ICON_EMPTY_VIDEO, ICON_PAD_B, ICON_EYE, ICON_EYE_OFF, ICON_SUN, ICON_MOON, ICON_REPEAT, ICON_VIBRATE, ICON_UPDATE, ICON_LANGUAGE, ICON_WIIU_CONSOLE, ICON_MII, ICON_ACCOUNTS, ICON_ACCOUNT_PACK, ICON_SD_BACKUP, ICON_COUNT } Icon;
 
 static bool icon_circle(float x, float y, float cx, float cy, float radius)
 {
@@ -4266,6 +4266,13 @@ static bool action_glyph(Icon icon, float x, float y)
     case ICON_SAVE:
         return BOX(.14f,.12f,.86f,.88f,.10f) &&
             !BOX(.30f,.12f,.68f,.39f,.04f) && !BOX(.29f,.57f,.71f,.78f,.06f);
+    case ICON_SD_BACKUP:
+        /* A chamfered SD card, with contacts and a downward arrow inside.
+           Native supersampled strokes stay readable at 16, 24 and 32 px. */
+        return LINE(.18f,.09f,.60f,.09f)||LINE(.60f,.09f,.82f,.31f)||
+               LINE(.82f,.31f,.82f,.91f)||LINE(.82f,.91f,.18f,.91f)||LINE(.18f,.91f,.18f,.09f)||
+               LINE(.31f,.17f,.31f,.28f)||LINE(.43f,.17f,.43f,.28f)||
+               LINE(.50f,.39f,.50f,.75f)||LINE(.33f,.58f,.50f,.75f)||LINE(.67f,.58f,.50f,.75f);
     case ICON_PHOTO:
         return (BOX(.08f,.17f,.92f,.83f,.12f) && !BOX(.18f,.27f,.82f,.73f,.03f)) ||
             icon_circle(x,y,.35f,.42f,.07f) ||
@@ -7334,6 +7341,36 @@ static const char *send_state(SendState state)
 
 static bool sending(SendState state) { return state == PACKING || state == UPLOADING || state == RECONNECTING; }
 
+static const char *send_row_state(const SendRow *row){
+    if(row->local_copy){
+        if(row->paused)return cc_text(CC_TX_PAUSED_0753);
+        if(row->state==PACKING||row->state==UPLOADING)return cc_text(CC_TX_UP_SD_STAGE);
+        if(row->state==SENT)return cc_text(CC_TX_RESULT_SAVED_0903);
+    }
+    return send_state(row->state);
+}
+static bool sd_backup_active(const SendRow *row){
+    return row->local_copy&&!row->paused&&!row->pause_requested&&(row->state==PACKING||row->state==UPLOADING);
+}
+static unsigned dock_local_backup_count(const UiView *view){
+    unsigned n=0;
+    for(size_t i=0;i<view->queue->count;++i){
+        const SendRow *q=&view->queue->rows[i];
+        n+=q->local_copy&&(q->state==QUEUED||sending(q->state));
+    }
+    return n;
+}
+static void sd_backup_cue(Rect r,bool active,uint32_t tone){
+    int side=r.w<r.h?r.w:r.h,scale=side/8;
+    if(scale<1)return;
+    side=scale*8;
+    Rect icon={r.x+(r.w-side)/2,r.y+(r.h-side)/2,side,side};
+    action_icon(icon.x,icon.y,scale,ICON_SD_BACKUP,tone);
+    /* This is an activity light, not estimated bytes or a fake percentage.
+       The static down arrow stays visible if motion is reduced or unavailable. */
+    if(active&&!(notch_options&NOTCH_REDUCE_MOTION))add_motion(icon,tone,MOTION_SD_DOWN);
+}
+
 static void draw_connection_status(const char *status, bool linked, bool reconnecting)
 {
     enum { X = 629, Y = 36, W = 176, H = 30 };
@@ -7490,7 +7527,8 @@ static bool notch_transfer_at(const UiView *view,unsigned tab,size_t row,NotchTr
         if(row){--row;continue;}
         uint64_t key=(UINT64_C(4)<<60)|((uint64_t)q->batch<<16)|(uint64_t)(q->target&0xffff);
         *out=(NotchTransfer){.key=key,.name=q->game,.percent=(q->state==UPLOADING||q->state==RECONNECTING||q->progress)?(int)q->progress:-1,
-            .tab=tab,.cloud=view->notch_demo&&view->notch_preview_scenario==4&&q->target==2,.reconnecting=q->state==RECONNECTING,.source="Wii U",.destination=q->device,.type=q->scope,
+            .tab=tab,.cloud=view->notch_demo&&view->notch_preview_scenario==4&&q->target==2,.local_copy=q->local_copy,.reconnecting=q->state==RECONNECTING,
+            .source="Wii U",.destination=q->local_copy?cc_text(CC_TX_SD_CARD_1009):q->device,.type=q->scope,
             .bytes=q->bytes,.elapsed=q->elapsed_ms,.batch=q->batch,.target=q->target,
             .paused=q->paused,.pause_requested=q->pause_requested,.can_pause=q->can_pause,
             .can_cancel=true,.waiting=q->state==QUEUED,.packing=q->state==PACKING,.priority=q->priority,.can_priority=q->state==QUEUED&&(!q->priority||q->paused)};
@@ -7788,11 +7826,12 @@ static void draw_notch_controls(const UiView *view)
     }
     if(motion&&active){
         if(!(notch_options&NOTCH_NO_COUNTS)){
-            const unsigned nums[]={(unsigned)dock_count_for(view,DOCK_TRANSFERS),(unsigned)dock_count_for(view,DOCK_DOWNLOADS)};
-            for(unsigned i=0;i<2;++i)if(nums[i]){
+            const unsigned total=(unsigned)dock_count_for(view,DOCK_TRANSFERS),local=dock_local_backup_count(view);
+            const unsigned nums[]={total>local?total-local:0,(unsigned)dock_count_for(view,DOCK_DOWNLOADS),local};
+            for(unsigned i=0;i<3;++i)if(nums[i]){
                 const int w=nums[i]>9?54:45;
-                pill((Rect){x,7,w,35},8,icon_mix(beige,i?green:accent,38));
-                action_icon(x+3,17,2,i?ICON_TRAY:ICON_SEND,ink);
+                pill((Rect){x,7,w,35},8,icon_mix(beige,i==1?green:accent,38));
+                action_icon(x+3,17,2,i==2?ICON_SD_BACKUP:i==1?ICON_TRAY:ICON_SEND,ink);
                 snprintf(text,sizeof(text),"%u",nums[i]);notch_badge_text((Rect){x+22,7,w-24,35},ink,text);x+=w+3;
             }
         }
@@ -7800,11 +7839,14 @@ static void draw_notch_controls(const UiView *view)
         int usable=pin?notch_pin_header.x-4:right-4;
         pill((Rect){x,5,right-x,39},9,beige);
         const char *name=transfer.name&&*transfer.name?transfer.name:cc_text(CC_TX_TRANSFER_1033);
-        const char *direction=transfer.paused?cc_text(CC_TX_PAUSED_0753):transfer.reconnecting?cc_text(CC_TX_RECONNECTING_0857):transfer.percent<0?cc_text(CC_TX_QUEUED_0405):transfer.tab==DOCK_DOWNLOADS?cc_text(CC_TX_RECEIVING_0853):cc_text(CC_TX_SENDING_0413);
+        const char *direction=transfer.paused?cc_text(CC_TX_PAUSED_0753):transfer.reconnecting?cc_text(CC_TX_RECONNECTING_0857):
+            transfer.local_copy&&!transfer.waiting?cc_text(CC_TX_UP_SD_STAGE):
+            transfer.percent<0?cc_text(CC_TX_QUEUED_0405):transfer.tab==DOCK_DOWNLOADS?cc_text(CC_TX_RECEIVING_0853):cc_text(CC_TX_SENDING_0413);
         if(transfer.reconnecting && !(notch_options&NOTCH_REDUCE_MOTION))
             add_motion((Rect){x+10,38,50,4},accent,MOTION_HANDSHAKE);
-        int glyphw=transfer.cloud?28:0;
-        if(glyphw)cloud_cue((Rect){x+3,7,24,32},transfer.tab==DOCK_DOWNLOADS,!transfer.paused&&!transfer.waiting,accent);
+        int glyphw=transfer.cloud||transfer.local_copy?28:0;
+        if(transfer.local_copy)sd_backup_cue((Rect){x+3,7,24,32},!transfer.paused&&!transfer.pause_requested&&!transfer.waiting,accent);
+        else if(transfer.cloud)cloud_cue((Rect){x+3,7,24,32},transfer.tab==DOCK_DOWNLOADS,!transfer.paused&&!transfer.waiting,accent);
         fit_label(x+7+glyphw,7,usable-x-11-glyphw,2,ink,name);
         fit_label(x+7+glyphw,26,usable-x-66-glyphw,1,muted,direction);
         if(transfer.percent>=0){
@@ -7849,12 +7891,16 @@ static void draw_queue_detail(const UiView *view, const SendRow *row)
     char line[180];
     label(36, 95, 782, 3, ink, cc_text(CC_TX_TRANSFER_DETAILS_0367));
     card((Rect){36, 139, 782, 240}, border, cream);
-    label(53, 155, 741, 2, ink, row->game);
+    if(row->local_copy)sd_backup_cue((Rect){748,145,56,47},sd_backup_active(row),accent);
+    label(53, 155, row->local_copy?681:741, 2, ink, row->game);
     char safe_device[100],private_ip[16];activity_peer_name(row->device,safe_device,sizeof(safe_device),private_ip);
-    snprintf(line,sizeof(line),"%s",safe_device[0]?safe_device:cc_text(CC_TX_LAN_DEVICE_0423));
+    snprintf(line,sizeof(line),"%s",row->local_copy?cc_text(CC_TX_SD_CARD_1009):safe_device[0]?safe_device:cc_text(CC_TX_LAN_DEVICE_0423));
     label(53, 181, 741, 2, muted, line);
-    if (row->batch) snprintf(line, sizeof(line), cc_text(CC_TX_S_ATTEMPT_U_U_0016), send_state(row->state), row->attempts, row->progress);
-    else snprintf(line, sizeof(line), "%s", send_state(row->state));
+    /* Local ZIP packing has no measured percentage; only the durable
+       completion is 100%. Keep real transfer percentages unchanged. */
+    if(row->local_copy && row->state==PACKING)snprintf(line,sizeof(line),"%s",send_row_state(row));
+    else if (row->batch) snprintf(line, sizeof(line), cc_text(CC_TX_S_ATTEMPT_U_U_0016), send_row_state(row), row->attempts, row->progress);
+    else snprintf(line, sizeof(line), "%s", send_row_state(row));
     label(53, 207, 741, 2, ink, line);
     if(row->can_continue){char size[32];file_browser_size(size,sizeof(size),row->confirmed_bytes);
         snprintf(line,sizeof(line),cc_text(CC_TX_ACTIVITY_CHECKPOINT),size);label(53,231,741,2,muted,line);
@@ -8040,17 +8086,21 @@ static void draw_queue(const UiView *view)
             label(row.x+568,row.y+8,177,2,ink,text);
         } else {
             device_icon(48,row.y+16,"wiiu",accent,cream);
-            action_icon(78,row.y+18,2,ICON_SEND,accent);
-            device_icon(104,row.y+16,item->type,accent,cream);
+            if(item->local_copy)sd_backup_cue((Rect){78,row.y+7,54,39},sd_backup_active(item),accent);
+            else {
+                action_icon(78,row.y+18,2,ICON_SEND,accent);
+                device_icon(104,row.y+16,item->type,accent,cream);
+            }
             fit_label(145,row.y+8,452,2,ink,item->game);
             if (item->bytes) {
                 char size[24];
                 file_browser_size(size, sizeof(size), item->bytes);
                 snprintf(text,sizeof(text),"%.65s · %s",item->device,size);
-            } else snprintf(text,sizeof(text),"%.70s · %s",item->device,item->host[0] ? item->host : item->type);
+            } else if(item->local_copy)snprintf(text,sizeof(text),"%s",cc_text(CC_TX_SD_CARD_1009));
+            else snprintf(text,sizeof(text),"%.70s · %s",item->device,item->host[0] ? item->host : item->type);
             fit_label(145,row.y+29,452,2,muted,text);
-            if (item->state == UPLOADING || item->state == RECONNECTING) snprintf(text,sizeof(text),"%s · %u%%",send_state(item->state),item->progress);
-            else snprintf(text,sizeof(text),"%s",send_state(item->state));
+            if (item->state == UPLOADING || item->state == RECONNECTING) snprintf(text,sizeof(text),"%s · %u%%",send_row_state(item),item->progress);
+            else snprintf(text,sizeof(text),"%s",send_row_state(item));
             label(604,row.y+10,185,2,item->state == SENT ? green : ink,text);
             if (item->state == PACKING) activity_line(604,row.y+36,178);
         }
@@ -9472,7 +9522,9 @@ static uint64_t history_peer(const UiView *v,size_t ordinal,char name[100],char 
         }else{
             size_t i=ui_history_send_index(v,ordinal);
             if(i>=v->queue->count)goto missing;
-            const SendRow *s=&v->queue->rows[i];raw=s->device;address=s->host;file=s->game;
+            const SendRow *s=&v->queue->rows[i];
+            if(s->local_copy){snprintf(name,100,"%s",cc_text(CC_TX_SD_CARD_1009));host[0]=0;return 0;}
+            raw=s->device;address=s->host;file=s->game;
             tag^=(uint64_t)s->record_id<<3;tag^=(uint64_t)s->batch<<32;tag^=(uint64_t)s->target<<12;
         }
     }
@@ -9619,7 +9671,7 @@ static void draw_activity(const UiView *view)
         char route[160],device[100],host[16],elapsed[32],detail[150],live_name[160],size[32],status[80]="",when[32]="";
         const uint64_t key=history_peer(view,ordinal,device,host);
         const char *file="",*scope="";int64_t date=0;uint64_t ms=0,bytes=0;
-        unsigned pct=0;bool progress=false;uint32_t tone=accent;Icon glyph=ICON_TRAY;
+        unsigned pct=0;bool progress=false,sd_backup=false,sd_active=false;uint32_t tone=accent;Icon glyph=ICON_TRAY;
         const int kind=ui_history_pending_kind(view,ordinal);
         if(tab==HISTORY_RECEIVED){
             ordinal=drive_activity_session_index(ordinal);if(ordinal>=drive->count)continue;
@@ -9643,11 +9695,12 @@ static void draw_activity(const UiView *view)
             snprintf(status,sizeof(status),"%s %u%%",ui_history_paused(view,ordinal)?cc_text(CC_TX_PAUSED_0408):down?cc_text(CC_TX_RECEIVING_0853):cc_text(CC_TX_UPLOADING_0999),pct);
         }else{
             const size_t index=ui_history_send_index(view,ordinal);if(index>=view->queue->count)continue;
-            const SendRow *row=&view->queue->rows[index];file=row->game;scope=row->scope;glyph=ICON_SEND;
+            const SendRow *row=&view->queue->rows[index];file=row->game;scope=row->scope;
+            sd_backup=row->local_copy;sd_active=sd_backup_active(row);glyph=ICON_SEND;
             bytes=row->bytes;ms=row->elapsed_ms;date=row->completed_at;snprintf(route,sizeof(route),"Wii U > %s",device);
             progress=row->state==UPLOADING||row->state==RECONNECTING||(row->progress&&row->state==QUEUED);
             if(row->can_continue&&row->bytes){pct=(unsigned)((100.0*row->confirmed_bytes)/row->bytes);progress=true;}
-            else pct=row->progress;const char *state=ui_history_paused(view,ordinal)?cc_text(CC_TX_PAUSED_0408):send_state(row->state);
+            else pct=row->progress;const char *state=ui_history_paused(view,ordinal)?cc_text(CC_TX_PAUSED_0408):send_row_state(row);
             if(progress)snprintf(status,sizeof(status),"%s %u%%",state,pct);else snprintf(status,sizeof(status),"%s",state);
             if(row->state==SENT)tone=green;
         }
@@ -9657,7 +9710,8 @@ static void draw_activity(const UiView *view)
         }
         if(bytes)file_browser_size(size,sizeof(size),bytes);else snprintf(size,sizeof(size),"%s",tab==HISTORY_RECEIVED && drive->sizes[ordinal][0]?drive->sizes[ordinal]:cc_text(CC_TX_NO_RECORDED_SIZE_0975));
         history_elapsed(elapsed,ms);
-        if(kind==HISTORY_CLOUD)cloud_cue((Rect){box.x+8,box.y+8,38,41},drive->downloading,!drive->transfer_paused,accent);
+        if(sd_backup)sd_backup_cue((Rect){box.x+8,box.y+8,38,41},sd_active,accent);
+        else if(kind==HISTORY_CLOUD)cloud_cue((Rect){box.x+8,box.y+8,38,41},drive->downloading,!drive->transfer_paused,accent);
         else action_icon(box.x+13,box.y+13,3,glyph,accent);
         fit_label(box.x+58,box.y+8,box.w-233,2,ink,file);
         fit_label(box.x+58,box.y+33,when[0]?box.w-505:box.w-235,1,muted,route);
@@ -12240,10 +12294,12 @@ static void draw_dock_summary(const UiView *view)
             dock_mark_pixels(item.key,area,104,dock_summary_footer(dock_summary_height(view)).y-5);
             const bool fixed=item.key==view->notch_pinned;
             card(area,fixed||head+row==view->dock_transfer?accent:border,cream);
-            if(item.cloud)cloud_cue((Rect){area.x+7,area.y+3,25,35},item.tab==DOCK_DOWNLOADS,!item.paused&&!item.waiting,accent);
+            if(item.local_copy)sd_backup_cue((Rect){area.x+7,area.y+3,25,35},!item.paused&&!item.pause_requested&&!item.waiting,accent);
+            else if(item.cloud)cloud_cue((Rect){area.x+7,area.y+3,25,35},item.tab==DOCK_DOWNLOADS,!item.paused&&!item.waiting,accent);
             else action_icon(area.x+10,area.y+7,2,item.tab==DOCK_DOWNLOADS?ICON_TRAY:ICON_SEND,accent);
             fit_label(area.x+39,area.y+4,area.w-142,2,ink,item.name);
-            const char *verb=item.paused?cc_text(CC_TX_PAUSED_0753):item.waiting?cc_text(CC_TX_QUEUED_0405):item.reconnecting?cc_text(CC_TX_RECONNECTING_0857):item.tab==DOCK_DOWNLOADS?cc_text(CC_TX_RECEIVING_0853):item.percent<0?cc_text(CC_TX_QUEUED_0405):cc_text(CC_TX_UPLOADING_0999);
+            const char *verb=item.paused?cc_text(CC_TX_PAUSED_0753):item.waiting?cc_text(CC_TX_QUEUED_0405):item.reconnecting?cc_text(CC_TX_RECONNECTING_0857):
+                item.local_copy?cc_text(CC_TX_UP_SD_STAGE):item.tab==DOCK_DOWNLOADS?cc_text(CC_TX_RECEIVING_0853):item.percent<0?cc_text(CC_TX_QUEUED_0405):cc_text(CC_TX_UPLOADING_0999);
             if(item.percent>=0)snprintf(label_text,sizeof(label_text),"%s · %d%%",verb,item.percent>100?100:item.percent);
             else snprintf(label_text,sizeof(label_text),"%s",verb);
             fit_label(area.x+39,area.y+27,area.w-120,1,muted,label_text);
@@ -12546,7 +12602,8 @@ static void draw_dock_transfers(const UiView *view){
         const char *device_type=device&&(strstr(device,"Móvil")||strstr(device,"phone"))?"android":device&&strstr(device,"Drive")?"drive":"windows";
         for(size_t i=0;i<view->connection_count;++i)
             if(device&&!strcmp(device,view->connections[i].device.name))device_type=view->connections[i].device.type;
-        if(item.cloud)cloud_cue((Rect){r.x+9,r.y+9,38,39},item.tab==DOCK_DOWNLOADS,!item.paused&&!item.waiting,accent);
+        if(item.local_copy)sd_backup_cue((Rect){r.x+9,r.y+9,38,39},!item.paused&&!item.pause_requested&&!item.waiting,accent);
+        else if(item.cloud)cloud_cue((Rect){r.x+9,r.y+9,38,39},item.tab==DOCK_DOWNLOADS,!item.paused&&!item.waiting,accent);
         else node_badge((Rect){r.x+9,r.y+11,38,38},device_type,fill,accent);
         fit_label(r.x+55,r.y+6,r.w-70,2,ink,item.name);
         fit_label(r.x+55,r.y+26,r.w-70,1,muted,device?device:"");
@@ -12562,7 +12619,8 @@ static void draw_dock_transfers(const UiView *view){
         fit_label(r.x+12,r.y+68,353,1,ink,meta);
         snprintf(meta,sizeof(meta),"%s%s",cc_text(CC_TX_DESTINATION_0363),item.destination&&*item.destination?item.destination:cc_text(CC_TX_UNKNOWN_DESTINATION_0362));
         fit_label(r.x+375,r.y+68,385,1,ink,meta);
-        const char *state=item.paused?cc_text(CC_TX_PAUSED_0753):item.pause_requested?cc_text(CC_TX_PAUSING_0754):item.reconnecting?cc_text(CC_TX_RECONNECTING_0857):item.packing?cc_text(CC_TX_PREPARING_ZIP_0779):item.waiting?cc_text(CC_TX_QUEUED_0405):item.tab==DOCK_DOWNLOADS?cc_text(CC_TX_RECEIVING_0853):cc_text(CC_TX_SENDING_0413);
+        const char *state=item.paused?cc_text(CC_TX_PAUSED_0753):item.pause_requested?cc_text(CC_TX_PAUSING_0754):item.reconnecting?cc_text(CC_TX_RECONNECTING_0857):
+            item.waiting?cc_text(CC_TX_QUEUED_0405):item.local_copy?cc_text(CC_TX_UP_SD_STAGE):item.packing?cc_text(CC_TX_PREPARING_ZIP_0779):item.tab==DOCK_DOWNLOADS?cc_text(CC_TX_RECEIVING_0853):cc_text(CC_TX_SENDING_0413);
         if(item.bytes)file_browser_size(size,sizeof(size),item.bytes);else snprintf(size,sizeof(size),"%s",cc_text(CC_TX_SIZE_1016));
         if(item.elapsed)snprintf(elapsed,sizeof(elapsed),"%llu:%02llu",(unsigned long long)(item.elapsed/60000),(unsigned long long)(item.elapsed/1000%60));else snprintf(elapsed,sizeof(elapsed),"%s",cc_text(CC_TX_TIME_1022));
         if(item.bytes&&item.elapsed&&pct>=0){
@@ -12571,7 +12629,7 @@ static void draw_dock_transfers(const UiView *view){
             snprintf(speed,sizeof(speed),"~%s/s",rate_text);
         }else snprintf(speed,sizeof(speed),"%s",cc_text(CC_TX_SYMBOL_1252));
         unsigned source=(unsigned)(item.key>>60);
-        snprintf(meta,sizeof(meta),"%s  /  %s  /  %s",item.cloud||source==2||source==3?"Google Drive":"LAN",item.type&&*item.type?item.type:cc_text(CC_TX_FILE_0180),size);
+        snprintf(meta,sizeof(meta),"%s  /  %s  /  %s",item.local_copy?"SD":item.cloud||source==2||source==3?"Google Drive":"LAN",item.type&&*item.type?item.type:cc_text(CC_TX_FILE_0180),size);
         fit_label(r.x+12,r.y+90,355,1,muted,meta);
         snprintf(meta,sizeof(meta),"%s  /  %s  /  %s",state,elapsed,speed);fit_label(r.x+375,r.y+90,381,1,muted,meta);
         if(focus){
@@ -12595,7 +12653,10 @@ static void draw_dock_panel(const UiView *view)
     draw_notch_surface(detailed,detailed?dock_detail_extent(view):(int)dock_summary_height(view));
     n=ui_dock_tabs(view,tabs);
     if(view->dock_tab!=DOCK_ALERTS) {
-        const char *titles[]={cc_text(CC_TX_DEVICES_0426),cc_text(CC_TX_SENDS_0422),cc_text(CC_TX_DOWNLOADS_0358),cc_text(CC_TX_ALERTS_0196)};
+        const unsigned local=dock_local_backup_count(view);
+        const char *titles[]={cc_text(CC_TX_DEVICES_0426),
+            cc_text(local&&local==dock_count_for(view,DOCK_TRANSFERS)?CC_TX_BACKUPS_0899:CC_TX_SENDS_0422),
+            cc_text(CC_TX_DOWNLOADS_0358),cc_text(CC_TX_ALERTS_0196)};
         if(n>1){shortcut_id(dock_shoulder(n,false),CC_TX_L_1250);shortcut_id(dock_shoulder(n,true),CC_TX_R_1251);}
         for(unsigned i=0;i<n;++i) {
             Rect tab=dock_live_tab(i,n);
@@ -14112,6 +14173,19 @@ static unsigned draw_motions(SDL_Renderer *renderer, OSTime now)
             points[2]=(SDL_Rect){r.x+r.w/2-1,r.y-1,3,5};
             SDL_SetRenderDrawColor(renderer,m->color>>24,m->color>>16,m->color>>8,235);
             SDL_RenderFillRects(renderer,points,f>.85f?3:2);++draws;continue;
+        }
+        if(m->kind==MOTION_SD_DOWN){
+            /* A small highlight travels down the SD arrow shaft. The static
+               outline, contact pins and arrowhead are never obscured. */
+            const unsigned tick=ms%980u;
+            if(tick<780u){
+                int x=r.x+r.w/2,y=r.y+(int)(r.h*.40f)+(int)((r.h*.30f)*tick/780.f);
+                unsigned glow=tick<120?tick*220/120:tick>650?(780-tick)*220/130:220;
+                uint32_t light=icon_mix(m->color,ink,160);
+                SDL_SetRenderDrawColor(renderer,light>>24,light>>16,light>>8,(Uint8)glow);
+                SDL_RenderDrawLine(renderer,x,y-1,x,y+1);++draws;
+            }
+            continue;
         }
         if(m->kind==MOTION_CLOUD_DOWN || m->kind==MOTION_CLOUD_UP){
             SDL_Texture **stamp=&cloud_stamp[renderer==pad_renderer];

@@ -672,7 +672,7 @@ bool send_queue_snapshot(QueueView *view)
                 continue;
             }
             SendRow *row = &view->rows[view->count++];
-            *row = (SendRow){.batch = next->id, .target = j, .state = d->state,
+            *row = (SendRow){.batch = next->id, .target = j, .state = d->state,.local_copy=next->local_copy,
                              .progress = d->progress, .attempts = d->attempts, .bytes = next->transfer_bytes,
                              .receiver_failed=d->state==OFFERED&&d->receiver_failed,.interrupted=d->interrupted,.paused=d->paused,.pause_requested=d->pause_requested,.can_pause=d->state==QUEUED||d->can_pause,.priority=d->priority,
                              .elapsed_ms=d->started_at?OSTicksToMilliseconds((d->ended_at?d->ended_at:OSGetSystemTime())-d->started_at):0};

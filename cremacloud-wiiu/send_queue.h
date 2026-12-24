@@ -18,7 +18,7 @@ typedef struct {
     unsigned record_id;int64_t completed_at;
     unsigned attempts;
     uint64_t bytes, elapsed_ms, confirmed_bytes;
-    bool from_previous_session;
+    bool from_previous_session,local_copy; /* display-only route, never inferred from a LAN peer name */
     bool paused, pause_requested, can_pause, priority, interrupted,receiver_failed, can_retry, can_continue;
     unsigned short port;
     char error[220];
