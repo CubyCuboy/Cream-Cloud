@@ -1,6 +1,7 @@
 #include "restore_feedback.h"
 #include "cream_paths.h"
 #include "cloud_entrance.h"
+#include "workspace_slide.h"
 #include "appearance_theme.h"
 #include "wallpaper_render.h"
 #include "status_hud.h"
@@ -735,7 +736,13 @@ static Motion motion[16];
  * must never compete with the general 16-motion array and leave some behind. */
 static Rect cloud_skeletons[CLOUD_SKELETON_LIMIT];
 static unsigned cloud_skeleton_count;
-static bool cloud_entry_pending;
+static bool cloud_entry_pending, workspace_entry_pending;
+static WsRect workspace_painted_zone, workspace_transition_zone;
+static bool workspace_painted_ready, workspace_snapshot_valid,workspace_painted_drawer,workspace_painted_compact;
+static int workspace_painted_rail;
+static unsigned workspace_presented_elapsed;
+static uint32_t *workspace_previous;
+static int workspace_painted_route=-1, workspace_painted_page=-1;
 static OSTime focus_start, storage_reveal_start;
 static uint64_t storage_values_revealed;
 #endif
@@ -1580,6 +1587,9 @@ void ui_shutdown(void)
         rest_glyphs[output][kind]=(RestGlyph){0};
     }
     free(rest_art);rest_art=NULL;
+#ifndef CREAM_PERF_BASELINE
+    free(workspace_previous);workspace_previous=NULL;
+#endif
     free(previous_canvas);
     free(base_canvas);
     free(scroll_tile.bg);memset(&scroll_tile,0,sizeof(scroll_tile));
@@ -3106,6 +3116,7 @@ static int dock_peer_card_touch(const UiView *view,Rect r,unsigned row,int x,int
     return UI_NONE;
 }
 static int ui_touch_at(int x,int y,const UiView *view);
+static bool workspace_body_hit_blocked(int x,int y);
 static Rect up_action_rect(unsigned layer,unsigned i){
     if(layer==UPDATE_LAYER_OFFER)return i==4?(Rect){75,226,704,72}:(Rect){75+(int)(i%2)*357,350+(int)(i/2)*48,347,43};
     return (Rect){48+(int)(i%2)*384,layer==UPDATE_LAYER_DIAGNOSTICS?337+(int)(i/2)*45:332+(int)(i/2)*48,374,43};
@@ -3124,6 +3135,7 @@ int ui_touch(int x, int y, const UiView *view)
     if(view->setup.active)return setup_hit(view,x,y);
     if(update_view()->phase==UPDATE_READY)return update_page_touch(view,x,y);
     if(view->update_layer)return up_layer_hit(view->update_layer,x,y);
+    if(workspace_body_hit_blocked(x,y))return UI_NONE; /* destination controls are not visible yet */
     if(ui_scroll_handle_at(view,x,y))return UI_NONE; /* the visible rail owns its complete hit strip */
     if(ui_update_sheet(view))return update_page_touch(view,x,y); /* before drawer, notch, pan remap or another dialog */
     if(view->cloud && (drive_view()->restoring || drive_view()->restore_finished)){
@@ -12571,6 +12583,16 @@ static bool exit_map_animation;static int exit_clip_bottom;
 static int gpu_notch_goal,gpu_notch_from,gpu_notch_back_extent;
 static bool gpu_notch_pending_redraw;
 static unsigned transition_local;
+static bool workspace_body_hit_blocked(int x,int y)
+{
+#ifndef CREAM_PERF_BASELINE
+    return renderer&&transition_start&&(transition_local==3||transition_local==4||transition_local==CLOUD_ENTRANCE_TRANSITION)&&
+        x>=workspace_transition_zone.x&&x<workspace_transition_zone.x+workspace_transition_zone.w&&
+        y>=workspace_transition_zone.y&&y<workspace_transition_zone.y+workspace_transition_zone.h;
+#else
+    (void)x;(void)y;return false;
+#endif
+}
 static bool transition_full_film,transition_photo;
 static int notch_motion_from,notch_motion_to;
 static bool notch_motion_repaint;
@@ -13547,7 +13569,6 @@ static int page_id(const UiView *view)
     if (view->transfer.page != TRANSFER_NONE) return 6 + view->transfer.page;
     if (view->saved) {
         if (view->save_search) return 5;
-        if (!view->save_detail && saves_filter_busy()) return 13;
         return view->multi ? (view->save_detail ? 12 : 11) : view->save_detail ? 4 : 3;
     }
     if (view->cloud) {
@@ -13561,6 +13582,20 @@ static int page_id(const UiView *view)
     if (view->target) return 2;
     if (view->connections_open) return 14;
     return 0;
+}
+
+/* Logical route: independent of model loading and rail eligibility. */
+static int workspace_scene_route(const UiView *v)
+{
+    if(v->settings_open)return 7;
+    if(v->home)return 0;
+    if(v->connections_open)return 1;
+    if(v->history||v->sent_open||v->issues_open)return 6;
+    if(v->files_open)return 4;
+    if(v->gallery)return 5;
+    if(v->saved)return 3;
+    if(v->cloud_workspace&&v->cloud)return 2;
+    return -1;
 }
 
 static bool cloud_entrance_safe(const UiView *v)
@@ -13582,7 +13617,7 @@ bool ui_cloud_entrance_active(const UiView *view)
 static size_t page_focus(const UiView *view, int page)
 {
     if(view->update_layer)return 13000u+4*view->update_layer+view->update_choice;
-    if(view->workspace_nav)return 10000u+view->workspace_cursor;
+    /* The rail cursor is not document focus and cannot page its content. */
     if(view->settings_open && view->settings_page==UI_UPDATE_PAGE && !view->cache_page)
         return view->update_confirm?256+view->settings_selected:(size_t)update_view()->phase;
     if(view->settings_open && view->settings_page==UI_SAVE_LAYOUT_PAGE && !view->cache_page)
@@ -13949,7 +13984,8 @@ static bool present_online_modal(const UiView *view,bool redraw)
     transition_start=dock_started=notch_motion_started=gpu_notch_started=
         gpu_dock_tab_started=gpu_dock_exit_started=0;
 #ifndef CREAM_PERF_BASELINE
-    gpu_notch_pending_redraw=false;cloud_entry_pending=false;
+    gpu_notch_pending_redraw=false;cloud_entry_pending=workspace_entry_pending=false;
+    workspace_painted_ready=workspace_snapshot_valid=false;
 #endif
     motion_count=0;lan_motion.kind=LAN_MOTION_NONE;
     if(redraw||!have_frame||needs_buffers||!online_visual.visible||
@@ -14016,7 +14052,13 @@ static void draw_frame(const UiView *view, bool redraw)
        page fragments or CPU blend over hundreds of thousands of pixels. */
     const bool trash_edge=page!=last_page&&(page==CLOUD_TRASH_SCENE||last_page==CLOUD_TRASH_SCENE);
     if(cloud_entrance||trash_edge)transition_start=0;
-    bool change = !trash_edge && !cloud_entrance && !rest_change && !(page>=74&&page<=77&&last_page>=74&&last_page<=77) && (page != last_page || cards || folder_ready);
+    static int last_route=-1;int route=workspace_scene_route(view);
+    const bool section_changed=route!=last_route;
+    last_route=route;
+    if(section_changed || (view->workspace_nav||rail_motion.px))transition_start=0;
+    bool change = !section_changed && !view->workspace_nav && !rail_motion.px &&
+        !trash_edge && !cloud_entrance && !rest_change && !(page>=74&&page<=77&&last_page>=74&&last_page<=77) &&
+        (cards || folder_ready); /* OS screen has no immutable pair of GPU pages. */
     if (have_frame && change && !(notch_options&NOTCH_REDUCE_MOTION)) {
         if (!previous_canvas) previous_canvas = malloc(sizeof(canvas));
         if (!base_canvas) base_canvas = malloc(sizeof(canvas));
@@ -14536,7 +14578,8 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
     }
     unsigned elapsed = (unsigned)OSTicksToMilliseconds(now - transition_start);
     unsigned duration = transition_local==CLOUD_ENTRANCE_TRANSITION?CLOUD_ENTRANCE_MS:
-        transition_local==3 || transition_local==4 || transition_local==10 || transition_local==11 ? 180u : transition_cards || transition_panel ? 165u : 240u;
+        transition_local==3 || transition_local==4 ? WS_SLIDE_MS :
+        transition_local==10 || transition_local==11 ? 180u : transition_cards || transition_panel ? 165u : 240u;
     if (elapsed >= duration) {
         transition_start = 0;
         SDL_RenderCopy(renderer, texture, NULL, NULL);
@@ -14550,7 +14593,9 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
         SDL_GetTextureBlendMode(previous_texture,&blend);SDL_GetTextureAlphaMod(previous_texture,&alpha);
         SDL_SetTextureBlendMode(previous_texture,SDL_BLENDMODE_BLEND);
         SDL_SetTextureAlphaMod(previous_texture,(Uint8)cloud_entrance_old_alpha(elapsed));
-        SDL_RenderCopy(renderer,previous_texture,NULL,NULL);
+        SDL_Rect body={workspace_transition_zone.x,workspace_transition_zone.y,
+            workspace_transition_zone.w,workspace_transition_zone.h};
+        SDL_RenderCopy(renderer,previous_texture,body.w?&body:NULL,body.w?&body:NULL);
         SDL_SetTextureAlphaMod(previous_texture,alpha);SDL_SetTextureBlendMode(previous_texture,blend);
         return 2;
     }
@@ -14573,39 +14618,20 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
     if(compact_drawer && transition_local!=10 && (transition_local==1||transition_local==3||transition_local==5||transition_local==8||transition_local==9)){
         int end=zone.x+zone.w;zone.x=34;zone.w=end-34;
     }
-    if(transition_local==3){
-        /* A real vertical slide: the old and new page regions are disjoint.
-           Keep shared rail and the independently animated selection fixed. */
-        int left=compact_drawer?(rail_motion.px?rail_motion.px+DRAWER_GRIP_W:48):167;
-        zone=(SDL_Rect){left,74,WIDTH-left,HEIGHT-74};
+    if(transition_local==3 || transition_local==4){
+        /* One disjoint pair, fixed at the geometry of both retained
+           endpoints. The rail/grip and its selection are drawn only once. */
+        WsSlideFrame f=ws_slide_frame(workspace_transition_zone,transition_direction,elapsed);
         SDL_RenderCopy(renderer,texture,NULL,NULL);
-        int old_h=(int)(zone.h*(t*t*(3.f-2.f*t))),new_h=zone.h-old_h;
-        if(old_h>0){
-            SDL_Rect old=zone,at=zone;old.h=at.h=old_h;
-            if(transition_direction>0)old.y+=new_h;else at.y+=new_h;
-            SDL_RenderCopy(renderer,previous_texture,&old,&at);
+        if(f.old_dst.h>0){
+            SDL_Rect src={f.old_src.x,f.old_src.y,f.old_src.w,f.old_src.h},dst={f.old_dst.x,f.old_dst.y,f.old_dst.w,f.old_dst.h};
+            SDL_RenderCopy(renderer,previous_texture,&src,&dst);
         }
-        if(new_h>0){
-            SDL_Rect fresh=zone,at=zone;fresh.h=at.h=new_h;
-            if(transition_direction>0)at.y+=old_h;else fresh.y+=old_h;
-            SDL_RenderCopy(renderer,texture,&fresh,&at);
+        if(f.new_dst.h>0){
+            SDL_Rect src={f.new_src.x,f.new_src.y,f.new_src.w,f.new_src.h},dst={f.new_dst.x,f.new_dst.y,f.new_dst.w,f.new_dst.h};
+            SDL_RenderCopy(renderer,texture,&src,&dst);
         }
-        return 1+(old_h>0)+(new_h>0);
-    }
-    if(transition_local==4){
-        /* Android/desktop style page enter/exit: 16 logical pixels, native
-         * scale, ease-out and a dissolve. Paint shared chrome only once and
-         * never sample a former sidebar over the new active tab. */
-        int left=compact_drawer?(rail_motion.px?rail_motion.px+DRAWER_GRIP_W:48):167;
-        zone=(SDL_Rect){left,74,WIDTH-left,HEIGHT-74};SDL_RenderCopy(renderer,texture,NULL,NULL);
-        SDL_RenderSetClipRect(renderer,&zone);SDL_Rect dst=zone;
-        dst.y+=transition_direction*(int)(44.f*t*t);SDL_RenderCopy(renderer,texture,&zone,&dst);
-        SDL_BlendMode blend;Uint8 alpha;SDL_GetTextureBlendMode(previous_texture,&blend);
-        SDL_GetTextureAlphaMod(previous_texture,&alpha);SDL_SetTextureBlendMode(previous_texture,SDL_BLENDMODE_BLEND);
-        SDL_SetTextureAlphaMod(previous_texture,(Uint8)(255*t*t*(3.f-2.f*t)));
-        dst=zone;dst.y-=transition_direction*(int)(44.f*(1.f-t)*(1.f-t));
-        SDL_RenderCopy(renderer,previous_texture,&zone,&dst);SDL_SetTextureAlphaMod(previous_texture,alpha);
-        SDL_SetTextureBlendMode(previous_texture,blend);SDL_RenderSetClipRect(renderer,NULL);return 3;
+        return 1+(f.old_dst.h>0)+(f.new_dst.h>0);
     }
     if(transition_local==10){
         /* Move only the disappearing/appearing classic rail and crossfade
@@ -14721,6 +14747,26 @@ static void swap_scene_buffers(void)
         pad_texture = pad_previous;
         pad_previous = swap;
     }
+}
+
+/* One optional CPU copy for retargets. Normally use the existing native
+ * texture pair. A quick opposite/third selection freezes the last visible
+ * body before swapping and painting the latest target. */
+static bool workspace_transition_source(WsRect zone,bool interrupted)
+{
+    if(!workspace_previous)workspace_previous=malloc(sizeof(canvas));
+    if(!workspace_previous){workspace_snapshot_valid=false;workspace_transition_zone=zone;return !interrupted;}
+    if(interrupted && workspace_snapshot_valid && ws_same_zone(zone,workspace_transition_zone)){
+        if(transition_local==CLOUD_ENTRANCE_TRANSITION)
+            ws_freeze_dissolve(workspace_previous,canvas,WIDTH,zone,cloud_entrance_old_alpha(workspace_presented_elapsed));
+        else ws_freeze_slide(workspace_previous,canvas,WIDTH,zone,transition_direction,workspace_presented_elapsed);
+        SDL_Rect body={zone.x,zone.y,zone.w,zone.h};
+        bool ok=upload_scene_part(&body,workspace_previous+(size_t)zone.y*WIDTH+zone.x);
+        for(unsigned i=0;i<2;++i)if(shelf_scene[i].tv==texture)shelf_scene[i].valid=false;
+        if(!ok){workspace_snapshot_valid=false;return false;}
+    }else memcpy(workspace_previous,canvas,sizeof(canvas));
+    workspace_transition_zone=zone;workspace_snapshot_valid=true;
+    return true;
 }
 
 /* Draw a compact rounded fill as one batch on hardware. Reuse the same
@@ -15192,6 +15238,8 @@ static void gpu_frame(const UiView *view, bool redraw)
     last_layout=(int)compact_drawer;last_sim=view->notch_demo;
     if(present_online_modal(view,redraw))return;
     if(view->setup.active || view->update_layer || ui_update_sheet(view) || update_view()->phase==UPDATE_READY){
+        workspace_painted_ready=workspace_snapshot_valid=false;
+        workspace_entry_pending=cloud_entry_pending=false;transition_start=0;
         /* No prior notch/scroll transitions or live movie layer over the modal. */
         if(redraw || !have_frame || needs_buffers){draw_screen(view);update_scene();needs_buffers=false;}
         const OSTime painted=OSGetSystemTime();
@@ -15348,23 +15396,47 @@ static void gpu_frame(const UiView *view, bool redraw)
     if(!ui_live_target(view))gpu_clip_pacer=(ClipPacer){0};
     /* If a live notch takes over, the pending Cloud change belongs to its
        immutable-endpoint redraw queue, not an extra repaint mid-drawer. */
-    if(gpu_notch_started&&!notch_restart){gpu_notch_pending_redraw|=cloud_entry_pending;cloud_entry_pending=false;}
+    if(gpu_notch_started&&!notch_restart){
+        gpu_notch_pending_redraw|=cloud_entry_pending||workspace_entry_pending;
+        cloud_entry_pending=workspace_entry_pending=false;
+    }
     bool cloud_entry_started=false,workspace_entry_started=false;
+    int route=workspace_scene_route(view),route_page=page_id(view);
+    int eligible=ui_workspace_section(view);
+    WsRect zone=ws_zone(compact_drawer,rail_motion.px,DRAWER_GRIP_W,WIDTH,HEIGHT);
+    bool workspace_safe=have_frame && previous_texture && eligible>=0 && route>=0 &&
+        !layout_change&&!reset_output&&!warning_open&&!notch_changed&&!gpu_notch_started&&
+        !gpu_dock_tab_started&&!gpu_dock_exit_started&&!transfer_exit&&!notch&&!view->save_panel&&
+        !view->alerts_modal&&!view->offer_open&&!view->delete_dialog&&!view->cloud_account_open&&
+        !view->gallery_full&&!(view->gallery&&view->media_detail&&gallery_video())&&
+        !clip_now&&!was_clip_playing&&!(notch_options&NOTCH_REDUCE_MOTION);
+    bool workspace_same=workspace_painted_ready&&workspace_painted_compact==compact_drawer&&
+        workspace_painted_drawer==drawer_now&&workspace_painted_rail==rail_motion.px&&ws_same_zone(zone,workspace_painted_zone);
+    bool same_route=route==workspace_painted_route&&route_page==workspace_painted_page;
     const bool cloud_inflight=transition_start&&transition_local==CLOUD_ENTRANCE_TRANSITION;
-    const bool cloud_safe=cloud_entrance_safe(view)&&!layout_change&&!reset_output&&!warning_open&&
-        !notch_changed&&!gpu_notch_started&&!gpu_dock_tab_started&&!gpu_dock_exit_started&&!transfer_exit;
-    const unsigned cloud_elapsed=cloud_inflight?(unsigned)OSTicksToMilliseconds(start-transition_start):CLOUD_ENTRANCE_MS;
-    redraw=cloud_entrance_repaint(cloud_inflight,cloud_safe,cloud_elapsed,redraw,&cloud_entry_pending);
-    if(cloud_inflight&&(!cloud_safe||cloud_elapsed>=CLOUD_ENTRANCE_MS))transition_start=0;
+    const bool workspace_inflight=transition_start&&(transition_local==3||transition_local==4);
+    const bool cloud_safe=workspace_safe&&cloud_entrance_safe(view);
+    const unsigned visual_elapsed=transition_start?
+        (unsigned)OSTicksToMilliseconds(start>=transition_start?start-transition_start:0):WS_SLIDE_MS;
+    /* A new route must not be swallowed by a loading redraw. For same
+       route, retain both native endpoints; flush coalesced updates once. */
+    const bool retain=workspace_safe&&workspace_same&&same_route;
+    redraw=ws_repaint(workspace_inflight,retain,retain,visual_elapsed,WS_SLIDE_MS,redraw,&workspace_entry_pending);
+    redraw=cloud_entrance_repaint(cloud_inflight,cloud_safe&&retain,visual_elapsed,redraw,&cloud_entry_pending);
+    const bool interrupt=(workspace_inflight||cloud_inflight)&&redraw&&!same_route&&workspace_safe&&workspace_same;
+    const bool workspace_settled=(workspace_inflight||cloud_inflight)&&!interrupt&&
+       (!retain||(cloud_inflight&&!cloud_safe)||visual_elapsed>=(cloud_inflight?CLOUD_ENTRANCE_MS:WS_SLIDE_MS));
+    if(workspace_settled){
+        transition_start=0;workspace_snapshot_valid=false;
+        redraw=true; /* finish the exact native endpoint, then release updates */
+    }
     if(redraw && view) {
         if(!sc_frame_only || warning_open || transfer_exit){sc_plane.valid=false;sc_card_clear(false);}
         dock_panel_valid=false;
         int page=page_id(view);
         size_t focus=page_focus(view,page);
         static bool old_context=false,old_rail_focus=false,old_gallery_video=false;
-        static int old_section=-1;
-        const int section=ui_workspace_section(view);
-        const bool section_changed=section>=0 && old_section>=0 && section!=old_section;
+        const bool section_changed=workspace_painted_ready&&route>=0&&route!=workspace_painted_route;
         const bool rail_stable=!compact_drawer && !view->workspace_nav && !old_rail_focus;
         const bool context_edge=view->save_panel!=old_context;
         const bool context_move=view->save_panel && old_context && rail_stable && focus!=last_focus;
@@ -15373,40 +15445,61 @@ static void gpu_frame(const UiView *view, bool redraw)
         const bool saved_preview_change=page==68+UI_SAVE_LAYOUT_PAGE && page==last_page &&
             rail_stable && focus!=last_focus && !view->queue_open;
         const bool credit_sections=page>=74&&page<=77&&last_page>=74&&last_page<=77&&page!=last_page&&!view->queue_open;
-         const bool credit_move=page==75 && page==last_page && focus!=last_focus && !view->queue_open;
+        const bool credit_move=page==75 && page==last_page && !view->workspace_nav && !old_rail_focus &&
+            !rail_motion.px && focus!=last_focus && !view->queue_open;
         const bool filter_slide=media_grid_page_id(page) && media_grid_page_id(last_page) && page!=last_page;
         const bool media_page_move=page==last_page && media_grid_page_id(page) && rail_stable &&
             focus/MEDIA_GRID_PAGE!=last_focus/MEDIA_GRID_PAGE;
         const bool saved_grid_move=page==3 && page==last_page && rail_stable && !view->save_panel &&
             ui_saved_grid_active(view) && focus/SAVE_GRID_SLOTS!=last_focus/SAVE_GRID_SLOTS;
         const bool rest_change=page!=last_page && (page==80 || last_page==80);
-        const bool cloud_entry=page==CLOUD_WORKSPACE_SCENE&&last_page!=CLOUD_WORKSPACE_SCENE&&cloud_safe;
+        const bool cloud_entry=page==CLOUD_WORKSPACE_SCENE&&section_changed&&cloud_safe;
         const bool trash_edge=page!=last_page&&(page==CLOUD_TRASH_SCENE||last_page==CLOUD_TRASH_SCENE);
         if(trash_edge)transition_start=0;
-        const bool regular_slide=(page!=last_page || section_changed) && !trash_edge && !rest_change && page!=13 && last_page!=13 && !notch && !view->save_panel;
+        /* Async Drive pages/filter completion are not route navigation. */
+        const bool regular_slide=(section_changed || (page!=last_page&&route!=2)) && !trash_edge && !rest_change &&
+            workspace_safe && workspace_same;
         const bool cards=page==last_page && (page==3 || page==4 || page==11 || page==12) && focus!=last_focus &&
-            !view->save_panel && rail_stable && (page!=3 || !ui_saved_grid_active(view));
+            !view->save_panel && rail_stable && !saves_filter_busy() && (page!=3 || !ui_saved_grid_active(view));
         const bool film_move=page==46 && page==last_page && rail_stable && focus!=last_focus && view->media_detail && !view->media_info;
         const bool folder=page==53 && page==last_page && view->file_content_revision!=last_file_content;
-        if(!warning_open && !view->alerts_modal && !gpu_notch_started && !gpu_dock_tab_started && !gpu_dock_exit_started && !notch && have_frame && previous_texture && !context_edge &&
-           !(notch_options&NOTCH_REDUCE_MOTION) && (context_move||filter_slide||regular_slide||cards||folder||film_move||saved_preview_change||media_page_move||saved_grid_move||credit_move)){
+        const bool can_transition=!warning_open && !view->alerts_modal && !gpu_notch_started && !gpu_dock_tab_started &&
+            !gpu_dock_exit_started && !notch && have_frame && previous_texture && !context_edge &&
+            !(notch_options&NOTCH_REDUCE_MOTION) && !layout_change && !workspace_settled;
+        bool wanted=can_transition && (context_move||filter_slide||regular_slide||cards||folder||film_move||saved_preview_change||media_page_move||saved_grid_move||credit_move);
+        /* Section change outranks any local page/focus rule. */
+        unsigned kind=cloud_entry?CLOUD_ENTRANCE_TRANSITION:section_changed&&regular_slide?3:credit_sections||credit_move?11:saved_preview_change?7:media_page_move?9:saved_grid_move?8:film_move?6:filter_slide?1:context_move?2:settings_slide?4:cards&&page==3?5:regular_slide?3:0;
+        const bool body_motion=kind==3||kind==4||kind==CLOUD_ENTRANCE_TRANSITION;
+        if((body_motion&&(!workspace_safe||!workspace_same))||(interrupt&&!body_motion))wanted=false;
+        if(wanted&&body_motion&&!workspace_transition_source(zone,interrupt))wanted=false;
+        if(wanted){
             swap_scene_buffers();transition_start=start;
             transition_cards=cards;transition_panel=folder;
             transition_full_film=view->gallery_full;
             transition_photo=film_move && !old_gallery_video && !gallery_video();
-            transition_local=cloud_entry?CLOUD_ENTRANCE_TRANSITION:credit_sections||credit_move?11:saved_preview_change?7:media_page_move?9:saved_grid_move?8:film_move?6:filter_slide?1:context_move?2:settings_slide?4:cards&&page==3?5:regular_slide?3:0;
-            cloud_entry_started=cloud_entry;workspace_entry_started=transition_local==3;
-            const bool forward=section_changed?section<old_section:
+            transition_local=kind;
+            if(!body_motion)workspace_snapshot_valid=false;
+            cloud_entry_started=kind==CLOUD_ENTRANCE_TRANSITION;workspace_entry_started=transition_local==3||transition_local==4;
+            const bool forward=body_motion?ws_direction(workspace_painted_route,route,last_page,page)>0:
                 (cards||context_move||media_page_move||saved_grid_move||film_move||saved_preview_change||credit_move?focus>last_focus:page>last_page);
             transition_direction=forward?1:-1;
-        } else if(!have_frame || notch_changed || context_edge || rest_change || (notch_options&NOTCH_REDUCE_MOTION))transition_start=0;
+        }else if(!have_frame || notch_changed || context_edge || rest_change || !same_route ||
+                 (notch_options&NOTCH_REDUCE_MOTION)){
+            transition_start=0;workspace_snapshot_valid=false;
+        }
         if(layout_change && have_frame && previous_texture && !(notch_options&NOTCH_REDUCE_MOTION) &&
-           !view->notch_demo && !view->queue_open && !view->alerts_modal){
-            if(!transition_start)swap_scene_buffers();transition_start=start;transition_local=10;
-            transition_cards=transition_panel=false;
+            !view->notch_demo && !view->queue_open && !view->alerts_modal){
+            swap_scene_buffers();transition_start=start;transition_local=10;
+            transition_cards=transition_panel=false;workspace_entry_started=true;
         }
         if(page!=last_page || focus!=last_focus)focus_start=start;
-        old_section=section;last_page=page;last_focus=focus;last_file_content=view->file_content_revision;old_context=view->save_panel;old_rail_focus=view->workspace_nav;old_gallery_video=page==46 && gallery_video();
+        workspace_painted_route=route;workspace_painted_page=page;
+        workspace_painted_zone=zone;workspace_painted_drawer=drawer_now;
+        workspace_painted_compact=compact_drawer;workspace_painted_rail=rail_motion.px;
+        workspace_painted_ready=eligible>=0&&route>=0&&!notch&&!view->alerts_modal&&!warning_open&&!view->offer_open&&
+            !view->delete_dialog&&!view->gallery_full&&!view->save_panel&&!view->cloud_account_open&&
+            !(view->gallery&&view->media_detail&&gallery_video())&&!clip_now;
+        last_page=page;last_focus=focus;last_file_content=view->file_content_revision;old_context=view->save_panel;old_rail_focus=view->workspace_nav;old_gallery_video=page==46 && gallery_video();
         gpu_clip_picture=(Rect){0};
         gpu_clip_build=!gpu_clip_failed && view->gallery && view->media_detail &&
             !view->gallery_filter_nav && !view->media_info && !view->resting && !view->queue_open &&
@@ -15449,9 +15542,12 @@ static void gpu_frame(const UiView *view, bool redraw)
     if(close_depart&&gpu_lan_close_exit_started)gpu_lan_close_exit_started=notch_present;
     const OSTime scene_now=(cloud_entry_started||workspace_entry_started)?transition_start:start;
     const bool cloud_dissolving=transition_start&&transition_local==CLOUD_ENTRANCE_TRANSITION;
+    const bool body_sliding=transition_start&&(transition_local==3||transition_local==4);
+    const bool body_moving=cloud_dissolving||body_sliding;
+    if(body_moving)workspace_presented_elapsed=(unsigned)OSTicksToMilliseconds(scene_now>=transition_start?scene_now-transition_start:0);
     unsigned draws = gpu_notch_started ? composite_notch(renderer,texture,previous_texture,notch_present) :
                     gpu_dock_tab_started ? composite_dock_tab(renderer,texture,previous_texture,start):
-                                  copy_scene(renderer,texture,previous_texture,scene_now) + (cloud_dissolving?0:draw_motions(renderer,start));
+                                  copy_scene(renderer,texture,previous_texture,scene_now) + (body_moving?0:draw_motions(renderer,start));
     if(!gpu_notch_started&&!gpu_dock_tab_started){
         draws+=draw_cloud_skeletons(renderer,view,scene_now);
         if(!transition_start)draw_cloud_trash_motion(renderer,view,OSTicksToMilliseconds(notch_present));
@@ -15459,13 +15555,13 @@ static void gpu_frame(const UiView *view, bool redraw)
     draws += dock_exit_layer(renderer,texture,previous_texture,gpu_notch_started?notch_present:start);
     draws += draw_lan_close_exit(renderer,previous_texture,notch_present);
     if(!view->alerts_modal && !(compact_drawer&&view->workspace_nav)){
-        if(!gpu_notch_started)draws+=draw_lan_motion(renderer,start);
-        draws+=draw_photo_output(renderer,view,start);
+        if(!gpu_notch_started&&!body_moving)draws+=draw_lan_motion(renderer,start);
+        if(!body_moving)draws+=draw_photo_output(renderer,view,start);
     }
     if(!selected_early && gpu_clip_picture.w)video_present_picture();
     unsigned visible_clip=draw_gpu_clip(renderer);
     draws += visible_clip + draw_gpu_clip_progress(renderer,view,start);
-    if(!view->alerts_modal && !(compact_drawer&&view->workspace_nav))draws += draw_settings_music_meter(renderer,view) + draw_rest_wave(renderer,view);
+    if(!body_moving&&!view->alerts_modal && !(compact_drawer&&view->workspace_nav))draws += draw_settings_music_meter(renderer,view) + draw_rest_wave(renderer,view);
     draws+=draw_nav_led(renderer,view,notch_present);
     if(!transition_start&&!gpu_notch_started&&!gpu_dock_tab_started)draws+=draw_shared_scroll(renderer,view);
     draw_clock_layer(renderer,view,start);
@@ -15480,7 +15576,7 @@ static void gpu_frame(const UiView *view, bool redraw)
         if (reset_output) clear_output(pad_renderer);
         draws += gpu_notch_started ? composite_notch(pad_renderer,pad_texture,pad_previous,notch_present) :
             gpu_dock_tab_started ? composite_dock_tab(pad_renderer,pad_texture,pad_previous,start):
-                              copy_scene(pad_renderer,pad_texture,pad_previous,scene_now) + (cloud_dissolving?0:draw_motions(pad_renderer,start));
+                              copy_scene(pad_renderer,pad_texture,pad_previous,scene_now) + (body_moving?0:draw_motions(pad_renderer,start));
         if(!gpu_notch_started&&!gpu_dock_tab_started){
             draws+=draw_cloud_skeletons(pad_renderer,view,scene_now);
             if(!transition_start)draw_cloud_trash_motion(pad_renderer,view,OSTicksToMilliseconds(notch_present));
@@ -15488,13 +15584,13 @@ static void gpu_frame(const UiView *view, bool redraw)
         draws += dock_exit_layer(pad_renderer,pad_texture,pad_previous,gpu_notch_started?notch_present:start);
         draws += draw_lan_close_exit(pad_renderer,pad_previous,notch_present);
         if(!view->alerts_modal && !(compact_drawer&&view->workspace_nav)){
-            if(!gpu_notch_started)draws+=draw_lan_motion(pad_renderer,start);
-            draws+=draw_photo_output(pad_renderer,view,start);
+            if(!gpu_notch_started&&!body_moving)draws+=draw_lan_motion(pad_renderer,start);
+            if(!body_moving)draws+=draw_photo_output(pad_renderer,view,start);
         }
         const unsigned pad_clip=draw_gpu_clip(pad_renderer);
         visible_clip|=pad_clip;
         draws += pad_clip + draw_gpu_clip_progress(pad_renderer,view,start);
-        if(!view->alerts_modal && !(compact_drawer&&view->workspace_nav))draws += draw_settings_music_meter(pad_renderer,view) + draw_rest_wave(pad_renderer,view);
+        if(!body_moving&&!view->alerts_modal && !(compact_drawer&&view->workspace_nav))draws += draw_settings_music_meter(pad_renderer,view) + draw_rest_wave(pad_renderer,view);
         draws+=draw_nav_led(pad_renderer,view,notch_present);
         if(!transition_start&&!gpu_notch_started&&!gpu_dock_tab_started)draws+=draw_shared_scroll(pad_renderer,view);
         draw_clock_layer(pad_renderer,view,start);

@@ -36,6 +36,8 @@ fixture=r"""
 #include <stdio.h>
 #include <string.h>
 #include "cloud_entrance.h"
+#include "workspace_slide.h"
+static WsRect workspace_transition_zone;
 typedef struct{int x,y,w,h;} Rect;
 typedef Rect SDL_Rect;
 typedef unsigned char Uint8;
@@ -66,7 +68,9 @@ static void SDL_RenderFillRects(SDL_Renderer *r,const SDL_Rect *boxes,int n){
  ++groups;rects=(unsigned)n;for(int i=0;i<n;i++)assert(boxes[i].w>0&&boxes[i].h>0);
 }
 static void SDL_RenderCopy(SDL_Renderer *r,SDL_Texture *t,const SDL_Rect*src,const SDL_Rect*dst){
- assert(!src&&!dst&&copies<2);copied[copies]=t;copied_alpha[copies++]=t->alpha;
+ assert(copies<2);
+ if(copies==0){assert(!src&&!dst);} else if(workspace_transition_zone.w){assert(src&&dst&&src->x==workspace_transition_zone.x&&src->y==workspace_transition_zone.y&&src->w==workspace_transition_zone.w&&src->h==workspace_transition_zone.h&&memcmp(src,dst,sizeof(*src))==0);}else assert(!src&&!dst);
+ copied[copies]=t;copied_alpha[copies++]=t->alpha;
 }
 static void SDL_GetTextureBlendMode(SDL_Texture*t,SDL_BlendMode*m){*m=t->blend;}
 static void SDL_GetTextureAlphaMod(SDL_Texture*t,Uint8*a){*a=t->alpha;}
@@ -100,6 +104,7 @@ int main(void){
   unsigned alpha=cloud_entrance_old_alpha(i);assert(alpha<=old);old=alpha;
  }
  assert(cloud_entrance_old_alpha(0)==255&&cloud_entrance_old_alpha(CLOUD_ENTRANCE_MS)==0);
+ workspace_transition_zone=ws_zone(false,0,46,854,480);
  copies=0;assert(composite(100)==2&&copies==2&&copied[0]==&a&&copied[1]==&b);
  assert(copied_alpha[0]==255&&copied_alpha[1]==cloud_entrance_old_alpha(100)&&b.alpha==255&&b.blend==0);
  for(unsigned i=0;i<16;++i)cloud_skeleton_block((Rect){100,100+i*5,40,8});
@@ -109,7 +114,7 @@ int main(void){
  compact_drawer=true;v.workspace_nav=true;assert(!draw_cloud_skeletons(renderer,&v,300)&&groups==1);
  v.workspace_nav=false;v.alerts_modal=true;assert(!draw_cloud_skeletons(renderer,&v,400)&&groups==1);
  v.alerts_modal=false;notch_options=NOTCH_REDUCE_MOTION;assert(!draw_cloud_skeletons(renderer,&v,500)&&groups==1);
- puts("Cloud: stable requested workspace, full-screen two-texture entrance, one batch of all 16 skeleton shapes, deferred repaint and modal fences.");
+ puts("Cloud: stable requested workspace, single two-texture workspace entrance, one batch of all 16 skeleton shapes, deferred repaint and modal fences.");
 }
 """
 with tempfile.TemporaryDirectory() as td:
