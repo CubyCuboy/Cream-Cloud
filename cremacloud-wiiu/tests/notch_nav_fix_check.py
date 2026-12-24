@@ -18,12 +18,13 @@ assert 'const uint32_t glyph=ticket.legend' in u
 assert 'hud_ring_fraction(out,rest_hold_button.x+rest_hold_button.w/2,rest_hold_button.y+17,17,view->rest_arc_progress' in u
 assert 'rest_gpu_arc!=view->rest_arc_progress' in u
 assert 'const bool update_keys=ui_update_sheet(layout)' in m
-assert 'WPAD_BUTTON_1) buttons |= update_keys?VPAD_BUTTON_L:VPAD_BUTTON_X' in m
-assert 'WPAD_BUTTON_2) buttons |= ((update_keys' in m and 'layout->update_layer==UPDATE_LAYER_OFFER)?VPAD_BUTTON_R:VPAD_BUTTON_Y' in m
+assert 'WPAD_BUTTON_1) buttons |= layout->lan_ip_open?VPAD_BUTTON_Y:update_keys?VPAD_BUTTON_L:VPAD_BUTTON_X' in m
+assert 'WPAD_BUTTON_2) buttons |= (layout->lan_ip_open||archive_key)?VPAD_BUTTON_PLUS:' in m and 'layout->update_layer==UPDATE_LAYER_OFFER)?VPAD_BUTTON_R:VPAD_BUTTON_Y' in m
 handler=cut(m,'if (view.connections_open && !view.lan_ip_open && !view.target && !view.queue_open && !view.settings_open &&','lan_detail_done: ;')
 assert 'lan_screen_command(hit,(buttons&VPAD_BUTTON_X)!=0,' in handler
 assert 'remote_current&&(buttons&VPAD_BUTTON_Y)' in handler
-assert 'UI_NONE,UI_SEARCH,UI_TEST_ALL,UI_DROP_LINK' in handler
+assert 'lan_focus_command(view.lan_action,active)' in handler
+assert 'lan_focus_step(view.lan_action' in handler and 'archive_key=layout->history' in m
 body=cut(handler,'} else if (hit == UI_TEST_ALL) {','} else if (view.connection_selected < count')
 assert 'connection_queue_probe(outbound,&view.connections[i].device,false)' in body
 assert 'hit=UI_NONE;buttons=0;' in body and 'start_scan(' not in body and 'UI_SEARCH' not in body
@@ -32,7 +33,7 @@ source=r"""
 #include <assert.h>
 #include <stdbool.h>
 #include "smooth_ring.h"
-enum{UI_NONE=-1,UI_SEARCH=-2,UI_TEST_ALL=-3,UI_STOP=-4,UI_HOST=-5};
+enum{UI_NONE=-1,UI_SEARCH=-2,UI_TEST_ALL=-3,UI_STOP=-4,UI_HOST=-5,UI_DROP_LINK=-6,UI_LAN_IP=-7,UI_LAN_SHOW_IP=-8};
 #include "lan_screen_input.h"
 int main(void){
     /* Device presence cannot change the command. X remains test, not find. */
@@ -45,6 +46,15 @@ int main(void){
     assert(lan_screen_command(UI_NONE,false,false,true,true)==UI_STOP);
     assert(lan_screen_command(UI_NONE,false,false,true,false)==UI_HOST);
     assert(lan_screen_command(UI_NONE,false,false,false,false)==UI_NONE);
+    /* Both host and manual IP remain reachable with zero devices. */
+    unsigned focus=4,mask=0;
+    for(unsigned i=0;i<7;++i){mask|=1u<<focus;focus=lan_focus_step(focus,1,0,0,false,false,false);}
+    assert(mask==((1u<<4)|(1u<<1)|(1u<<5)|(1u<<6)));
+    assert(lan_focus_command(4,false)==UI_HOST&&lan_focus_command(4,true)==UI_STOP);
+    assert(lan_focus_command(5,false)==UI_LAN_IP);
+    focus=4;mask=0;
+    for(unsigned i=0;i<7;++i){mask|=1u<<focus;focus=lan_focus_step(focus,1,0,2,true,true,true);}
+    assert(mask==0x3f && !(mask&(1u<<6)));
     unsigned distinct=0,last=0;
     for(unsigned f=1;f<=CC_RING_UNITS;f++){
        unsigned n=cc_ring_vertices(f);assert(n>=1&&n<=72&&n>=last);

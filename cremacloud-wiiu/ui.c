@@ -245,13 +245,21 @@ static Rect lan_map_card(size_t slot) { return (Rect){slot%2?609:175,145+(int)(s
 static Rect lan_map_peer_ip(Rect r){return (Rect){r.x+7,r.y+r.h-31,103,26};}
 static Rect lan_map_peer_action(Rect r){return (Rect){r.x+114,r.y+r.h-31,r.w-121,26};}
 static Rect lan_detail_back(void){return pane_rect(compact_drawer,(Rect){168,442,102,31});}
-static Rect lan_detail_test(void){return pane_rect(compact_drawer,(Rect){570,442,270,31});}
+static Rect lan_detail_test(void){return pane_rect(compact_drawer,(Rect){406,442,202,31});}
+static Rect lan_detail_drop(void){return pane_rect(compact_drawer,(Rect){615,442,225,31});}
+static Rect lan_detail_prev(void){return pane_rect(compact_drawer,(Rect){702,390,50,26});}
+static Rect lan_detail_next(void){return pane_rect(compact_drawer,(Rect){765,390,59,26});}
 static bool lan_detail_same(const LanServer *a,const LanServer *b){
     return a->port==b->port&&a->client_only==b->client_only&&!strcmp(a->host,b->host)&&!strcmp(a->name,b->name)&&!strcmp(a->type,b->type);
 }
 static const UiConnection *lan_detail_connection(const UiView *view){
     for(size_t i=0;i<view->connection_count;++i)if(lan_detail_same(&view->connections[i].device,&view->lan_detail_peer))return &view->connections[i];
     return NULL;
+}
+bool ui_lan_detail_peer(const UiView *view,LanServer *peer){
+    const UiConnection *link=lan_detail_connection(view);
+    if(!link||!peer)return false;
+    *peer=link->device;return true;
 }
 static Rect lan_map_action_for(Rect r,bool private_ip){
     return private_ip?(Rect){r.x+7,r.y+r.h-31,r.w-14,26}:lan_map_peer_action(r);
@@ -2877,7 +2885,7 @@ static Rect key_rect_for(const UiView *view,size_t key)
 
 size_t ui_move_key(const UiView *view, int dx, int dy)
 {
-    size_t best = view->key_selected;
+    size_t best = key_visible(view,view->key_selected)?view->key_selected:0;
     if (!dx && !dy) return best;
     Rect from = key_rect_for(view,best);
     int best_score = 1000000;
@@ -3529,8 +3537,8 @@ static int ui_touch_at(int x,int y,const UiView *view)
     if (!view->queue_open && !view->settings_open && view->history) {
         if(view->movement_open)return movement_touch(view,x,y);
         if(contains(history_archive,x,y))return UI_HISTORY_ARCHIVE;
-        if(contains(history_device_filter,x,y))return UI_HISTORY_FILTER_DEVICE;
-        if(contains(history_state_filter,x,y))return UI_HISTORY_FILTER_STATE;
+        if(ui_activity_filters_available(view)&&contains(history_device_filter,x,y))return UI_HISTORY_FILTER_DEVICE;
+        if(ui_activity_filters_available(view)&&contains(history_state_filter,x,y))return UI_HISTORY_FILTER_STATE;
         for(unsigned i=0;i<HISTORY_TAB_COUNT;++i)if(contains(history_tab_rect(i),x,y))return UI_HISTORY_TAB0-(int)i;
         if(contains(history_l,x,y))return UI_HISTORY_PREV;
         if(contains(history_r,x,y))return UI_HISTORY_NEXT;
@@ -3652,13 +3660,16 @@ static int ui_touch_at(int x,int y,const UiView *view)
         if(view->lan_detail_open){
             if(contains(lan_detail_back(),x,y))return UI_BACK;
             if(lan_detail_connection(view)&&contains(lan_detail_test(),x,y))return UI_LAN_DETAIL_TEST;
+            if(lan_detail_connection(view)&&contains(lan_detail_drop(),x,y))return UI_LAN_DETAIL_DROP;
+            if(view->lan_detail_ops_page&&contains(lan_detail_prev(),x,y))return UI_LAN_DETAIL_PREV;
+            if((size_t)(view->lan_detail_ops_page+1)*2<ui_lan_detail_ops_count(view)&&contains(lan_detail_next(),x,y))return UI_LAN_DETAIL_NEXT;
             return UI_NONE;
         }
         if (contains(pane_rect(compact_drawer,proto_lan_back),x,y)) return UI_BACK;
         if (contains(pane_rect(compact_drawer,proto_lan_find),x,y)) return UI_SEARCH;
         if (contains(pane_rect(compact_drawer,proto_lan_ip),x,y)) return UI_LAN_IP;
         if (!view->lan_private_ips && contains(pane_rect(compact_drawer,proto_lan_show_ip),x,y)) return UI_LAN_SHOW_IP;
-        if (contains(pane_rect(compact_drawer,proto_lan_probe_all),x,y)) return UI_TEST_ALL;
+        if (view->connection_count&&contains(pane_rect(compact_drawer,proto_lan_probe_all),x,y)) return UI_TEST_ALL;
         if (contains(pane_rect(compact_drawer,proto_lan_host),x,y)) return view->hosting || view->peer ? UI_STOP : UI_HOST;
         if (view->connection_selected<view->connection_count && contains(pane_rect(compact_drawer,proto_lan_drop),x,y)) return UI_DROP_LINK;
         size_t first = sc_index(lan_map_first(view->connection_selected));
@@ -4491,7 +4502,7 @@ static void focus_line(Rect rect)
 
 typedef enum { ICON_NONE, ICON_LAN, ICON_CLOUD, ICON_TRAY, ICON_GEAR, ICON_SEARCH, ICON_SAVE, ICON_PHOTO,
     ICON_COPY, ICON_SEND, ICON_BACK, ICON_CHECK, ICON_STOP, ICON_PLAY, ICON_INFO, ICON_TRASH, ICON_HOME,
-    ICON_PHONE, ICON_TABLET, ICON_GAMEPAD, ICON_DESKTOP, ICON_NETWORK, ICON_BELL, ICON_STYLUS, ICON_PALETTE, ICON_SPEAKER, ICON_FOLDER, ICON_MOTION, ICON_EMPTY_MEDIA, ICON_EMPTY_PHOTO, ICON_EMPTY_VIDEO, ICON_PAD_B, ICON_EYE, ICON_EYE_OFF, ICON_SUN, ICON_MOON, ICON_REPEAT, ICON_VIBRATE, ICON_UPDATE, ICON_LANGUAGE, ICON_WIIU_CONSOLE, ICON_MII, ICON_ACCOUNTS, ICON_ACCOUNT_PACK, ICON_SD_BACKUP, ICON_COUNT } Icon;
+    ICON_PHONE, ICON_TABLET, ICON_GAMEPAD, ICON_DESKTOP, ICON_NETWORK, ICON_BELL, ICON_STYLUS, ICON_PALETTE, ICON_SPEAKER, ICON_FOLDER, ICON_MOTION, ICON_EMPTY_MEDIA, ICON_EMPTY_PHOTO, ICON_EMPTY_VIDEO, ICON_PAD_B, ICON_EYE, ICON_EYE_OFF, ICON_SUN, ICON_MOON, ICON_REPEAT, ICON_VIBRATE, ICON_UPDATE, ICON_LANGUAGE, ICON_WIIU_CONSOLE, ICON_MII, ICON_ACCOUNTS, ICON_ACCOUNT_PACK, ICON_SD_BACKUP, ICON_FILE, ICON_ZIP, ICON_TXT, ICON_COUNT } Icon;
 
 static bool icon_circle(float x, float y, float cx, float cy, float radius)
 {
@@ -4628,6 +4639,22 @@ static bool action_glyph(Icon icon, float x, float y)
     case ICON_SAVE:
         return BOX(.14f,.12f,.86f,.88f,.10f) &&
             !BOX(.30f,.12f,.68f,.39f,.04f) && !BOX(.29f,.57f,.71f,.78f,.06f);
+    case ICON_FILE:
+    case ICON_ZIP:
+    case ICON_TXT: {
+        /* Folded page with distinct zipper/text/unknown interior.
+           Standard vector mask, not text or a pixel-art asset. */
+        const bool edge=LINE(.20f,.08f,.60f,.08f)||LINE(.60f,.08f,.81f,.29f)||
+            LINE(.81f,.29f,.81f,.90f)||LINE(.81f,.90f,.20f,.90f)||LINE(.20f,.90f,.20f,.08f)||
+            LINE(.60f,.08f,.60f,.29f)||LINE(.60f,.29f,.81f,.29f);
+        if(icon==ICON_ZIP)return edge||BOX(.45f,.12f,.54f,.65f,.02f)||
+            BOX(.37f,.21f,.48f,.27f,.01f)||BOX(.51f,.30f,.62f,.36f,.01f)||
+            BOX(.37f,.39f,.48f,.45f,.01f)||BOX(.51f,.48f,.62f,.54f,.01f)||
+            (BOX(.39f,.63f,.61f,.80f,.04f)&&!BOX(.46f,.68f,.54f,.74f,.02f));
+        if(icon==ICON_TXT)return edge||LINE(.32f,.43f,.69f,.43f)||LINE(.32f,.57f,.69f,.57f)||LINE(.32f,.71f,.59f,.71f);
+        return edge||icon_circle(x,y,.51f,.75f,.042f)||
+            LINE(.43f,.42f,.52f,.36f)||LINE(.52f,.36f,.61f,.44f)||LINE(.61f,.44f,.51f,.59f)||LINE(.51f,.59f,.51f,.64f);
+    }
     case ICON_SD_BACKUP:
         /* A chamfered SD card, with contacts and a downward arrow inside.
            Native supersampled strokes stay readable at 16, 24 and 32 px. */
@@ -4785,6 +4812,17 @@ static uint32_t theme_fill(uint32_t original,uint32_t hue)
 }
 static uint32_t theme_warning(void){return dark_mode?0xF3BC83FF:0x895105FF;}
 static uint32_t theme_error(void){return dark_mode?0xFFACA6FF:0xA12E29FF;}
+/* Semantic status uses readable content over a subtle red-tinted surface.
+   Keep the same contour/selection shape in every material. */
+static uint32_t error_surface(uint32_t base,bool focused)
+{
+    return icon_mix(base,theme_error(),focused?44:28);
+}
+static void semantic_status_card(Rect r,bool error,bool focused,uint32_t normal)
+{
+    card(r,error?(focused?theme_error():icon_mix(border,theme_error(),105)):(focused?accent:border),
+        error?error_surface(normal,focused):normal);
+}
 
 typedef struct { uint16_t x,y,width; uint8_t shade; } VisualRun;
 #include "theme_art.inc"
@@ -5519,7 +5557,13 @@ static void draw_search(const UiView *view)
                                      view->upload_prompt_step == 1 ? cc_text(CC_TX_NEXT_0040) :
                                      view->upload_prompt_step == 2 ? cc_text(CC_TX_UPLOAD_0041) :
                                      view->drive_rename_open ? cc_text(CC_TX_SAVE_0039) : cc_text(CC_TX_SEARCH_0038)};
-            shortcut_state(rect,view->lan_ip_open && key==UI_KEY_ERASE?cc_text(CC_TX_Y_DELETE_1129):actions[key-UI_KEY_LAYER],selected);
+            const char *action=actions[key-UI_KEY_LAYER];
+            if(view->lan_ip_open){
+                if(key==UI_KEY_ERASE)action=cc_text(view->wiimote_control?CC_TX_IP_REMOTE_ERASE:CC_TX_Y_DELETE_1129);
+                else if(key==UI_KEY_SUBMIT)action=cc_text(view->wiimote_control?CC_TX_IP_REMOTE_SEARCH:CC_TX_IP_PLUS_SEARCH);
+                else if(key==UI_KEY_SPACE&&view->wiimote_control)action=cc_text(CC_TX_IP_SPACE);
+            }
+            shortcut_state(rect,action,selected);
         } else {
             char text[2] = {key_char(view,key),0};
             card(rect,selected ? accent : border,selected ? beige : cream);
@@ -7119,75 +7163,119 @@ static void draw_notch_preview(const UiView *view);
 /* The archive is an Activity subpage, not a Settings document. All boxes use
    the same physical workspace transform for both drawing and hit targets. */
 static const Rect movement_back={168,441,100,32},movement_prev={282,441,66,32},movement_next={355,441,66,32},movement_clear={625,441,214,32};
-static Rect movement_row(unsigned i){return history_control((Rect){168,150+(int)i*83,671,74});}
+static const Rect movement_categories={168,137,386,36},movement_errors={563,137,276,36};
+enum { MOVEMENT_PITCH=80,MOVEMENT_VISIBLE=3 };
+static Rect movement_row(unsigned i){return history_control((Rect){168,182+(int)i*MOVEMENT_PITCH,671,74});}
+static size_t movement_selected(const UiView *v){return v->movement_page*3+v->movement_cursor;}
+static size_t movement_first(const UiView *v){const size_t i=movement_selected(v);return i>=2?i-2:0;}
 static int movement_touch(const UiView *v,int x,int y){
     if(contains(history_control(movement_back),x,y))return UI_BACK;
     if(v->movement_detail)return UI_NONE;
-    if(contains(history_control(movement_clear),x,y))return 2;
+    if(movement_count()&&contains(history_control(movement_clear),x,y))return 2;
     if(v->movement_confirm)return UI_NONE;
-    if(contains(history_control(movement_prev),x,y))return 0;
-    if(contains(history_control(movement_next),x,y))return 1;
-    for(unsigned i=0;i<3&&v->movement_page*3+i<movement_count();++i)
-        if(contains(movement_row(i),x,y))return 10+(int)i;
+    if(movement_count()&&contains(history_control(movement_categories),x,y))return 3;
+    if(movement_count()&&contains(history_control(movement_errors),x,y))return 4;
+    const size_t count=movement_count_filtered(v->movement_filter,v->movement_errors),selected=movement_selected(v);
+    if(selected&&contains(history_control(movement_prev),x,y))return 0;
+    if(selected+1<count&&contains(history_control(movement_next),x,y))return 1;
+    const size_t first=sc_index(movement_first(v));
+    for(unsigned i=0;i<=MOVEMENT_VISIBLE&&first+i<count;++i)
+        if(contains(movement_row(i),x,y))return 10+(int)(first+i);
     return UI_NONE;
 }
 static void movement_route(const MovementReceipt *m,char from[100],char to[100]){
     char unused[16];activity_peer_name(m->origin,from,100,unused);activity_peer_name(m->destination,to,100,unused);
-    if(!*from)snprintf(from,100,"%s",cc_text(CC_TX_LAN_DEVICE_0423));
-    if(!*to)snprintf(to,100,"%s",cc_text(CC_TX_LAN_DEVICE_0423));
+    if(!*from)snprintf(from,100,"%s",cc_text(CC_TX_ACT_NOT_LOGGED));
+    if(!*to)snprintf(to,100,"%s",cc_text(CC_TX_ACT_NOT_LOGGED));
 }
 static void movement_stamp(char out[36],int64_t date){
     time_t t=(time_t)date;struct tm local;
     if(t>0&&localtime_r(&t,&local))strftime(out,36,"%d/%m/%Y %H:%M:%S",&local);
     else snprintf(out,36,"%s",cc_text(CC_TX_NOT_RECORDED_0644));
 }
+static CcTextId movement_category_title(unsigned filter){
+    static const CcTextId names[]={CC_TX_ALL_1031,CC_TX_MOVEMENT_LAN_SENT,CC_TX_MOVEMENT_LAN_RECEIVED,
+        CC_TX_MOVEMENT_CLOUD_UP,CC_TX_MOVEMENT_CLOUD_DOWN};
+    return names[filter<MOVEMENT_CATEGORIES?filter:0];
+}
+static void movement_type_icon(Rect r,const MovementReceipt *m){
+    const uint32_t tone=m->failed?theme_error():accent;
+    if(!strcmp(m->channel,"Google Drive"))action_icon(r.x+11,r.y+9,4,ICON_CLOUD,tone);
+    else if(m->device_type[0])device_icon(r.x+11,r.y+9,m->device_type,tone,cream);
+    else if(!strcmp(m->channel,"LAN"))action_icon(r.x+11,r.y+9,4,ICON_LAN,tone);
+    else action_icon(r.x+11,r.y+9,4,ICON_FILE,tone);
+    if(m->general)action_icon(r.x+20,r.y+46,2,ICON_INFO,tone);
+    else action_icon(r.x+20,r.y+46,2,m->sent?ICON_SEND:ICON_TRAY,tone);
+}
 static void draw_movements(const UiView *v){
     draw_proto_shell(v,6);draw_notch(v);
     const int x=pane_x(compact_drawer,168),w=840-x;
     label(x+2,82,w-8,1,muted,cc_text(CC_TX_MOVEMENT_OLD));
     label(x,103,w-8,3,ink,cc_text(CC_TX_MOVEMENTS));
-    const size_t count=movement_count(),page=v->movement_page;
-    const size_t selected=page*3+v->movement_cursor;
+    const size_t total=movement_count(),count=movement_count_filtered(v->movement_filter,v->movement_errors);
+    const size_t selected=movement_selected(v)<count?movement_selected(v):count?count-1:0;
     if(v->movement_detail){
         MovementReceipt m;
-        Rect r={x,146,w,269};card(r,border,cream);
-        if(movement_read(selected,&m)){
+        Rect r={x,146,w,269};
+        if(movement_read_filtered(v->movement_filter,v->movement_errors,selected,&m)){
+            semantic_status_card(r,m.failed,false,cream);
             char from[100],to[100],size[40],stamp[36],elapsed[32];
             movement_route(&m,from,to);movement_stamp(stamp,m.finished);history_elapsed(elapsed,m.elapsed_ms);
             if(m.bytes)file_browser_size(size,sizeof(size),m.bytes);else snprintf(size,sizeof(size),"%s",cc_text(CC_TX_NO_RECORDED_SIZE_0975));
             fit_label(x+17,159,w-34,3,ink,m.name);
             static const CcTextId keys[]={CC_TX_SOURCE_0729,CC_TX_ACT_DESTINATION,CC_TX_ACT_CONNECTION,CC_TX_ACT_FINISH,CC_TX_ACT_DURATION,CC_TX_SIZE_1011,CC_TX_ACT_STATUS,CC_TX_ACT_ERROR};
-            const char *values[]={from,to,m.channel,stamp,elapsed,size,cc_text(m.sent?CC_TX_SENT_0412:CC_TX_RECEIVED_0850),cc_text(CC_TX_ACT_NOT_LOGGED)};
+            const char *values[]={from,to,m.channel,stamp,elapsed,size,cc_text(m.failed?CC_TX_ERROR_1216:m.sent?CC_TX_SENT_0412:CC_TX_RECEIVED_0850),cc_text(CC_TX_ACT_NOT_LOGGED)};
             const int col=(w-40)/2;
-            for(unsigned i=0;i<8;++i){int cx=x+17+(int)(i%2)*col,cy=199+(int)(i/2)*49;
+            for(unsigned i=0;i<(m.failed?6u:8u);++i){int cx=x+17+(int)(i%2)*col,cy=199+(int)(i/2)*49;
                 fit_label(cx,cy,col-10,1,muted,cc_text(keys[i]));
                 fit_label(cx,cy+16,col-10,2,ink,values[i]);}
-        }else fit_label(x+18,193,w-36,2,muted,cc_text(CC_TX_MOVEMENT_ERROR));
+            if(m.failed){
+                Rect error={x+14,343,w-28,60};semantic_status_card(error,true,false,cream);
+                fit_label(error.x+10,error.y+8,error.w-20,1,theme_error(),cc_text(CC_TX_ACT_ERROR));
+                cloud_wrap(error.x+10,error.y+22,error.w-20,1,ink,m.error[0]?m.error:cc_text(CC_TX_ACT_NOT_LOGGED),2);
+            }
+        }else {semantic_status_card(r,true,false,cream);fit_label(x+18,193,w-36,2,muted,cc_text(CC_TX_MOVEMENT_ERROR));}
         shortcut_id(history_control(movement_back),CC_TX_B_BACK_0208);return;
     }
-    if(!count)fit_label(x+16,213,w-32,2,muted,cc_text(CC_TX_MOVEMENT_EMPTY));
-    for(unsigned i=0;i<3&&page*3+i<count;++i){
-        MovementReceipt m;if(!movement_read(page*3+i,&m))continue;
-        Rect r=movement_row(i);card(r,i==v->movement_cursor?accent:border,i==v->movement_cursor?beige:cream);
-        action_icon(r.x+12,r.y+22,3,m.sent?ICON_SEND:ICON_TRAY,accent);
+    Rect filters[]={history_control(movement_categories),history_control(movement_errors)};
+    const char *labels[]={cc_text(movement_category_title(v->movement_filter)),
+        cc_text(v->movement_errors?CC_TX_MOVEMENT_ONLY_ERRORS:CC_TX_ACTIVITY_ALL_STATES)};
+    for(unsigned i=0;i<2;++i){
+        Rect r=filters[i];const bool focus=total&&v->movement_filter_focus==(int)i;
+        card(r,focus?accent:border,total?(focus?beige:cream):background);
+        fit_label(r.x+10,r.y+11,r.w-35,2,total?ink:muted,labels[i]);
+        if(total)draw_touch_chevron(r.x+r.w-14,r.y+r.h/2,true,accent);
+    }
+    const size_t first=sc_open(SC_HISTORY,(Rect){x,182,w,240},MOVEMENT_PITCH,1,MOVEMENT_VISIBLE,0,count,movement_first(v));
+    for(unsigned i=0;i<(unsigned)(MOVEMENT_VISIBLE+sc_extra)&&first+i<count;++i){
+        MovementReceipt m;if(!movement_read_filtered(v->movement_filter,v->movement_errors,first+i,&m))continue;
+        Rect r=sc_box(movement_row(i));const bool focus=first+i==selected&&v->movement_filter_focus<0;
+        semantic_status_card(r,m.failed,focus,focus?beige:cream);
+        movement_type_icon(r,&m);
         char route[256],from[100],to[100],stamp[36],elapsed[32],size[40],meta[126];
         movement_route(&m,from,to);
-        snprintf(route,sizeof(route),"%s > %s",from,to);
+        snprintf(route,sizeof(route),m.general?"%s":"%s > %s",m.general?m.channel:from,to);
         fit_label(r.x+56,r.y+9,r.w-260,2,ink,m.name);fit_label(r.x+56,r.y+34,r.w-260,1,muted,route);
         if(m.bytes)file_browser_size(size,sizeof(size),m.bytes);else snprintf(size,sizeof(size),"%s",cc_text(CC_TX_NO_RECORDED_SIZE_0975));
-        snprintf(meta,sizeof(meta),"%s / %s",m.channel,size);fit_label(r.x+56,r.y+53,r.w-260,1,muted,meta);
+        snprintf(meta,sizeof(meta),"%s / %s",m.channel,size);
+        fit_label(r.x+56,r.y+53,r.w-260,1,muted,m.failed&&m.error[0]?m.error:meta);
         const int right=r.x+r.w-195;
-        fit_label(right,r.y+9,185,1,accent,cc_text(m.sent?CC_TX_SENT_0412:CC_TX_RECEIVED_0850));
+        fit_label(right,r.y+9,185,1,m.failed?theme_error():accent,cc_text(m.failed?CC_TX_ERROR_1216:m.sent?CC_TX_SENT_0412:CC_TX_RECEIVED_0850));
         movement_stamp(stamp,m.finished);fit_label(right,r.y+32,185,1,ink,stamp);
         history_elapsed(elapsed,m.elapsed_ms);fit_label(right,r.y+53,185,1,muted,elapsed);
     }
+    sc_close();
+    if(!count)fit_label(x+16,240,w-32,2,muted,cc_text(total?CC_TX_ACTIVITY_FILTER_EMPTY:CC_TX_MOVEMENT_EMPTY));
     if(v->movement_confirm){Rect confirm=history_control((Rect){204,192,586,87});card(confirm,accent,beige);
         cloud_wrap(confirm.x+14,211,confirm.w-28,2,ink,cc_text(CC_TX_MOVEMENT_CONFIRM),2);}
-    else fit_label(x+1,407,w-8,1,muted,v->settings_notice[0]?v->settings_notice:cc_text(CC_TX_ACT_ARCHIVE_TIP));
     shortcut_id(history_control(movement_back),CC_TX_B_BACK_0208);
-    shortcut_state_id(history_control(movement_prev),CC_TX_L_1250,page>0);
-    shortcut_state_id(history_control(movement_next),CC_TX_R_1251,(page+1)*3<count);
-    shortcut_state_id(history_control(movement_clear),v->movement_confirm?CC_TX_CONFIRM_CLEANUP_0307:CC_TX_MOVEMENT_CLEAR,count>0);
+    if(selected)shortcut_id(history_control(movement_prev),CC_TX_L_1250);
+    if(selected+1<count)shortcut_id(history_control(movement_next),CC_TX_R_1251);
+    if(total)shortcut_state_id(history_control(movement_clear),v->movement_confirm?CC_TX_CONFIRM_CLEANUP_0307:CC_TX_MOVEMENT_CLEAR,v->movement_confirm);
+    Rect note=history_control((Rect){426,442,189,31});
+    char summary[80];
+    snprintf(summary,sizeof(summary),"%u / %u%s",count?(unsigned)(selected+1):0,(unsigned)count,movement_truncated()?" +":"");
+    fit_label(note.x+6,note.y+11,note.w-12,1,muted,v->settings_notice[0]?v->settings_notice:summary);
 }
 static void appearance_heading(int y,CcTextId caption)
 {
@@ -8713,7 +8801,7 @@ static void draw_queue_detail(const UiView *view, const SendRow *row)
 {
     char line[180];
     label(36, 95, 782, 3, ink, cc_text(CC_TX_TRANSFER_DETAILS_0367));
-    card((Rect){36, 139, 782, 240}, border, cream);
+    semantic_status_card((Rect){36,139,782,240},row->state==SEND_FAILED||row->receiver_failed,false,cream);
     if(row->local_copy)sd_backup_cue((Rect){748,145,56,47},sd_backup_active(row),accent);
     label(53, 155, row->local_copy?681:741, 2, ink, row->game);
     char safe_device[100],private_ip[16];activity_peer_name(row->device,safe_device,sizeof(safe_device),private_ip);
@@ -8847,8 +8935,10 @@ static void draw_issues(const UiView *view, bool dock)
         const TransferIssue *issue = &view->issues[matches[first+row]];
         Rect box = sc_box(queue_row(row));
         if (count > ROWS_SHOWN) box.w -= 15;
-        card(box,first+row == selected ? accent : border,cream);
-        uint32_t tone = tones[issue->direction];
+        const bool failed=issue->notice_error||issue->notice_kind==NC_REMOTE_FILE_FAIL||
+            issue->notice_kind==NC_RECEIVE_FAIL||issue->notice_kind==NC_SEND_FAIL||issue->notice_kind==NC_LINK||issue->notice_kind==NC_DRIVE;
+        semantic_status_card(box,failed,first+row==selected,cream);
+        uint32_t tone = failed?theme_error():tones[issue->direction];
         if (first+row == selected) {
             focus_line(box);
             add_motion((Rect){box.x+44,box.y+box.h-6,100,3},tone,MOTION_FOCUS);
@@ -9369,11 +9459,39 @@ static void node_badge(Rect r,const char *type,uint32_t surface,uint32_t tone)
 }
 
 static void mark_device_pixels(bool map,const LanServer *device,Rect r,int top,int end);
+/* Only disclose an operation when its recorded identity matches this peer.
+ * Current receive rows have no port but carry sender, host and device type;
+ * older receipts with missing/ambiguous identities remain in global History. */
+typedef struct {char name[160];const char *status;bool sent,error;} LanDetailOp;
+static size_t lan_detail_ops(const UiView *view,size_t pick,LanDetailOp *op)
+{
+    const LanServer *p=&view->lan_detail_peer;size_t n=0;
+    if(!lan_detail_connection(view))return 0;
+    for(size_t i=0;i<view->queue->count;++i){
+        const SendRow *row=&view->queue->rows[i];
+        if(row->local_copy||row->port!=p->port||strcmp(row->host,p->host)||strcmp(row->device,p->name)||strcmp(row->type,p->type))continue;
+        if(op&&n==pick){snprintf(op->name,sizeof(op->name),"%s",row->game);op->sent=true;
+            op->error=row->state==SEND_FAILED||row->receiver_failed;op->status=send_row_state(row);}
+        ++n;
+    }
+    if(view->offer_pending&&!strcmp(view->offer.address,p->host)&&!strcmp(view->offer.device,p->name)){
+        if(op&&n==pick){snprintf(op->name,sizeof(op->name),"%s",view->offer.file);op->sent=false;op->error=false;op->status=cc_text(CC_TX_WAITING_0406);}
+        ++n;
+    }
+    for(size_t i=0;i<lan_receive_count();++i){LanReceiveInfo row;
+        if(!lan_receive_at(i,&row)||strcmp(row.host,p->host)||strcmp(row.sender,p->name)||strcmp(row.type,p->type))continue;
+        if(op&&n==pick){snprintf(op->name,sizeof(op->name),"%s",row.name);op->sent=false;
+            op->error=false;op->status=cc_text(row.paused?CC_TX_PAUSED_0753:row.reconnecting?CC_TX_RECONNECTING_0857:CC_TX_RECEIVED_0850);}
+        ++n;
+    }
+    return n;
+}
+size_t ui_lan_detail_ops_count(const UiView *view){return lan_detail_ops(view,0,NULL);}
 static void draw_lan_detail(const UiView *view)
 {
     const UiConnection *link=lan_detail_connection(view);
     const LanServer *peer=&view->lan_detail_peer;
-    Rect r=pane_rect(compact_drawer,(Rect){168,141,672,268});
+    Rect r=pane_rect(compact_drawer,(Rect){168,94,672,330});
     const int x=r.x+18,w=r.w-36;
     card(r,border,cream);node_badge((Rect){x,r.y+18,52,54},peer->type,cream,accent);
     char name[100],ip[16],line[180];activity_peer_name(peer->name,name,sizeof(name),ip);
@@ -9383,28 +9501,57 @@ static void draw_lan_detail(const UiView *view)
     fit_label(x+67,r.y+53,w-70,2,link?ink:theme_error(),line);
     horizontal(x,r.y+87,w,border);
     const bool ip_open=!view->lan_private_ips&&peer->port==view->lan_peer_ip_port&&!strcmp(peer->host,view->lan_peer_ip_host);
-    if(ip_open)fit_label(x,r.y+100,w,2,muted,peer->host);
-    char when[32];when[0]=0;
     const OSTime now=OSGetSystemTime();
+    const int measured=link?(link->live_measured?link->status_ms:notch_measured(link)?link->probe_ms:-1):-1;
+    const unsigned bars=link&&measured>=0?connection_bars(link):0;
+    const int col=(w-16)/3,metric_y=r.y+100;
+    const char *titles[]={cc_text(CC_TX_LAN_DETAIL_PING),cc_text(CC_TX_LAN_DETAIL_SIGNAL),cc_text(CC_TX_LAN_DETAIL_CONNECTED)};
+    char ping[36],quality[36],duration[36],when[32]="";
+    if(measured>=0)snprintf(ping,sizeof(ping),"%d ms",measured);else snprintf(ping,sizeof(ping),"%s",cc_text(CC_TX_LAN_DETAIL_UNKNOWN));
+    if(bars)snprintf(quality,sizeof(quality),"%u/4",bars);else snprintf(quality,sizeof(quality),"%s",cc_text(CC_TX_LAN_DETAIL_UNKNOWN));
+    if(link&&link->connected_since&&(uint64_t)now>=link->connected_since){
+        const uint64_t seconds=OSTicksToMilliseconds(now-(OSTime)link->connected_since)/1000;
+        snprintf(duration,sizeof(duration),"%llu:%02u",(unsigned long long)(seconds/60),(unsigned)(seconds%60));
+    }else snprintf(duration,sizeof(duration),"%s",cc_text(CC_TX_LAN_DETAIL_UNKNOWN));
+    const char *values[]={ping,quality,duration};
+    for(unsigned i=0;i<3;++i){
+        const int cx=x+(int)i*(col+8);Rect metric={cx,metric_y,col,65};
+        card(metric,border,beige);
+        fit_label(cx+10,metric_y+9,col-20,1,muted,titles[i]);
+        fit_label(cx+10,metric_y+30,col-(i==1?52:20),2,ink,values[i]);
+        if(i==1)draw_connection_bars(cx+col-36,metric_y+50,bars);
+    }
+    /* Bars are an estimate from measured RTT, not fabricated radio RSSI. */
+    fit_label(x,metric_y+70,w,1,muted,cc_text(CC_TX_QUALITY_ESTIMATED_FROM_LATENCY_0245));
     if(link&&link->last_seen&&(uint64_t)now>=link->last_seen){
-        uint64_t elapsed=OSTicksToMilliseconds(now-(OSTime)link->last_seen);
+        const uint64_t elapsed=OSTicksToMilliseconds(now-(OSTime)link->last_seen);
         history_elapsed(when,elapsed?elapsed:1);
     }
     snprintf(line,sizeof(line),cc_text(CC_TX_LAN_DETAIL_SEEN),when[0]?when:cc_text(CC_TX_NO_RECORDED_TIME_0976));
-    fit_label(x,r.y+137,w,2,ink,line);
-    unsigned pending=0;
-    for(size_t i=0;i<view->queue->count;++i){const SendRow *row=&view->queue->rows[i];
-        if(row->port==peer->port&&!strcmp(row->host,peer->host)&&!strcmp(row->device,peer->name)&&
-           (row->state==QUEUED||row->state==PACKING||row->state==UPLOADING||row->state==RECONNECTING||row->state==OFFERED||row->can_continue))++pending;
+    fit_label(x,r.y+192,ip_open?w/2:w,1,muted,line);
+    if(ip_open)fit_label(x+w/2,r.y+192,w/2,1,muted,peer->host);
+    const size_t ops=ui_lan_detail_ops_count(view);
+    size_t page=view->lan_detail_ops_page;if(ops&&2*page>=ops)page=(ops-1)/2;
+    snprintf(line,sizeof(line),cc_text(CC_TX_LAN_DETAIL_OPS),(unsigned)ops);
+    fit_label(x,r.y+213,w,2,ink,line);
+    for(size_t i=0;i<2&&page*2+i<ops;++i){
+        LanDetailOp op;if(lan_detail_ops(view,page*2+i,&op)<=page*2+i)continue;
+        Rect row={x,r.y+238+(int)i*26,w,24};
+        semantic_status_card(row,op.error,false,beige);
+        action_icon(row.x+4,row.y+4,2,op.sent?ICON_SEND:ICON_TRAY,op.error?theme_error():accent);
+        fit_label(row.x+25,row.y+5,row.w-170,1,ink,op.name);
+        fit_label(row.x+row.w-139,row.y+5,130,1,op.error?theme_error():muted,op.status);
     }
-    if(view->offer_pending&&!strcmp(view->offer.address,peer->host)&&!strcmp(view->offer.device,peer->name))++pending;
-    for(size_t i=0;i<lan_receive_count();++i){LanReceiveInfo row;
-        if(lan_receive_at(i,&row)&&!strcmp(row.host,peer->host)&&!strcmp(row.sender,peer->name))++pending;
-    }
-    snprintf(line,sizeof(line),cc_text(CC_TX_LAN_DETAIL_PENDING),pending);fit_label(x,r.y+174,w,2,muted,line);
-    fit_label(x,r.y+209,w,1,muted,cc_text(CC_TX_LAN_DETAIL_TEST_HINT));
+    if(!ops)fit_label(x,r.y+251,w,1,muted,cc_text(CC_TX_LAN_DETAIL_NO_OPS));
+    if(page)shortcut_id(lan_detail_prev(),CC_TX_L_1250);
+    if((page+1)*2<ops)shortcut_id(lan_detail_next(),CC_TX_R_1251);
+    if(ops>2){snprintf(line,sizeof(line),"%u / %u",(unsigned)(page+1),(unsigned)((ops+1)/2));
+        fit_label(x,r.y+304,160,1,muted,line);}
     shortcut_id(lan_detail_back(),CC_TX_B_BACK_0208);
-    if(link)shortcut_id(lan_detail_test(),CC_TX_LAN_DETAIL_TEST);
+    if(link){
+        shortcut_state_id(lan_detail_test(),CC_TX_LAN_DETAIL_PROBE,view->lan_detail_action==0);
+        shortcut_state_id(lan_detail_drop(),CC_TX_LAN_DETAIL_DROP,view->lan_detail_action==1);
+    }
 }
 static void draw_connections(const UiView *view)
 {
@@ -9544,9 +9691,11 @@ static void draw_connections(const UiView *view)
         view->wiimote_control?(view->activity==UI_SCANNING?CC_TX_LAN_Y_CANCEL_SEARCH_3052:CC_TX_LAN_Y_SEARCH_3053):
         view->activity==UI_SCANNING?CC_TX_R_CANCEL_SEARCH_0834:CC_TX_R_FIND_DEVICES_0833,view->lan_action==1);
     shortcut_state_id(pane_rect(compact_drawer,proto_lan_ip),CC_TX_CONNECT_BY_IP_0295,view->lan_action==5);
-    shortcut_state_tinted(pane_rect(compact_drawer,proto_lan_probe_all),
+    if(view->connection_count)shortcut_state_tinted(pane_rect(compact_drawer,proto_lan_probe_all),
         cc_source(CC_TX_X_TEST_ALL_1121),cc_text(CC_TX_X_TEST_ALL_1121),view->lan_action==2,
         dark_mode?0x77A9FFFF:0x245DA3FF);
+    else {Rect disabled=pane_rect(compact_drawer,proto_lan_probe_all);card(disabled,border,background);
+        centered_notch_label(disabled.x+disabled.w/2,disabled.x+5,disabled.x+disabled.w-5,disabled.y+(disabled.h-7)/2,1,muted,cc_text(CC_TX_LAN_NO_PROBE));}
     if(view->connection_selected<view->connection_count)
         shortcut_state_id(pane_rect(compact_drawer,proto_lan_drop),CC_TX_DROP_YES,view->lan_action==3);
     shortcut_state_id(pane_rect(compact_drawer,proto_lan_host),view->hosting||view->peer?CC_TX_L_STOP_SERVER_0530:CC_TX_L_START_SERVER_0531,view->lan_action==4);
@@ -10332,7 +10481,17 @@ static void draw_gallery_viewer(const UiView *view,const MediaItem *item)
     const Rect box=player?gallery_video_layout(false).picture:gallery_photo_area(view,pair);
     const Rect picture={box.x+5,box.y+5,box.w-10,box.h-10};
     const bool sound=player && !strncmp(media_mime(item->name),"audio/",6);
-    if(!capture_photo && !sound)card(box,border,icon_mix(cream,background,28));
+    if(!capture_photo && !sound){
+        /* The photo's visible pixels determine its frame. Keep the shared
+           viewport and aspect ratio; shrink only the surplus surrounding
+           card. The live movie path and its fixed layout remain unchanged. */
+        Rect frame=box;
+        if(!player&&pixels&&w&&h){
+            const Rect fitted=gallery_fit(picture,w,h);
+            frame=(Rect){fitted.x-5,fitted.y-5,fitted.w+10,fitted.h+10};
+        }
+        card(frame,border,icon_mix(cream,background,28));
+    }
     const VideoStatus state=video_status();
     if(capture_photo)gallery_capture_picture(view,box);
     else if(player && gallery_clip_picture(picture)){}
@@ -10479,6 +10638,11 @@ static bool activity_match(const UiView *view,size_t raw)
     }
     return true;
 }
+bool ui_activity_filters_available(const UiView *view)
+{
+    /* Filtered zero is NOT the same as an empty underlying tab. */
+    return ui_history_count(view)>0;
+}
 size_t ui_activity_count(const UiView *view)
 {
     size_t count=ui_history_count(view);
@@ -10497,6 +10661,7 @@ size_t ui_activity_ordinal(const UiView *view,size_t filtered)
 }
 void ui_activity_cycle_filter(UiView *view,bool state)
 {
+    if(!ui_activity_filters_available(view))return;
     if(state)view->activity_state_filter=(view->activity_state_filter+1)%ACT_STATES;
     else {
         char next[100]="";const size_t count=ui_history_count(view);
@@ -10525,6 +10690,27 @@ bool ui_history_toggle_ip(UiView *v,size_t ordinal){
     for(unsigned i=0;i<12;++i)if(v->activity_ips[i]==key){v->activity_ips[i]=0;return true;}
     v->activity_ips[(v->activity_ip_slot++)%12]=key;return true;
 }
+bool ui_activity_focus_available(const UiView *view,int focus)
+{
+    if(focus==0||focus==1)return ui_activity_filters_available(view);
+    if(focus==2)return true; /* Archive never depends on current rows. */
+    if(!ui_activity_count(view))return false;
+    const size_t raw=ui_activity_ordinal(view,view->activity_cursor);
+    if(focus==3)return view->activity_tab==HISTORY_SENT?ui_activity_continue_available(view,raw):
+        ui_history_control_available(view,raw,ui_history_paused(view,raw)?TRANSFER_RESUME:TRANSFER_PAUSE);
+    if(focus==4)return ui_history_control_available(view,raw,TRANSFER_PRIORITIZE);
+    if(focus==5)return ui_history_control_available(view,raw,TRANSFER_CANCEL);
+    return false;
+}
+int ui_activity_focus_hit(const UiView *view,int focus)
+{
+    if(!ui_activity_focus_available(view,focus))return UI_NONE;
+    if(focus==2)return UI_HISTORY_ARCHIVE;
+    if(focus==3)return view->activity_tab==HISTORY_SENT?UI_HISTORY_CONTINUE:UI_HISTORY_PAUSE;
+    if(focus==4)return UI_HISTORY_PRIORITY;
+    if(focus==5)return UI_HISTORY_CANCEL;
+    return focus==1?UI_HISTORY_FILTER_STATE:UI_HISTORY_FILTER_DEVICE;
+}
 static void history_elapsed(char out[32],uint64_t elapsed_ms)
 {
     if(!elapsed_ms){snprintf(out,32,cc_text(CC_TX_NO_RECORDED_TIME_0976));return;}
@@ -10547,9 +10733,11 @@ static void draw_activity(const UiView *view)
     label(pane_x(compact_drawer,169),101,272,3,ink,cc_text(CC_TX_ACTIVITY_0139));
     Rect filter_cards[]={history_device_filter,history_state_filter};
     const char *filter_names[]={view->activity_device_filter[0]?view->activity_device_filter:cc_text(CC_TX_ACTIVITY_ALL_DEVICES),cc_text(activity_state_title(view->activity_state_filter))};
-    for(unsigned f=0;f<2;++f){Rect r=filter_cards[f];bool focus=view->activity_filter_focus==(int)f;
-        card(r,focus?accent:border,focus?beige:cream);
-        fit_label(r.x+8,r.y+12,r.w-29,1,ink,filter_names[f]);fit_label(r.x+r.w-18,r.y+12,16,1,accent,">");
+    const bool filters_enabled=ui_activity_filters_available(view);
+    for(unsigned f=0;f<2;++f){Rect r=filter_cards[f];bool focus=filters_enabled&&view->activity_filter_focus==(int)f;
+        card(r,focus?accent:border,filters_enabled?(focus?beige:cream):background);
+        fit_label(r.x+8,r.y+12,r.w-29,1,filters_enabled?ink:muted,filter_names[f]);
+        if(filters_enabled)fit_label(r.x+r.w-18,r.y+12,16,1,accent,">");
     }
 
     shortcut_id(history_l,CC_TX_L_1250);shortcut_id(history_r,CC_TX_R_1251);
@@ -10573,12 +10761,13 @@ static void draw_activity(const UiView *view)
     for(size_t i=0;i<(size_t)(HISTORY_VISIBLE+sc_extra) && first+i<count;++i){
         size_t ordinal=ui_activity_ordinal(view,first+i);Rect box=sc_box(history_card_rect((unsigned)i));
         const bool focused=first+i==selected&&view->activity_filter_focus<0;
-        const uint32_t fill=focused?beige:cream;
-        card(box,focused?accent:border,fill);
+        const bool failed=activity_row_state(view,ordinal)==ACT_ISSUE;
+        const uint32_t fill=failed?error_surface(focused?beige:cream,focused):focused?beige:cream;
+        semantic_status_card(box,failed,focused,focused?beige:cream);
         char route[160],device[100],host[16],elapsed[32],detail[150],live_name[160],size[32],status[80]="",when[32]="";
         const uint64_t key=history_peer(view,ordinal,device,host);
         const char *file="",*scope="";int64_t date=0;uint64_t ms=0,bytes=0;
-        unsigned pct=0;bool progress=false,sd_backup=false,sd_active=false;uint32_t tone=accent;Icon glyph=ICON_TRAY;
+        unsigned pct=0;bool progress=false,sd_backup=false,sd_active=false;uint32_t tone=failed?theme_error():accent;Icon glyph=ICON_TRAY;
         const int kind=ui_history_pending_kind(view,ordinal);
         if(tab==HISTORY_RECEIVED){
             ordinal=drive_activity_session_index(ordinal);if(ordinal>=drive->count)continue;
@@ -10670,18 +10859,18 @@ static void draw_activity(const UiView *view)
     if(peer_rows){ char remote[72];snprintf(remote,sizeof(remote),cc_text(CC_TX_LAN_RECORDS_U_0868),(unsigned)peer_rows);
         fit_label(pane_x(compact_drawer,440),82,400,1,muted,remote); }
     shortcut_id(history_back,CC_TX_B_BACK_0208);
-    shortcut_id(history_archive,CC_TX_ACT_ARCHIVE);
+    shortcut_state_id(history_archive,view->wiimote_control?CC_TX_ACT_REMOTE_ARCHIVE:CC_TX_ACT_ARCHIVE,view->activity_filter_focus==2);
     selected=ui_activity_ordinal(view,selected);
     if(tab==HISTORY_SENT&&count&&ui_activity_continue_available(view,selected))
-        shortcut_id(history_pause,CC_TX_ACTIVITY_CONTINUE);
+        shortcut_state_id(history_pause,CC_TX_ACTIVITY_CONTINUE,view->activity_filter_focus==3);
     if(tab==HISTORY_PENDING&&count) {
         const bool paused=ui_history_paused(view,selected);
         if(ui_history_control_available(view,selected,paused?TRANSFER_RESUME:TRANSFER_PAUSE))
-            shortcut_id(history_pause,paused?(ui_activity_continue_available(view,selected)?CC_TX_ACTIVITY_CONTINUE:CC_TX_X_RESUME_1123):CC_TX_X_PAUSE_1120);
+            shortcut_state_id(history_pause,paused?(ui_activity_continue_available(view,selected)?CC_TX_ACTIVITY_CONTINUE:CC_TX_X_RESUME_1123):CC_TX_X_PAUSE_1120,view->activity_filter_focus==3);
         if(ui_history_control_available(view,selected,TRANSFER_PRIORITIZE))
-            shortcut_id(history_priority,CC_TX_Y_PRIORITIZE_1147);
+            shortcut_state_id(history_priority,view->wiimote_control?CC_TX_ACTIVITY_PRIORITY:CC_TX_Y_PRIORITIZE_1147,view->activity_filter_focus==4);
         if(ui_history_control_available(view,selected,TRANSFER_CANCEL))
-            shortcut_id(history_cancel,CC_TX_ZR_CANCEL_1157);
+            shortcut_state_id(history_cancel,CC_TX_ZR_CANCEL_1157,view->activity_filter_focus==5);
     }
 }
 
@@ -11684,6 +11873,17 @@ void ui_files_return(const UiView *view)
 {
     (void)view;files_bookmark.restore=files_bookmark.valid;
 }
+static Icon file_type_icon(const BrowserEntry *entry)
+{
+    if(entry->folder)return ICON_FOLDER;
+    const char *mime=media_mime(entry->name);
+    if(!strncmp(mime,"image/",6))return ICON_PHOTO;
+    if(!strncmp(mime,"video/",6))return ICON_EMPTY_VIDEO;
+    if(!strncmp(mime,"audio/",6))return ICON_SPEAKER;
+    if(!strcmp(mime,"application/zip"))return ICON_ZIP;
+    if(!strncmp(mime,"text/",5))return ICON_TXT;
+    return ICON_FILE;
+}
 static void draw_files(const UiView *view)
 {
     const BrowserView *files = file_browser_view();
@@ -11760,10 +11960,7 @@ static void draw_files(const UiView *view)
         uint32_t tone = colors[item->kind];
         card(row,focus ? tone : border,item->kind == FILE_EXTERNAL ? theme_fill(0xE6E3DEFF,border) : cream);
         if (focus) focus_line(row);
-        if (item->folder) {
-            pill((Rect){50,row.y+9,15,9},3,tone);
-            pill((Rect){50,row.y+14,26,16},3,tone);
-        } else action_icon(53,row.y+12,2,ICON_SAVE,tone);
+        action_icon(49,row.y+7,3,file_type_icon(item),item->kind==FILE_EXTERNAL?muted:tone);
         const char *name = item->name;
         if (item->kind == FILE_MULTIMEDIA) {
             size_t digest = strspn(name,"0123456789abcdef");
@@ -14204,10 +14401,10 @@ static void draw_alerts_modal(const UiView *view){
         if(erasing){sc_clip=alerts_clip;r.x+=(int)(fade*fade*22/10000);}
         unsigned mask=erasing?0:nc_row_buttons(row,inbox_row_capabilities(view,row,k));painted_row_buttons[k]=mask;
         bool focus=k==at&&!view->inbox.footer;unsigned focus_col=(mask&(1u<<view->inbox.col))?view->inbox.col:NC_READ;
-        card(r,focus?accent:border,row.selected?beige:cream);
-        Rect tile={r.x+51,r.y+8,47,47};pill(tile,10,beige);
-        action_icon(tile.x+8,tile.y+7,4,notice_event_icon(e,row),accent);
         bool error=e&&(e->notice_error||row.kind==NC_REMOTE_FILE_FAIL||row.kind==NC_RECEIVE_FAIL||row.kind==NC_SEND_FAIL||row.kind==NC_LINK||row.kind==NC_DRIVE);
+        semantic_status_card(r,error,focus,row.selected?beige:cream);
+        Rect tile={r.x+51,r.y+8,47,47};pill(tile,10,error?error_surface(cream,focus):beige);
+        action_icon(tile.x+8,tile.y+7,4,notice_event_icon(e,row),error?theme_error():accent);
         if(error){
             Rect alert={tile.x+28,tile.y+28,22,22};pill(alert,8,cream);
             notice_symbol(alert.x+1,alert.y+1,NV_WARNING,ink);
@@ -16911,7 +17108,7 @@ static int sc_scope(const UiView *v){
   }
  }
  if(v->transfer.page!=TRANSFER_NONE)return v->transfer.page==TRANSFER_TARGETS?SC_TARGETS:SC_NONE;
- if(v->history)return v->movement_open?SC_NONE:SC_HISTORY;
+ if(v->history)return v->movement_open&&(v->movement_detail||v->movement_confirm)?SC_NONE:SC_HISTORY;
  if(v->issues_open)return SC_ISSUES;
  if(v->sent_open)return !v->queue_detail?SC_QUEUE:SC_NONE;
  if(v->files_open)return v->file_preview||v->file_storage?SC_NONE:SC_FILES;
@@ -16933,7 +17130,7 @@ static int sc_context(const UiView *v){
   case SC_DEBUG:return (int)(v->debug.previous+2*v->debug.preview+4*v->debug.filter+16*v->debug.oldest);
    case SC_PRIVACY:return v->lan_rule_addresses?1+(int)v->lan_rule_group:0;
   case SC_FILES:return (int)v->file_content_revision;
-  case SC_HISTORY:return (int)(v->activity_tab+8*v->activity_state_filter+(v->activity_device_filter[0]?(activity_peer_hash(0,v->activity_device_filter)&0x3fffffff):0));
+  case SC_HISTORY:if(v->movement_open)return 0x70000000+(int)v->movement_filter*2+(int)v->movement_errors;return (int)(v->activity_tab+8*v->activity_state_filter+(v->activity_device_filter[0]?(activity_peer_hash(0,v->activity_device_filter)&0x3fffffff):0));
   case SC_SAVES:return ui_saved_grid_active(v)+2*(int)saves_location_filter()+8*(int)saves_date_filter();
   case SC_CLOUD:return (int)v->cloud_location;
   case SC_NOTES_FULL:return v->update_notes_current?0:1+(int)update_view()->release_index;
@@ -17057,7 +17254,7 @@ bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
         notch_doc_last=v->settings_selected;
     }else SC_SYNC(v->settings_selected);break;
     case SC_MUSIC_PICK:case SC_MUSIC_LIB:case SC_PRIVACY:SC_SYNC(v->settings_selected);break;
-    case SC_FILES:SC_SYNC(v->files_selected);break;case SC_HISTORY:SC_SYNC(v->activity_cursor);break;
+    case SC_FILES:SC_SYNC(v->files_selected);break;case SC_HISTORY:if(v->movement_open){size_t i=movement_selected(v);SC_SYNC(i);v->movement_page=i/3;v->movement_cursor=(unsigned)(i%3);}else SC_SYNC(v->activity_cursor);break;
     case SC_ROCKOLA:SC_SYNC(v->rest_rockola_cursor);break;case SC_TARGETS:SC_SYNC(v->transfer.selected);break;
     case SC_ISSUES:if(v->queue_open){SC_SYNC(v->alert_selected);}else{SC_SYNC(v->issue_selected);}break;
     case SC_QUEUE:SC_SYNC(v->queue_cursor);break;

@@ -68,6 +68,10 @@ bool media_folder_view(void);
  * from an actively requested thumbnail. */
 bool media_thumbnail_pending(size_t index);
 bool media_clear_movement_archive(void);
+/* Real failed transfer events, not notification samples; direction 1=received,
+ * 2=sent, 3=general (no invented sender/receiver). */
+void media_record_transfer_error(unsigned direction,const char *name,const char *channel,
+    const char *origin,const char *destination,const char *device_type,const char *error);
 void media_record_received_backup(const char *name,const char *origin,const char *channel,uint64_t bytes,uint64_t elapsed);
 void media_record_send(const char *path,const char *name,const char *channel,const char *destination,bool offered);
 void media_record_send_measured(const char *path,const char *name,const char *channel,const char *destination,bool offered,uint64_t bytes,uint64_t elapsed_ms,const char *device_type,const char *host);

@@ -896,8 +896,13 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
              * when there is only the installed note card; preserve READY's
              * restart and every other screen's normal X/Y mappings. */
             const bool update_keys=ui_update_sheet(layout)&&!layout->update_layer&&update_view()->phase!=UPDATE_READY;
-            if (in & WPAD_BUTTON_1) buttons |= update_keys?VPAD_BUTTON_L:VPAD_BUTTON_X;
-            if (in & WPAD_BUTTON_2) buttons |= ((update_keys&&(layout->update_notes_full||update_has_selected_notes(update_view())))||
+            /* On the dedicated IP keypad 1 erases and 2 submits; no
+             * phantom space or Y action can leak into discovery. */
+            if (in & WPAD_BUTTON_1) buttons |= layout->lan_ip_open?VPAD_BUTTON_Y:update_keys?VPAD_BUTTON_L:VPAD_BUTTON_X;
+            const bool archive_key=layout->history&&!layout->movement_open&&!layout->queue_open&&
+                !layout->settings_open&&!layout->offer_open&&!layout->alerts_modal&&!layout->drop_plan;
+            if (in & WPAD_BUTTON_2) buttons |= (layout->lan_ip_open||archive_key)?VPAD_BUTTON_PLUS:
+                ((update_keys&&(layout->update_notes_full||update_has_selected_notes(update_view())))||
                 layout->update_layer==UPDATE_LAYER_OFFER)?VPAD_BUTTON_R:VPAD_BUTTON_Y;
             /* Plus and minus were resolved together before pointer dispatch. */
         }
@@ -1108,12 +1113,12 @@ static void transfer_toast(unsigned direction,const char *label)
     snprintf(view.toast_title,sizeof(view.toast_title),"%s",label);
     view.toast_message[0]=0;
 }
-static void add_transfer_issue(unsigned direction, unsigned key, const char *title, const char *message, AudioNotice tone)
+static bool add_transfer_issue(unsigned direction, unsigned key, const char *title, const char *message, AudioNotice tone)
 {
     static unsigned seen[ISSUE_LIMIT * 2], next_seen,serial;
     if (key) {
         for (unsigned i = 0; i < ISSUE_LIMIT * 2; ++i)
-            if (seen[i] == key) return;
+            if (seen[i] == key) return false;
         seen[next_seen++ % (ISSUE_LIMIT * 2)] = key;
     }
     unsigned keep = view.issue_count < ISSUE_LIMIT ? view.issue_count++ : ISSUE_LIMIT - 1;
@@ -1128,6 +1133,7 @@ static void add_transfer_issue(unsigned direction, unsigned key, const char *tit
     transfer_toast(direction,title);
     audio_notice(tone); /* Only after deduplication and real inbox insertion. */
     if(message && strcmp(message,title))snprintf(view.toast_message,sizeof(view.toast_message),"%s",message);
+    return true;
 }
 static void remove_transfer_issue(unsigned index)
 {
@@ -1477,7 +1483,7 @@ static void open_section(int section)
         view.verification=0;
     }
     view.lan_ip_open = view.lan_detail_open = false;
-    view.lan_action = 0;
+    view.lan_action = section==UI_LOCAL?4:0;view.lan_detail_action=0;
     view.received_actions = view.received_picker = false;
     /* The Drive library does not need the local ACP/save catalog. Restore's
        download completion opens that catalog explicitly when required. */
@@ -1491,6 +1497,7 @@ static void open_section(int section)
     view.history = section == UI_HISTORY;
     view.movement_open=view.movement_detail=view.movement_confirm=false;
     view.movement_page=view.movement_cursor=0;
+    view.movement_filter=0;view.movement_errors=false;view.movement_filter_focus=-1;
     if(view.history){memset(view.activity_ips,0,sizeof(view.activity_ips));view.activity_ip_slot=0;view.activity_tab=HISTORY_RECEIVED;view.activity_cursor=0;view.activity_state_filter=0;view.activity_device_filter[0]=0;view.activity_filter_focus=-1;drive_show_page(DRIVE_RECEIVED);}
     if(section!=UI_SENT && section!=UI_RECEIVED) view.activity_return=false;
     bool file_section = section == UI_RECEIVED || section == UI_RECEIVED_MEDIA || section == UI_GALLERY ||
@@ -1934,7 +1941,7 @@ static void start_multi(size_t index)
 
 typedef struct {
     LanServer device;
-    OSTime heartbeat,last_seen;
+    OSTime heartbeat,last_seen,connected_since;
     unsigned retries, misses;
     bool manual_test, disconnected;
     OSTime client_test_start, probe_started, probe_ended;
@@ -2186,6 +2193,20 @@ static void drop_input(int hit,uint32_t buttons,OutboundLink *pool,LanServer *cl
     if(((buttons&VPAD_BUTTON_DOWN)||hit==DROP_NEXT)&&p->first+DROP_VISIBLE<p->count)p->first++;
     if(hit!=DROP_YES&&!(buttons&VPAD_BUTTON_A))return;
     if(hit!=DROP_YES&&!p->yes){view.drop_plan=NULL;audio_play(SOUND_BACK);return;}
+    if(!p->sim){
+        /* Revalidate displayed endpoint identity before touching any queue
+           or connection. A different device may have acquired the IP while
+           the confirmation was open. */
+        for(size_t i=0;i<p->peers_n;++i){
+            const LanServer *a=&p->peers[i];bool present=false;
+            for(size_t j=0;j<view.connection_count;++j){
+                const LanServer *b=&view.connections[j].device;
+                if(same_device(a,b)&&a->client_only==b->client_only&&
+                    !strcmp(a->name,b->name)&&!strcmp(a->type,b->type)){present=true;break;}
+            }
+            if(!present){view.drop_plan=NULL;audio_play(SOUND_ERROR);return;}
+        }
+    }
     drop_check=*p;drop_collect(&drop_check);
     if(drop_check.ambiguous||!drop_equal(p,&drop_check)||(!p->sim&&!send_queue_drop_apply(p))){
         drop_collect(p);p->changed=true;p->first=0;p->yes=false;audio_play(SOUND_ERROR);return;
@@ -2561,6 +2582,8 @@ int main(int argc, char **argv)
             if(was_failed&&received)audio_notice(AUDIO_NOTICE_RESOLVED);
             if(!received){
                 add_transfer_issue(ISSUE_RECEIVED,0,cc_source(CC_TX_LAN_RECEPTION_0534),received_notice,AUDIO_NOTICE_ERROR);
+                media_record_transfer_error(ISSUE_RECEIVED,object->name[0]?object->name:cc_source(CC_TX_LAN_RECEPTION_0534),
+                    "LAN",object->sender,"Wii U",NULL,received_notice);
                 view.issues[0].notice_kind=NC_RECEIVE_FAIL;view.issues[0].notice_object=*object;
             }
             if (!received) view.lan_error_until = OSGetSystemTime() + OSSecondsToTicks(3);
@@ -2728,6 +2751,9 @@ int main(int argc, char **argv)
             if(client && !seen){*link=(OutboundLink){0};continue;}
             if(!client && link->retries>3 && !link->manual_test && !link->probe_reveal)continue;
             bool connected = !link->disconnected && (client ? seen != 0 : link->retries == 0);
+            if(connected&&(client?seen!=0:link->last_seen!=0)){
+                if(!link->connected_since)link->connected_since=now?now:1;
+            }else link->connected_since=0;
             bool running_test = !client && link_job.active && link_job.slot == i && link_job.operation == TEST_LINK;
             if (client && !link->disconnected) {
                 LanHostedProbe remote={0};
@@ -2806,7 +2832,7 @@ int main(int argc, char **argv)
                     link->disconnected ? "Desconectado" : connected ? (client ? "Cliente conectado" : "Conectado") :
                     !client && link->retries <= 3 ? "Reconectando…" : "Sin respuesta",
                 .probe_started = (probing || link->probe_ended) ? (uint64_t)link->probe_started : 0,
-                .last_seen=client?seen:(uint64_t)link->last_seen,
+                .last_seen=client?seen:(uint64_t)link->last_seen,.connected_since=(uint64_t)link->connected_since,
                 .probe_ended = (uint64_t)link->probe_ended, .probe_ms=probing?-1:link->probe_ms, .probe_ok = link->probe_ok,
                 .live_measured=view.lan_live_status && connected && link->live_measured,.status_ms=link->status_ms};
         }
@@ -2816,7 +2842,7 @@ int main(int argc, char **argv)
             managed_changed = !same_device(&a->device, &b->device) || strcmp(a->status, b->status) ||
                 strcmp(a->device.name, b->device.name) || strcmp(a->device.type, b->device.type) ||
                 a->device.client_only != b->device.client_only || a->probe_started != b->probe_started ||
-                (view.lan_detail_open&&a->last_seen!=b->last_seen) || a->probe_ended != b->probe_ended || a->probe_ok != b->probe_ok || a->probe_ms != b->probe_ms ||
+                (view.lan_detail_open&&a->last_seen!=b->last_seen) || a->connected_since!=b->connected_since || a->probe_ended != b->probe_ended || a->probe_ok != b->probe_ok || a->probe_ms != b->probe_ms ||
                 a->live_measured != b->live_measured || (b->live_measured && a->status_ms != b->status_ms);
         }
         if (managed_changed) {
@@ -2847,6 +2873,11 @@ int main(int argc, char **argv)
         }
         view.peer = connected_count ? &links[0] : NULL;
         if (links_changed && view.transfer.page == TRANSFER_TARGETS) collect_receivers(nearby, nearby_count);
+        static uint64_t detail_second;
+        if(view.lan_detail_open){
+            const uint64_t elapsed=OSTicksToMilliseconds(now)/1000;
+            if(detail_second!=elapsed){detail_second=elapsed;dirty=true;}
+        }
         bool active = view.hosting || connected_count || reconnecting || view.target;
         size_t old_sent = queue_view.sent, old_failed = queue_view.failed;
         if (send_queue_snapshot(&queue_view)) {
@@ -2860,8 +2891,12 @@ int main(int argc, char **argv)
                 if(row->state==OFFERED&&!row->receiver_failed)key^=0x80000000u;
                 char title[95];
                 snprintf(title,sizeof(title),"LAN · %.46s · %.34s",row->game,row->device);
-                add_transfer_issue(ISSUE_SENT,key,title,row->error,
-                    row->state==OFFERED&&!row->receiver_failed?AUDIO_NOTICE_INFO:AUDIO_NOTICE_ERROR);
+                const bool failed=row->state==SEND_FAILED||row->receiver_failed;
+                const bool fresh_issue=add_transfer_issue(ISSUE_SENT,key,title,row->error,
+                    failed?AUDIO_NOTICE_ERROR:AUDIO_NOTICE_INFO);
+                if(fresh_issue&&failed)
+                    media_record_transfer_error(ISSUE_SENT,row->game,row->local_copy?"SD":"LAN","Wii U",
+                        row->local_copy?"SD":row->device,row->type,row->error);
                 if(view.issue_count && view.issues[0].key==key) {
                     view.issues[0].notice_kind=row->state==OFFERED?(row->receiver_failed?NC_REMOTE_FILE_FAIL:NC_OUT):NC_SEND_FAIL;view.issues[0].queue_attempt=row->attempts;
                     view.issues[0].retry_batch=row->batch;
@@ -3975,7 +4010,7 @@ int main(int argc, char **argv)
         }
 
         if (!view.resting && !view.music_remove && !(view.settings_open && view.settings_page==UI_UPDATE_PAGE) &&
-            !(view.cloud_workspace && drive_view()->linked) && !(view.saved && view.save_accounts && !view.account_panel && view.transfer.page==TRANSFER_NONE) && (buttons & VPAD_BUTTON_PLUS) && !action_plus && !view.queue_open && !view.lan_ip_open && !(view.gallery&&view.media_detail) && !view.save_search && !view.drive_rename_open) {
+            !(view.cloud_workspace && drive_view()->linked) && !(view.saved && view.save_accounts && !view.account_panel && view.transfer.page==TRANSFER_NONE) && (buttons & VPAD_BUTTON_PLUS) && !action_plus && !view.queue_open && !view.lan_ip_open && !(view.gallery&&view.media_detail) && !view.save_search && !view.drive_rename_open && !view.history) {
             view.offer_open = view.queue_open = view.settings_open = false;
             view.target = NULL;
             view.connections_open = false;
@@ -4260,14 +4295,19 @@ int main(int argc, char **argv)
             buttons = 0;
         }
         if(view.history && !view.queue_open && !view.settings_open){
-            if(!view.movement_open && (hit==UI_HISTORY_ARCHIVE||(buttons&VPAD_BUTTON_PLUS))){
+            if(!view.movement_open && (hit==UI_HISTORY_ARCHIVE||(buttons&VPAD_BUTTON_PLUS)||
+                    (view.activity_filter_focus==2&&(buttons&VPAD_BUTTON_A)))){
                 view.movement_open=true;view.movement_page=view.movement_cursor=0;
                 view.movement_detail=view.movement_confirm=false;
+                view.movement_filter=0;view.movement_errors=false;view.movement_filter_focus=-1;
                 const bool ok=movement_open();
                 snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",ok?"":cc_text(CC_TX_MOVEMENT_ERROR));
                 hit=UI_NONE;buttons=0;dirty=true;audio_play(SOUND_OPEN);
             }else if(view.movement_open){
-                const size_t count=movement_count();
+                const size_t total=movement_count();
+                size_t count=movement_count_filtered(view.movement_filter,view.movement_errors);
+                size_t selected=view.movement_page*3+view.movement_cursor;
+                if(selected>=count)selected=count?count-1:0;
                 if(hit==UI_BACK||(buttons&VPAD_BUTTON_B)){
                     if(view.movement_confirm)view.movement_confirm=false;
                     else if(view.movement_detail)view.movement_detail=false;
@@ -4275,29 +4315,42 @@ int main(int argc, char **argv)
                     audio_play(SOUND_BACK);
                 }else if(!view.movement_detail){
                     if(hit==2||(buttons&VPAD_BUTTON_X)||(view.movement_confirm&&(buttons&VPAD_BUTTON_A))){
-                        if(count&&!view.movement_confirm)view.movement_confirm=true;
-                        else if(count&&view.movement_confirm){
+                        if(total&&!view.movement_confirm)view.movement_confirm=true;
+                        else if(total&&view.movement_confirm){
                             bool ok=media_clear_movement_archive();view.movement_confirm=false;
-                            view.movement_page=view.movement_cursor=0;
+                            selected=0;view.movement_filter_focus=-1;
                             snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(ok?CC_TX_MOVEMENT_DONE:CC_TX_MOVEMENT_ERROR));
                             audio_play(ok?SOUND_ACCEPT:SOUND_ERROR);
                         }
                     } else if(!view.movement_confirm){
-                        if(hit==0||(buttons&(VPAD_BUTTON_L|VPAD_BUTTON_LEFT))){
-                            if(view.movement_page){--view.movement_page;view.movement_cursor=0;}
+                        if(total&&(hit==3||hit==4||(view.movement_filter_focus>=0&&(buttons&VPAD_BUTTON_A)))){
+                            if(hit==3||hit==4)view.movement_filter_focus=hit-3;
+                            if(view.movement_filter_focus==0)view.movement_filter=(view.movement_filter+1)%MOVEMENT_CATEGORIES;
+                            else view.movement_errors=!view.movement_errors;
+                            selected=0;view.settings_notice[0]=0;audio_play(SOUND_TAB);
+                        }else if(view.movement_filter_focus>=0&&hit==UI_NONE){
+                            if(buttons&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT))view.movement_filter_focus^=1;
+                            else if(buttons&VPAD_BUTTON_DOWN)view.movement_filter_focus=-1;
+                        }else if(hit==0||(buttons&(VPAD_BUTTON_L|VPAD_BUTTON_LEFT))){
+                            selected=selected>=3?selected-3:0;view.movement_filter_focus=-1;
                         }else if(hit==1||(buttons&(VPAD_BUTTON_R|VPAD_BUTTON_RIGHT))){
-                            if((view.movement_page+1)*3<count){++view.movement_page;view.movement_cursor=0;}
-                        }else if(hit>=10&&hit<=12&&view.movement_page*3+(size_t)(hit-10)<count){
-                            view.movement_cursor=(unsigned)(hit-10);view.movement_detail=true;
-                        }else if((buttons&VPAD_BUTTON_A)&&view.movement_page*3+view.movement_cursor<count)view.movement_detail=true;
-                        else if((buttons&VPAD_BUTTON_UP)&&view.movement_cursor)--view.movement_cursor;
-                        else if((buttons&VPAD_BUTTON_DOWN)&&view.movement_cursor<2&&view.movement_page*3+view.movement_cursor+1<count)++view.movement_cursor;
+                            if(count)selected=selected+3<count?selected+3:count-1;view.movement_filter_focus=-1;
+                        }else if(hit>=10&&(size_t)(hit-10)<count){
+                            selected=(size_t)(hit-10);view.movement_detail=true;view.movement_filter_focus=-1;
+                        }else if((buttons&VPAD_BUTTON_A)&&count)view.movement_detail=true;
+                        else if(buttons&VPAD_BUTTON_UP){
+                            if(selected)--selected;
+                            else if(total)view.movement_filter_focus=0;
+                        }else if((buttons&VPAD_BUTTON_DOWN)&&selected+1<count)++selected;
                     }
                 }
+                count=movement_count_filtered(view.movement_filter,view.movement_errors);
+                if(selected>=count)selected=count?count-1:0;
+                view.movement_page=(unsigned)(selected/3);view.movement_cursor=(unsigned)(selected%3);
                 dirty|=(hit!=UI_NONE||buttons);hit=UI_NONE;buttons=0;
             }
         }
-        if(view.history && !view.queue_open && !view.settings_open) {
+        if(view.history && !view.movement_open && !view.queue_open && !view.settings_open) {
             unsigned tab=view.activity_tab;
             if(hit<=UI_HISTORY_TAB0 && hit>=UI_HISTORY_TAB2)tab=(unsigned)(UI_HISTORY_TAB0-hit);
             else if(hit==UI_HISTORY_PREV || (buttons&VPAD_BUTTON_L))tab=(tab+HISTORY_TAB_COUNT-1)%HISTORY_TAB_COUNT;
@@ -4311,16 +4364,36 @@ int main(int argc, char **argv)
             const size_t activity_count=ui_activity_count(&view);
             if(activity_count&&view.activity_cursor>=activity_count)view.activity_cursor=activity_count-1;
             else if(!activity_count)view.activity_cursor=0;
+            if(view.activity_filter_focus>=0&&!ui_activity_focus_available(&view,view.activity_filter_focus))
+                view.activity_filter_focus=-1;
             if(hit==UI_HISTORY_FILTER_DEVICE||hit==UI_HISTORY_FILTER_STATE){
-                int state=hit==UI_HISTORY_FILTER_STATE;ui_activity_cycle_filter(&view,state);
-                view.activity_filter_focus=state;audio_play(SOUND_TAB);dirty=true;hit=UI_NONE;buttons=0;
+                int state=hit==UI_HISTORY_FILTER_STATE;
+                if(ui_activity_filters_available(&view)){
+                    ui_activity_cycle_filter(&view,state);view.activity_filter_focus=state;
+                    audio_play(SOUND_TAB);dirty=true;
+                }
+                hit=UI_NONE;buttons=0;
             }else if(view.activity_filter_focus>=0&&hit==UI_NONE){
-                if(buttons&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT))view.activity_filter_focus^=1;
-                else if(buttons&VPAD_BUTTON_A){ui_activity_cycle_filter(&view,view.activity_filter_focus!=0);audio_play(SOUND_TAB);}
-                else if(buttons&(VPAD_BUTTON_DOWN|VPAD_BUTTON_B))view.activity_filter_focus=-1;
+                const int focus=view.activity_filter_focus;
+                if(buttons&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT)){
+                    const int low=focus<2?0:2, high=focus<2?2:6, width=high-low;
+                    const int step=(buttons&VPAD_BUTTON_LEFT)?-1:1;
+                    for(int i=1;i<=width;++i){
+                        int next=low+(focus-low+width+step*i)%width;
+                        if(ui_activity_focus_available(&view,next)){view.activity_filter_focus=next;break;}
+                    }
+                }else if(buttons&VPAD_BUTTON_A){
+                    if(focus<2){ui_activity_cycle_filter(&view,focus!=0);audio_play(SOUND_TAB);}
+                    else hit=ui_activity_focus_hit(&view,focus);
+                }else if((focus<2&&(buttons&VPAD_BUTTON_DOWN))||(focus>=2&&(buttons&VPAD_BUTTON_UP))||
+                         (buttons&VPAD_BUTTON_B))view.activity_filter_focus=-1;
                 dirty|=buttons!=0;buttons=0;
             }else if(hit>=0)view.activity_filter_focus=-1;
-            else if((buttons&VPAD_BUTTON_UP)&&!view.activity_cursor){view.activity_filter_focus=0;dirty=true;buttons=0;}
+            else if((buttons&VPAD_BUTTON_UP)&&!view.activity_cursor&&ui_activity_filters_available(&view)){
+                view.activity_filter_focus=0;dirty=true;buttons=0;
+            }else if((buttons&VPAD_BUTTON_DOWN)&&(!activity_count||view.activity_cursor+1>=activity_count)){
+                view.activity_filter_focus=2;dirty=true;buttons=0;
+            }
             if(tab==HISTORY_SENT&&(hit==UI_HISTORY_CONTINUE||(buttons&VPAD_BUTTON_X))){
                 const size_t raw=ui_activity_ordinal(&view,view.activity_cursor);
                 if(ui_activity_continue_available(&view,raw)){
@@ -4778,11 +4851,27 @@ int main(int argc, char **argv)
             hit != UI_QUEUE && hit != UI_SETTINGS && !(buttons & (VPAD_BUTTON_ZR|VPAD_BUTTON_ZL))) {
             size_t count = view.connection_count, total = count + view.count;
             if(view.lan_detail_open){
+                LanServer peer;
+                const bool known=ui_lan_detail_peer(&view,&peer);
                 if(hit==UI_BACK||(buttons&VPAD_BUTTON_B)){view.lan_detail_open=false;audio_play(SOUND_BACK);}
-                else if(hit==UI_LAN_DETAIL_TEST||(buttons&(VPAD_BUTTON_A|VPAD_BUTTON_X))){
-                    bool known=false;
-                    for(size_t i=0;i<count;++i)if(same_device(&view.connections[i].device,&view.lan_detail_peer)){known=true;break;}
-                    if(known){bool ok=connection_queue_probe(outbound,&view.lan_detail_peer,true);audio_play(ok?SOUND_SEARCH:SOUND_ERROR);}
+                else if(known){
+                    const size_t ops=ui_lan_detail_ops_count(&view);
+                    if(ops&&view.lan_detail_ops_page*2>=ops)view.lan_detail_ops_page=(unsigned)((ops-1)/2);
+                    if((hit==UI_LAN_DETAIL_PREV||(buttons&VPAD_BUTTON_L))&&view.lan_detail_ops_page)--view.lan_detail_ops_page;
+                    else if((hit==UI_LAN_DETAIL_NEXT||(buttons&VPAD_BUTTON_R))&&(view.lan_detail_ops_page+1)*2<ops)++view.lan_detail_ops_page;
+                    if(buttons&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT|VPAD_BUTTON_UP|VPAD_BUTTON_DOWN))
+                        view.lan_detail_action^=1;
+                    if(hit==UI_LAN_DETAIL_TEST) view.lan_detail_action=0;
+                    if(hit==UI_LAN_DETAIL_DROP) view.lan_detail_action=1;
+                    if(hit==UI_LAN_DETAIL_TEST||(buttons&VPAD_BUTTON_X)||
+                       ((buttons&VPAD_BUTTON_A)&&view.lan_detail_action==0)){
+                        /* Exact host/port/name/type+direction from the current
+                           snapshot; never a stale row number. */
+                        const bool ok=connection_queue_probe(outbound,&peer,true);
+                        audio_play(ok?SOUND_SEARCH:SOUND_ERROR);
+                    }else if(hit==UI_LAN_DETAIL_DROP||(buttons&VPAD_BUTTON_Y)||
+                        ((buttons&VPAD_BUTTON_A)&&view.lan_detail_action==1))
+                        connection_request_drop(outbound,&peer,closing,&closing_count);
                 }
                 dirty|=hit!=UI_NONE||buttons;hit=UI_NONE;buttons=0;
                 goto lan_detail_done;
@@ -4804,21 +4893,20 @@ int main(int argc, char **argv)
             }
             if (hit >= 0 && (size_t)hit < total) { view.connection_selected = (size_t)hit; view.lan_action = 0; }
             if (view.connection_selected >= total) view.connection_selected = total ? total-1 : 0;
-            if (buttons & (VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT)) {
-                unsigned step = buttons & VPAD_BUTTON_LEFT ? 6 : 1;
-                view.lan_action = (view.lan_action+step)%7;
-                while ((view.lan_action==3 && view.connection_selected>=count) ||
-                       (view.lan_action==6 && view.lan_private_ips))
-                    view.lan_action=(view.lan_action+step)%7;
-            }
+            if(!lan_focus_available(view.lan_action,(unsigned)total,count!=0,view.connection_selected<count,view.lan_private_ips))
+                view.lan_action=4;
+            if (buttons & (VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT))
+                view.lan_action=lan_focus_step(view.lan_action,(buttons&VPAD_BUTTON_LEFT)?-1:1,0,
+                    (unsigned)total,count!=0,view.connection_selected<count,view.lan_private_ips);
             if (buttons & (VPAD_BUTTON_UP|VPAD_BUTTON_DOWN)) {
-                if (view.lan_action) view.lan_action = 0;
-                else if (total) view.connection_selected = (view.connection_selected + total +
-                    ((buttons & VPAD_BUTTON_UP) ? total-1 : 1)) % total;
+                const bool up=(buttons&VPAD_BUTTON_UP)!=0;
+                if(!view.lan_action&&total&&((up&&view.connection_selected)||(!up&&view.connection_selected+1<total)))
+                    view.connection_selected=up?view.connection_selected-1:view.connection_selected+1;
+                else view.lan_action=lan_focus_step(view.lan_action,0,up?-1:1,
+                    (unsigned)total,count!=0,view.connection_selected<count,view.lan_private_ips);
             }
             if (hit==UI_NONE && (buttons & VPAD_BUTTON_A) && view.lan_action) {
-                const int actions[] = {UI_NONE,UI_SEARCH,UI_TEST_ALL,UI_DROP_LINK,active ? UI_STOP : UI_HOST,UI_LAN_IP,UI_LAN_SHOW_IP};
-                hit = actions[view.lan_action];
+                hit=lan_focus_command(view.lan_action,active);
                 buttons &= ~VPAD_BUTTON_A;
             }
             if(!view.lan_private_ips && (peer_ip || ((buttons&VPAD_BUTTON_Y) && !view.lan_action)) && view.connection_selected<total) {
@@ -4835,7 +4923,7 @@ int main(int argc, char **argv)
             if(peer_action && view.connection_selected<count)hit=UI_DROP_LINK;
             if(!peer_action&&!peer_ip&&!view.lan_action&&view.connection_selected<count&&
                ((hit>=0&&(size_t)hit<count)||(buttons&VPAD_BUTTON_A))){
-                view.lan_detail_open=true;
+                view.lan_detail_open=true;view.lan_detail_action=0;view.lan_detail_ops_page=0;
                 view.lan_detail_peer=view.connections[view.connection_selected].device;
                 audio_play(SOUND_OPEN);dirty=true;hit=UI_NONE;buttons=0;
                 goto lan_detail_done;
@@ -6632,6 +6720,8 @@ int main(int argc, char **argv)
         if(issue)cc_runtime_event(CC_LOG_DRIVE_ERROR,-1);
         if (issue) {
             add_transfer_issue(issue,0,issue_title,issue_error,AUDIO_NOTICE_ERROR);
+            media_record_transfer_error(issue,issue_title,"Google Drive",issue==ISSUE_RECEIVED?"Google Drive":issue==ISSUE_SENT?"Wii U":"",
+                issue==ISSUE_RECEIVED?"Wii U":issue==ISSUE_SENT?"Google Drive":"","drive",issue_error);
             view.issues[0].notice_cloud=view.issues[0].notice_error=true;view.issues[0].drive_ticket=drive_issue_ticket();
             if(view.issues[0].drive_ticket)view.issues[0].notice_kind=NC_DRIVE;
             dirty = true;

@@ -239,7 +239,7 @@ bool media_take_sent_notice(MediaSendEvent *out)
     pthread_mutex_unlock(&history_lock);
     return got;
 }
-static void record_event(const char *event,const char *name,const char *origin,const char *channel,const char *destination,uint64_t bytes,uint64_t elapsed_ms,const char *device_type,const char *host)
+static void record_event(const char *event,const char *name,const char *origin,const char *channel,const char *destination,uint64_t bytes,uint64_t elapsed_ms,const char *device_type,const char *host,const char *error)
 {
     if (!inbox[0]) return;
     mkdir(inbox,0777);
@@ -260,10 +260,28 @@ static void record_event(const char *event,const char *name,const char *origin,c
             fputc('\t',file);
             for (const char *p=fields[i];*p;++p) fputc((unsigned char)*p<32 ? ' ' : *p,file);
         }
-        if(bytes||elapsed_ms||(device_type&&*device_type)||(host&&*host)){
+        if(bytes||elapsed_ms||(device_type&&*device_type)||(host&&*host)||error){
             fprintf(file,"\t%llu\t%llu\t",(unsigned long long)bytes,(unsigned long long)elapsed_ms);
             if(device_type)for(const char *p=device_type;*p;++p)fputc((unsigned char)*p<32?' ':*p,file);
             if(host&&*host&&strspn(host,"0123456789.")==strlen(host))fprintf(file,"\t%.15s",host);
+            else if(error)fputc('\t',file);
+            if(error){
+                fputc('\t',file);
+                /* The UI receives an already bounded diagnostic. Strip
+                   control characters and IPv4-like tokens from archived
+                   error text so hidden IP addresses cannot reappear. */
+                size_t left=150;
+                for(const char *p=error;*p&&left;){
+                    if((*p>='0'&&*p<='9')){
+                        const char *end=p+strspn(p,"0123456789.");unsigned dots=0;
+                        for(const char *q=p;q<end;++q)dots+=*q=='.';
+                        if(dots>=3){const char *hidden="[IP]";
+                            for(const char *q=hidden;*q&&left;++q,--left)fputc(*q,file);
+                            p=end;continue;}
+                    }
+                    fputc((unsigned char)*p<32?' ':*p,file);++p;--left;
+                }
+            }
         }
         fputc('\n',file);
         fclose(file);
@@ -271,11 +289,19 @@ static void record_event(const char *event,const char *name,const char *origin,c
     pthread_mutex_unlock(&history_lock);
 }
 
+void media_record_transfer_error(unsigned direction,const char *name,const char *channel,
+    const char *origin,const char *destination,const char *device_type,const char *error)
+{
+    const char *kind=direction==1?"ErrorRecibido":direction==2?"ErrorEnviado":"ErrorGeneral";
+    record_event(kind,name?name:"",origin?origin:"",channel?channel:"",destination?destination:"",
+        0,0,device_type,NULL,error?error:"");
+}
+
 bool media_clear_movement_archive(void){
     pthread_mutex_lock(&history_lock);bool ok=movement_clear_previous();pthread_mutex_unlock(&history_lock);return ok;
 }
 void media_record_received_backup(const char *name,const char *origin,const char *channel,uint64_t bytes,uint64_t elapsed){
-    record_event("Recibido",name,origin,channel,"Wii U",bytes,elapsed,NULL,NULL);
+    record_event("Recibido",name,origin,channel,"Wii U",bytes,elapsed,NULL,NULL,NULL);
 }
 
 void media_record_send_measured(const char *path,const char *name,const char *channel,const char *destination,bool offered,uint64_t bytes,uint64_t elapsed_ms,const char *device_type,const char *host)
@@ -291,7 +317,7 @@ void media_record_send_measured(const char *path,const char *name,const char *ch
         }
         if (meta) fclose(meta);
     }
-    record_event(offered ? "Ofrecido" : "Enviado",name,origin,channel,destination,bytes,elapsed_ms,device_type,host);
+    record_event(offered ? "Ofrecido" : "Enviado",name,origin,channel,destination,bytes,elapsed_ms,device_type,host,NULL);
 }
 
 void media_record_send(const char *path,const char *name,const char *channel,const char *destination,bool offered)
@@ -349,7 +375,7 @@ bool media_store(const char *part, const char *name, const char *digest,const ch
     receipt_path(receipt,path);
     if (exists && stat(receipt,&st)==0) {
         drive_note_session_receipt(strrchr(path,'/')+1,(int64_t)time(NULL));
-    record_event("Recibido",name,origin,channel,"Wii U",stat(path,&st)==0&&st.st_size>=0?(uint64_t)st.st_size:0,elapsed_ms,NULL,NULL);
+    record_event("Recibido",name,origin,channel,"Wii U",stat(path,&st)==0&&st.st_size>=0?(uint64_t)st.st_size:0,elapsed_ms,NULL,NULL,NULL);
         media_receive_event(path,name,origin,channel);
         return true;
     }
@@ -359,7 +385,7 @@ bool media_store(const char *part, const char *name, const char *digest,const ch
     drive_invalidate_received();
     if (fclose(meta) || !written || (!exists && rename(part,path))) { remove(receipt); return false; }
     drive_note_session_receipt(strrchr(path,'/')+1,(int64_t)time(NULL));
-    record_event("Recibido",name,origin,channel,"Wii U",stat(path,&st)==0&&st.st_size>=0?(uint64_t)st.st_size:0,elapsed_ms,NULL,NULL);
+    record_event("Recibido",name,origin,channel,"Wii U",stat(path,&st)==0&&st.st_size>=0?(uint64_t)st.st_size:0,elapsed_ms,NULL,NULL,NULL);
     media_receive_event(path,name,origin,channel);
     drive_invalidate_received();
     atomic_store(&refresh_inbox, true);

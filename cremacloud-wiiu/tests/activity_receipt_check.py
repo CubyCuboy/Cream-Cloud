@@ -22,7 +22,7 @@ static char inbox[2]=".";
 typedef struct {uint64_t activity_ips[12];unsigned activity_ip_slot;bool lan_private_ips;} UiView;
 static uint64_t ids[3]={4,6,9};
 static uint64_t history_peer(const UiView *v,size_t n,char name[100],char host[16]){return ids[n];}
-""" + cut(ui,"static bool history_ip_visible(","static void history_elapsed(char out[32],uint64_t elapsed_ms)") + r"""
+""" + cut(ui,"static bool history_ip_visible(","bool ui_activity_focus_available(") + r"""
 int main(void){
     char name[60],host[16];activity_peer_name("Nubia · 192.0.2.4 · Red local",name,sizeof(name),host);
     assert(!strcmp(name,"Nubia")&&!strcmp(host,"192.0.2.4"));
@@ -37,12 +37,17 @@ int main(void){
     FILE *f=fopen(".transferencias.tsv","w");assert(f);
     fputs("1\tEnviado\ta.zip\tWii U\tLAN\tOld peer\n",f);
     fputs("2\tEnviado\tb.zip\tWii U\tLAN\tExisting\t2048\t912\tandroid\n",f);fclose(f);
-    record_event("Enviado","c.zip","Wii U","LAN","Nubia",5000,62134,"android","192.0.2.4");
+    record_event("Enviado","c.zip","Wii U","LAN","Nubia",5000,62134,"android","192.0.2.4",NULL);
     assert(sent_count==3 && sent_events[0].elapsed_ms==62134 && sent_events[0].bytes==5000);
     uint64_t recorded_date=sent_events[0].date;assert(recorded_date>2);
     sent_count=sent_revision=0;sent_loaded=false;memset(sent_events,0,sizeof(sent_events));load_sent(".transferencias.tsv");
     assert(sent_count==3&&sent_events[0].date==(int64_t)recorded_date&&sent_events[0].elapsed_ms==62134&&!strcmp(sent_events[0].host,"192.0.2.4"));
     assert(sent_events[1].elapsed_ms==912&&!sent_events[1].host[0] && !sent_events[2].elapsed_ms);
+    media_record_transfer_error(2,"failed.zip","LAN","Wii U","Nubia","android","Failure 192.0.2.4\nretry");
+    assert(sent_count==3); /* a failed operation must not be counted as sent */
+    f=fopen(".transferencias.tsv","r");assert(f);char line[1024],last[1024]={0};
+    while(fgets(line,sizeof(line),f))strcpy(last,line);fclose(f);
+    assert(strstr(last,"ErrorEnviado")&&strstr(last,"failed.zip")&&!strstr(last,"192.0.2.4"));
     return 0;
 }
 """

@@ -21,7 +21,7 @@ enum { CONNECTION_LIMIT = LAN_MAX_SERVERS * 2 };
 typedef struct {
     LanServer device;
     const char *status;
-    uint64_t probe_started, probe_ended,last_seen;
+    uint64_t probe_started, probe_ended,last_seen,connected_since;
     int probe_ms, status_ms;
     bool live_measured;
     bool probe_ok;
@@ -112,7 +112,7 @@ typedef struct {
     bool rest_display_error;
     unsigned gallery_filter_cursor;
     bool save_panel, received_actions, received_picker, received_more;
-    unsigned lan_action, received_choice;
+    unsigned lan_action,lan_detail_action,lan_detail_ops_page, received_choice;
     bool lan_ip_open, lan_show_ip, lan_live_status, lan_private_ips,lan_detail_open;
     LanServer lan_detail_peer;
     LanNetworkInfo lan_network;
@@ -162,7 +162,7 @@ typedef struct {
     size_t connection_count, connection_selected;
     size_t settings_selected, music_count, marked, cache_count;
     unsigned cache_page, settings_page, delete_dialog;
-    bool movement_open,movement_detail,movement_confirm;size_t movement_page;unsigned movement_cursor;
+    bool movement_open,movement_detail,movement_confirm,movement_errors;size_t movement_page;unsigned movement_cursor,movement_filter;int movement_filter_focus;
     bool cloud_account_open,cloud_account_confirm;
     /* Isolated settings demo; never shared with live queue or LAN. */
     unsigned notch_preview_scenario,notch_preview_level,notch_preview_tab;
@@ -251,8 +251,13 @@ int ui_dock_link_action(const UiView *view,int focus);
 int ui_dock_link_move(const UiView *view,int focus,int dx,int dy);
 enum { UI_HISTORY_IP_BASE=-23000 };
 bool ui_history_toggle_ip(UiView *view,size_t ordinal);
+bool ui_lan_detail_peer(const UiView *view,LanServer *peer);
+size_t ui_lan_detail_ops_count(const UiView *view);
 size_t ui_history_count(const UiView *view);
 size_t ui_activity_count(const UiView *view);
+bool ui_activity_filters_available(const UiView *view);
+bool ui_activity_focus_available(const UiView *view,int focus);
+int ui_activity_focus_hit(const UiView *view,int focus);
 void ui_gallery_bookmark(const UiView *view);
 void ui_gallery_return(const UiView *view);
 void ui_files_bookmark(const UiView *view);
@@ -264,7 +269,7 @@ size_t ui_history_send_index(const UiView *view,size_t ordinal);
 enum { HISTORY_RECEIVED,HISTORY_SENT,HISTORY_PENDING,HISTORY_TAB_COUNT };
 enum { HISTORY_NONE,HISTORY_OFFER,HISTORY_INCOMING,HISTORY_CLOUD,HISTORY_SEND };
 enum { UI_HISTORY_PREV=-350,UI_HISTORY_NEXT=-351,UI_HISTORY_PAUSE=-352,
-       UI_HISTORY_PRIORITY=-353,UI_HISTORY_CANCEL=-354,UI_HISTORY_ARCHIVE=-355,UI_HISTORY_FILTER_DEVICE=-356,UI_HISTORY_FILTER_STATE=-357,UI_HISTORY_CONTINUE=-358,UI_LAN_DETAIL_TEST=-359 };
+       UI_HISTORY_PRIORITY=-353,UI_HISTORY_CANCEL=-354,UI_HISTORY_ARCHIVE=-355,UI_HISTORY_FILTER_DEVICE=-356,UI_HISTORY_FILTER_STATE=-357,UI_HISTORY_CONTINUE=-358,UI_LAN_DETAIL_TEST=-359,UI_LAN_DETAIL_DROP=-370,UI_LAN_DETAIL_PREV=-371,UI_LAN_DETAIL_NEXT=-372 };
 enum { UI_CLOUD_ACCOUNT=-2370, UI_CLOUD_ACCOUNT_CHANGE=-2371, UI_SCOPE_PREV=-3200, UI_SCOPE_NEXT=-3201, UI_SCOPE_CONFIRM=-3202, UI_CLOUD_CANCEL_PROGRESS=-3203, UI_ACCOUNT_WITHOUT_ONLINE=-3204, UI_ACCOUNT_WITH_ONLINE=-3205, UI_ACCOUNT_FAVORITE=-3206 };
 int ui_history_pending_kind(const UiView *view,size_t ordinal);
 bool ui_history_control_available(const UiView *view,size_t ordinal,TransferControl action);
