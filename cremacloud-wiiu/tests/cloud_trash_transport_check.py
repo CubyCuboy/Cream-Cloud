@@ -59,7 +59,7 @@ enum {CURL_BLOB_NOCOPY=0,CURLOPT_URL=1,CURLOPT_CAINFO_BLOB,CURLOPT_NOSIGNAL,
     CURLOPT_WRITEFUNCTION,CURLOPT_HEADERFUNCTION,CURLOPT_CONNECTTIMEOUT,CURLOPT_LOW_SPEED_LIMIT,
     CURLOPT_LOW_SPEED_TIME,CURLOPT_NOPROGRESS,CURLOPT_XFERINFOFUNCTION,CURLOPT_ACCEPT_ENCODING,
     CURLOPT_FAILONERROR,CURLOPT_POSTFIELDS,CURLOPT_POSTFIELDSIZE,CURLOPT_HTTPGET,CURLOPT_CUSTOMREQUEST,CURLOPT_HTTPHEADER};
-static bool fake_init_fails;
+static bool fake_init_fails,fake_method_fails,interim;
 static CURL *curl_easy_init(void){
     if(fake_init_fails)return NULL;
     CURL *c=calloc(1,sizeof(*c));assert(c);c->postsize=-1;return c;
@@ -78,7 +78,7 @@ static int curl_easy_setopt(CURL *c,int option,...){
     case CURLOPT_POSTFIELDS:c->post=va_arg(args,const char *);break;
     case CURLOPT_POSTFIELDSIZE:c->postsize=va_arg(args,long);break;
     case CURLOPT_HTTPGET:c->get=va_arg(args,long)==1;break;
-    case CURLOPT_CUSTOMREQUEST:c->method=va_arg(args,const char *);break;
+    case CURLOPT_CUSTOMREQUEST:if(fake_method_fails){va_end(args);return CURLE_BAD_FUNCTION_ARGUMENT;}c->method=va_arg(args,const char *);break;
     case CURLOPT_HTTPHEADER:c->headers=va_arg(args,struct curl_slist *);break;
     default:(void)va_arg(args,long);break;
     }
@@ -119,7 +119,7 @@ static void reset(void){
     tokens=gets=patches=verifies=0;http=0;result=CURLE_OK;token_expires=100;
     strcpy(refresh_token,"fixture token");*access_token=0;
     trash_confirmed=trash_already=trash_expected_folder=trash_patching=cancel=fake_init_fails=truncate_error=false;
-    trash_preflight_error=CLOUD_TRASH_ERROR_NONE;trash_diagnostic=(CloudTrashDiagnostic){0};
+    trash_preflight_error=CLOUD_TRASH_ERROR_NONE;trash_diagnostic=(CloudTrashDiagnostic){0};fake_method_fails=interim=false;
     token_code=get_code=patch_code=verify_code=200;
     token_body="{\"access_token\":\"fixture-access\",\"expires_in\":3600,\"scope\":\"https://www.googleapis.com/auth/drive.file\"}";
     get_body="{\"id\":\"fixture-file\",\"parents\":[\"fixture-parent\"],\"mimeType\":\"application/vnd.google-apps.folder\",\"trashed\":false,\"isAppAuthorized\":true,\"ownedByMe\":true,\"capabilities\":{\"canTrash\":true}}";
@@ -153,6 +153,11 @@ static void perform(CURL *c){
         }
     }
     result=CURLE_OK;
+    if(interim){char first[]="HTTP/1.1 407 Proxy Authentication Required\r\n";
+       char challenge[]="WWW-Authenticate: Bearer error=\"invalid_token\"\r\n",body[]="{\"error\":\"invalid_token\"}";
+       assert(c->header(first,1,strlen(first),NULL)==strlen(first));
+       assert(c->header(challenge,1,strlen(challenge),NULL)==strlen(challenge));
+       assert(c->body(body,1,strlen(body),NULL)==strlen(body));}
     char line[70];snprintf(line,sizeof(line),"HTTP/1.1 %ld fixture\r\n",http);
     assert(c->header(line,1,strlen(line),NULL)==strlen(line));
     if(challenge&&http>=400){
@@ -202,6 +207,14 @@ int main(void){
                        !strcmp(trash_diagnostic.reason,"insufficient_scope"));
     reset();patch_code=403;truncate_error=true;run_trash();
     assert(patches==1&&!verifies&&trash_diagnostic.reply==CLOUD_TRASH_REPLY_TRUNCATED&&!*trash_diagnostic.reason);
+    reset();patch_code=403;interim=true;patch_body="{\"error\":{\"code\":403,\"message\":\"Request had insufficient authentication scopes. private-token\"}}";
+    run_trash();assert(patches==1&&!verifies&&trash_diagnostic.stage==CLOUD_TRASH_STAGE_PATCH&&trash_diagnostic.message==CLOUD_TRASH_MSG_SCOPE&&!*trash_diagnostic.reason);
+    assert(!*trash_diagnostic.status&&!strcmp(cloud_trash_message_reason(trash_diagnostic.message),"ACCESS_TOKEN_SCOPE_INSUFFICIENT"));
+    reset();patch_code=403;patch_body="{\"error\":{\"status\":\"PERMISSION_DENIED\",\"details\":[{\"errorInfo\":{\"reason\":\"ORG_RESTRICTION_VIOLATION\",\"metadata\":{\"private\":\"token\"}}}],\"message\":\"organization policy private file id\"}}";
+    run_trash();assert(patches==1&&!verifies&&!strcmp(trash_diagnostic.status,"PERMISSION_DENIED")&&!strcmp(trash_diagnostic.reason,"ORG_RESTRICTION_VIOLATION")&&trash_diagnostic.message==CLOUD_TRASH_MSG_POLICY);
+    reset();patch_code=403;patch_body="{\"error\":{\"message\":\"untrusted account/email private-token\",\"status\":\"private-token\",\"reason\":\"private-token\"}}";
+    run_trash();assert(trash_diagnostic.reply==CLOUD_TRASH_REPLY_JSON_UNKNOWN&&trash_diagnostic.message==CLOUD_TRASH_MSG_OTHER&&!*trash_diagnostic.status&&!*trash_diagnostic.reason);
+    reset();fake_method_fails=true;run_trash();assert(gets==1&&!patches&&!verifies&&trash_diagnostic.http==0&&trash_diagnostic.stage==CLOUD_TRASH_STAGE_PATCH&&!trash_confirmed);
     reset();patch_body="{}";verify_body="{\"id\":\"fixture-file\",\"trashed\":true}";
     run_trash();assert(patches==1&&verifies==1&&trash_confirmed&&trash_diagnostic.stage==CLOUD_TRASH_STAGE_RECEIPT);
     reset();patch_body="{}";verify_code=403;verify_body="";run_trash();

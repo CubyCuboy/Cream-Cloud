@@ -1,5 +1,6 @@
 #pragma once
 #include "cloud_delete.h"
+#include <stdio.h>
 #include "third_party/cJSON.h"
 
 /* Google documents these as per-item capability fields. A missing field is
@@ -55,7 +56,12 @@ static inline const char *cloud_trash_known_reason(const char *value)
         "invalid","badRequest","INVALID_ARGUMENT","SERVICE_DISABLED","accessNotConfigured",
         "storageQuotaExceeded","teamDriveFileLimitExceeded","activeItemCreationLimitExceeded",
         "invalid_grant","invalid_client","unauthorized_client","invalid_scope","invalid_request",
-        "invalid_token","insufficient_scope","access_denied","admin_policy_enforced"};
+        "invalid_token","insufficient_scope","access_denied","admin_policy_enforced",
+        "ACCESS_TOKEN_TYPE_UNSUPPORTED","ACCESS_NOT_CONFIGURED","API_KEY_INVALID","API_KEY_SERVICE_BLOCKED",
+        "CONSUMER_INVALID","USER_PROJECT_DENIED","ORG_RESTRICTION_VIOLATION","RATE_LIMIT_EXCEEDED","QUOTA_EXCEEDED",
+        "SECURITY_POLICY_VIOLATED","ACCESS_DENIED","accountDisabled","fileOwnerNotMemberOfTeamDrive",
+        "notSupportedForAppDataFolderFiles","teamDriveHierarchyTooDeep","teamDriveFileLimitExceeded",
+        "cannotMoveItemIntoTeamDrive","sharingRateLimitExceeded","userAccessDenied","methodNotAllowed"};
     if(value)for(unsigned i=0;i<sizeof(codes)/sizeof(*codes);i++)if(!strcmp(value,codes[i]))return codes[i];
     return "";
 }
@@ -63,12 +69,17 @@ static inline const char *cloud_trash_safe_reason(const cJSON *error)
 {
     /* OAuth errors have a top-level string, unlike the Drive error object. */
     if(cJSON_IsString(error))return cloud_trash_known_reason(error->valuestring);
-    const cJSON *groups[]={cJSON_GetObjectItemCaseSensitive(error,"details"),cJSON_GetObjectItemCaseSensitive(error,"errors")};
-    for(unsigned group=0;group<2;group++){
+    const cJSON *groups[]={cJSON_GetObjectItemCaseSensitive(error,"details"),cJSON_GetObjectItemCaseSensitive(error,"errors"),cJSON_GetObjectItemCaseSensitive(error,"errorInfo")};
+    for(unsigned group=0;group<3;group++){
         const cJSON *entry=NULL;
+        if(cJSON_IsObject(groups[group])){
+            const cJSON *v=cJSON_GetObjectItemCaseSensitive(groups[group],"reason");
+            if(cJSON_IsString(v)){const char *safe=cloud_trash_known_reason(v->valuestring);if(*safe)return safe;}
+        }
         if(!cJSON_IsArray(groups[group]))continue;
         cJSON_ArrayForEach(entry,groups[group]){
             const cJSON *reason=cJSON_GetObjectItemCaseSensitive(entry,"reason");
+            if(!cJSON_IsString(reason))reason=cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(entry,"errorInfo"),"reason");
             if(cJSON_IsString(reason)){
                 const char *safe=cloud_trash_known_reason(reason->valuestring);
                 if(*safe)return safe;
@@ -83,6 +94,49 @@ static inline const char *cloud_trash_safe_reason(const cJSON *error)
     const cJSON *status=cJSON_GetObjectItemCaseSensitive(error,"status");
     if(cJSON_IsString(status))return cloud_trash_known_reason(status->valuestring);
     return "";
+}
+
+/* Only canonical status tokens are retained. Provider messages can contain file IDs,
+ * account details, HTTP URLs and credentials: never render, log or retain them.
+ * Classify documented recognizable wording into local, non-personal hints. */
+static inline const char *cloud_trash_status(const cJSON *obj)
+{
+    static const char *const known[]={"PERMISSION_DENIED","UNAUTHENTICATED","NOT_FOUND","RESOURCE_EXHAUSTED",
+        "INVALID_ARGUMENT","FAILED_PRECONDITION","UNAVAILABLE","INTERNAL","ABORTED","DEADLINE_EXCEEDED",
+        "UNIMPLEMENTED","ALREADY_EXISTS","CANCELLED","UNKNOWN","OUT_OF_RANGE","DATA_LOSS"};
+    const cJSON *v=cJSON_GetObjectItemCaseSensitive(obj,"status");
+    if(cJSON_IsString(v))for(unsigned i=0;i<sizeof(known)/sizeof(*known);i++)if(!strcmp(v->valuestring,known[i]))return known[i];
+    return "";
+}
+static inline CloudTrashMessage cloud_trash_message(const char *message)
+{
+    if(!message||!*message)return CLOUD_TRASH_MSG_NONE;
+    if(strstr(message,"insufficient authentication scopes")||strstr(message,"insufficient OAuth scope")||strstr(message,"Insufficient Permission: Request had insufficient authentication scopes"))return CLOUD_TRASH_MSG_SCOPE;
+    if(strstr(message,"does not have sufficient permissions")||strstr(message,"has not granted the app")||strstr(message,"caller does not have permission")||strstr(message,"The caller does not have permission"))return CLOUD_TRASH_MSG_ACCESS;
+    if(strstr(message,"API has not been used in project")||strstr(message,"API is disabled")||strstr(message,"Access Not Configured"))return CLOUD_TRASH_MSG_DISABLED;
+    if(strstr(message,"domain policy")||strstr(message,"organization's policy")||strstr(message,"organization policy"))return CLOUD_TRASH_MSG_POLICY;
+    if(strstr(message,"Invalid Credentials")||strstr(message,"invalid authentication credentials")||strstr(message,"Invalid authentication credentials"))return CLOUD_TRASH_MSG_AUTH;
+    if(strstr(message,"Rate Limit Exceeded")||strstr(message,"rate limit exceeded")||strstr(message,"Quota exceeded")||strstr(message,"quota exceeded"))return CLOUD_TRASH_MSG_QUOTA;
+    if(!strcmp(message,"Forbidden")||!strcmp(message,"forbidden")||!strcmp(message,"Permission denied"))return CLOUD_TRASH_MSG_FORBIDDEN;
+    return CLOUD_TRASH_MSG_OTHER;
+}
+static inline CloudTrashMessage cloud_trash_message_json(const cJSON *obj)
+{
+    const cJSON *msg=cJSON_GetObjectItemCaseSensitive(obj,"message");
+    CloudTrashMessage summary=cJSON_IsString(msg)?cloud_trash_message(msg->valuestring):CLOUD_TRASH_MSG_NONE;
+    if(summary&&summary!=CLOUD_TRASH_MSG_OTHER)return summary;
+    const cJSON *entries=cJSON_GetObjectItemCaseSensitive(obj,"errors"),*e=NULL;
+    if(cJSON_IsArray(entries))cJSON_ArrayForEach(e,entries){
+        msg=cJSON_GetObjectItemCaseSensitive(e,"message");
+        if(cJSON_IsString(msg)){CloudTrashMessage m=cloud_trash_message(msg->valuestring);if(m&&m!=CLOUD_TRASH_MSG_OTHER)return m;if(m)summary=m;}
+    }
+    return summary;
+}
+static inline const char *cloud_trash_message_reason(CloudTrashMessage m){
+    switch(m){case CLOUD_TRASH_MSG_SCOPE:return "ACCESS_TOKEN_SCOPE_INSUFFICIENT";
+        case CLOUD_TRASH_MSG_DISABLED:return "SERVICE_DISABLED";case CLOUD_TRASH_MSG_POLICY:return "domainPolicy";
+        case CLOUD_TRASH_MSG_AUTH:return "authError";case CLOUD_TRASH_MSG_QUOTA:return "rateLimitExceeded";
+        default:return "";}
 }
 
 /* Parse the exact Bearer error parameter in WWW-Authenticate, not an
@@ -147,7 +201,14 @@ static inline CloudTrashDiagnostic cloud_trash_diagnostic(CloudTrashStage stage,
         cJSON *doc=memchr(body,0,bytes)?NULL:cJSON_ParseWithLengthOpts(body,bytes+1,NULL,1);
         if(cJSON_IsObject(doc)){
             d.reply=CLOUD_TRASH_REPLY_JSON_UNKNOWN;
-            reason=cloud_trash_safe_reason(cJSON_GetObjectItemCaseSensitive(doc,"error"));
+            const cJSON *error=cJSON_GetObjectItemCaseSensitive(doc,"error");
+            const char *status=cloud_trash_status(error);if(!*status)status=cloud_trash_status(doc);
+            snprintf(d.status,sizeof(d.status),"%s",status);
+            reason=cloud_trash_safe_reason(error);if(!*reason)reason=cloud_trash_safe_reason(doc);
+            d.message=cloud_trash_message_json(error);
+            if(!d.message||d.message==CLOUD_TRASH_MSG_OTHER){CloudTrashMessage m=cloud_trash_message_json(doc);if(m)d.message=m;}
+            const cJSON *description=cJSON_GetObjectItemCaseSensitive(doc,"error_description");
+            if(!d.message&&cJSON_IsString(description))d.message=cloud_trash_message(description->valuestring);
         }else d.reply=CLOUD_TRASH_REPLY_NON_JSON;
         cJSON_Delete(doc);
     }
@@ -157,6 +218,8 @@ static inline CloudTrashDiagnostic cloud_trash_diagnostic(CloudTrashStage stage,
     if((!*reason||!strcmp(reason,"PERMISSION_DENIED")||!strcmp(reason,"forbidden"))&&
        (!strcmp(header,"invalid_token")||!strcmp(header,"insufficient_scope")||!strcmp(header,"invalid_request")))
         reason=header;
+    /* Preserve the distinction between a reason, status, and classified message. */
+    if(!*reason&&*d.status)reason=cloud_trash_known_reason(d.status);
     if(*reason){
         d.reply=CLOUD_TRASH_REPLY_REASON;
         size_t n=strlen(reason);

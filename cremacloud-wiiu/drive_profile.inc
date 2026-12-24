@@ -1,8 +1,17 @@
 /* Isolated optional account decoration. No shared Drive curl buffers, no
  * network or SD reads on the render thread, and no authority on photo GETs. */
 #include "drive_profile_cache.h"
-extern bool drive_profile_decode(const unsigned char *,size_t,unsigned char[DP_BYTES]);
+extern bool drive_profile_decode(const unsigned char *,size_t,unsigned char[DP_BYTES],unsigned *);
 typedef struct {unsigned char *p;size_t used,cap;} DPBuffer;
+typedef struct {int64_t utc;bool valid;} DPDate;
+static size_t dp_date_header(char *data,size_t size,size_t count,void *context){
+    size_t n=size*count;DPDate *d=context;
+    if(n>=5&&!strncasecmp(data,"HTTP/",5))d->valid=false;
+    else if(n>5&&!strncasecmp(data,"Date:",5)){
+        size_t i=5;while(i<n&&(data[i]==' '||data[i]=='\t'))++i;
+        d->valid=cloud_http_date(data+i,n-i,&d->utc);
+    }return n;
+}
 typedef struct {
     char access[sizeof(access_token)],refresh[sizeof(refresh_token)],app[sizeof(client)],app_secret[sizeof(secret)];
     char file[360],part[370],namefile[360],namepart[370];bool purge,persist,verified,want_retry;
@@ -32,7 +41,7 @@ static bool dp_request(const char *url,const char *access,const char *form,DPBuf
     b->used=0;b->p[0]=0;CURL *c=curl_easy_init();if(!c)return false;
     struct curl_slist *headers=NULL;char auth[sizeof(access_token)+32];
     struct curl_blob ca={drive_ca_begin,(size_t)((uintptr_t)drive_ca_end-(uintptr_t)drive_ca_begin),CURL_BLOB_NOCOPY};
-    bool good=false;long status=0;
+    bool good=false;long status=0;DPDate date={0};
 #define DP_OPT(k,v) do{if(curl_easy_setopt(c,k,v)!=CURLE_OK)goto finish;}while(0)
     DP_OPT(CURLOPT_URL,url);DP_OPT(CURLOPT_CAINFO_BLOB,&ca);
     DP_OPT(CURLOPT_SSL_VERIFYPEER,1L);DP_OPT(CURLOPT_SSL_VERIFYHOST,2L);
@@ -41,10 +50,12 @@ static bool dp_request(const char *url,const char *access,const char *form,DPBuf
     DP_OPT(CURLOPT_MAXFILESIZE_LARGE,(curl_off_t)b->cap);
     DP_OPT(CURLOPT_WRITEFUNCTION,dp_receive);DP_OPT(CURLOPT_WRITEDATA,b);
     DP_OPT(CURLOPT_NOPROGRESS,0L);DP_OPT(CURLOPT_XFERINFOFUNCTION,dp_cancel);
-    if(access){snprintf(auth,sizeof(auth),"Authorization: Bearer %s",access);
+    if(access){DP_OPT(CURLOPT_HEADERFUNCTION,dp_date_header);DP_OPT(CURLOPT_HEADERDATA,&date);
+        snprintf(auth,sizeof(auth),"Authorization: Bearer %s",access);
         headers=curl_slist_append(NULL,auth);if(!headers)goto finish;DP_OPT(CURLOPT_HTTPHEADER,headers);}
     if(form){DP_OPT(CURLOPT_POSTFIELDS,form);}
     good=curl_easy_perform(c)==CURLE_OK && curl_easy_getinfo(c,CURLINFO_RESPONSE_CODE,&status)==CURLE_OK && status==200;
+    if(good&&access&&date.valid)drive_clock_observe(date.utc);
 finish:
     curl_easy_cleanup(c);curl_slist_free_all(headers);return good&&!atomic_load(&dp_stop);
 #undef DP_OPT
@@ -100,18 +111,22 @@ static void *dp_work(void *unused){
         mbedtls_sha256_update_ret(&hash,(const unsigned char*)id,strlen(id)+1)==0 &&
         mbedtls_sha256_update_ret(&hash,(const unsigned char*)link,strlen(link))==0 &&
         mbedtls_sha256_finish_ret(&hash,key)==0;mbedtls_sha256_free(&hash);
-    if(j->persist && keyed && *j->file && dp_read_cache(j->file,key,j->info.rgba))j->info.photo=true;
+    if(j->persist && keyed && *j->file && dp_read_cache(j->file,key,&j->info))j->info.photo=true;
     else{
         if(j->persist)dp_purge_avatar(j);
         unsigned char *src=malloc(DP_INPUT_LIMIT+1);
         if(src){DPBuffer img={src,0,DP_INPUT_LIMIT};
-            j->info.photo=dp_request(link,NULL,NULL,&img)&&drive_profile_decode(src,img.used,j->info.rgba);
-            if(j->info.photo && j->persist && keyed && *j->file&&!atomic_load(&dp_stop)&&dp_stash(j->part,key,j->info.rgba)){
+            char high[2049];
+            if(dp_high_url(link,high))j->info.photo=dp_request(high,NULL,NULL,&img)&&
+                drive_profile_decode(src,img.used,j->info.rgba,&j->info.source_side);
+            if(!j->info.photo&&!atomic_load(&dp_stop))j->info.photo=dp_request(link,NULL,NULL,&img)&&
+                drive_profile_decode(src,img.used,j->info.rgba,&j->info.source_side);
+            if(j->info.photo && j->persist && keyed && *j->file&&!atomic_load(&dp_stop)&&dp_stash(j->part,key,&j->info)){
                 if(atomic_load(&dp_stop)||rename(j->part,j->file)!=0)remove(j->part);
             }
             free(src);}
         if(!j->info.photo)j->want_retry=true;
-    }cJSON_Delete(doc);
+    }if(j->info.photo)dp_prepare_views(&j->info);cJSON_Delete(doc);
 done:
     memset(j->app_secret,0,sizeof(j->app_secret));memset(j->access,0,sizeof(j->access));memset(j->refresh,0,sizeof(j->refresh));
     atomic_store(&dp_done,true);return NULL;

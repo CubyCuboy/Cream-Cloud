@@ -12,10 +12,10 @@ progress=cut(ui,'static void draw_cloud_progress(','static void cloud_skeleton_b
 motion=cut(ui,'static void draw_cloud_trash_motion(','static bool present_online_modal(')
 assert 'MOTION_PULSE' not in progress and 'ICON_CHECK:ICON_INFO' in progress
 assert 'drive_trash_result_message()' in progress and 'HTTP %ld' in progress
-assert 'cloud_trash_panel={168,126,672,302}' in ui
+assert 'cloud_trash_panel={168,107,672,325}' in ui
 assert 'trash?cloud_trash_panel:cloud_progress_panel' in progress and 'cloud_trash_panel' in motion
-assert 'panel.y+193' in progress and 'panel.y+214' in progress and '(*reply?232:215)' in progress
-assert 'trash&&!active&&!success?283:238' in progress
+assert 'panel.y+193' in progress and 'panel.y+209' in progress and 'cloud_center_wrap' in progress and 'drive_trash_message_label()' in progress
+assert 'trash&&!active&&!success?305:238' in progress
 assert 'cloud_trash_visual_begin' in motion and 'cloud_trash_visual_presented' in motion
 assert 'CLOUD_TRASH_FAILED&&!reduce&&elapsed<CLOUD_TRASH_ERROR_MS' in motion
 assert 'draw_cloud_trash_motion(renderer,view,OSTicksToMilliseconds(notch_present))' in ui

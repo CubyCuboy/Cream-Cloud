@@ -19,7 +19,7 @@ typedef struct {
 typedef struct {
     char id[160],profile[9];
     uint8_t rgba[CLOUD_MII_BYTES];
-    uint8_t tile[32*32*4],detail[28*28*4],inspect[44*44*4];
+    uint8_t tile[40*40*4],detail[44*44*4],inspect[76*76*4];
     bool valid,all_with_saves;
 } CloudMii;
 
@@ -143,12 +143,12 @@ static inline bool cloud_mii_make_square(const uint8_t *src,unsigned sw,unsigned
 }
 static inline void cloud_mii_prepare(CloudMii *out,const uint8_t *src,unsigned side)
 {
-    cloud_mii_resample(src,side,side,out->tile,32,32);
-    cloud_mii_resample(src,side,side,out->detail,28,28);
-    cloud_mii_resample(src,side,side,out->inspect,44,44);
+    cloud_mii_resample(src,side,side,out->tile,40,40);
+    cloud_mii_resample(src,side,side,out->detail,44,44);
+    cloud_mii_resample(src,side,side,out->inspect,76,76);
 }
 static inline const uint8_t *cloud_mii_picture(const CloudMii *out,unsigned side)
 {
     if(!out||!out->valid)return NULL;
-    switch(side){case 32:return out->tile;case 28:return out->detail;case 44:return out->inspect;default:return NULL;}
+    switch(side){case 40:return out->tile;case 44:return out->detail;case 76:return out->inspect;default:return NULL;}
 }

@@ -70,6 +70,12 @@ bool drive_timezone_set(CloudZonePreference next)
     }
     remove(prev);return true;
 }
+CloudZoneComparison drive_timezone_comparison(CloudZonePreference p)
+{
+    OSCalendarTime wall={0};OSTicksToCalendarTime(OSGetTime(),&wall);
+    int64_t utc=0;bool verified=drive_verified_utc(&utc);
+    return cloud_zone_compare(p,(CloudCivil){wall.tm_year,wall.tm_mon+1,wall.tm_mday,wall.tm_hour,wall.tm_min,wall.tm_sec},verified,utc);
+}
 void drive_timezone_label(CloudZonePreference p,unsigned locale,char *out,size_t cap)
 {
     if(!cap)return;
@@ -80,7 +86,7 @@ void drive_timezone_label(CloudZonePreference p,unsigned locale,char *out,size_t
         CC_TX_CLOUD_TZ_TOKYO,CC_TX_CLOUD_TZ_SYDNEY,CC_TX_CLOUD_TZ_FIXED};
     const char *name=cc_text_in(ids[p.zone],(CcLanguageMode)locale);
     if(p.zone==CC_ZONE_FIXED){char offset[10];cloud_offset_text(((int)p.offset-CC_ZONE_OFF_ZERO)*15,offset);
-        snprintf(out,cap,"%s %s",name,offset);}
+        snprintf(out,cap,"UTC%s",offset);}
     else snprintf(out,cap,"%s",name);
 }
 const char *drive_timezone_hint(void)

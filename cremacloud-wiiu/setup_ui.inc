@@ -386,7 +386,7 @@ static void draw_setup(const UiView *v){
                 setup_copy((Rect){r.x+12,r.y+30,r.w-24,34},2,p->text,zone,false);
             }else{
                 setup_copy((Rect){r.x+7,r.y+6,r.w-14,r.h-12},1,p->text,
-                    setup_text(w,i==2?CC_TX_CLOUD_TZ_OFFSET_DEC:CC_TX_CLOUD_TZ_OFFSET_INC),true);
+                    setup_text(w,i==2?CC_TX_CLOUD_TZ_MINUS15:CC_TX_CLOUD_TZ_PLUS15),true);
             }
         }else{
             setup_outline(r,p,focus,o->solid);

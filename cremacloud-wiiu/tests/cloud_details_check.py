@@ -46,7 +46,14 @@ stub = r"""
 typedef struct { int x,y,w,h; } Rect;
 typedef struct { unsigned char dummy; } TTF_Font;
 static TTF_Font f,*body_font=&f,*title_font=&f;
-static uint32_t ink,muted,border;
+static uint32_t ink,muted,border,cream,accent;
+static bool has_avatar;
+static uint8_t mii[44*44*4];
+enum {ICON_ACCOUNT_PACK=1};
+static const uint8_t *drive_cloud_mii(size_t i,unsigned side){assert(side==44);return has_avatar?mii:NULL;}
+static bool drive_cloud_account_pack(size_t i){return false;}
+static void draw_cloud_mii_picture(const uint8_t *p,int x,int y,int side,uint32_t c){assert(x>=606&&x+side<=830&&y>=194&&y+side<=395);}
+static void action_icon(int x,int y,int s,int i,uint32_t c){}
 static unsigned measured_height,font_max_y;
 static const unsigned advances[]={
 """ + ",".join(str(i) for i in advances) + r"""
@@ -147,6 +154,10 @@ int main(void) {
         heads=values=font_max_y=0;memset(row_used,0,sizeof(row_used));
         draw_cloud_overview(&d,0);
         assert(values==6 && heads>=6 && font_max_y<=(unsigned)cloud_inspect.y);
+        has_avatar=true;heads=values=font_max_y=0;memset(row_used,0,sizeof(row_used));
+        draw_cloud_overview(&d,0);
+        assert(values==6&&heads>=6&&font_max_y<=(unsigned)cloud_inspect.y);
+        has_avatar=false;
     }
     return 0;
 }

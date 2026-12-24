@@ -27,6 +27,12 @@ fixture=r'''
 #include <stdio.h>
 #include <assert.h>
 #include "drive_profile_cache.h"
+#include "cloud_zone.h"
+#ifdef _WIN32
+#define strncasecmp _strnicmp
+#else
+#include <strings.h>
+#endif
 #include "third_party/cJSON.h"
 #define STB_IMAGE_STATIC
 #define STB_IMAGE_IMPLEMENTATION
@@ -42,7 +48,6 @@ fixture=r'''
 typedef long long OSTime;
 typedef int OSThread;
 typedef int pthread_t;
-typedef struct {char name[161];bool photo;uint8_t rgba[48*48*4];} DriveProfile;
 typedef struct {unsigned char bytes[32];unsigned i;} mbedtls_sha256_context;
 /* Deterministic cache key surrogate for the fixture; production uses SHA-256. */
 static void mbedtls_sha256_init(mbedtls_sha256_context *h){memset(h,0,sizeof(*h));}
@@ -69,6 +74,7 @@ static int pthread_join(pthread_t t,void *p){return 0;}
 static const char *string(const cJSON *o,const char *key){const cJSON *v=cJSON_GetObjectItemCaseSensitive(o,key);return cJSON_IsString(v)?v->valuestring:"";}
 '''
 fixture+=ca('img',png(2,1,bytes([0,12,34,56,12,34,56])))
+fixture+=ca('highimg',png(192,192,b''.join(bytes([0])+bytes((x*3+y*5)%256 for x in range(192*3)) for y in range(192))))
 fixture+=ca('oversized',png(513,1,bytes([0])*1540))
 fixture+=section('typedef struct {unsigned char *p;','static int dp_cancel(')
 fixture+=r'''
@@ -79,7 +85,9 @@ static bool dp_request(const char *u,const char *auth,const char *form,DPBuffer 
     if(!strcmp(u,DP_ABOUT)){++gets;assert(!strcmp(auth,"fake-access"));
       int n=snprintf((char*)b->p,b->cap,"{\"user\":{\"displayName\":\"%s\",\"permissionId\":\"%s\",\"photoLink\":\"%s\"}}",name,owner,link);
       b->used=(size_t)n;return true;}
-    assert(auth==NULL&&dp_photo_url(u));++photos;return dp_receive((char*)img,1,sizeof(img),b)==sizeof(img);
+    assert(auth==NULL&&dp_photo_url(u));++photos;
+    if(strstr(u,"=s192-c"))return dp_receive((char*)highimg,1,sizeof(highimg),b)==sizeof(highimg);
+    return dp_receive((char*)img,1,sizeof(img),b)==sizeof(img);
 }
 static bool dp_access(DPJob *j,DPBuffer*b){return j->access[0]!=0;}
 '''
@@ -93,7 +101,18 @@ int main(void){
     char cleaned[161];dp_screen_name(cleaned,longname);assert(strlen(cleaned)==160);dp_screen_name(cleaned,"B\nob");assert(!strcmp(cleaned,"Bob"));
     const char *bad[]={"http://lh3.googleusercontent.com/a","https://lh3.googleusercontent.com.evil.test/a","https://lh3.googleusercontent.com@bad.test/a","https://lh3.googleusercontent.com:443/a","https://lh3.googleusercontent.com/","https://127.0.0.1/a","https://lh3.googleusercontent.com/a\\@foo","https://lh3.googleusercontent.com/a#private"};
     for(int i=0;i<8;++i)assert(!dp_photo_url(bad[i]));
-    unsigned char imgout[DP_BYTES];assert(!drive_profile_decode(oversized,sizeof(oversized),imgout));assert(!drive_profile_decode(img,7,imgout));
+    unsigned char imgout[DP_BYTES];unsigned native=123;
+    assert(!drive_profile_decode(oversized,sizeof(oversized),imgout,&native)&&native==0);assert(!drive_profile_decode(img,7,imgout,&native));
+    assert(drive_profile_decode(img,sizeof(img),imgout,&native)&&native==1); /* no fake source resolution */
+    assert(drive_profile_decode(highimg,sizeof(highimg),imgout,&native)&&native==DP_SIDE);
+    char high[2049];assert(dp_high_url("https://lh3.googleusercontent.com/a/fake=s64-c",high)&&strstr(high,"=s192-c"));
+    assert(!dp_high_url("https://lh3.googleusercontent.com/a/fake?s=64",high));
+    assert(!dp_high_url("https://lh3.googleusercontent.com.evil/a/fake=s64-c",high));
+    assert(!dp_high_url("https://lh3.googleusercontent.com/a/fake=s256-c",high));
+    assert(!dp_high_url("https://lh3.googleusercontent.com/a/fake=s64-secret-token",high));
+    DPDate date={0};char h[]="Date: Thu, 24 Dec 2026 15:50:00 GMT\r\n";
+    assert(dp_date_header(h,1,strlen(h),&date)==strlen(h)&&date.valid);
+    char status[]="HTTP/1.1 200 OK\r\n";dp_date_header(status,1,strlen(status),&date);assert(!date.valid);
     unsigned char buf[9]; DPBuffer bounded={buf,0,8};assert(dp_receive("12345678",1,8,&bounded)==8);assert(dp_receive("x",1,1,&bounded)==0);
     request_at(1);assert(gets==1&&photos==1&&exists()&&name_exists()&&dp_ui.photo&&!strcmp(dp_ui.name,"Demo")&&dp_ui.rgba[0]==12&&dp_ui.rgba[1]==34);
     for(int t=2;t<71;++t){drive_profile();dp_tick(t);}assert(!dp_active&&gets==1);
@@ -107,6 +126,10 @@ int main(void){
     dp_work(NULL);dp_tick(82);assert(!exists()&&!name_exists()); /* stale worker may never publish a previous account */
     setup_auth_ready=true;dp_next=0;request_at(90);assert(dp_ui.photo&&!exists()&&!name_exists()); /* staged wizard grants are RAM-only */
     dp_reset();setup_auth_ready=false;dp_shutdown();assert(!exists());
+    view.linked=true;link="https://lh3.googleusercontent.com/a/real-fixture=s64-c";request_at(100);
+    assert(dp_ui.photo&&dp_ui.source_side==DP_SIDE&&dp_picture(&dp_ui,DP_FULL)&&dp_picture(&dp_ui,DP_TILE));
+    unsigned count=photos;dp_next=0;request_at(101);assert(photos==count&&dp_ui.source_side==DP_SIDE);
+    dp_reset();view.linked=false;dp_shutdown();assert(!exists());
 }
 '''
 with tempfile.TemporaryDirectory() as td:

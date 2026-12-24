@@ -4,7 +4,7 @@ import os, shutil, subprocess, tempfile
 root=Path(__file__).resolve().parents[1]
 source=(root/'drive_timezone.inc').read_text('utf8')
 i=source.index('static bool drive_zone_path(')
-functions=source[i:source.index('void drive_timezone_label(',i)]
+functions=source[i:source.index('CloudZoneComparison drive_timezone_comparison(',i)]
 code=r"""
 #include "cloud_zone.h"
 #include "cream_paths.h"

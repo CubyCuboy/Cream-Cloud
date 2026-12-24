@@ -131,6 +131,19 @@ static inline bool cloud_zone_offset(CloudZonePreference p,int64_t utc,bool cons
     case CC_ZONE_FIXED:*minutes=((int)p.offset-CC_ZONE_OFF_ZERO)*15;return true;
     default:return cloud_region_offset(p.zone,utc,minutes);}
 }
+typedef struct {CloudCivil console,selected;bool console_valid,selected_valid,difference_valid;
+    int difference_minutes;} CloudZoneComparison;
+static inline CloudZoneComparison cloud_zone_compare(CloudZonePreference p,CloudCivil wall,bool verified,int64_t utc){
+    CloudZoneComparison c={0};int64_t wall_epoch;
+    c.console=wall;c.console_valid=cloud_civil_epoch(wall,&wall_epoch);
+    if(p.zone==CC_ZONE_CONSOLE){c.selected=wall;c.selected_valid=c.console_valid;c.difference_valid=c.console_valid;return c;}
+    if(!verified)return c;
+    int console=0,selected=0;bool console_known=c.console_valid&&cloud_console_offset(utc,wall,&console);
+    c.selected_valid=cloud_zone_offset(p,utc,console_known,console,&selected)&&cloud_epoch_civil(utc+(int64_t)selected*60,&c.selected);
+    c.difference_valid=console_known&&c.selected_valid;if(c.difference_valid)c.difference_minutes=selected-console;
+    return c;
+}
+
 /* Explicit offset in full details avoids ambiguous DST repeats. UTC fallback
    is always labeled Z; short rows preserve the Z rather than guessing locally. */
 static inline bool cloud_local_stamp(const char *canonical,CloudZonePreference p,bool console_known,int console_minutes,

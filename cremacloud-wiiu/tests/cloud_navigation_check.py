@@ -197,16 +197,17 @@ int main(void)
     /* Account modal has no background actions. A busy transfer cannot be unlinked. */
     assert(touch(cloud_profile_rect())==UI_CLOUD_ACCOUNT);
     input(touch(cloud_profile_rect()),0);assert(view.cloud_account_open&&!unlinked);
-    assert(touch(cloud_library_buttons[DRIVE_LIB_ACCOUNTS])==UI_NONE);
+    assert(touch(cloud_library_buttons[DRIVE_LIB_ACCOUNTS])!=UI_CLOUD_ACCOUNTS);
+    assert(touch(cloud_library_buttons[DRIVE_LIB_SAVES])==UI_NONE);
     assert(touch(cloud_profile_change)==UI_NONE);
     input(UI_NONE,VPAD_BUTTON_A);assert(!view.cloud_account_confirm&&!unlinked);
     state.busy=state.transfer=false;
-    assert(touch(cloud_zone_rect(0,314))==UI_CLOUD_TZ_CYCLE);
-    input(touch(cloud_zone_rect(0,314)),0);assert(zone.zone==CC_ZONE_UTC&&!unlinked);
+    assert(touch(cloud_zone_rect(0,244))==UI_CLOUD_TZ_CYCLE);
+    input(touch(cloud_zone_rect(0,244)),0);assert(zone.zone==CC_ZONE_UTC&&!unlinked);
     input(UI_NONE,VPAD_BUTTON_LEFT);assert(zone.zone==CC_ZONE_FIXED&&zone.offset==CC_ZONE_OFF_ZERO-1);
     input(UI_NONE,VPAD_BUTTON_RIGHT);assert(zone.offset==CC_ZONE_OFF_ZERO);
     input(touch(cloud_profile_change),0);assert(view.cloud_account_confirm&&!unlinked);
-    assert(touch(cloud_zone_rect(0,314))==UI_NONE);
+    assert(touch(cloud_zone_rect(0,244))==UI_NONE);
     input(UI_NONE,VPAD_BUTTON_B);assert(view.cloud_account_open&&!view.cloud_account_confirm&&!unlinked);
     input(UI_NONE,VPAD_BUTTON_B);assert(!view.cloud_account_open);
     /* D-pad focus and explicit confirmation match touch. */

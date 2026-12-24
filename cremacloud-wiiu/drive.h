@@ -7,6 +7,7 @@
 #include "account_export_choice.h"
 #include "cloud_delete.h"
 #include "cloud_zone.h"
+#include "drive_profile_cache.h"
 enum { DRIVE_LOCAL, DRIVE_CLOUD, DRIVE_RECEIVED, DRIVE_INCIDENTS, DRIVE_HISTORY };
 enum { DRIVE_ENTRIES = 256 };
 enum { DRIVE_FILE, DRIVE_FOLDER, DRIVE_ZIP, DRIVE_SAVE_FOLDER, DRIVE_MEDIA };
@@ -60,17 +61,18 @@ typedef struct {
     CloudTrashStage trash_stage;
     CloudTrashReply trash_reply;
     bool trash_checking,trash_already;
-    char trash_name[160],trash_reason[64];
+    char trash_name[160],trash_reason[64],trash_status[40];
+    CloudTrashMessage trash_message;
     bool transfer_cancelling;
     unsigned transfer_outcome; /* 1 active, 2 success, 3 error, 4 cancelled */
     bool create_profile, downloading;
     unsigned downloaded;
 } DriveView;
-typedef struct { char name[161]; bool photo; uint8_t rgba[48*48*4]; } DriveProfile;
 /* UI thread: requests an asynchronous refresh, returns snapshot or NULL if unlinked. */
 const DriveProfile *drive_profile(void);
 const DriveView *drive_view(void);
 CloudZonePreference drive_timezone(void);
+CloudZoneComparison drive_timezone_comparison(CloudZonePreference p);
 bool drive_timezone_set(CloudZonePreference next);
 void drive_timezone_label(CloudZonePreference p,unsigned locale,char *out,size_t capacity);
 const char *drive_timezone_hint(void);
@@ -130,12 +132,16 @@ bool drive_upload_save(size_t game, size_t profile, bool all, const uint8_t *gam
 void drive_export_opened(void);
 const char *drive_opened_path(void);
 bool drive_get_selection(BackupInfo *selection);
+const char *drive_cloud_item_id(size_t index);
+bool drive_cloud_item_can_rename(size_t index);
+bool drive_cloud_item_can_trash(size_t index);
 bool drive_name_available(void);
 void drive_rename(const char *name);
 bool drive_trash(void);
 const char *drive_trash_result_message(void);
 const char *drive_trash_phase_label(void);
 const char *drive_trash_reply_label(void);
+const char *drive_trash_message_label(void);
 void drive_trash_diagnostic_label(char *out,size_t capacity);
 void drive_back(void);
 void drive_target(int direction);

@@ -83,6 +83,13 @@ int main(void){
     assert(cloud_local_stamp("2026-07-15 01:15:00",cloud_zone_default(),false,0,true,stamp)&&!strcmp(stamp,"15/07 01:15 Z"));
     assert(cloud_local_stamp("2026-07-15 01:15:00",cloud_zone_default(),true,-180,false,stamp)&&!strcmp(stamp,"2026-07-14 22:15 -03:00"));
     assert(cloud_local_stamp("2051-01-01 08:15:00",(CloudZonePreference){CC_ZONE_SANTIAGO,48},false,0,false,stamp)&&!strcmp(stamp,"2051-01-01 08:15 Z"));
+    int64_t now;assert(cloud_iso_epoch("2026-07-15T01:15:00Z",&now));
+    CloudZoneComparison comp=cloud_zone_compare((CloudZonePreference){CC_ZONE_SANTIAGO,48},(CloudCivil){2026,7,14,22,15,0},true,now);
+    assert(comp.selected_valid&&comp.difference_valid&&comp.selected.hour==21&&comp.difference_minutes==-60);
+    comp=cloud_zone_compare(cloud_zone_default(),(CloudCivil){2026,7,14,22,15,0},false,0);
+    assert(comp.selected_valid&&comp.difference_valid&&comp.selected.hour==22&&comp.difference_minutes==0);
+    comp=cloud_zone_compare((CloudZonePreference){CC_ZONE_FIXED,48},(CloudCivil){2026,7,14,22,15,0},false,0);
+    assert(comp.console_valid&&!comp.selected_valid&&!comp.difference_valid);
     CloudZonePreference p=cloud_zone_edit(cloud_zone_default(),1);
     assert(p.zone==CC_ZONE_FIXED&&p.offset==CC_ZONE_OFF_ZERO-1);
     for(int i=0;i<140;i++)p=cloud_zone_edit(p,2);

@@ -275,7 +275,12 @@ static size_t headers(char *data,size_t size,size_t count,void *unused)
     }
     if(action==TRASH){
         /* Reset intermediate challenges on a fresh HTTP status line. */
-        if(n>=5&&!strncasecmp(data,"HTTP/",5))response.auth_reason=NULL;
+        if(n>=5&&!strncasecmp(data,"HTTP/",5)){
+            response.auth_reason=NULL;
+            /* A proxy/auth handshake may precede the actual HTTP response.
+               Do not concatenate earlier response bodies with the final JSON. */
+            response.size=0;response.body[0]=0;response.truncated=false;
+        }
         else if(n>17&&!strncasecmp(data,"WWW-Authenticate:",17)){
             const char *reason=cloud_trash_auth_reason(data+17,n-17);
             if(*reason)response.auth_reason=reason;
@@ -412,28 +417,30 @@ static bool ok(void) { return result == CURLE_OK && http >= 200 && http < 300; }
 static bool request_method(const char *url, const char *data, const char *method)
 {
     CURL *curl = connection(url);
-    if (!curl) { result = CURLE_FAILED_INIT; return false; }
+    if (!curl) { result = CURLE_FAILED_INIT;http=0;return false; }
     struct curl_slist *list = authorization();
+    if(!list){result=CURLE_OUT_OF_MEMORY;http=0;curl_easy_cleanup(curl);return false;}
     if(action==TRASH){
         struct curl_slist *json=curl_slist_append(list,"Accept: application/json");
-        if(!list||!json){curl_slist_free_all(json?json:list);curl_easy_cleanup(curl);result=CURLE_OUT_OF_MEMORY;return false;}
+        if(!json){result=CURLE_OUT_OF_MEMORY;goto unusable;}
         list=json;
     }
     if (data) {
         struct curl_slist *json=curl_slist_append(list,"Content-Type: application/json");
-        if(!json){curl_slist_free_all(list);curl_easy_cleanup(curl);result=CURLE_OUT_OF_MEMORY;return false;}
+        if(!json){result=CURLE_OUT_OF_MEMORY;goto unusable;}
         list=json;
-        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
-        curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE,(long)strlen(data));
+        if((result=curl_easy_setopt(curl,CURLOPT_POSTFIELDS,data))!=CURLE_OK||
+           (result=curl_easy_setopt(curl,CURLOPT_POSTFIELDSIZE,(long)strlen(data)))!=CURLE_OK)goto unusable;
     } else if(action==TRASH) {
-        curl_easy_setopt(curl,CURLOPT_HTTPGET,1L);
+        if((result=curl_easy_setopt(curl,CURLOPT_HTTPGET,1L))!=CURLE_OK)goto unusable;
     }
-    if (method) curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method);
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, list);
+    /* Fail closed: a failed method setter must not turn PATCH into a POST. */
+    if(method&&(result=curl_easy_setopt(curl,CURLOPT_CUSTOMREQUEST,method))!=CURLE_OK)goto unusable;
+    if((result=curl_easy_setopt(curl,CURLOPT_HTTPHEADER,list))!=CURLE_OK)goto unusable;
     perform(curl);
-    curl_slist_free_all(list);
-    curl_easy_cleanup(curl);
-    return ok();
+    curl_slist_free_all(list);curl_easy_cleanup(curl);return ok();
+unusable:
+    http=0;curl_slist_free_all(list);curl_easy_cleanup(curl);return false;
 }
 
 static bool request_json(const char *url, const char *data)
@@ -2119,7 +2126,7 @@ static bool start(int job)
     if(job==TRASH){trash_confirmed=false;trash_already=false;trash_preflight_error=CLOUD_TRASH_ERROR_NONE;
         trash_diagnostic=(CloudTrashDiagnostic){0};view.trash_stage=CLOUD_TRASH_STAGE_NONE;view.trash_reply=CLOUD_TRASH_REPLY_NONE;
         atomic_store(&trash_patching,false);view.trash_checking=true;view.trash_already=false;
-        view.trash_reason[0]=0;view.trash_error=CLOUD_TRASH_ERROR_NONE;view.trash_http=0;view.trash_transport=0;++view.trash_serial;}
+        view.trash_reason[0]=view.trash_status[0]=0;view.trash_message=CLOUD_TRASH_MSG_NONE;view.trash_error=CLOUD_TRASH_ERROR_NONE;view.trash_http=0;view.trash_transport=0;++view.trash_serial;}
     if(job==APPLY)view.restore_title_id=view.backup.title_id;
     else if(job==RETRY){
         view.restore_title_id=restore_result.title_id;view.usb=restore_result.usb;
@@ -2906,9 +2913,13 @@ bool drive_tick(void)
             view.trash_checking=false;view.trash_already=trash_already&&view.trash_state==CLOUD_TRASH_OK;
             if(view.trash_state==CLOUD_TRASH_FAILED){
                 snprintf(view.trash_reason,sizeof(view.trash_reason),"%s",trash_diagnostic.reason);
+                snprintf(view.trash_status,sizeof(view.trash_status),"%s",trash_diagnostic.status);
+                view.trash_message=trash_diagnostic.message;
+                const char *classified=cloud_trash_message_reason(trash_diagnostic.message);
+                const char *reason=(!*view.trash_reason||!strcmp(view.trash_reason,"PERMISSION_DENIED")||!strcmp(view.trash_reason,"forbidden"))&&*classified?classified:view.trash_reason;
                 view.trash_error=trash_preflight_error!=CLOUD_TRASH_ERROR_NONE?trash_preflight_error:
                     cloud_trash_error(http,result==CURLE_OK,atomic_load(&cancel)||
-                    result==CURLE_ABORTED_BY_CALLBACK,view.trash_reason);
+                    result==CURLE_ABORTED_BY_CALLBACK,reason);
             }
         }
         view.transfer_cancelling=false;
@@ -3473,11 +3484,23 @@ static bool retry_saved_request(void){
     return false;
 }
 
-bool drive_name_available(void)
+const char *drive_cloud_item_id(size_t index)
 {
-    return view.linked && view.page == DRIVE_CLOUD && !view.pending && !view.slot_source && !active && view.selected < view.count &&
-        (view.kinds[view.selected] == DRIVE_ZIP || view.kinds[view.selected] == DRIVE_SAVE_FOLDER || view.kinds[view.selected] == DRIVE_MEDIA);
+    return view.linked&&view.page==DRIVE_CLOUD&&index<view.count&&safe_id(file_ids[index])?file_ids[index]:NULL;
 }
+static bool cloud_item_mutable(size_t index)
+{
+    return drive_cloud_item_id(index)&&!view.pending&&!view.slot_source&&!active&&!view.list_error&&!view.auth_error;
+}
+bool drive_cloud_item_can_rename(size_t index)
+{
+    return cloud_item_mutable(index)&&(view.kinds[index]==DRIVE_ZIP||view.kinds[index]==DRIVE_SAVE_FOLDER||view.kinds[index]==DRIVE_MEDIA);
+}
+bool drive_cloud_item_can_trash(size_t index)
+{
+    return cloud_item_mutable(index)&&(drive_cloud_item_can_rename(index)||view.kinds[index]==DRIVE_FOLDER||view.kinds[index]==DRIVE_FILE);
+}
+bool drive_name_available(void){return drive_cloud_item_can_rename(view.selected);}
 
 void drive_rename(const char *name)
 {
@@ -3495,13 +3518,7 @@ void drive_rename(const char *name)
     start(RENAME);
 }
 
-bool drive_trash_available(void)
-{
-    if(view.list_error||view.auth_error)return false;
-    return drive_name_available() ||
-        (view.linked && view.page == DRIVE_CLOUD && !view.pending && !view.slot_source && !active &&
-         view.selected < view.count && (view.kinds[view.selected] == DRIVE_FOLDER || view.kinds[view.selected] == DRIVE_FILE));
-}
+bool drive_trash_available(void){return drive_cloud_item_can_trash(view.selected);}
 
 bool drive_trash(void)
 {
@@ -3509,7 +3526,7 @@ bool drive_trash(void)
     const char *id = file_ids[view.selected];
     strcpy(selected_id,id);
     snprintf(selected_parent,sizeof(selected_parent),"%s",folder_depth?folders[folder_depth-1].id:library_ids[cloud_library]);
-    trash_expected_folder=view.kinds[view.selected]==DRIVE_FOLDER||view.kinds[view.selected]==DRIVE_SAVE_FOLDER;
+    trash_expected_folder=view.size_directory[view.selected];
     snprintf(filename,sizeof(filename),"%s",view.files[view.selected]);
     snprintf(view.trash_name,sizeof(view.trash_name),"%s",filename);
     start(TRASH);
@@ -3552,6 +3569,7 @@ const char *drive_trash_phase_label(void)
 const char *drive_trash_reply_label(void)
 {
     if(*view.trash_reason)return view.trash_reason;
+    if(*view.trash_status)return view.trash_status;
     if(view.trash_http<400&&view.trash_error!=CLOUD_TRASH_ERROR_UNCONFIRMED)return "";
     switch(view.trash_reply){
         case CLOUD_TRASH_REPLY_EMPTY:return cc_text(CC_TX_TRASH_REPLY_EMPTY);
@@ -3562,6 +3580,14 @@ const char *drive_trash_reply_label(void)
     }
 }
 
+const char *drive_trash_message_label(void)
+{
+    static const CcTextId messages[]={CC_TX_EMPTY,CC_TX_CLOUD_ERR_MSG_FORBIDDEN,CC_TX_CLOUD_ERR_MSG_SCOPE,
+        CC_TX_CLOUD_ERR_MSG_ACCESS,CC_TX_CLOUD_ERR_MSG_POLICY,CC_TX_CLOUD_ERR_MSG_DISABLED,CC_TX_CLOUD_ERR_MSG_AUTH,
+        CC_TX_CLOUD_ERR_MSG_QUOTA,CC_TX_CLOUD_ERR_MSG_OTHER};
+    return view.trash_message<sizeof(messages)/sizeof(*messages)?cc_text(messages[view.trash_message]):"";
+}
+
 void drive_trash_diagnostic_label(char *out,size_t capacity)
 {
     if(!capacity)return;
@@ -3569,7 +3595,9 @@ void drive_trash_diagnostic_label(char *out,size_t capacity)
     if(view.trash_http>0)snprintf(status,sizeof(status)," / HTTP %ld",view.trash_http);
     else if(view.trash_transport)snprintf(status,sizeof(status)," / CURL %d",view.trash_transport);
     const char *reply=drive_trash_reply_label();
-    snprintf(out,capacity,"%s%s%s%s",drive_trash_phase_label(),status,*reply?" / ":"",reply);
+    const char *canonical=*view.trash_status&&strcmp(reply,view.trash_status)?view.trash_status:"";
+    /* Never append raw provider messages. */
+    snprintf(out,capacity,"%s%s%s%s%s%s",drive_trash_phase_label(),status,*reply?" / ":"",reply,*canonical?" / ":"",canonical);
 }
 
 void drive_pick_slot_source(void)

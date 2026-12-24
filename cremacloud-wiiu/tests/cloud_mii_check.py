@@ -48,6 +48,10 @@ int main(void) {
     cloud_mii_resample(high,96,96,fine,44,44);
     cloud_mii_resample(legacy,32,32,coarse,44,44);
     assert(memcmp(fine,coarse,sizeof(fine)));
+    CloudMii portraits={0};portraits.valid=true;cloud_mii_prepare(&portraits,high,96);
+    assert(sizeof(portraits.tile)==40*40*4&&sizeof(portraits.detail)==44*44*4&&sizeof(portraits.inspect)==76*76*4);
+    assert(cloud_mii_picture(&portraits,40)==portraits.tile&&cloud_mii_picture(&portraits,44)==portraits.detail&&cloud_mii_picture(&portraits,76)==portraits.inspect);
+    uint8_t larger[76*76*4];cloud_mii_resample(legacy,32,32,larger,76,76);assert(memcmp(larger,portraits.inspect,sizeof(larger)));
 }
 '''
 with tempfile.TemporaryDirectory() as tmp:
@@ -70,6 +74,6 @@ assert 'if(!strcmp(kind,"account")&&console_upload.account)' in drive and 'if(co
 assert 'strlen(body)>8192' in drive and 'drive_cloud_mii' in ui
 assert 'act_id(slot)==id' in saves
 assert 'cloud_mii_prepare(out,high->rgba,high->side)' in drive and 'cloud_mii_prepare(out,out->rgba,CLOUD_MII_SIDE)' in drive
-assert 'drive_cloud_mii(i,32)' in ui and 'drive_cloud_mii(i,44)' in ui
+assert 'drive_cloud_mii(i,40)' in ui and 'drive_cloud_mii(i,76)' in ui
 assert 'else if(drive_cloud_account_pack(i))action_icon' in ui
 print("Native account avatar: strict Base64, source resolution, alpha-aware filtering and hidden marker integration passed.")
