@@ -51,17 +51,18 @@ actual fun decodeImagePreviewOrNull(bytes: ByteArray, filename: String, mimeType
 
 actual fun canOpenSavedFile(): Boolean = true
 
-actual fun openSavedFile(path: String): Boolean {
-    val context = CremaAndroidContext.appContext() ?: return false
+actual fun openSavedFile(path: String): Boolean = runCatching {
+    val context = CremaAndroidContext.appContext() ?: return@runCatching false
 
     val baseIntent: android.content.Intent = if (path.startsWith("content://")) {
         android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
-            setData(android.net.Uri.parse(path))
+            val uri=android.net.Uri.parse(path)
+            setDataAndType(uri,context.contentResolver.getType(uri) ?: "application/octet-stream")
             addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     } else {
         val file = java.io.File(path)
-        if (!file.exists()) return false
+        if (!file.isFile) return@runCatching false
         val uri = androidx.core.content.FileProvider.getUriForFile(
             context,
             "${context.packageName}.fileprovider",
@@ -77,11 +78,9 @@ actual fun openSavedFile(path: String): Boolean {
     // según el formato (video, documento, imagen, etc.).
     val chooser = android.content.Intent.createChooser(baseIntent, tr("android_open_with"))
     chooser.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-    return runCatching {
-        context.startActivity(chooser)
-        true
-    }.getOrDefault(false)
-}
+    context.startActivity(chooser)
+    true
+}.getOrDefault(false)
 
 actual fun publishDownloadedFile(filePath: String, filename: String, mimeType: String, category: String?): String? {
     val ctx = CremaAndroidContext.appContext() ?: return null
@@ -250,7 +249,7 @@ actual fun scanExistingTransferFiles(directoryOrHint: String): List<TransferredF
                     val id = cursor.getLong(idCol)
                     val name = cursor.getString(nameCol) ?: continue
                     val mime = cursor.getString(mimeCol) ?: "application/octet-stream"
-                    val size = cursor.getLong(sizeCol).toInt().coerceAtLeast(0)
+                    val size = cursor.getLong(sizeCol).coerceIn(0,Int.MAX_VALUE.toLong()).toInt()
                     val uri = android.content.ContentUris.withAppendedId(
                         android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
                         id
@@ -287,7 +286,7 @@ actual fun scanExistingTransferFiles(directoryOrHint: String): List<TransferredF
                         id = "scan-file-${f.absolutePath.hashCode()}",
                         filename = safe,
                         mimeType = TestTransferServerStore.guessMimeType(safe),
-                        sizeBytes = f.length().toInt().coerceAtMost(Int.MAX_VALUE),
+                        sizeBytes = f.length().coerceIn(0,Int.MAX_VALUE.toLong()).toInt(),
                         sha256 = "",
                         sha256Valid = false,
                         direction = TransferDirection.DOWNLOADED_FROM_SERVER,
@@ -314,7 +313,7 @@ actual fun scanExistingTransferFiles(directoryOrHint: String): List<TransferredF
                         id = "scan-recv-${f.absolutePath.hashCode()}",
                         filename = safe,
                         mimeType = TestTransferServerStore.guessMimeType(safe),
-                        sizeBytes = f.length().toInt().coerceAtMost(Int.MAX_VALUE),
+                        sizeBytes = f.length().coerceIn(0,Int.MAX_VALUE.toLong()).toInt(),
                         sha256 = "",
                         sha256Valid = false,
                         direction = TransferDirection.RECEIVED_FROM_CLIENT,
@@ -366,7 +365,7 @@ private fun scanConfiguredStorageFolder(): List<TransferredFileRecord> {
                         else if (category=="Debug" && name.matches(Regex("""\d{4}-\d{2}-\d{2}"""))) scan(docIdChild,"Debug/$name")
                         continue
                     }
-                    val size = cursor.getLong(sizeCol).toInt().coerceAtLeast(0)
+                    val size = cursor.getLong(sizeCol).coerceIn(0,Int.MAX_VALUE.toLong()).toInt()
                     val docUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(treeUri, docIdChild)
                     out.add(
                         TransferredFileRecord(

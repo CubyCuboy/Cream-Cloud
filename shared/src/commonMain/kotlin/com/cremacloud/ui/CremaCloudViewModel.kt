@@ -154,7 +154,8 @@ data class ClientUiState(
     val remoteDeviceName: String? = null,
     val mutualVerified: Boolean = false,
     val liveLatencyMs:Long? = null,
-    val dockProbe: DockProbeStatus? = null
+    val dockProbe: DockProbeStatus? = null,
+    val verifiedSince:String?=null
 ) {
     val isConnectionVerified: Boolean get() = pingPassed && packetPassed
     // Con la verificación mutua basta: si un lado ya superó la prueba y lo reportó,
@@ -232,7 +233,7 @@ internal fun ClientUiState.forLan(): ClientUiState {
         isSending = false,
         pingPassed = false,
         packetPassed = false,
-        mutualVerified = false,
+        mutualVerified = false,verifiedSince=null,
         remoteDeviceName = null,
         remoteDeviceType = null,
         verifiedServerLabel = null,
@@ -771,7 +772,7 @@ class CremaCloudViewModel(
                 downloadingFilename = null,
                 pingPassed = false,
                 packetPassed = false,
-                mutualVerified = false,
+                mutualVerified = false,verifiedSince=null,
                 dockProbe = null,liveLatencyMs=null,
                 verifiedServerLabel = null,
                 remoteDeviceType = null,
@@ -1097,7 +1098,7 @@ class CremaCloudViewModel(
                 onSuccess = { pong ->
                     if (isLocalIdentity(target, pong.deviceName, pong.deviceType)) {
                         _clientState.update {
-                            it.copy(isSending = false, pingPassed = false, packetPassed = false, mutualVerified = false,
+                            it.copy(isSending = false, pingPassed = false, packetPassed = false, mutualVerified = false,verifiedSince=null,
                                 verifiedServerLabel = null,
                                 remoteDeviceType = null,
                                 remoteDeviceName = null,
@@ -1393,7 +1394,7 @@ class CremaCloudViewModel(
                 serverOutbox = emptyList(),
         peerRecentActivity = emptyList(),
                 transferBanner = null,
-                mutualVerified = false,
+                mutualVerified = false,verifiedSince=null,
                 dockProbe = null,liveLatencyMs=null,
                 statusBanner = message,
                 isErrorBanner = false
@@ -1720,9 +1721,9 @@ class CremaCloudViewModel(
                 }
                 _clientState.update {
                     if (it.mutualVerified && (label == null || label == it.verifiedServerLabel) &&
-                        (type == null || type == it.remoteDeviceType)) it.copy(peerRecentActivity=status.recentActivity,liveLatencyMs=status.liveLatencyMs)
+                        (type == null || type == it.remoteDeviceType)) it.copy(peerRecentActivity=status.recentActivity,liveLatencyMs=status.liveLatencyMs,verifiedSince=it.verifiedSince?:currentIsoTimestamp())
                     else it.copy(
-                        mutualVerified = true,
+                        mutualVerified = true,verifiedSince=it.verifiedSince?:currentIsoTimestamp(),
                         peerRecentActivity = status.recentActivity,
                         liveLatencyMs=status.liveLatencyMs,
                         verifiedServerLabel = label ?: it.verifiedServerLabel,

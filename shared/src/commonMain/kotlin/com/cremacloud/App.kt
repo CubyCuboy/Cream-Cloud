@@ -181,6 +181,11 @@ import androidx.compose.ui.window.DialogProperties
 import com.cremacloud.ui.NoticeTone
 import com.cremacloud.ui.WorkspaceTransitionSound
 import com.cremacloud.ui.noticeDepartureCue
+import com.cremacloud.core.WorkspaceFileEntry
+import com.cremacloud.core.asWorkspaceFile
+import com.cremacloud.core.mediaCarousel
+import com.cremacloud.ui.WorkspaceFilesDialog
+import com.cremacloud.ui.WorkspaceMediaViewer
 import com.cremacloud.ui.WorkspaceCueProvider
 import com.cremacloud.ui.LocalWorkspaceCue
 import com.cremacloud.core.WorkspaceCue
@@ -538,6 +543,8 @@ private fun CreamCloudWorkspace(
         val needsSettings = WorkspaceDestination.SETTINGS !in displayedNav && screen != Screen.CONFIG
         val notchSettings by com.cremacloud.ui.notchPreferences.collectAsState(com.cremacloud.ui.NotchPreferences())
         var showIncidents by remember { mutableStateOf(false) }
+        var showLocalFiles by remember{mutableStateOf(false)}
+        if(showLocalFiles) WorkspaceFilesDialog{showLocalFiles=false}
         val currentIssues = listOfNotNull(
             serverState.lastError,
             autoTest.error,
@@ -1150,7 +1157,7 @@ private fun CreamCloudWorkspace(
                                     onCloud = vm::selectGoogleDrive,
                                     onSaves = vm::openEmulator,
                                     onTransfers = vm::openTransfer,
-                                    onCovers = { vm.openCovers() }, onSettings = vm::openConfig
+                                    onFiles = { showLocalFiles=true }, onSettings = vm::openConfig
                                 )
 
                                 Screen.CONFIG -> ConfigScreen(
@@ -1354,6 +1361,8 @@ private fun CreamCloudWorkspace(
                                     onRemoveFromHistory = vm::removeFromHistory,
                                     onDeleteFile = vm::deleteFileAndRemove,
                                     onOpenConnections = vm::selectLocal,
+                                    onOpenLocalFiles={showLocalFiles=true},
+                                    onOpenErrors={selectedNotice=null;showIncidents=true}, errorCount=incidentCount,
                                     onOpenEmulator = { openEmulatorSettings = false; openReceivedAccounts = true; vm.openEmulator() },
                                     advancedMode = uiMode == UiMode.ADVANCED
                                 )
@@ -3254,13 +3263,16 @@ private fun TransferScreen(
     onDeleteFile: (TransferredFileRecord) -> Unit,
     onOpenEmulator: () -> Unit,
     onOpenConnections: () -> Unit,
+    onOpenLocalFiles:()->Unit, onOpenErrors:()->Unit,errorCount:Int,
     advancedMode: Boolean
 ) {
     val direct = clientState.canTransferFiles
     val canShare = serverRunning && hostPeer != null
     val remoteType = if (direct) clientState.remoteDeviceType else hostPeer?.peerDeviceType
     val remoteName = if (direct) clientState.verifiedServerLabel else hostPeer?.let { it.peerDeviceType.displayName(it.peerName) }
-    var tab by androidx.compose.runtime.saveable.rememberSaveable(key = "transfer_tab_index_v2") { mutableIntStateOf(0) }
+    var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
+    var newestFirst by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
+    var viewer by remember { mutableStateOf<Pair<List<WorkspaceFileEntry>,Int>?>(null) }
     var kind by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(TransferFilter.ALL) }
     var technical by remember { mutableStateOf(false) }
     var opened by remember { mutableStateOf<ReceivedBackup?>(null) }
@@ -3279,10 +3291,10 @@ private fun TransferScreen(
     val receivedItems = (
         received.filterNot { it.id in hiddenHistory || it.sha256.lowercase() in backupIds }.map { ReceivedHistoryItem.File(it) } +
         backups.filterNot { "backup:${it.id}" in hiddenHistory }.map { ReceivedHistoryItem.Backup(it, accountsByBackup[it.id]) }
-    ).sortedByDescending { it.timestamp }
+    ).let { if(newestFirst) it.sortedByDescending { row->row.timestamp } else it.sortedBy { row->row.timestamp } }
     val delivered = history.filter {
         it.id !in hiddenHistory && (it.direction == TransferDirection.SENT_TO_SERVER || it.direction == TransferDirection.STAGED_ON_SERVER)
-    }.sortedByDescending { it.timestamp }
+    }.let { if(newestFirst) it.sortedByDescending { row->row.timestamp } else it.sortedBy { row->row.timestamp } }
     val dismissed = remember(clientState.targetAddress) { mutableStateListOf<String>() }
     val pending = if (direct) clientState.serverOutbox.filter { item ->
         item.id !in dismissed && received.none { it.id == item.id } &&
@@ -3335,6 +3347,16 @@ private fun TransferScreen(
                         InteriorGlyph(InteriorIcon.LAN, Modifier.size(16.dp), LocalContentColor.current)
                         Text(tr("ui_abrir_conexiones_d62b4f7c"), Modifier.padding(start = 6.dp))
                     }
+                    FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        OutlinedButton(onClick=onOpenLocalFiles){
+                            InteriorGlyph(InteriorIcon.ARCHIVOS,Modifier.size(18.dp),LocalContentColor.current)
+                            Spacer(Modifier.width(5.dp));Text(tr("workspace_files_title"))
+                        }
+                        OutlinedButton(onClick=onOpenErrors){
+                            InteriorGlyph(InteriorIcon.AVISOS,Modifier.size(18.dp),LocalContentColor.current)
+                            Spacer(Modifier.width(5.dp));Text(tr("history_errors",errorCount))
+                        }
+                    }
                     if (clientState.isTransferringFile && controlledTransfers.none { it.active }) LinearProgressIndicator(
                         progress = { clientState.transferProgress }, modifier = Modifier.fillMaxWidth())
                     clientState.transferBanner?.let {
@@ -3356,7 +3378,7 @@ private fun TransferScreen(
                                 val label = when(entry.state) {
                                     "received" -> tr("core_peer_received")
                                     "delivered" -> tr("core_peer_delivered")
-                                    else -> tr("core_peer_pending", (entry.bytes * 100 / entry.total).toInt())
+                                    else -> tr("core_peer_pending", ((entry.bytes.coerceAtLeast(0) * 100 / entry.total.coerceAtLeast(1)).coerceIn(0,100)).toInt())
                                 }
                                 Text(label, style=MaterialTheme.typography.bodySmall, color=colors.primary)
                             }
@@ -3371,9 +3393,8 @@ private fun TransferScreen(
             }
         }
 
-        when (tab) {
-            0 -> {
-                item(key = "receive-filters") {
+        if(tab!=2) {
+                item(key = "history-filters") {
                     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                         TransferFilter.entries.forEach { filter ->
@@ -3383,9 +3404,13 @@ private fun TransferScreen(
                                     InteriorGlyph(icon, Modifier.size(16.dp), LocalContentColor.current)
                                 } })
                         }
-                        OutlinedButton(enabled = !driveConnection.busy, onClick = driveConnection::importBackup) { Text(tr("ui_importar_zip_1c5d938b")) }
+                        FilterChip(selected=newestFirst,onClick={newestFirst=!newestFirst},label={Text(tr(if(newestFirst)"history_newest" else "history_oldest"))})
+                        if(tab==0) OutlinedButton(enabled = !driveConnection.busy, onClick = driveConnection::importBackup) { Text(tr("ui_importar_zip_1c5d938b")) }
                     }
                 }
+        }
+        when(tab){
+            0 -> {
                 if (driveConnection.busy) {
                     item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                 }
@@ -3410,7 +3435,8 @@ private fun TransferScreen(
                         is ReceivedHistoryItem.File -> TransferredFileCard(
                             item.record, showTechnical = advancedMode,
                             onRemoveFromHistory = { onRemoveFromHistory(item.id) },
-                            onDeleteFile = { onDeleteFile(item.record) }
+                            onDeleteFile = { onDeleteFile(item.record) },
+                            onOpenMedia = mediaCarousel(visible.mapNotNull { row -> (row as? ReceivedHistoryItem.File)?.record?.asWorkspaceFile() },item.record.asWorkspaceFile())?.let { carousel -> { viewer=carousel } }
                         )
                         is ReceivedHistoryItem.Backup -> {
                             val account = item.account
@@ -3434,16 +3460,18 @@ private fun TransferScreen(
                 }
             }
             1 -> {
-                if (delivered.isEmpty()) {
+                val visibleDelivered=delivered.filter { kind==TransferFilter.ALL||transferCategory(it.storageCategory)==kind }
+                if (visibleDelivered.isEmpty()) {
                     item(key = "transfer-empty") {
                         if (centeredEmpty) CenteredTransferEmpty(listState, tr("ui_sin_archivos_enviados_cdbbac07"), tr("ui_aqui_apareceran_tus_envios_feaca6a7"))
                         else com.cremacloud.ui.EmptyState(tr("ui_sin_archivos_enviados_cdbbac07"), tr("ui_aqui_apareceran_tus_envios_feaca6a7"))
                     }
                 }
-                items(delivered, key = { it.id }) { record ->
+                items(visibleDelivered, key = { it.id }) { record ->
                     TransferredFileCard(
                         record, showTechnical = advancedMode,
-                        onRemoveFromHistory = { onRemoveFromHistory(record.id) }
+                        onRemoveFromHistory = { onRemoveFromHistory(record.id) },
+                        onOpenMedia=mediaCarousel(visibleDelivered.map{it.asWorkspaceFile()},record.asWorkspaceFile())?.let{ carousel->{viewer=carousel} }
                     )
                 }
             }
@@ -3501,6 +3529,7 @@ private fun TransferScreen(
             }
         }
     }
+    viewer?.let{ WorkspaceMediaViewer(it.first,it.second){viewer=null} }
     accountImport?.let { account ->
         com.cremacloud.ui.DirectAccountImportDialog(account,onClose={accountImport=null},onOpenLibrary=onOpenEmulator)
     }

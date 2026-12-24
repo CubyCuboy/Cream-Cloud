@@ -279,7 +279,8 @@ fun TransferredFileCard(
     record: TransferredFileRecord,
     showTechnical: Boolean = true,
     onRemoveFromHistory: (() -> Unit)? = null,
-    onDeleteFile: (() -> Unit)? = null
+    onDeleteFile: (() -> Unit)? = null,
+    onOpenMedia:(()->Unit)?=null
 ) {
     val preview = remember(record.id, record.previewBytes) {
         val bytes = record.previewBytes
@@ -289,7 +290,7 @@ fun TransferredFileCard(
     val originType = record.originDeviceType()
     val sourceColor = deviceAccent(originType)
     val savedPath = record.savedPath
-    val open: (() -> Unit)? = if (canOpen && savedPath != null) {
+    val open: (() -> Unit)? = onOpenMedia ?: if (canOpen && savedPath != null && com.cremacloud.core.safeWorkspaceOpen(record.filename)) {
         {
             if (!openSavedFile(savedPath)) {
                 val message = tr("ui_no_hay_una_aplicacion_4b0095a7", record.filename, record.mimeType)
@@ -306,7 +307,7 @@ fun TransferredFileCard(
     ) {
         Surface(
             color = lerp(MaterialTheme.colorScheme.surface, sourceColor, .10f),
-            shape = RoundedCornerShape(14.dp),
+            shape = materialShape(RoundedCornerShape(14.dp)),
             border = androidx.compose.foundation.BorderStroke(1.dp, sourceColor.copy(alpha = 0.42f)),
             modifier = Modifier
                 .fillMaxWidth()
@@ -314,7 +315,7 @@ fun TransferredFileCard(
         ) {
             Column(Modifier.padding(horizontal = 11.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                    modifier = Modifier.fillMaxWidth().then(if(open!=null) Modifier.workspaceClickable(onClick=open) else Modifier).padding(vertical = 3.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -335,11 +336,14 @@ fun TransferredFileCard(
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(MaterialTheme.colorScheme.surfaceVariant)
                         ) {
-                            DeviceGlyph(
-                                deviceType = originType,
-                                modifier = Modifier.size(32.dp),
-                                tint = sourceColor
-                            )
+                            val glyph=when(com.cremacloud.core.mediaKind(record.filename,record.mimeType)){
+                                com.cremacloud.core.WorkspaceMediaKind.IMAGE->InteriorIcon.GALERIA
+                                com.cremacloud.core.WorkspaceMediaKind.VIDEO->InteriorIcon.VIDEO
+                                com.cremacloud.core.WorkspaceMediaKind.AUDIO->InteriorIcon.REPRODUCIR
+                                else -> null
+                            }
+                            if(glyph!=null)InteriorGlyph(glyph,Modifier.size(30.dp),sourceColor)
+                            else DeviceGlyph(deviceType=originType,modifier=Modifier.size(32.dp),tint=sourceColor)
                         }
                     }
                     Column(

@@ -93,14 +93,14 @@ internal fun workspaceDockDevices(
             client.targetAddress.isNotBlank() && other(type, label, usb)) {
             add(DockDevice(client.targetAddress.trim(), type.displayName(label), usb, true, type = type,
                 testable = client.canTransferFiles, lastTest = client.dockProbe?.toTestResult() ?: lastUsbTest.takeIf { usb },
-                remoteTesting = client.dockProbe?.phase == DockProbePhase.RUNNING))
+                remoteTesting = client.dockProbe?.phase == DockProbePhase.RUNNING,verifiedSince=client.verifiedSince,liveLatencyMs=client.liveLatencyMs,recentOperations=client.peerRecentActivity))
         }
         peers.forEach { peer ->
             val cable = isUsbConnectionTarget(peer.peerIp)
             if (peer.isReady && other(peer.peerDeviceType, peer.peerName, cable))
                 add(DockDevice(peer.peerIp, peer.peerDeviceType.displayName(peer.peerName), cable, isEmpty(),
                     type = peer.peerDeviceType, testable = true, lastTest = peer.dockProbe?.toTestResult(),
-                    remoteTesting = peer.dockProbe?.phase == DockProbePhase.RUNNING))
+                    remoteTesting = peer.dockProbe?.phase == DockProbePhase.RUNNING,verifiedSince=peer.verifiedAt,liveLatencyMs=peer.liveLatencyMs))
         }
     }
     val rows = linkedMapOf<Any, DockDevice>()
@@ -109,7 +109,8 @@ internal fun workspaceDockDevices(
         val previous = rows[key]
         rows[key] = if (previous == null) next else previous.copy(
             remoteTesting = previous.remoteTesting || next.remoteTesting,
-            lastTest = next.lastTest ?: previous.lastTest
+            lastTest = next.lastTest ?: previous.lastTest,verifiedSince=previous.verifiedSince?:next.verifiedSince,
+            liveLatencyMs=next.liveLatencyMs?:previous.liveLatencyMs,recentOperations=previous.recentOperations.ifEmpty{next.recentOperations}
         )
     }
     return rows.values.toList()
@@ -175,7 +176,7 @@ internal fun DockDeviceCards(
 
     Surface(
         Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 4.dp),
-        shape = RoundedCornerShape(14.dp),
+        shape = materialShape(RoundedCornerShape(14.dp)),
         color = scheme.surface.copy(alpha = .96f),
         contentColor = scheme.onSurface,
         border = BorderStroke(1.dp, scheme.outlineVariant)
@@ -274,12 +275,13 @@ private fun DockDeviceCard(
     val status = when {
         running -> tr("ui_probando_f0842ce3")
         measured != null -> measured.latencyMs?.let { "$it ms" } ?: tr("ui_prueba_simulada_completada_d412f4d9")
+        device.liveLatencyMs!=null -> "${device.liveLatencyMs} ms"
         result == DockDeviceTestResult.NoResponse -> tr("ui_el_equipo_no_respondio_cbc80ac1")
         result == DockDeviceTestResult.TimedOut -> tr("ui_tiempo_agotado_el_equipo_6bb4a602")
         result == DockDeviceTestResult.Unavailable || !device.testable -> tr("ui_no_se_pudo_medir_b0022a3e")
         else -> tr("ui_sin_probar_b47db8fe")
     }
-    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), color = palette.surfaceVariant,
+    Surface(Modifier.fillMaxWidth(), shape = materialShape(RoundedCornerShape(10.dp)), color = palette.surfaceVariant,
         contentColor = palette.onSurfaceVariant) {
         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -308,6 +310,21 @@ private fun DockDeviceCard(
                         Text(quality, style = MaterialTheme.typography.labelSmall)
                     }
                     Text(status, style = MaterialTheme.typography.labelSmall)
+                }
+            }
+            ConnectionAge(device.verifiedSince)?.let{ Text(it,style=MaterialTheme.typography.labelMedium,color=palette.onSurface) }
+            if(device.recentOperations.isNotEmpty()){
+                Text(tr("core_peer_recent_activity"),style=MaterialTheme.typography.labelMedium,fontWeight=FontWeight.Bold)
+                device.recentOperations.take(3).forEach{operation->
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically){
+                        Text(operation.name,Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.labelSmall)
+                        val label=when(operation.state){
+                            "received"->tr("core_peer_received")
+                            "delivered"->tr("core_peer_delivered")
+                            else->com.cremacloud.core.workspaceByteSize(operation.bytes.coerceAtLeast(0))
+                        }
+                        Text(label,style=MaterialTheme.typography.labelSmall)
+                    }
                 }
             }
             AnimatedVisibility(running || result != null) {

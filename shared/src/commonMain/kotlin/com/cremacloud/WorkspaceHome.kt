@@ -328,7 +328,7 @@ private enum class HomeRoute(private val titleKey: String, private val detailKey
         "ui_google_drive_421c0ea0", "ui_abrir_nube_744f929e", InteriorIcon.NUBE),
     LIBRARY("ui_biblioteca_497ac5c1", "ui_consulta_tus_juegos_y_00dfb89d",
         "ui_juegos_y_partidas_24b38acc", "ui_abrir_biblioteca_13560a8e", InteriorIcon.BIBLIOTECA),
-    COVERS("ui_caratulas_b5f86887", "home_covers_detail", "ui_caratulas_b5f86887", "ui_abrir_caratulas_3321b2d8", InteriorIcon.GALERIA),
+    FILES("workspace_files_title", "home_files_detail", "workspace_files_title", "ui_abrir_bf763df7", InteriorIcon.ARCHIVOS),
     ACTIVITY("home_activity", "ui_envios_recibidos_e_historial_0661096d", "home_activity", "ui_abrir_bf763df7", InteriorIcon.TRANSFERENCIAS),
     SETTINGS("ui_ajustes_9751f876", "home_settings_detail", "ui_ajustes_9751f876", "ui_abrir_bf763df7", InteriorIcon.AJUSTES);
 
@@ -339,7 +339,7 @@ private enum class HomeRoute(private val titleKey: String, private val detailKey
 }
 
 @Composable
-internal fun WorkspaceHome(desktop: Boolean, onLocal: () -> Unit, onCloud: () -> Unit, onSaves: () -> Unit, onTransfers: () -> Unit, onCovers: () -> Unit={}, onSettings: () -> Unit={}) {
+internal fun WorkspaceHome(desktop: Boolean, onLocal: () -> Unit, onCloud: () -> Unit, onSaves: () -> Unit, onTransfers: () -> Unit, onFiles: () -> Unit={}, onSettings: () -> Unit={}) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val columns = homeGridColumns(desktop, maxWidth.value.toInt())
         val cardWidth = (maxWidth - 12.dp * (columns - 1).toFloat()) / columns
@@ -357,7 +357,7 @@ internal fun WorkspaceHome(desktop: Boolean, onLocal: () -> Unit, onCloud: () ->
                                 HomeRoute.DEVICES -> onLocal
                                 HomeRoute.CLOUD -> onCloud
                                 HomeRoute.LIBRARY -> onSaves
-                                HomeRoute.COVERS -> onCovers
+                                HomeRoute.FILES -> onFiles
                                 HomeRoute.ACTIVITY -> onTransfers
                                 HomeRoute.SETTINGS -> onSettings
                             }
@@ -440,7 +440,7 @@ private fun HomeRouteCard(route: HomeRoute, tall: Boolean, desktopHeight: androi
                     HomeRoute.DEVICES -> WorkspaceMotif.LINK
                     HomeRoute.CLOUD -> WorkspaceMotif.CLOUD
                     HomeRoute.LIBRARY -> WorkspaceMotif.LIBRARY
-                    HomeRoute.COVERS -> WorkspaceMotif.LIBRARY
+                    HomeRoute.FILES -> WorkspaceMotif.LIBRARY
                     HomeRoute.ACTIVITY -> WorkspaceMotif.TRANSFERS
                     HomeRoute.SETTINGS -> WorkspaceMotif.LINK
                 },
@@ -500,7 +500,7 @@ private fun RouteCopy(route: HomeRoute, tall: Boolean, desktopHeight: androidx.c
 // Artwork translated from the authored 208 × 90 vector illustrations in the interactive prototype.
 @Composable
 private fun HomeArt(route: HomeRoute, ink: Color, paper: Color, modifier: Modifier) {
-    if(route==HomeRoute.COVERS || route==HomeRoute.ACTIVITY || route==HomeRoute.SETTINGS) {
+    if(route==HomeRoute.FILES || route==HomeRoute.ACTIVITY || route==HomeRoute.SETTINGS) {
         Box(modifier,contentAlignment=Alignment.Center) { InteriorGlyph(route.icon,Modifier.fillMaxHeight(.78f).aspectRatio(1f),ink) }
         return
     }

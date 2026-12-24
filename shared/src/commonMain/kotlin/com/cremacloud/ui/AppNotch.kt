@@ -109,7 +109,8 @@ internal data class DockDevice(
     val address: String, val name: String, val usb: Boolean, val active: Boolean,
     val wifi: Boolean = false, val signalBars: Int? = null,
     val type: com.cremacloud.core.DeviceType? = null, val testable: Boolean = false,
-    val lastTest: DockDeviceTestResult? = null, val remoteTesting: Boolean = false, val disconnected: Boolean = false, val sharedLan: Boolean = false
+    val lastTest: DockDeviceTestResult? = null, val remoteTesting: Boolean = false, val disconnected: Boolean = false, val sharedLan: Boolean = false,
+    val verifiedSince:String?=null,val liveLatencyMs:Long?=null,val recentOperations:List<com.cremacloud.testtransfer.PeerRecentTransfer> = emptyList()
 ) {
     val transport get() = if (usb) "USB" else if (wifi) tr("ui_wi_fi_780ff71c") else "LAN"
     val signalLabel get() = signalBars?.coerceIn(0, 4)?.let { "$it/4" }
@@ -196,6 +197,7 @@ internal fun AppNotch(
 ) {
     val scheme = MaterialTheme.colorScheme
     val deviceTests = rememberDockDeviceTests(devices, simulatedDeviceTests, onTestDevice)
+    val reduce=LocalReducedMotion.current
     fun focus(option: NotchLesson): Modifier =
         if (lesson == option) Modifier.border(2.dp, scheme.primary, RoundedCornerShape(12.dp)) else Modifier
     if (!preferences.visible) {
@@ -330,7 +332,7 @@ internal fun AppNotch(
     if (dockTabs) PlatformBackHandler(enabled = expanded && preferences.expandable) { stage = NotchStage.CLOSED }
 
     GlassSurface(
-        modifier = Modifier.fillMaxWidth().shadow(7.dp, shape, clip = false),
+        modifier = Modifier.fillMaxWidth(),
         shape = shape,
         containerColor = container,
         borderColor = scheme.outlineVariant,
@@ -445,16 +447,12 @@ internal fun AppNotch(
                 }
                 AnimatedVisibility(
                     visible = expanded,
-                    enter = expandVertically(tween(245), expandFrom = Alignment.Top) + fadeIn(tween(190)),
-                    exit = shrinkVertically(tween(205), shrinkTowards = Alignment.Top) + fadeOut(tween(150))
+                    enter = expandVertically(tween(if(reduce)0 else 200), expandFrom = Alignment.Top) + fadeIn(tween(if(reduce)0 else 155)),
+                    exit = shrinkVertically(tween(if(reduce)0 else 170), shrinkTowards = Alignment.Top) + fadeOut(tween(if(reduce)0 else 125))
                 ) {
                     Column(Modifier.fillMaxWidth()) {
                         if (dockTabs && availableTabs.isEmpty()) {
-                            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 20.dp),
-                                contentAlignment = Alignment.Center) {
-                                Text(tr("ui_sin_actividad_por_ahora_97d55303"), color = ink,
-                                    style = MaterialTheme.typography.bodyMedium)
-                            }
+                            WorkspaceEmptyState(tr("ui_sin_actividad_por_ahora_97d55303"),tr("notch_idle_detail"),InteriorIcon.TRANSFERENCIAS,Modifier.fillMaxWidth().height(124.dp))
                         }
                         if (dockTabs && availableTabs.isNotEmpty()) {
                             Text(tr("ui_actividad_del_notch_ff9c4578"), color = ink,
@@ -567,14 +565,14 @@ internal fun AppNotch(
                             }
                         }
                         }
-                        if (expanded && (closeLan != null || closeUsb != null)) {
+                        if (expanded && (closeLan != null || closeUsb != null || (dockTabs&&detailAvailable))) {
                             HorizontalDivider(color = ink.copy(alpha = .16f), modifier = Modifier.padding(horizontal = 12.dp))
                             FlowRow(Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
                                 closeLan?.let { close ->
                                     FeedbackMaterialTextButton(onClick = close,
                                         colors = androidx.compose.material3.ButtonDefaults.textButtonColors(contentColor = ink)) {
-                                        Text(tr("ui_cerrar_todas_las_conexiones_c3d0cdf3"), style = MaterialTheme.typography.labelMedium)
+                                        Text(tr("notch_close_lan"), style = MaterialTheme.typography.labelMedium)
                                     }
                                 }
                                 closeUsb?.let { close ->
@@ -583,16 +581,13 @@ internal fun AppNotch(
                                         Text(tr("ui_cerrar_todos_los_tuneles_468b0b1d"), style = MaterialTheme.typography.labelMedium)
                                     }
                                 }
-                            }
-                        }
-                        if (dockTabs && detailAvailable) {
-                            FeedbackMaterialTextButton(
+                                if(dockTabs&&detailAvailable) FeedbackMaterialTextButton(
                                 colors = androidx.compose.material3.ButtonDefaults.textButtonColors(contentColor = ink),
                                 onClick = {
                                     stage = if (detailMode) NotchStage.OPEN else NotchStage.DETAILS
                                     onLessonAction(NotchLesson.EXPAND)
                                 },
-                                modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = 4.dp)
+                                modifier = Modifier.padding(vertical = 4.dp)
                                     .drawBehind {
                                         drawRoundRect(ink.copy(alpha = .72f), cornerRadius = CornerRadius(12.dp.toPx()),
                                             style = Stroke(width = 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(2.dp.toPx(), 3.dp.toPx()))))
@@ -602,6 +597,7 @@ internal fun AppNotch(
                                 androidx.compose.foundation.layout.Spacer(Modifier.size(5.dp))
                                 Text(if (detailMode) tr("ui_ver_menos_detalles_f07f3a87") else tr("ui_ver_mas_detalles_7682a9f6"),
                                     style = MaterialTheme.typography.labelMedium)
+                                }
                             }
                         }
                     }

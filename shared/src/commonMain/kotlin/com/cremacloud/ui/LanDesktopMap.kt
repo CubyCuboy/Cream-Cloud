@@ -63,7 +63,7 @@ internal fun LanDesktopMap(
     BoxWithConstraints(Modifier.fillMaxWidth().height(610.dp + 210.dp * (textScale - 1f))
         .clip(mapShape).background(colors.surfaceContainerLow).border(1.dp, colors.outlineVariant, mapShape)) {
         val cardWidth = (maxWidth * .29f).coerceIn(174.dp, 218.dp)
-        val cardHeight = 222.dp * textScale
+        val cardHeight = 240.dp * textScale
         val radiusX = maxWidth / 2 - (cardWidth / 2 + 7.dp)
         val radiusY = maxHeight / 2 - (cardHeight / 2 + 7.dp)
         val centerX = maxWidth / 2

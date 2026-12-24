@@ -128,13 +128,17 @@ internal fun WorkspaceSoundsSettings(wide: Boolean, onOpenLibrary: () -> Unit) {
     val system: @Composable () -> Unit = {
         PreferencePanel(tr("ui_sonidos_del_sistema_be2b706a"), InteriorIcon.REPRODUCIR) {
             SoundVolume(tr("ui_volumen_general_6deb4ce2"), tr("ui_afecta_todo_el_audio_c202a14b"), prefs.masterVolume) {
+                val gain=workspaceGain(it,prefs.effectsVolume)
                 scope.launch { setWorkspaceMasterVolume(it) }
+                if(prefs.effects&&gain>0f)playWorkspaceCue(WorkspaceCue.ACCEPT,gain,prefs.effectBank)
             }
             PreferenceSwitch(tr("ui_efectos_de_sonido_24e936fc"), tr("ui_activa_los_efectos_de_20ed98c4"), prefs.effects) {
                 scope.launch { setWorkspaceSoundEnabled(music = false, enabled = it) }
             }
             SoundVolume(tr("ui_volumen_de_efectos_17b7173a"), tr("ui_independiente_de_la_musica_cff67e99"), prefs.effectsVolume, prefs.effects) {
+                val gain=workspaceGain(prefs.masterVolume,it)
                 scope.launch { setWorkspaceSoundVolume(music = false, level = it) }
+                if(prefs.effects&&gain>0f)playWorkspaceCue(WorkspaceCue.ACCEPT,gain,prefs.effectBank)
             }
             Text(tr("sound_bank_title"), style = MaterialTheme.typography.titleSmall)
             workspaceEffectBanks.forEach { bank ->

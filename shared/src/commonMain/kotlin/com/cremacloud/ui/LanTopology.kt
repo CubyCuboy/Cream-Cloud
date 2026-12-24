@@ -50,7 +50,8 @@ internal data class LanBranch(
     val displayAddress: String? = endpoint, val discovered: DiscoveredServer? = null,
     val incomingPeer: VerifiedPeer? = null,
     val sharedProbe: com.cremacloud.core.DockProbeStatus? = incomingPeer?.dockProbe,
-    val liveLatencyMs:Long?=incomingPeer?.liveLatencyMs
+    val liveLatencyMs:Long?=incomingPeer?.liveLatencyMs,
+    val verifiedSince:String?=incomingPeer?.verifiedAt,val recentOperations:List<com.cremacloud.testtransfer.PeerRecentTransfer> = emptyList()
 ) {
     val probeTarget: String? get() = endpoint ?: incomingPeer?.peerIp
 }
@@ -77,7 +78,7 @@ internal fun lanBranches(client: ClientUiState, peers: List<VerifiedPeer>, liste
     val remoteName = client.verifiedServerLabel?.takeIf { it.isNotBlank() }
     val outbound = if (endpoint != null && remoteType != null && remoteName != null)
         LanBranch("out:$endpoint:$remoteName:$remoteType", remoteName, remoteType, endpoint,
-            liveLatencyMs=client.liveLatencyMs, sharedProbe = client.dockProbe ?: peers.firstOrNull { it.isReady &&
+            liveLatencyMs=client.liveLatencyMs, verifiedSince=client.verifiedSince,recentOperations=client.peerRecentActivity, sharedProbe = client.dockProbe ?: peers.firstOrNull { it.isReady &&
                 !isUsbConnectionTarget(it.peerIp) && it.peerDeviceType == remoteType &&
                 it.peerDeviceType.displayName(it.peerName) == remoteName &&
                 endpointHost(it.peerIp) == endpointHost(endpoint) }?.dockProbe) else null
@@ -405,7 +406,8 @@ internal fun LanCompactNode(
     val scheme = MaterialTheme.colorScheme
     var entered by remember(branch.key) { mutableStateOf(false) }
     LaunchedEffect(branch.key) { entered = true }
-    val reveal by animateFloatAsState(if (entered) 1f else 0f, tween(190), label = tr("ui_equipo_lan_9f1ddf27"))
+    val reduce=LocalReducedMotion.current
+    val reveal by animateFloatAsState(if (entered||reduce) 1f else 0f, tween(if(reduce)0 else 190), label = tr("ui_equipo_lan_9f1ddf27"))
     val server = branch.key.startsWith("out:")
     val label = when (phase) {
         LinkTrip.OUTBOUND -> tr("ui_consultando_91b0cbe1")
@@ -424,7 +426,7 @@ internal fun LanCompactNode(
         else -> scheme.surface
     }
     val deviceInk = notchReadableInk(background)
-    val shape = RoundedCornerShape(13.dp)
+    val shape = materialShape(RoundedCornerShape(13.dp))
     Surface(modifier.graphicsLayer { alpha = reveal; translationY = (1f - reveal) * 5.dp.toPx() }.clip(shape).then(
         if (onSelect == null) Modifier else Modifier.workspaceClickable(role = Role.Checkbox, onClick = onSelect)
             .semantics { this.selected = selected }
@@ -449,6 +451,7 @@ internal fun LanCompactNode(
             Text(branch.name, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.titleSmall)
             if (server) Text(tr("ui_servidor_07728991"), style = MaterialTheme.typography.labelSmall)
+            branch.verifiedSince?.let{ stamp -> ConnectionAge(stamp)?.let{ Text(it,style=MaterialTheme.typography.labelSmall,maxLines=1) } }
             if (onProbe != null) TextButton(enabled = canProbe, onClick = onProbe, modifier = Modifier.fillMaxWidth()) { Text(tr("ui_probar_121b1ea9")) }
             if (onConnect != null) branch.discovered?.let { found ->
                 TextButton(enabled = !connecting, onClick = { onConnect(found) }) { Text(tr("ui_conectar_7765ef2d")) }

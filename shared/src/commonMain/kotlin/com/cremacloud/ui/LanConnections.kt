@@ -83,7 +83,8 @@ internal data class LanConnectionSnapshot(
         val target = branch.probeTarget ?: return@mapNotNull null
         val status = checks[branch.key] ?: LanCheck()
         DockDevice(target, branch.name, usb = false, active = true, type = branch.type,
-            testable = true, lastTest = status.result, remoteTesting = status.running, sharedLan = true)
+            testable = true, lastTest = status.result, remoteTesting = status.running, sharedLan = true,
+            verifiedSince=branch.verifiedSince,liveLatencyMs=branch.liveLatencyMs,recentOperations=branch.recentOperations)
     }
 }
 

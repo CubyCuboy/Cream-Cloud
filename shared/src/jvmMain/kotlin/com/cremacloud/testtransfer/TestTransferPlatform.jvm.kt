@@ -103,7 +103,7 @@ actual fun scanExistingTransferFiles(directoryOrHint: String): List<TransferredF
                     id = "scan-file-${f.absolutePath.hashCode()}",
                     filename = safe,
                     mimeType = TestTransferServerStore.guessMimeType(safe),
-                    sizeBytes = f.length().toInt().coerceAtMost(Int.MAX_VALUE),
+                    sizeBytes = f.length().coerceIn(0,Int.MAX_VALUE.toLong()).toInt(),
                     sha256 = "",
                     sha256Valid = false,
                     direction = TransferDirection.DOWNLOADED_FROM_SERVER,
