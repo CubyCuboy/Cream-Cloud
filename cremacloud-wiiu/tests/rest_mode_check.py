@@ -86,9 +86,9 @@ int main(void)
     RestInput r=rest_input(&h,1000,true,true,true,false,false,false);
     assert(r.mute_plus && !r.enter && !r.short_plus && r.progress==0 && r.filling);
     r=rest_input(&h,2500,true,false,true,false,false,false);
-    assert(r.mute_plus && !r.enter && r.progress==50 && r.filling);
+    assert(r.mute_plus && !r.enter && r.progress==50 && r.arc_progress==1200 && r.filling);
     r=rest_input(&h,3999,true,false,true,false,false,false);
-    assert(!r.enter && r.progress==99);
+    assert(!r.enter && r.progress==99 && r.arc_progress==2399);
     r=rest_input(&h,4000,true,false,true,false,false,false);
     assert(r.enter && r.progress==0 && !r.filling);
     assert(!rest_input(&h,4200,false,false,true,false,false,false).enter);

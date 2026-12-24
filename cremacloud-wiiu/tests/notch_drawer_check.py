@@ -52,7 +52,7 @@ static void SDL_SetTextureAlphaMod(SDL_Texture*t,Uint8 a){t->alpha=a;}
 """ + part('enum { NOTCH_MOTION_MS=', '\nstatic OSTime notch_motion_started') + part('static int notch_height_at(', 'static int notch_morph_height(') + part('static unsigned composite_notch(', '/* The Wii U SDL') + r"""
 int main(void){
     SDL_Renderer r=0;SDL_Texture front={3,197},back={4,239};
-    const int small=198,large=416;assert(NOTCH_MOTION_MS>=360);
+    const int small=198,large=416;assert(NOTCH_MOTION_MS>=220&&NOTCH_MOTION_MS<=300);
     for(int close=0;close<2;++close){
         gpu_notch_from=close?large:small;gpu_notch_goal=close?small:large;gpu_notch_back_extent=gpu_notch_from;gpu_notch_started=1000;
         int prior=gpu_notch_from;unsigned distinct=0;
@@ -68,7 +68,7 @@ int main(void){
                 assert(last_src.y+last_src.h==DOCK_TOP+(close?large:large));
             }
         }
-        assert(distinct>=15);
+        assert(distinct>=12);
         assert(notch_height_at(gpu_notch_from,gpu_notch_goal,NOTCH_MOTION_MS)==gpu_notch_goal);
     }
     /* Reverse while moving: use the old detailed endpoint as footer source,

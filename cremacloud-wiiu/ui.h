@@ -98,7 +98,7 @@ typedef struct {
     bool clock_valid;
     WiiPointerCursor controller_pointer;
     bool rest_pour_switched;
-    unsigned rest_progress;
+    unsigned rest_progress,rest_arc_progress;
     uint64_t restore_feedback_at;
     RestDisplay rest_display;
     bool rest_display_error;

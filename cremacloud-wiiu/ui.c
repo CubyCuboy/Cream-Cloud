@@ -98,7 +98,7 @@ static Rect rockola_exclude(Rect row){return (Rect){row.x+row.w-90,row.y+5,84,ro
 typedef struct {SDL_Texture *texture;unsigned key;uint32_t a,b,c;} RestGlyph;
 static RestGlyph rest_glyphs[2][2];
 static SDL_Texture *rest_steam_layers[2];
-static unsigned rest_gpu_progress=101,rest_gpu_lid=256;
+static unsigned rest_gpu_progress=101,rest_gpu_lid=256,rest_gpu_arc=2401;
 static bool hud_touch_visible,hud_warning_visible;
 static int hud_x,hud_y;
 static struct {SDL_Texture *surface;uint32_t fore,back,mark;} stylus_notice[2];
@@ -7484,6 +7484,13 @@ static const UiConnection *notch_link(const UiView *view,const LanServer *peer){
     }
     return NULL;
 }
+static PadColors notch_ticket_palette(bool active){
+    const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
+    uint32_t paper=icon_mix(p->surface,p->panel,150);
+    paper=icon_mix(paper,p->primary,active?65:32);
+    if(!dark_mode)paper=icon_mix(paper,0x000000FF,18);
+    return (PadColors){paper,icon_mix(p->outline,p->primary,105),p->text};
+}
 static int notch_header_goal=-1,notch_header_origin;
 static OSTime notch_header_changed,notch_cells_changed;
 static int notch_cell_goal=-1,notch_cell_origin;
@@ -7602,15 +7609,16 @@ static void draw_notch_controls(const UiView *view)
     if(ui_dock_allows_expansion() && (view->queue_open || ui_dock_tabs(view,tabs))) {
         /* The horizontal counterpart of the ZL paper ticket. */
         const Rect r=notch_toggle;
-        pill(r,9,border);pill((Rect){r.x+1,r.y,r.w-2,r.h-1},8,cream);
-        for(int x=r.x+7;x<r.x+r.w-5;x+=7)horizontal(x,r.y+2,4,icon_mix(cream,muted,148));
+        const PadColors ticket=notch_ticket_palette(view->queue_open);
+        pill(r,9,ticket.outline);pill((Rect){r.x+1,r.y,r.w-2,r.h-1},8,ticket.surface);
+        for(int x=r.x+7;x<r.x+r.w-5;x+=7)horizontal(x,r.y+2,4,icon_mix(ticket.surface,ticket.legend,106));
         int cx=r.x+r.w/2,cy=r.y+r.h/2;
         if(visible_pad_button(PAD_MINUS)){
-            draw_pad_button(cx-pad_width(PAD_MINUS)/2,cy-14,PAD_MINUS,pad_colors(view->queue_open));
+            draw_pad_button(cx-pad_width(PAD_MINUS)/2,cy-14,PAD_MINUS,ticket);
             cy=r.y+r.h-6;
         }
         for(int i=-4;i<=4;i++)
-            pill((Rect){cx+i,cy+(view->queue_open?-1:1)*(4-abs(i)),2,2},1,accent);
+            pill((Rect){cx+i,cy+(view->queue_open?-1:1)*(4-abs(i)),2,2},1,ticket.legend);
     }
 }
 
@@ -8124,19 +8132,39 @@ static void draw_rail_ticket(const UiView *v,Rect r,bool open){
 
 }
 #include "elastic_rail.h"
-static ElasticRail nav_led_from;
-static int nav_led_goal=-1;
-static OSTime nav_led_started;
-static ElasticRail nav_led_frame(OSTime now)
-{
-    unsigned elapsed=nav_led_started?(unsigned)OSTicksToMilliseconds(now-nav_led_started):260u;
-    ElasticRail target={(float)nav_led_goal,(float)nav_led_goal+39};
-    if(elapsed>=260 || notch_options&NOTCH_REDUCE_MOTION)return target;
-    return elastic_rail_frame(nav_led_from,target,(float)elapsed/260);
+static NavMark nav_selection,nav_cursor;
+static bool nav_cursor_owned;
+static unsigned nav_dark_alpha(void){return dark_mode?82u:47u;}
+static void nav_sync(const UiView *view,unsigned active,uint64_t ms,bool visible){
+    bool reduced=(notch_options&NOTCH_REDUCE_MOTION)||!visible;
+    nav_mark_update(&nav_selection,(int)active,ms,NAV_SELECTION_MS,reduced);
+    bool focus=view->workspace_nav&&visible;
+    if(focus)nav_mark_update(&nav_cursor,(int)view->workspace_cursor,ms,NAV_FOCUS_MS,reduced||!nav_cursor_owned);
+    else nav_cursor.ready=false;
+    nav_cursor_owned=focus;
+}
+static Rect nav_mark_rect(ElasticRail k,int slide){
+    int top=(int)(k.top+.5f),bottom=(int)(k.bottom+.5f);
+    return (Rect){5+slide,top,153,bottom-top};
+}
+static bool nav_pointer_owns_outline(const UiView *view){
+    return view->controller_pointer.visible&&hover_id<=UI_NAV0&&hover_id>=UI_NAV0-7;
+}
+static void nav_outline_cpu(Rect r){
+    if(r.h<10)return;
+    for(int i=0;i<2;++i){
+        horizontal(r.x+6,r.y+i,r.w-12,accent);
+        horizontal(r.x+6,r.y+r.h-1-i,r.w-12,accent);
+        for(int y=r.y+6;y<r.y+r.h-6;++y){hud_pixel(r.x+i,y,accent,255);hud_pixel(r.x+r.w-1-i,y,accent,255);}
+    }
+    for(int j=0;j<5;++j){
+        int x=5-j;hud_pixel(r.x+x,r.y+j,accent,210);hud_pixel(r.x+r.w-1-x,r.y+j,accent,210);
+        hud_pixel(r.x+x,r.y+r.h-1-j,accent,210);hud_pixel(r.x+r.w-1-x,r.y+r.h-1-j,accent,210);
+    }
 }
 static void draw_workspace_rail(const UiView *view,unsigned active)
 {
-    const bool reuse=!compact_drawer && sc_frame_only && !capture && !view->workspace_nav && !view->notch_demo;
+    const bool reuse=renderer && !compact_drawer && sc_frame_only && !capture && !view->workspace_nav && !view->notch_demo;
     if(reuse && sc_rail_ready && active==sc_rail_tab){
         for(int y=SC_RAIL_Y;y<HEIGHT;++y)memcpy(canvas+(size_t)y*WIDTH,
             sc_rail_pixels+(size_t)(y-SC_RAIL_Y)*SC_RAIL_W,SC_RAIL_W*sizeof(uint32_t));
@@ -8144,24 +8172,21 @@ static void draw_workspace_rail(const UiView *view,unsigned active)
     }
     sc_rail_ready=false;
     const int slide=compact_drawer?rail_motion.px-DRAWER_TRAVEL:0;
-    const int goal=79+(int)(view->workspace_nav?view->workspace_cursor:active)*46;
-    OSTime now=OSGetSystemTime();
-    if(nav_led_goal<0 || notch_options&NOTCH_REDUCE_MOTION){nav_led_goal=goal;nav_led_started=0;}
-    else if(goal!=nav_led_goal){nav_led_from=nav_led_frame(now);nav_led_goal=goal;nav_led_started=now;}
+    const uint64_t ms=OSTicksToMilliseconds(OSGetSystemTime());
     const bool retro=solid_style==MATERIAL_ENAMEL;
     const uint32_t rail_fill=retro?beige:cream;
     card((Rect){slide-13,70,175,408},view->workspace_nav?accent:border,rail_fill);
+    /* GPU draws just one selected fill on the already painted neutral rail.
+       Software and captures draw the same mark beneath the row ink. */
+    if(!renderer||capture){
+        if(!capture)nav_sync(view,active,ms,true);
+        ElasticRail mark=capture?nav_mark_target((int)active):nav_mark_frame(&nav_selection,ms,NAV_SELECTION_MS);
+        Rect r=nav_mark_rect(mark,slide);
+        pill(r,9,icon_mix(rail_fill,0x000000FF,nav_dark_alpha()));
+    }
     const char *names[]={cc_text(CC_TX_HOME_0516),cc_text(CC_TX_LAN_1243),cc_text(CC_TX_CLOUD_0713),cc_text(CC_TX_SAVED_GAMES_0481),cc_text(CC_TX_STORAGE_0157),cc_text(CC_TX_GALLERY_0471),cc_text(CC_TX_ACTIVITY_0139),cc_text(CC_TX_SETTINGS_0154)};
     for(unsigned i=0;i<8;++i) {
         Rect rect=proto_nav_row(i);rect.x+=slide;
-        const bool focused=view->workspace_nav && i==view->workspace_cursor;
-        uint32_t fill=i==active||focused?(retro?icon_mix(cream,accent,dark_mode?32:48):beige):rail_fill;
-        if(i==active || focused) {
-            card(rect,(focused||retro)?accent:border,fill);
-            if(i==active && (!renderer||capture))pill((Rect){rect.x+3,rect.y+8,3,19},2,accent);
-            if(focused && !(notch_options&NOTCH_REDUCE_MOTION))
-                add_motion((Rect){rect.x+37,rect.y+rect.h-6,68,2},ink,MOTION_FOCUS);
-        }
         /* One optical centerline for all eight entries; SD is not a smaller text row. */
         proto_glyph((Rect){rect.x+3,rect.y+(rect.h-23)/2,23,23},proto_icons[i],24,ink);
         const int tx=rect.x+28,tw=rect.w-29;
@@ -8169,6 +8194,10 @@ static void draw_workspace_rail(const UiView *view,unsigned active)
             const int fs=strlen(names[i])*12u>(unsigned)tw?1:2;
             label(tx,rect.y+(rect.h-7*fs)/2,tw,fs,ink,names[i]);
         }
+    }
+    if((!renderer||capture)&&view->workspace_nav&&!nav_pointer_owns_outline(view)){
+        ElasticRail focus=capture?nav_mark_target((int)view->workspace_cursor):nav_mark_frame(&nav_cursor,ms,NAV_FOCUS_MS);
+        nav_outline_cpu(nav_mark_rect(focus,slide));
     }
     if(!compact_drawer){
         Rect toggle=proto_nav_toggle;toggle.x+=slide;
@@ -9574,10 +9603,10 @@ static void hud_line(SDL_Renderer *out,int x,int y,int ex,int ey,uint32_t color,
 }
 
 #include "smooth_ring.h"
-static void hud_ring(SDL_Renderer *out,int x,int y,int radius,unsigned segments,uint32_t color,unsigned alpha)
+static void hud_ring_fraction(SDL_Renderer *out,int x,int y,int radius,unsigned fraction,uint32_t color,unsigned alpha)
 {
-    if(segments>24)segments=24;
-    if(!segments || !alpha || radius<=0)return;
+    if(fraction>CC_RING_UNITS)fraction=CC_RING_UNITS;
+    if(!fraction || !alpha || radius<=0)return;
     if(out){
         static bool failed[2],ready;
         static float cos72[73],sin72[73];
@@ -9587,14 +9616,19 @@ static void hud_ring(SDL_Renderer *out,int x,int y,int radius,unsigned segments,
                 const float angle=(float)i*6.283185307f/72.f;
                 sin72[i]=sinf(angle);cos72[i]=-cosf(angle);
             }ready=true;}
-            const unsigned count=segments*3;
+            const unsigned count=cc_ring_vertices(fraction);
             SDL_Vertex vertices[73*4];int indices[72*18];int k=0;
             const float edge[]={-1.40f,-0.40f,0.40f,1.40f};
             const SDL_Color c={(Uint8)(color>>24),(Uint8)(color>>16),(Uint8)(color>>8),(Uint8)alpha};
             for(unsigned i=0;i<=count;++i)for(int j=0;j<4;++j){
                 const float r=radius+edge[j];SDL_Color col=c;
                 if(j==0 || j==3)col.a=0;
-                vertices[i*4+(unsigned)j]=(SDL_Vertex){{x+sin72[i]*r,y+cos72[i]*r},col,{0,0}};
+                float sx=sin72[i],sy=cos72[i];
+                if(i==count&&fraction*CC_RING_STEPS%CC_RING_UNITS){
+                    const float angle=(float)fraction*6.283185307f/CC_RING_UNITS;
+                    sx=sinf(angle);sy=-cosf(angle);
+                }
+                vertices[i*4+(unsigned)j]=(SDL_Vertex){{x+sx*r,y+sy*r},col,{0,0}};
                 if(i && j){
                     const int a=(int)((i-1)*4)+(j-1),b=a+4;
                     indices[k++]=a;indices[k++]=b;indices[k++]=b+1;
@@ -9612,7 +9646,7 @@ static void hud_ring(SDL_Renderer *out,int x,int y,int radius,unsigned segments,
         for(unsigned level=1;level<=levels;++level){
             int n=0;
             for(int dy=-radius-2;dy<=radius+2;++dy)for(int dx=-radius-2;dx<=radius+2;++dx){
-                unsigned cover=cc_ring_coverage(dx,dy,radius,segments);
+                unsigned cover=cc_ring_coverage_fraction(dx,dy,radius,fraction);
                 if(cover && (cover+63)/64==level && n<1024)
                     points[n++]=(SDL_Point){x+dx,y+dy};
             }
@@ -9623,9 +9657,13 @@ static void hud_ring(SDL_Renderer *out,int x,int y,int radius,unsigned segments,
     }
     /* CPU/fallback keeps both antialiased edges and avoids polygon staircases. */
     for(int dy=-radius-2;dy<=radius+2;++dy)for(int dx=-radius-2;dx<=radius+2;++dx){
-        unsigned cover=cc_ring_coverage(dx,dy,radius,segments);
+        unsigned cover=cc_ring_coverage_fraction(dx,dy,radius,fraction);
         if(cover)hud_line(out,x+dx,y+dy,x+dx,y+dy,color,alpha*cover/255);
     }
+}
+static void hud_ring(SDL_Renderer *out,int x,int y,int radius,unsigned segments,uint32_t color,unsigned alpha){
+    if(segments>24)segments=24;
+    hud_ring_fraction(out,x,y,radius,segments*100,color,alpha);
 }
 static void hud_soft_point(SDL_Renderer *out,int x,int y,uint32_t color,unsigned alpha,int radius)
 {
@@ -10033,8 +10071,10 @@ static void draw_rest_controls_layer(SDL_Renderer *out,const UiView *view,OSTime
 
     rest_cup_draw(out,rest_hold_button,cup_progress,view->resting);
     rest_steam(out,rest_hold_button,fill?fill:78u,ms);
-    if(view->rest_progress)hud_ring(out,rest_hold_button.x+rest_hold_button.w/2,rest_hold_button.y+17,17,(view->rest_progress*24+99)/100,accent,232);
-    rest_gpu_progress=view->rest_progress;
+    /* Subpixel angular endpoint, not a 24-step timer. The cup fill & audio
+       still use the original three-second hold and percent. */
+    if(view->rest_arc_progress)hud_ring_fraction(out,rest_hold_button.x+rest_hold_button.w/2,rest_hold_button.y+17,17,view->rest_arc_progress,accent,232);
+    rest_gpu_progress=view->rest_progress;rest_gpu_arc=view->rest_arc_progress;
     Rect key=rest_plus_rect(rest_hold_button);
     const bool chord=view->wiimote_control;
     if(chord){
@@ -11738,18 +11778,19 @@ static unsigned dock_summary_height(const UiView *view)
 static void draw_dock_more(Rect r,bool detailed)
 {
     const char *text=cc_text(detailed?CC_TX_VIEW_FEWER_DETAILS_1048:CC_TX_VIEW_MORE_DETAILS_1049);
-    const uint32_t paper=cream,edge=icon_mix(ink,accent,115);
-    pill(r,10,border);pill((Rect){r.x+1,r.y+1,r.w-2,r.h-2},9,paper);
-    for(int x=r.x+8;x<r.x+r.w-7;x+=7)horizontal(x,r.y+2,4,icon_mix(cream,muted,150));
+    const PadColors ticket=notch_ticket_palette(detailed);
+    const uint32_t paper=ticket.surface,edge=ticket.outline;
+    pill(r,10,edge);pill((Rect){r.x+1,r.y+1,r.w-2,r.h-2},9,paper);
+    for(int x=r.x+8;x<r.x+r.w-7;x+=7)horizontal(x,r.y+2,4,icon_mix(paper,ticket.legend,106));
     const bool show_zr=visible_pad_button(PAD_ZR);
     int badge=show_zr?pad_width(PAD_ZR)+7:0,width=cloud_measure(text,1);
     if(width>r.w-badge-41)width=r.w-badge-41;
     const int x=r.x+(r.w-badge-width-17)/2;
-    if(show_zr)draw_pad_button(x,r.y+(r.h-22)/2+1,PAD_ZR,pad_colors(false));
-    cloud_top_label(x+badge,r.y+(r.h-cloud_font_height(1))/2+1,width+1,1,ink,text);
+    if(show_zr)draw_pad_button(x,r.y+(r.h-22)/2+1,PAD_ZR,ticket);
+    cloud_top_label(x+badge,r.y+(r.h-cloud_font_height(1))/2+1,width+1,1,ticket.legend,text);
     const int cx=x+badge+width+14,cy=r.y+r.h/2;
-    pill((Rect){cx-10,cy-10,20,20},7,edge);
-    const uint32_t glyph=0xFFFFFFFF;
+    pill((Rect){cx-10,cy-10,20,20},7,icon_mix(paper,edge,105));
+    const uint32_t glyph=ticket.legend;
     for(int i=-4;i<=4;i++)
         pill((Rect){cx+i,cy-3+(detailed?-1:1)*(3-abs(i)),2,2},1,glyph);
     /* No grip bars: the paired chevron and paper seam carry the affordance. */
@@ -11937,7 +11978,7 @@ static const UiView *notch_preview_view(const UiView *view)
     demo.controller_pointer=view->controller_pointer;
     demo.clock_hour=view->clock_hour;demo.clock_minute=view->clock_minute;
     demo.clock_valid=view->clock_valid;
-    demo.rest_progress=view->rest_progress;
+    demo.rest_progress=view->rest_progress;demo.rest_arc_progress=view->rest_arc_progress;
     demo.rest_display=view->rest_display;
     if(scenario==1||scenario==4){
         peers[0]=(LanServer){.type="windows",.port=8765,.host="192.0.2.1"};
@@ -12111,10 +12152,10 @@ static void draw_notch_preview(const UiView *view)
 #include "workspace_end.inc"
 }
 
-enum { NOTCH_MOTION_MS=420, NOTCH_REGION_X=20, NOTCH_REGION_W=814, NOTCH_REGION_H=HEIGHT-DOCK_TOP };
+enum { NOTCH_MOTION_MS=260, NOTCH_REGION_X=20, NOTCH_REGION_W=814, NOTCH_REGION_H=HEIGHT-DOCK_TOP };
 static OSTime notch_motion_started,gpu_notch_started,gpu_dock_tab_started;
 static int gpu_dock_tab_direction;
-static OSTime gpu_dock_exit_started;
+static OSTime gpu_dock_exit_started,gpu_lan_close_exit_started;
 static Rect gpu_dock_exit_source;
 static DockTransferPixels exit_ghosts,exit_survivors_from,exit_survivors_to;
 static bool exit_map_animation;static int exit_clip_bottom;
@@ -13263,7 +13304,7 @@ bool ui_animating(const UiView *view)
     const bool touch_active=touch_fx_visual(&view->touch_fx,hud_ms,reduce_hud);
     const bool warning=touch_fx_warning(&view->touch_fx,hud_ms);
     const bool rest_skin_moving=renderer &&
-        (rest_gpu_progress!=view->rest_progress || (view->resting && !view->queue_open && !view->offer_open &&
+        (rest_gpu_progress!=view->rest_progress || rest_gpu_arc!=view->rest_arc_progress || (view->resting && !view->queue_open && !view->offer_open &&
                                                rest_gpu_lid!=rest_lid_coverage(view,now)));
     const bool touch_moving=touch_active && (hud_x!=view->touch_fx.x || hud_y!=view->touch_fx.y ||
         (!reduce_hud && (touch_fx_animating(&view->touch_fx,hud_ms) ||
@@ -13284,7 +13325,7 @@ bool ui_animating(const UiView *view)
     const bool notice_cpu_pulse=!renderer&&!reduce_hud&&view->alerts_modal&&view->inbox.popup==NP_PROBE&&nc_probe_active(&view->inbox.probe);
     if(notice_cpu_pulse&&now-last_present>=OSMillisecondsToTicks(40))return true;
     bool live_motion = lid_motion || gallery_scroll_running(view,now) ||
-        (nav_led_started && now-nav_led_started<OSMillisecondsToTicks(260));
+        (nav_mark_active(&nav_selection,hud_ms,NAV_SELECTION_MS)||nav_mark_active(&nav_cursor,hud_ms,NAV_FOCUS_MS));
 #ifndef CREAM_PERF_BASELINE
     if(renderer && cloud_skeleton_count && !transition_start && !reduce_hud &&
        !(compact_drawer&&(view->workspace_nav||rail_motion.px)) &&
@@ -13344,11 +13385,11 @@ bool ui_animating(const UiView *view)
     if(rest_skin_moving && now-last_present>=OSMillisecondsToTicks(16))return true;
     if(view->rest_pour_started && !(notch_options&NOTCH_REDUCE_MOTION))
         return now-last_present>=OSMillisecondsToTicks(17);
-    unsigned interval = (renderer && (lan_probe_motion || (lan_motion.kind==LAN_MOTION_MAP && (lan_motion.scanning || lan_motion.hosting || lan_arrival_motion)))) || live_motion || transition_start || dock_started || gpu_notch_started || gpu_dock_tab_started || gpu_dock_exit_started ? 16 : busy ? 24 : rest_repaint || lan_probe_motion ? 34 : 65;
+    unsigned interval = (renderer && (lan_probe_motion || (lan_motion.kind==LAN_MOTION_MAP && (lan_motion.scanning || lan_motion.hosting || lan_arrival_motion)))) || live_motion || transition_start || dock_started || gpu_notch_started || gpu_dock_tab_started || gpu_dock_exit_started || gpu_lan_close_exit_started ? 16 : busy ? 24 : rest_repaint || lan_probe_motion ? 34 : 65;
     bool transfer_animation = view->queue_open && view->dock_tab == DOCK_TRANSFERS &&
         (view->queue->active || (drive_view()->transfer && !drive_view()->percent));
     return steam_due || meter_due || (notch_demo_motion&&now-last_present>=OSMillisecondsToTicks(250)) || ((busy || transition_start || dock_started || transfer_animation ||
-        live_motion || lan_probe_motion || lan_scan_motion || lan_arrival_motion || notch_motion_repaint || gpu_notch_started || gpu_dock_tab_started || gpu_dock_exit_started || rest_repaint) &&
+        live_motion || lan_probe_motion || lan_scan_motion || lan_arrival_motion || notch_motion_repaint || gpu_notch_started || gpu_dock_tab_started || gpu_dock_exit_started || gpu_lan_close_exit_started || rest_repaint) &&
         now-last_present >= (OSTime)OSMillisecondsToTicks(interval));
 }
 
@@ -13846,31 +13887,46 @@ static unsigned lan_render_dot(SDL_Renderer *output,int x,int y,int t,bool faile
     }
     return calls;
 }
+static unsigned nav_fill_gpu(SDL_Renderer *out,Rect r,unsigned alpha){
+    if(r.h<=0)return 0;
+    const int radius=r.h<18?r.h/2:9;
+    SDL_Rect spans[19];unsigned n=0;
+    for(int y=0;y<radius;++y){
+        int x=radius-(int)sqrtf((float)(radius*radius-(radius-y)*(radius-y)));
+        spans[n++]=(SDL_Rect){r.x+x,r.y+y,r.w-2*x,1};
+        if(r.h-1-y!=y)spans[n++]=(SDL_Rect){r.x+x,r.y+r.h-1-y,r.w-2*x,1};
+    }
+    if(r.h>2*radius)spans[n++]=(SDL_Rect){r.x,r.y+radius,r.w,r.h-2*radius};
+    SDL_SetRenderDrawColor(out,0,0,0,(Uint8)alpha);
+    SDL_RenderFillRects(out,spans,n);return 1;
+}
 static unsigned draw_nav_led(SDL_Renderer *out,const UiView *v,OSTime now)
 {
-    if(!out || nav_led_goal<0 || ui_workspace_section(v)<0 || v->queue_open || v->alerts_modal ||
-        (compact_drawer&&!rail_motion.px))return 0;
-    int slide=compact_drawer?rail_motion.px-DRAWER_TRAVEL:0, x=8+slide;
-    ElasticRail frame=nav_led_frame(now);
-    int pos=(int)(frame.top+.5f),end=(int)(frame.bottom+.5f);
-    unsigned ms=nav_led_started?(unsigned)OSTicksToMilliseconds(now-nav_led_started):260;
-    if(end<=pos)return 0;
-    if(ms<260 && !(notch_options&NOTCH_REDUCE_MOTION)){
-        /* The actual Android/PC elastic envelope travels through every
-           intermediate row. Its outline leaves all native icon/text ink
-           visible; no CPU reraster is needed on animation-only frames. */
-        const int left=5+slide,w=153,h=end-pos;
-        SDL_SetRenderDrawColor(out,accent>>24,accent>>16,accent>>8,255);
-        SDL_Rect spans[]={{left+5,pos,w-10,2},{left+5,end-2,w-10,2},
-            {left,pos+5,2,h>10?h-10:1},{left+w-2,pos+5,2,h>10?h-10:1},
-            {left+2,pos+2,3,3},{left+w-5,pos+2,3,3},{left+2,end-5,3,3},{left+w-5,end-5,3,3}};
-        SDL_RenderFillRects(out,spans,sizeof(spans)/sizeof(spans[0]));
-        if(x+3>=0)lan_render_fill(out,(Rect){x,pos+7,4,h>14?h-14:1},accent);
-        return 2;
+    if(!out)return 0;
+    int active=ui_workspace_section(v);
+    if(active<0)return 0;
+    const bool visible=!v->notch_demo&&!v->queue_open&&!v->alerts_modal&&!v->offer_open&&!v->drop_plan&&
+        (!compact_drawer||rail_motion.px);
+    uint64_t ms=OSTicksToMilliseconds(now);
+    nav_sync(v,(unsigned)active,ms,visible);
+    if(!visible)return 0;
+    const int slide=compact_drawer?rail_motion.px-DRAWER_TRAVEL:0;
+    SDL_BlendMode mix;SDL_GetRenderDrawBlendMode(out,&mix);SDL_SetRenderDrawBlendMode(out,SDL_BLENDMODE_BLEND);
+    Rect selected=nav_mark_rect(nav_mark_frame(&nav_selection,ms,NAV_SELECTION_MS),slide);
+    unsigned calls=nav_fill_gpu(out,selected,nav_dark_alpha());
+    /* D-pad focus can wander freely. It never marks another page selected.
+       If an IR cursor is over the menu, its existing contour owns the outline. */
+    if(v->workspace_nav&&nav_cursor.ready&&!nav_pointer_owns_outline(v)){
+        Rect r=nav_mark_rect(nav_mark_frame(&nav_cursor,ms,NAV_FOCUS_MS),slide);
+        if(r.h>=10){
+            SDL_SetRenderDrawColor(out,accent>>24,accent>>16,accent>>8,255);
+            SDL_Rect spans[]={{r.x+5,r.y,r.w-10,2},{r.x+5,r.y+r.h-2,r.w-10,2},
+                {r.x,r.y+5,2,r.h-10},{r.x+r.w-2,r.y+5,2,r.h-10},
+                {r.x+2,r.y+2,3,3},{r.x+r.w-5,r.y+2,3,3},{r.x+2,r.y+r.h-5,3,3},{r.x+r.w-5,r.y+r.h-5,3,3}};
+            SDL_RenderFillRects(out,spans,sizeof(spans)/sizeof(spans[0]));++calls;
+        }
     }
-    if(x+3<0)return 0;
-    lan_render_fill(out,(Rect){x,pos+8,4,19},accent);
-    return 1;
+    SDL_SetRenderDrawBlendMode(out,mix);return calls;
 }
 static unsigned draw_shared_scroll(SDL_Renderer *out,const UiView *v)
 {
@@ -14037,7 +14093,26 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
     if(compact_drawer && transition_local!=10 && (transition_local==1||transition_local==3||transition_local==5||transition_local==8||transition_local==9)){
         int end=zone.x+zone.w;zone.x=34;zone.w=end-34;
     }
-    if(transition_local==3 || transition_local==4){
+    if(transition_local==3){
+        /* A real vertical slide: the old and new page regions are disjoint.
+           Keep shared rail and the independently animated selection fixed. */
+        int left=compact_drawer?(rail_motion.px?rail_motion.px+DRAWER_GRIP_W:48):167;
+        zone=(SDL_Rect){left,74,WIDTH-left,HEIGHT-74};
+        SDL_RenderCopy(renderer,texture,NULL,NULL);
+        int old_h=(int)(zone.h*(t*t*(3.f-2.f*t))),new_h=zone.h-old_h;
+        if(old_h>0){
+            SDL_Rect old=zone,at=zone;old.h=at.h=old_h;
+            if(transition_direction>0)old.y+=new_h;else at.y+=new_h;
+            SDL_RenderCopy(renderer,previous_texture,&old,&at);
+        }
+        if(new_h>0){
+            SDL_Rect fresh=zone,at=zone;fresh.h=at.h=new_h;
+            if(transition_direction>0)at.y+=old_h;else fresh.y+=old_h;
+            SDL_RenderCopy(renderer,texture,&fresh,&at);
+        }
+        return 1+(old_h>0)+(new_h>0);
+    }
+    if(transition_local==4){
         /* Android/desktop style page enter/exit: 16 logical pixels, native
          * scale, ease-out and a dissolve. Paint shared chrome only once and
          * never sample a former sidebar over the new active tab. */
@@ -14485,6 +14560,46 @@ static void clip_texture_reset(ClipGpuSurface *surface)
     surface->texture[0]=surface->texture[1]=NULL;surface->front=0;surface->revision=0;
     surface->width=surface->height=0;
 }
+/* Close LAN is not a live control during departure. The visual is solely
+   the old clean button raster, shrinking/fading with the drawer edge. */
+static unsigned draw_lan_close_exit(SDL_Renderer *out,SDL_Texture *back,OSTime now){
+    if(!out||!back||!gpu_lan_close_exit_started)return 0;
+    unsigned ms=(unsigned)OSTicksToMilliseconds(now-gpu_lan_close_exit_started);
+    if(ms>=NOTCH_MOTION_MS)return 0;
+    Rect old=dock_link_button(DOCK_SESSION_CLOSE),anchor=old;
+    const bool contracting=gpu_notch_started&&gpu_notch_goal<gpu_notch_from;
+    int height=contracting?notch_height_at(gpu_notch_from,gpu_notch_goal,
+        (unsigned)OSTicksToMilliseconds(now-gpu_notch_started)):gpu_notch_goal;
+    if(contracting){
+        if(height<48)return 0;
+        anchor.y+=height-gpu_notch_back_extent;
+        if(anchor.y<DOCK_TOP)return 0;
+        if(!gpu_dock_exit_started){
+            /* The compositor carries the entire old footer. Replace its old
+               close pixels before painting the one animated copy. */
+            const uint32_t shell=solid_style==MATERIAL_ENAMEL?icon_mix(background,0x000000FF,dark_mode?76:8):cream;
+            SDL_SetRenderDrawColor(out,shell>>24,shell>>16,shell>>8,255);
+            SDL_Rect clear={anchor.x,anchor.y,anchor.w,anchor.h};
+            SDL_RenderFillRect(out,&clear);
+            int static_h=DOCK_TOP+height-old.y;
+            if(static_h>0 && anchor.y!=old.y){
+                if(static_h>old.h)static_h=old.h;
+                SDL_Rect old_clear={old.x,old.y,old.w,static_h};SDL_RenderFillRect(out,&old_clear);
+            }
+        }
+    }
+    const float t=(float)ms/NOTCH_MOTION_MS,eased=t*t*(3.f-2.f*t);
+    const float scale=1.f-.82f*eased;
+    int w=(int)(old.w*scale+.5f),h=(int)(old.h*scale+.5f);
+    if(w<1||h<1)return 0;
+    SDL_Rect src={old.x,old.y,old.w,old.h},
+        dst={anchor.x+(anchor.w-w)/2,anchor.y+(anchor.h-h)/2,w,h};
+    SDL_BlendMode mix;Uint8 alpha;SDL_GetTextureBlendMode(back,&mix);SDL_GetTextureAlphaMod(back,&alpha);
+    SDL_SetTextureBlendMode(back,SDL_BLENDMODE_BLEND);SDL_SetTextureAlphaMod(back,(Uint8)(255.f*(1.f-eased)));
+    SDL_RenderCopy(out,back,&src,&dst);
+    SDL_SetTextureAlphaMod(back,alpha);SDL_SetTextureBlendMode(back,mix);
+    return 1;
+}
 static bool clip_update(SDL_Renderer *out,ClipGpuSurface *surface,unsigned w,unsigned h,unsigned revision)
 {
     unsigned pw=0,ph=0,pitch=0;
@@ -14629,12 +14744,21 @@ static void gpu_frame(const UiView *view, bool redraw)
     bool retained_scroll=false;unsigned scroll_paint_us=0,scroll_upload_us=0;
     const int notch=notch_goal(view);
     const bool notch_changed=notch!=gpu_notch_goal;
-    static size_t prior_count;static unsigned previous_scope;static bool prior_demo,warning_was_open;
+    static size_t prior_count;static unsigned previous_scope;static bool prior_demo,warning_was_open,prior_close_lan;
     static DockTransferPixels clean_warning_rows;
     const bool warning_open=view->drop_plan!=NULL || ui_update_sheet(view);
     static unsigned last_demo_scenario;
     bool changed_model=prior_demo!=view->notch_demo || (view->notch_demo&&last_demo_scenario!=view->notch_preview_scenario);
     last_demo_scenario=view->notch_preview_scenario;
+    const bool close_lan=view->queue_open&&view->dock_details&&view->dock_tab==DOCK_LINKS&&
+        ui_dock_link_action(view,DOCK_SESSION_CLOSE)!=UI_NONE;
+    const bool close_depart=prior_close_lan&&!close_lan&&!warning_open&&!changed_model&&have_frame&&previous_texture&&
+        !view->offer_open&&!view->alerts_modal&&!(notch_options&NOTCH_REDUCE_MOTION);
+    if(!warning_open)prior_close_lan=close_lan;
+    if(close_lan||warning_open||changed_model||!have_frame||view->offer_open||view->alerts_modal||
+       (notch_options&NOTCH_REDUCE_MOTION)||
+       (gpu_lan_close_exit_started&&start-gpu_lan_close_exit_started>=OSMillisecondsToTicks(NOTCH_MOTION_MS)))
+        gpu_lan_close_exit_started=0;
     const unsigned old_scope=previous_scope,scope=dock_exit_scope(view);
     bool same_context=scope==old_scope || (old_scope&&old_scope!=EXIT_MAP && (view->queue_open || !dock_scope_total(view,old_scope)));
     size_t remain=old_scope?dock_scope_total(view,old_scope):0;
@@ -14661,6 +14785,7 @@ static void gpu_frame(const UiView *view, bool redraw)
     static unsigned previous_dock_tab=DOCK_LINKS;
     const bool tab_changed=notch && gpu_notch_goal && previous_dock_tab!=view->dock_tab;
     previous_dock_tab=view->dock_tab;
+    if(!close_depart && (notch_changed||tab_changed))gpu_lan_close_exit_started=0;
     bool notch_restart=false;
     if(!have_frame || warning_open || (notch_options&NOTCH_REDUCE_MOTION) || !previous_texture || (view&&(view->offer_open||view->alerts_modal))) {
         gpu_notch_started=gpu_dock_tab_started=0;gpu_notch_goal=notch;
@@ -14697,6 +14822,12 @@ static void gpu_frame(const UiView *view, bool redraw)
         if(!gpu_dock_tab_started){swap_scene_buffers();gpu_dock_tab_started=start;gpu_dock_tab_direction=view->dock_slide_direction>=0?1:-1;}
         else gpu_dock_tab_started=0; /* latest interaction wins; do not reuse a partial frame */
         transition_start=0;redraw=true;
+    }
+    if(close_depart){
+        /* Notch/peer/tab transitions retain the clean previous texture.
+           A close-only state change has the same source ownership. */
+        if(!notch_changed&&!transfer_exit&&!tab_changed){if(!kept_warning)swap_scene_buffers();redraw=true;}
+        gpu_lan_close_exit_started=start;
     }
     /* A transient GPU upload failure falls back for this file only. Retry
        once on a different clip or after leaving/re-entering its viewer. */
@@ -14738,7 +14869,7 @@ static void gpu_frame(const UiView *view, bool redraw)
     /* If a live notch takes over, the pending Cloud change belongs to its
        immutable-endpoint redraw queue, not an extra repaint mid-drawer. */
     if(gpu_notch_started&&!notch_restart){gpu_notch_pending_redraw|=cloud_entry_pending;cloud_entry_pending=false;}
-    bool cloud_entry_started=false;
+    bool cloud_entry_started=false,workspace_entry_started=false;
     const bool cloud_inflight=transition_start&&transition_local==CLOUD_ENTRANCE_TRANSITION;
     const bool cloud_safe=cloud_entrance_safe(view)&&!layout_change&&!reset_output&&!warning_open&&
         !notch_changed&&!gpu_notch_started&&!gpu_dock_tab_started&&!gpu_dock_exit_started&&!transfer_exit;
@@ -14782,7 +14913,7 @@ static void gpu_frame(const UiView *view, bool redraw)
             transition_full_film=view->gallery_full;
             transition_photo=film_move && !old_gallery_video && !gallery_video();
             transition_local=cloud_entry?CLOUD_ENTRANCE_TRANSITION:credit_sections||credit_move?11:saved_preview_change?7:media_page_move?9:saved_grid_move?8:film_move?6:filter_slide?1:context_move?2:settings_slide?4:cards&&page==3?5:regular_slide?3:0;
-            cloud_entry_started=cloud_entry;
+            cloud_entry_started=cloud_entry;workspace_entry_started=transition_local==3;
             const bool forward=section_changed?section<old_section:
                 (cards||context_move||media_page_move||saved_grid_move||film_move||saved_preview_change||credit_move?focus>last_focus:page>last_page);
             transition_direction=forward?1:-1;
@@ -14819,7 +14950,7 @@ static void gpu_frame(const UiView *view, bool redraw)
             for(unsigned i=0;i<2;++i)if(shelf_scene[i].tv==texture)shelf_scene[i].valid=false;
         }else update_scene_saved(page==3 || page==4 || page==11 || page==12 || sc_frame_only);
         scroll_upload_us=(unsigned)OSTicksToMicroseconds(OSGetSystemTime()-upload_begin);
-        if(cloud_entry_started)transition_start=OSGetSystemTime();
+        if(cloud_entry_started||workspace_entry_started)transition_start=OSGetSystemTime();
         if(ui_live_target(view))video_note_scene();
         gpu_clip_last_scene=start;gpu_clip_scene_pending=false;
         was_drawer=drawer_now;was_full=view->gallery_full;was_controls=controls_now;
@@ -14833,13 +14964,15 @@ static void gpu_frame(const UiView *view, bool redraw)
        Wii U. Start the visual clock only AFTER both scene textures exist. */
     const OSTime notch_present=OSGetSystemTime();
     if(notch_restart && gpu_notch_started)gpu_notch_started=notch_present;
-    const OSTime scene_now=cloud_entry_started?transition_start:start;
+    if(close_depart&&gpu_lan_close_exit_started)gpu_lan_close_exit_started=notch_present;
+    const OSTime scene_now=(cloud_entry_started||workspace_entry_started)?transition_start:start;
     const bool cloud_dissolving=transition_start&&transition_local==CLOUD_ENTRANCE_TRANSITION;
     unsigned draws = gpu_notch_started ? composite_notch(renderer,texture,previous_texture,notch_present) :
                     gpu_dock_tab_started ? composite_dock_tab(renderer,texture,previous_texture,start):
                                   copy_scene(renderer,texture,previous_texture,scene_now) + (cloud_dissolving?0:draw_motions(renderer,start));
     if(!gpu_notch_started&&!gpu_dock_tab_started)draws+=draw_cloud_skeletons(renderer,view,scene_now);
     draws += dock_exit_layer(renderer,texture,previous_texture,gpu_notch_started?notch_present:start);
+    draws += draw_lan_close_exit(renderer,previous_texture,notch_present);
     if(!view->alerts_modal && !(compact_drawer&&view->workspace_nav)){
         if(!gpu_notch_started)draws+=draw_lan_motion(renderer,start);
         draws+=draw_photo_output(renderer,view,start);
@@ -14848,7 +14981,7 @@ static void gpu_frame(const UiView *view, bool redraw)
     unsigned visible_clip=draw_gpu_clip(renderer);
     draws += visible_clip + draw_gpu_clip_progress(renderer,view,start);
     if(!view->alerts_modal && !(compact_drawer&&view->workspace_nav))draws += draw_settings_music_meter(renderer,view) + draw_rest_wave(renderer,view);
-    draws+=draw_nav_led(renderer,view,start);
+    draws+=draw_nav_led(renderer,view,notch_present);
     if(!transition_start&&!gpu_notch_started&&!gpu_dock_tab_started)draws+=draw_shared_scroll(renderer,view);
     draw_clock_layer(renderer,view,start);
     draw_rest_controls_layer(renderer,view,start);
@@ -14865,6 +14998,7 @@ static void gpu_frame(const UiView *view, bool redraw)
                               copy_scene(pad_renderer,pad_texture,pad_previous,scene_now) + (cloud_dissolving?0:draw_motions(pad_renderer,start));
         if(!gpu_notch_started&&!gpu_dock_tab_started)draws+=draw_cloud_skeletons(pad_renderer,view,scene_now);
         draws += dock_exit_layer(pad_renderer,pad_texture,pad_previous,gpu_notch_started?notch_present:start);
+        draws += draw_lan_close_exit(pad_renderer,pad_previous,notch_present);
         if(!view->alerts_modal && !(compact_drawer&&view->workspace_nav)){
             if(!gpu_notch_started)draws+=draw_lan_motion(pad_renderer,start);
             draws+=draw_photo_output(pad_renderer,view,start);
@@ -14873,7 +15007,7 @@ static void gpu_frame(const UiView *view, bool redraw)
         visible_clip|=pad_clip;
         draws += pad_clip + draw_gpu_clip_progress(pad_renderer,view,start);
         if(!view->alerts_modal && !(compact_drawer&&view->workspace_nav))draws += draw_settings_music_meter(pad_renderer,view) + draw_rest_wave(pad_renderer,view);
-        draws+=draw_nav_led(pad_renderer,view,start);
+        draws+=draw_nav_led(pad_renderer,view,notch_present);
         if(!transition_start&&!gpu_notch_started&&!gpu_dock_tab_started)draws+=draw_shared_scroll(pad_renderer,view);
         draw_clock_layer(pad_renderer,view,start);
         draw_rest_controls_layer(pad_renderer,view,start);

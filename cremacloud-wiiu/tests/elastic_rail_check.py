@@ -25,6 +25,21 @@ int main(void){
     f=elastic_rail_frame(middle,start,0);
     assert(f.top==middle.top&&f.bottom==middle.bottom);
   }
+  NavMark selected={0},focus={0};
+  nav_mark_update(&selected,2,100,NAV_SELECTION_MS,false);
+  nav_mark_update(&focus,2,100,NAV_FOCUS_MS,false);
+  nav_mark_update(&focus,5,120,NAV_FOCUS_MS,false);
+  nav_mark_update(&selected,2,120,NAV_SELECTION_MS,false);
+  assert(!nav_mark_active(&selected,140,NAV_SELECTION_MS)&&nav_mark_active(&focus,140,NAV_FOCUS_MS));
+  ElasticRail mark=nav_mark_frame(&selected,140,NAV_SELECTION_MS);
+  assert(mark.top==171&&mark.bottom==210);
+  nav_mark_update(&selected,5,175,NAV_SELECTION_MS,false);
+  assert(nav_mark_frame(&selected,174,NAV_SELECTION_MS).top==171);
+  assert(nav_mark_frame(&selected,295,NAV_SELECTION_MS).top>171);
+  nav_mark_update(&selected,5,500,NAV_SELECTION_MS,false);
+  assert(!nav_mark_active(&selected,500,NAV_SELECTION_MS)&&nav_mark_frame(&selected,500,NAV_SELECTION_MS).top==309);
+  nav_mark_update(&focus,1,550,NAV_FOCUS_MS,true);
+  assert(nav_mark_frame(&focus,550,NAV_FOCUS_MS).top==125&&!nav_mark_active(&focus,550,NAV_FOCUS_MS));
 }
 '''
 with tempfile.TemporaryDirectory() as d:

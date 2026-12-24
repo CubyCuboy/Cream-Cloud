@@ -7,6 +7,7 @@
 #include "lan.h"
 #include "speedtest.h"
 #include "ui.h"
+#include "lan_screen_input.h"
 #include "localization.h"
 #include "gesture_swipe.h"
 #include "update.h"
@@ -921,7 +922,7 @@ static bool rest_wake_gamepad(bool *owned)
     return false;
 }
 typedef struct { uint64_t started_ms; unsigned source; bool settled; } RestHold;
-typedef struct { unsigned progress; bool mute_plus,short_plus,enter,filling; } RestInput;
+typedef struct { unsigned progress,arc_progress; bool mute_plus,short_plus,enter,filling; } RestInput;
 
 static RestInput rest_input(RestHold *hold,uint64_t now,bool allowed,
                             bool plus_pressed,bool plus_held,bool plus_released,
@@ -948,6 +949,7 @@ static RestInput rest_input(RestHold *hold,uint64_t now,bool allowed,
     } else {
         result.filling=true;
         result.progress=(unsigned)(elapsed*100/REST_HOLD_MS);
+        result.arc_progress=(unsigned)(elapsed*2400/REST_HOLD_MS);
     }
     return result;
 }
@@ -2221,7 +2223,7 @@ int main(int argc, char **argv)
             touch_fx_suspend(&view.touch_fx);
             view.controller_pointer=(WiiPointerCursor){0};
             touched=touch_started_in_saves=false;
-            view.rest_progress=0;
+            view.rest_progress=view.rest_arc_progress=0;
             vpad_plus_held=touch_rest_held=false;
             video_background(true);
             if (graphics) ui_suspend();
@@ -3349,6 +3351,7 @@ int main(int argc, char **argv)
              * including the first frame at 0%, cancellation and completion. */
             audio_rest_fill(!(rest.enter || remote_rest.enter) && (rest.filling || remote_rest.filling));
             const unsigned hold_progress=rest.progress>remote_rest.progress?rest.progress:remote_rest.progress;
+            view.rest_arc_progress=rest.arc_progress>remote_rest.arc_progress?rest.arc_progress:remote_rest.arc_progress;
             if(hold_progress!=view.rest_progress) {
                 view.rest_progress=hold_progress;
                 if(!ui_accelerated())dirty=true;
@@ -4429,9 +4432,12 @@ int main(int argc, char **argv)
                 goto lan_detail_done;
             }
             if(view.lan_private_ips&&view.lan_action==6)view.lan_action=0;
-            if(remote_current && (buttons&VPAD_BUTTON_Y)){hit=UI_SEARCH;buttons&=~VPAD_BUTTON_Y;}
-            if(buttons&VPAD_BUTTON_L){hit=active?UI_STOP:UI_HOST;buttons&=~VPAD_BUTTON_L;}
-            else if(buttons&VPAD_BUTTON_R){hit=UI_SEARCH;buttons&=~VPAD_BUTTON_R;}
+            const int direct_lan=lan_screen_command(hit,(buttons&VPAD_BUTTON_X)!=0,
+                (buttons&VPAD_BUTTON_R)||(remote_current&&(buttons&VPAD_BUTTON_Y)),
+                (buttons&VPAD_BUTTON_L)!=0,active);
+            if(direct_lan==UI_TEST_ALL||direct_lan==UI_SEARCH||direct_lan==UI_HOST||direct_lan==UI_STOP){
+                hit=direct_lan;buttons=0; /* dedicated intent cannot fall through into another action */
+            }
             bool peer_ip=(hit<=UI_LAN_PEER_IP0 && hit>UI_LAN_PEER_IP0-6);
             bool peer_action=(hit<=UI_LAN_PEER_ACTION0 && hit>UI_LAN_PEER_ACTION0-6);
             if(peer_ip || peer_action) {
@@ -4496,13 +4502,18 @@ int main(int argc, char **argv)
                     view.lan_show_ip=!view.lan_show_ip;
                     audio_play(SOUND_TAB);dirty=true;
                 }
-            } else if (count && !test_batch && (hit == UI_TEST_ALL || (buttons & VPAD_BUTTON_X))) {
-                test_ok = test_failed = 0;
-                for (size_t i = 0; i < count; ++i)
-                    connection_queue_probe(outbound,&view.connections[i].device,false);
-                test_batch = true;
-                audio_play(SOUND_SEARCH);
-                snprintf(notice, sizeof(notice), cc_text(CC_TX_TESTING_ALL_CONNECTIONS_0789));
+            } else if (hit == UI_TEST_ALL) {
+                /* X / Wiimote 1 / the visible action all share the same
+                   existing-connection probe. In particular, an empty/busy
+                   batch is a no-op, NEVER a discovery request. */
+                if(count && !test_batch){
+                    unsigned queued=0;test_ok=test_failed=0;
+                    for(size_t i=0;i<count;++i)
+                        if(connection_queue_probe(outbound,&view.connections[i].device,false))++queued;
+                    if(queued){test_batch=true;audio_play(SOUND_START);
+                        snprintf(notice,sizeof(notice),cc_text(CC_TX_TESTING_ALL_CONNECTIONS_0789));}
+                }
+                hit=UI_NONE;buttons=0;dirty=true;
             } else if (view.connection_selected < count && (hit == UI_TEST_LINK || select_device)) {
                 const LanServer *peer=&view.connections[view.connection_selected].device;
                 if (connection_queue_probe(outbound,peer,true)) {
@@ -4517,7 +4528,6 @@ int main(int argc, char **argv)
                 audio_play(SOUND_BACK);
             }
             if (hit != UI_NONE || buttons) dirty = true;
-            if (!remote_current && (buttons & VPAD_BUTTON_X) && hit == UI_NONE && !count) hit = UI_SEARCH;
             buttons = 0;
             if (hit != UI_SEARCH && hit != UI_STOP && hit != UI_HOST) hit = UI_NONE;
         }
