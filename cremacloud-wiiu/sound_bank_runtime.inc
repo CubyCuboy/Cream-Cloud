@@ -1,7 +1,7 @@
 /* Only static, verified PCM enters the callback. No allocation or file I/O on playback. */
 #include "remote_notice_policy.h"
 static atomic_uint effect_bank, remote_gain, remote_request, remote_born;
-static atomic_bool remote_effect_muted;
+
 static void remote_audio_forget(void){atomic_store(&remote_request,0);}
 static atomic_int effect_remote_chan=-1;
 static const uint8_t bank_role[SOUND_CUE_COUNT]={
@@ -80,7 +80,7 @@ static void *remote_audio_worker(void *arg){
    const uint32_t now=SDL_GetTicks();
    const unsigned r=atomic_load_explicit(&remote_request,memory_order_acquire);
    const int channel=atomic_load(&effect_remote_chan);
-   const bool allowed=gain&&!atomic_load(&remote_effect_muted)&&!atomic_load(&os_audio_suspended)&&!atomic_load(&video_focus);
+   const bool allowed=gain&&!atomic_load(&os_audio_suspended)&&!atomic_load(&video_focus);
    const int desired=r&&remote_notice_live(now,atomic_load(&remote_born),(r>>7)&3u,channel,allowed)?channel:-1;
    if(owned!=desired){
      if(owned>=0)WPADControlSpeaker((WPADChan)owned,WPAD_SPEAKER_CMD_OFF,NULL);
@@ -123,7 +123,7 @@ static void remote_audio_request(AudioNotice notice){
  static RemoteNoticeGate gate;static unsigned serial;
  const int channel=atomic_load(&effect_remote_chan);const uint32_t now=SDL_GetTicks();
  if(channel<0 || !atomic_load(&remote_gain) || atomic_load(&os_audio_suspended) ||
-    atomic_load(&remote_effect_muted) || atomic_load(&video_focus) || !remote_notice_accept(&gate,notice,now))return;
+    atomic_load(&video_focus) || !remote_notice_accept(&gate,notice,now))return;
  const SoundCue cue=remote_notice_cue(notice);
  if(!remote_running){
     atomic_store(&stop_remote,false);

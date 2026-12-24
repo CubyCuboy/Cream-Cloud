@@ -7,7 +7,7 @@ f=(root/'tests/music_picker_check.py').read_text(encoding='utf-8')
 def part(s,b,e):
     i=s.index(b);return s[i:s.index(e,i)]
 dirs=part(f,'#if defined(_WIN32)','#endif\ntypedef bool atomic_bool;')+'#endif\n'
-state=part(a,'static struct {\n    bool active,paused,finished,ready,builtin;','static void audio_path')
+state=part(a,'typedef struct {\n    bool active,paused,finished,ready,builtin;','static void audio_path')
 backend=part(a,'static bool music_extension(','void audio_play(SoundCue')
 stub=r'''
 #include <assert.h>
@@ -70,6 +70,7 @@ static void cover_set_path(CoverCache *c,const char *p){
     snprintf(c->path,sizeof(c->path),"%s",p?p:"");
 }
 static bool select_music(const char *,bool,bool);
+static void save_playback_preferences(void);
 static unsigned SDL_GetTicks(void){return 1234;}
 static bool drmp3_init_file(drmp3 *d,const char *p,void *unused){
     (void)unused;FILE *f=fopen(p,"rb");if(!f)return false;
@@ -155,8 +156,17 @@ int main(void){
     assert(decoded_index==2 && decoded_count==6 && decoded[2]==12345 && music_buffer[7]==42);
     assert(music_cursor==7 && music_bytes==10 && phase==999 && music_ready && music_left==321);
     assert(audio_music_silenced() && !audio_loop_music() && !exists(temporary));
-    assert(pref_is("music-playback.cfg","1 0\n"));
+    assert(pref_is("music-playback.cfg","1 0 0\n"));
     assert(exists(first) && exists(second) && exists(library) && pref_is("music.cfg","-:Library.mp3\n"));
+    /* The bounded last-conversion cache avoids a second full transcode. */
+    assert(audio_rockola_select(find("B.opus")) && audio_picker_tick()==1);
+    snprintf(temporary,sizeof(temporary),"%s",rockola.owned);
+    assert(audio_rockola_select(find("A.wav")) && audio_picker_tick()==1);
+    assert(exists(temporary) && !strcmp(temporary,recent_conversion.path));
+    assert(audio_rockola_select(find("B.opus")) && picker_import.reused_conversion);
+    assert(audio_picker_tick()==1 && !strcmp(rockola.owned,temporary));
+    assert(!recent_conversion.path[0]);
+    audio_rockola_stop();assert(!exists(temporary));
     assert(audio_library_remove("Library.mp3") && !audio_has_tracks());
     assert(audio_rockola_select(find("A.wav")) && audio_picker_tick()==1 && audio_has_tracks() && audio_toggle_music());
     assert(audio_rockola_active() && audio_paused_music());audio_rockola_stop();
@@ -216,16 +226,33 @@ int main(void){
     drmp3 *playing=decoder;phase=777;decoded_index=2;
     assert(audio_library_select(0) && decoder==playing && phase==777 && decoded_index==2);
     assert(audio_loop_music()==false && audio_music_silenced());
-    audio_toggle_music_loop();assert(audio_loop_music() && pref_is("music-playback.cfg","1 1\n"));
+    audio_toggle_music_loop();assert(audio_loop_music() && pref_is("music-playback.cfg","1 1 0\n"));
     assert(audio_rockola_toggle_rule(bundled_id,AUDIO_ROCKOLA_FAVORITE));
     assert(rockola_rule_flags(&rockola_rules,"@system:puzzle-loops-01")==AUDIO_ROCKOLA_FAVORITE);
     create("system-test-content/puzzle-loops-02.mp3",'M');discover_system_music();
     music_finished=true;
+    assert(!audio_music_tick()); /* continuous repeat never auto-advances */
+    audio_toggle_music_loop();
     assert(audio_music_tick() && audio_picker_rockola_pending());
     assert(audio_picker_tick()==1 && !strcmp(audio_current(),"Quiet Library"));
     assert(pref_is("music.cfg","@system:puzzle-loops-02\n"));
-    assert(audio_loop_music() && audio_music_silenced());
+    assert(!audio_loop_music() && audio_music_silenced());
     audio_rockola_stop();
+    /* Menu and Rest keep independent decoders, position and pause. */
+    assert(audio_set_music("@system:puzzle-loops-01",false));
+    assert(audio_toggle_music());assert(audio_paused_music());
+    drmp3 *menu=decoder;phase=995;decoded_index=5;
+    audio_rest_mode(true);assert(decoder!=menu && audio_paused_music());
+    assert(audio_rockola_select(find("A.wav")));assert(audio_picker_tick()==1);
+    FILE *rest=music;phase=197;music_cursor=3;
+    assert(!audio_paused_music());
+    audio_rest_mode(false);assert(decoder==menu && phase==995 && decoded_index==5 && audio_paused_music());
+    audio_rest_mode(true);assert(music==rest && phase==197 && music_cursor==3 && !audio_paused_music());
+    assert(audio_toggle_music());assert(audio_paused_music());
+    audio_rest_mode(false);assert(decoder==menu && audio_paused_music());
+    audio_toggle_shared_playback();assert(audio_shared_playback());
+    audio_rest_mode(true);assert(decoder==menu && !music_session);
+    audio_rest_mode(false);assert(decoder==menu && pref_is("music-playback.cfg","1 0 1\n"));
     free(picker_entries);
     return 0;
 }

@@ -67,6 +67,7 @@ bool audio_paused_music(void);
 bool audio_toggle_music(void);
 static struct {bool active,builtin;char name[160],entry[256];} rockola;
 static RockolaRules rockola_rules;
+static unsigned music_session;static bool shared_playback;
 static bool audio_rockola_active(void){return rockola.active;}
 static void audio_rockola_stop(void){rockola.active=false;}
 static bool rockola_skip(int direction){(void)direction;return false;}

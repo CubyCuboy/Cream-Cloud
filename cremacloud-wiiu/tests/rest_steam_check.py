@@ -10,8 +10,8 @@ root=Path(__file__).resolve().parents[1]
 ui=(root/"ui.c").read_text(encoding="utf-8")
 main=(root/"main.c").read_text(encoding="utf-8")
 assert "edge=y<10?0:rest_cup_outline[i]" in ui
-idx=ui.index("    if(view->resting || fill==100)rest_steam(")
-assert ui.index("rest_cup_draw(out,rest_hold_button",idx)>idx
+idx=ui.index("rest_cup_draw(out,rest_hold_button")
+assert ui.index("rest_steam(out,rest_hold_button,fill?fill:78u,ms)",idx)>idx
 assert "if(notch_options&NOTCH_REDUCE_MOTION)ms=0;" in ui
 assert "SDL_DestroyTexture(rest_steam_layers[output])" in ui
 panel=ui[ui.index("static void draw_rest_lcd_control("):ui.index("static void rest_hint_button(")]

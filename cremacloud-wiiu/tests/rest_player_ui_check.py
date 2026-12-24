@@ -55,5 +55,5 @@ assert 'audio_rockola_stop();view.rest_rockola=false' not in main
 assert 'if(imported==1)view.rest_rockola=false' in main
 assert 'media_cache_slice(&maintenance,group)' in main and 'maintenance_group==4' in main
 assert 'view.media_cache_count=maintenance.files[4]' in main
-assert 'rest_steam(out,rest_hold_button,fill,ms)' in ui and 'steam_due || meter_due' in ui
+assert 'rest_steam(out,rest_hold_button,fill?fill:78u,ms)' in ui and 'steam_due || meter_due' in ui
 print('Rest: single A opens volume, double tap mute, Rockola, persistent gallery cache controls and steam hook passed.')

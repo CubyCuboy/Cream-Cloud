@@ -133,7 +133,7 @@ int main(void){
     fclose(music);music=NULL;music_wav=(MusicWav){0};
     /* Real decode+prefetch path: first two passes untouched, exactly three
      * complete bundled passes, third fades and only then the ring drains. */
-    drmp3 system={.channels=1};decoder=&system;repeat_track=true;
+    drmp3 system={.channels=1};decoder=&system;repeat_track=false;
     music_cycle=(MusicCycle){.system=true};
     phase=decoded_index=decoded_count=0;music_ready=false;
     music_retry=(MusicReadRetry){0};music_prefetch_reset(&music_prefetch);
@@ -148,8 +148,8 @@ int main(void){
     }
     assert(!music_prefetch_pending(&music_prefetch));
     assert(music_restart() && !music_cycle.completed && music_cycle.duration==3);
-    repeat_track=false;assert(music_fill_locked()==3 && atomic_load(&music_finished));
-    assert(music_cycle.completed==1);
+    repeat_track=true;assert(music_fill_locked()>9 && !atomic_load(&music_finished));
+    assert(music_cycle.completed==0);
     /* Empty system source cannot count a pass or cause an endless retry. */
     MusicCycle empty={.system=true};
     assert(!music_cycle_repeat(&empty,true) && !empty.completed);

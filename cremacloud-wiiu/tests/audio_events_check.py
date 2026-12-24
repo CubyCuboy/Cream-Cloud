@@ -22,7 +22,7 @@ typedef uint8_t Uint8;
 static unsigned bank,requests,locks;
 static int device=1,levels[3]={100,100,100};
 static bool alternate[SOUND_CUE_COUNT];
-static atomic_bool remote_effect_muted,video_focus,os_audio_suspended;
+static atomic_bool video_focus,os_audio_suspended;
 static atomic_uint clip_mode;
 static unsigned rest_fill_cursor,rest_fill_gain;
 static const Uint8 *effect;
@@ -59,7 +59,7 @@ static void distinct(Signature *s,unsigned n){
 int main(void){
     for(unsigned i=0;i<10;++i){clips[i].data=originals[i];clips[i].size=8;}
     for(bank=0;bank<4;++bank){
-        Signature directions[4],transitions[6],notices[6];
+        Signature directions[4],transitions[6],notices[AUDIO_NOTICE_COUNT+2];
         for(unsigned i=0;i<4;++i){audio_scroll_step(i>=2,(i&1)?1:-1);directions[i]=signature();}
         distinct(directions,4);
         unsigned n=0;for(unsigned from=0;from<3;++from)for(unsigned to=0;to<3;++to)
@@ -68,15 +68,15 @@ int main(void){
         for(unsigned i=0;i<AUDIO_NOTICE_COUNT;++i){
             audio_notice((AudioNotice)i);notices[i]=signature();assert(last_notice==(AudioNotice)i);
         }
-        audio_play(SOUND_MARK);notices[4]=signature();
-        audio_play(SOUND_ERASE);notices[5]=signature();
-        distinct(notices,6);
+        audio_play(SOUND_MARK);notices[AUDIO_NOTICE_COUNT]=signature();
+        audio_play(SOUND_ERASE);notices[AUDIO_NOTICE_COUNT+1]=signature();
+        distinct(notices,AUDIO_NOTICE_COUNT+2);
         audio_pointer_hover(false);Signature hover=signature();
         audio_play(SOUND_ACCEPT);assert(!same(hover,signature()));
-        audio_play(SOUND_DISCONNECT);assert(!same(notices[5],signature()));
+        audio_play(SOUND_DISCONNECT);assert(!same(notices[AUDIO_NOTICE_COUNT+1],signature()));
         const unsigned before=effect_step,previous_requests=requests;
         levels[1]=0;audio_scroll_step(true,1);audio_notch_change(1,2);audio_notice(AUDIO_NOTICE_ERROR);
-        assert(before==effect_step && previous_requests==requests && remote_effect_muted);
+        assert(before==effect_step && previous_requests+1==requests);
         levels[1]=100;
         clip_mode=3;audio_scroll_step(false,1);assert(before==effect_step);clip_mode=0;
         video_focus=true;audio_play(SOUND_ACCEPT);assert(before==effect_step);video_focus=false;

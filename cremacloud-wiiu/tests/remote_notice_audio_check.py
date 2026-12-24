@@ -56,8 +56,7 @@ int main(void){
  assert(remote_notice_cue(AUDIO_NOTICE_INCOMING)==SOUND_OPEN && remote_notice_cue(AUDIO_NOTICE_RESOLVED)==SOUND_SUCCESS);
  remote_audio_request(AUDIO_NOTICE_INFO);assert(!atomic_load(&remote_request));
  audio_remote_channel(1);remote_audio_request(AUDIO_NOTICE_INFO);assert(!atomic_load(&remote_request)); /* opt-in */
- atomic_store(&remote_gain,1);atomic_store(&remote_effect_muted,true);remote_audio_request(AUDIO_NOTICE_ERROR);assert(!atomic_load(&remote_request));
- atomic_store(&remote_effect_muted,false);atomic_store(&video_focus,true);remote_audio_request(AUDIO_NOTICE_ERROR);assert(!atomic_load(&remote_request));
+ atomic_store(&remote_gain,1);atomic_store(&video_focus,true);remote_audio_request(AUDIO_NOTICE_ERROR);assert(!atomic_load(&remote_request));
  atomic_store(&video_focus,false);atomic_store(&os_audio_suspended,true);remote_audio_request(AUDIO_NOTICE_ERROR);assert(!atomic_load(&remote_request));
  atomic_store(&os_audio_suspended,false);remote_audio_request(AUDIO_NOTICE_INFO);assert(atomic_load(&remote_request));turn(1210);
  assert(powerups==1&&powerdowns==1&&packets==1&&amps==300);

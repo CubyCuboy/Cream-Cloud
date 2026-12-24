@@ -6,7 +6,7 @@
 typedef struct {uint32_t since; unsigned priority; bool used;} RemoteNoticeGate;
 static inline SoundCue remote_notice_cue(AudioNotice n){
     switch(n){case AUDIO_NOTICE_INCOMING:return SOUND_OPEN;case AUDIO_NOTICE_ERROR:return SOUND_ERROR;
-        case AUDIO_NOTICE_RESOLVED:return SOUND_SUCCESS;default:return SOUND_PROFILE;}
+        case AUDIO_NOTICE_RESOLVED:return SOUND_SUCCESS;case AUDIO_NOTICE_DISCONNECTED:return SOUND_DISCONNECT;default:return SOUND_PROFILE;}
 }
 static inline bool remote_notice_accept(RemoteNoticeGate *g,AudioNotice n,uint32_t now){
     if((unsigned)n>=AUDIO_NOTICE_COUNT)return false;

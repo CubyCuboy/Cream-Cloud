@@ -1843,7 +1843,7 @@ static void drop_input(int hit,uint32_t buttons,OutboundLink *pool,LanServer *cl
         for(size_t i=0;i<p->peers_n;++i)connection_finish_drop(pool,&p->peers[i],closing,closing_n);
         if(p->stop_host){lan_host_stop();*lan_enabled=*listener_ready=false;view.hosting=false;}
     }
-    view.drop_plan=NULL;audio_play(SOUND_DISCONNECT);
+    view.drop_plan=NULL;if(p->sim)audio_play(SOUND_DISCONNECT);else audio_connection_notice(false);
 }
 #include "notice_input.inc"
 /* UI invokes only while composing notification rows, never once per input poll. */
@@ -2451,8 +2451,8 @@ int main(int argc, char **argv)
         bool links_changed = connected_count != view.link_count ||
                              memcmp(links, remaining, connected_count * sizeof(*links)) != 0;
         if (links_changed) {
-            if(connected_count>view.link_count)audio_play(SOUND_SUCCESS);
-            else if(connected_count<view.link_count)audio_play(SOUND_DISCONNECT);
+            if(connected_count>view.link_count)audio_connection_notice(true);
+            else if(connected_count<view.link_count)audio_connection_notice(false);
             memcpy(links, remaining, connected_count * sizeof(*links));
             view.link_count = connected_count;
             dirty = true;
@@ -3198,6 +3198,7 @@ int main(int argc, char **argv)
                 uint64_t elapsed=OSTicksToMilliseconds(rest_now-view.rest_pour_started);
                 if(elapsed>=450 && !view.rest_pour_switched) {
                     view.resting=!view.resting;
+                    audio_rest_mode(view.resting);
                     if(!view.resting){
                         if(audio_picker_scanning() && !audio_picker_rockola_pending())audio_picker_cancel();
                         view.rest_rockola=false;view.rest_volume_open=false;
@@ -4729,6 +4730,9 @@ int main(int argc, char **argv)
                         static const uint8_t vibration_sample[]={0xff};
                         controller_rumble_pulse(vibration_sample,8,(unsigned)audio_level(2));
                     } else audio_play(SOUND_KEY);
+                } else if(view.settings_page==2 && index==11) {
+                    audio_toggle_shared_playback();
+                    view.settings_notice[0]=0;audio_play(SOUND_TAB);dirty=true;
                 } else if(view.settings_page==2 && index>=9 && index<=10) {
                     if(index==9)audio_next_effect_bank();else audio_next_remote_speaker();
                     view.settings_notice[0]=0;dirty=true;
@@ -5582,7 +5586,7 @@ int main(int argc, char **argv)
             view.activity = UI_IDLE;
             own_ip[0] = 0;
             snprintf(notice, sizeof(notice), cc_text(CC_TX_CONNECTION_STOPPED_0300));
-            audio_play(SOUND_BACK);
+            audio_connection_notice(false);
             }
             dirty = true;
         } else if (!view.settings_open && !view.saved && !view.cloud && !active && (hit == UI_HOST || (buttons & VPAD_BUTTON_PLUS))) {

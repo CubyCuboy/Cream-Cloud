@@ -5,7 +5,7 @@ import os, shutil, subprocess, tempfile
 root = Path(__file__).resolve().parents[1]
 audio = (root / "audio.c").read_text(encoding="utf-8")
 start = audio.index("enum { MUSIC_PICK_LIMIT")
-end = audio.index("static void *picker_import_worker",start)
+end = audio.index("static bool picker_warm_rockola",start)
 source = r'''
 #include <assert.h>
 #include <stdint.h>
@@ -53,6 +53,8 @@ typedef bool atomic_bool;
 typedef int pthread_t;
 #define atomic_load(p) (*(p))
 static char mount_path[]="fixture";
+typedef struct drmp3 drmp3;
+typedef int16_t Sint16;
 static void audio_path(char out[440],const char *name){snprintf(out,440,"%s" CREAM_CONFIG_DIR "/%s",mount_path,name);}
 static bool music_valid(const char *path,bool wave){
     FILE *f=fopen(path,"rb");if(!f)return false;

@@ -38,6 +38,16 @@ class MainActivity : ComponentActivity() {
         skipWelcomeOnStart = false
     }
 
+    override fun onResume() {
+        super.onResume()
+        com.cremacloud.core.WorkspaceAudioLifecycle.foregroundChanged(true)
+    }
+
+    override fun onPause() {
+        com.cremacloud.core.WorkspaceAudioLifecycle.foregroundChanged(false)
+        super.onPause()
+    }
+
     override fun onStop() {
         skipWelcomeOnStart = openingPicker || isChangingConfigurations
         super.onStop()

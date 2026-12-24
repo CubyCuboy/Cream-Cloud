@@ -52,7 +52,7 @@ assert 'rest_cup_draw(out,rest_hold_button,cup_progress,view->resting);' in hud
 assert "draw_rest_key(out,key,view->resting,view->rest_progress!=0,view->controller_kind<4,false);" in hud
 assert "audio_rest_fill(!(rest.enter || remote_rest.enter) && (rest.filling || remote_rest.filling));" in main
 assert "touch_started_in_saves = !touch_rest_held" in main
-assert "draw_rest_logo(out" in cup and "CREAM_REST_LOGO" in ui
+assert "draw_rest_logo(out" not in cup and "rest_glyph_draw(out,false" in cup
 assert "const bool chord=view->wiimote_control;" in hud
 assert "draw_rest_key(out,key,view->resting,view->rest_progress!=0,true,true);" in hud
 assert "if(cup.plus_tap && ui_workspace_section(layout)>=0)buttons|=VPAD_BUTTON_ZL" in main
