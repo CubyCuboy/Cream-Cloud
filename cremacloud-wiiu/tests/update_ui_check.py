@@ -30,7 +30,7 @@ typedef struct {
     unsigned settings_page;
     char settings_notice[120];
 } UiView;
-enum { UI_NONE=-1, UI_BACK=-2,UI_UP_DIAG=-3100,UI_UPDATE_NOTES_INSTALLED=-3110,UI_UPDATE_RESTART=-3111,UPDATE_LAYER_OFFER=1, VPAD_BUTTON_B=1, VPAD_BUTTON_A=2,
+enum { UI_NONE=-1, UI_BACK=-2,UI_UP_DIAG=-3100,UI_UPDATE_NOTES_INSTALLED=-3110,UI_UPDATE_RESTART=-3111,UI_UPDATE_VERSION_PREV=-3112,UI_UPDATE_VERSION_NEXT=-3113,UPDATE_LAYER_OFFER=1, VPAD_BUTTON_B=1, VPAD_BUTTON_A=2,
        VPAD_BUTTON_LEFT=4, VPAD_BUTTON_RIGHT=8, VPAD_BUTTON_UP=16, VPAD_BUTTON_DOWN=32, VPAD_BUTTON_X=64,VPAD_BUTTON_Y=128,VPAD_BUTTON_L=256,VPAD_BUTTON_R=512 };
 enum { SOUND_BACK,SOUND_MOVE,SOUND_ERROR,SOUND_START,SOUND_OPEN,SOUND_ACCEPT,SOUND_TAB };
 static void audio_play(int sound) {(void)sound;}
@@ -38,7 +38,7 @@ static void home_menu_protect(void){}
 static bool system_exit,update_exit_requested,update_restart_requested,restart_supported;
 static UiView view;
 static UpdateView doc;
-static int checks,installs,cancels;
+static int checks,installs,cancels,older_installs,steps;
 static bool network_expected;static struct{bool busy,loading;}other;
 #define drive_view() (&other)
 #define file_browser_view() (&other)
@@ -48,7 +48,16 @@ static bool network_expected;static struct{bool busy,loading;}other;
 #define audio_picker_busy() false
 const UpdateView *update_view(void){return &doc;}
 bool update_check(void){++checks;doc.phase=UPDATE_CHECKING;return true;}
-bool update_install(void){++installs;doc.phase=UPDATE_DOWNLOADING;return true;}
+bool update_install(void){assert(!doc.downgrade);++installs;doc.phase=UPDATE_DOWNLOADING;return true;}
+bool update_install_older(void){assert(doc.downgrade);++older_installs;doc.phase=UPDATE_DOWNLOADING;return true;}
+bool update_release_step(int direction){
+    int i=(int)doc.release_index+direction;
+    if(i<0||i>=(int)doc.release_count)return false;
+    doc.release_index=i;doc.downgrade=i>1;doc.phase=i==1?UPDATE_CURRENT:UPDATE_AVAILABLE;
+    snprintf(doc.version,sizeof(doc.version),"0.9.%d",8-i);
+    snprintf(doc.notes,sizeof(doc.notes),"Exact tagged notes %d",i);
+    ++steps;return true;
+}
 bool update_cancel(void){++cancels;return true;}
 static bool start_network(bool *ac){(void)ac;return network_expected;}
 static bool contains(Rect r,int x,int y){return x>=r.x&&y>=r.y&&x<r.x+r.w&&y<r.y+r.h;}
@@ -105,6 +114,8 @@ int main(void){
     assert(update_reader_body.w>=UPDATE_NOTES_WIDTH && update_reader_back.y>update_reader_body.y+update_reader_body.h);
     assert(update_confirm_panel.w>=700&&update_confirm_cancel.h>=48&&update_confirm_ok.w>=340);
     assert(disjoint(update_ready_menu_choice,update_ready_restart));
+    assert(disjoint(update_version_prev,update_back)&&disjoint(update_version_next,update_primary_button));
+    assert(disjoint(update_version_prev,update_version_next));
     bool network=false,ac=false;
     view.settings_page=UI_UPDATE_PAGE;
     doc.phase=UPDATE_IDLE;
@@ -170,6 +181,24 @@ int main(void){
     }
     assert(update_input(UI_NONE,VPAD_BUTTON_RIGHT,&network,&ac,false) && view.settings_selected==1);
     assert(update_input(UI_NONE,VPAD_BUTTON_A,&network,&ac,false) && !view.update_confirm && installs==1);
+    doc.phase=UPDATE_AVAILABLE;doc.release_count=3;doc.release_index=0;
+    assert(tap(update_version_prev)==UI_NONE&&tap(update_version_next)==UI_UPDATE_VERSION_NEXT);
+    assert(update_input(tap(update_version_next),0,&network,&ac,false)&&doc.phase==UPDATE_CURRENT&&doc.release_index==1);
+    assert(tap(update_version_next)==UI_UPDATE_VERSION_NEXT); /* Catalog remains reachable at installed version. */
+    assert(update_input(UI_NONE,VPAD_BUTTON_RIGHT|VPAD_BUTTON_A,&network,&ac,false)&&doc.downgrade&&!view.update_confirm&&steps==2);
+    assert(tap(update_version_next)==UI_NONE&&tap(update_version_prev)==UI_UPDATE_VERSION_PREV&&installs==1);
+    assert(update_input(tap(update_notes_open),0,&network,&ac,false)&&view.update_notes_full&&!view.update_notes_current);
+    ui_update_full_limit(&view);assert(!strcmp(update_notes_cache.raw,"Exact tagged notes 2"));
+    assert(update_input(UI_BACK,0,&network,&ac,false)&&!view.update_notes_full);
+    doc.notes[0]=0; /* Absence is a selected release's own empty-notes state. */
+    assert(update_input(tap(update_notes_open),0,&network,&ac,false)&&view.update_notes_full&&!view.update_notes_current);
+    assert(update_input(UI_BACK,0,&network,&ac,false)&&!view.update_notes_full);
+    assert(update_input(tap(update_primary_button),0,&network,&ac,false)&&view.update_confirm&&view.settings_selected==0);
+    assert(tap(update_version_prev)==UI_NONE&&tap(update_version_next)==UI_NONE);
+    assert(update_input(UI_NONE,VPAD_BUTTON_A,&network,&ac,false)&&!view.update_confirm&&!older_installs);
+    assert(update_input(tap(update_primary_button),0,&network,&ac,false)&&view.update_confirm);
+    assert(update_input(tap(update_confirm_ok),0,&network,&ac,false)&&older_installs==1&&installs==1);
+    doc.release_count=0;doc.downgrade=false;
     doc.phase=UPDATE_VERIFYING;
     assert(tap(update_back)==UI_NONE && tap(update_primary_button)==UI_NONE);
     assert(update_input(UI_NONE,VPAD_BUTTON_B,&network,&ac,false) && cancels==1);

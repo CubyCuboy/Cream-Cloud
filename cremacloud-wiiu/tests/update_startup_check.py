@@ -43,6 +43,7 @@ typedef struct {unsigned part[4];} Version;
 typedef struct{unsigned tag;char version[32];} UpdateOffer;
 static CcUpdatePolicy policy;static CcUpdateSession boot_session;
 static bool active,install_job,boot_marked,auto_job,legacy_result,foreground_seen,offer_dismissed_this_session,recovery_job,recovery_ready,recovery_authorized;
+static struct {unsigned count;} release_catalog,worker_catalog;
 static char recovery_candidate[768];
 static char installed_notes[16384],worker_installed_notes[16384];
 static char legacy_name[72],mount_path[256],result_path[448],running_app[352],staged_app[448],policy_paths[2][448],
@@ -61,7 +62,7 @@ static bool apply_absent(const char *p){struct stat st;return stat(p,&st)!=0 && 
 static int probe_path(const char *p,struct stat *st){return stat(p,st);}
 static void put(const char *p,const char *text){FILE *f=fopen(p,"wb");assert(f);fputs(text,f);assert(fclose(f)==0);}
 """
-impl=cut("static bool parse_version(","static const char *json_text(")+cut("static int hex_digit(","static bool parse_digest(")+cut("static bool save_policy(","bool update_install(void)")+cut("void update_init(","void update_shutdown(")+cut("const char *update_backup_name(","static int apply_staged_update(")
+impl=cut("static bool parse_version(","static const char *json_text(")+cut("static int hex_digit(","static bool parse_digest(")+cut("static bool save_policy(","bool update_release_step(")+cut("void update_init(","void update_shutdown(")+cut("const char *update_backup_name(","static int apply_staged_update(")
 checks=r"""
 int main(void){
  mkdir("sd",0777);mkdir("sd/wiiu",0777);mkdir("sd/wiiu/apps",0777);mkdir("sd/wiiu/apps/Cream_Cloud",0777);mkdir("sd/wiiu/apps/Cream_Cloud/confi",0777);
@@ -70,6 +71,7 @@ int main(void){
  update_startup_poll(true,true);update_startup_poll(true,true);assert(launch_calls==1&&auto_job);
  view.phase=UPDATE_AVAILABLE;strcpy(view.version,"9.8.7");update_defer_prompt();
  assert(!update_take_prompt(false));assert(update_take_prompt(true));assert(!update_take_prompt(true));
+ view.downgrade=true;update_defer_prompt();assert(!update_take_prompt(true));view.downgrade=false;
  assert(update_offer_action(UPDATE_OFFER_LATER));update_defer_prompt();assert(!update_take_prompt(true));
  ++now;update_init("sd");assert(policy.snooze_until==0);
  assert(cc_policy_offer(&policy,"9.8.7",now));assert(cc_policy_offer(&policy,"9.8.8",now));

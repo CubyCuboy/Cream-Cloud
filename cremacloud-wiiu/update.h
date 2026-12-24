@@ -10,6 +10,8 @@ typedef enum {
 typedef struct {
     UpdatePhase phase;
     unsigned progress,received_bytes,expected_bytes,elapsed_seconds;
+    unsigned release_count,release_index;
+    bool downgrade;
     char version[32],notes[16384],status[192],filename[96];
 } UpdateView;
 /* Calls are made by the UI thread, after curl_global_init for check/install. */
@@ -20,6 +22,10 @@ bool update_restart_supported(void);
 bool update_restart_after_apply(int result);
 bool update_check(void);
 bool update_install(void);
+/* Only the distinct, explicit older-version confirmation may call this. */
+bool update_install_older(void);
+/* Browse the verified catalogue in descending version order; never downloads. */
+bool update_release_step(int direction);
 bool update_cancel(void);
 bool update_tick(void);
 void update_init(const char *mount);

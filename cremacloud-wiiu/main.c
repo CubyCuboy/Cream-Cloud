@@ -2028,7 +2028,7 @@ static bool update_input(int hit,uint32_t buttons,bool *network,bool *ac,bool ot
         if(hit==UI_UPDATE_NOTES_INSTALLED || (buttons&VPAD_BUTTON_L)){
             view.update_notes_current=true;view.update_scroll=0;audio_play(SOUND_TAB);return true;
         }
-        if((hit==UI_UPDATE_NOTES_FULL || (buttons&VPAD_BUTTON_R)) && update_view()->notes[0]&&phase!=UPDATE_CURRENT){
+        if((hit==UI_UPDATE_NOTES_FULL || (buttons&VPAD_BUTTON_R)) && (update_view()->version[0]||update_view()->notes[0])&&phase!=UPDATE_CURRENT){
             view.update_notes_current=false;view.update_scroll=0;audio_play(SOUND_TAB);return true;
         }
         if(hit==UI_BACK || (buttons&(VPAD_BUTTON_B|VPAD_BUTTON_X))){
@@ -2042,8 +2042,19 @@ static bool update_input(int hit,uint32_t buttons,bool *network,bool *ac,bool ot
         else if((hit==UI_UPDATE_NOTES_DOWN||(buttons&VPAD_BUTTON_DOWN))&&view.update_scroll<limit)++view.update_scroll;
         return hit!=UI_NONE||buttons!=0;
     }
+    if(!view.update_confirm&&!waiting&&update_view()->release_count>1){
+        const int direction=hit==UI_UPDATE_VERSION_PREV||(hit==UI_NONE&&(buttons&VPAD_BUTTON_LEFT))?-1:
+            hit==UI_UPDATE_VERSION_NEXT||(hit==UI_NONE&&(buttons&VPAD_BUTTON_RIGHT))?1:0;
+        if(direction){
+            if(update_release_step(direction)){
+                view.settings_notice[0]=0;view.settings_selected=0;view.update_scroll=0;
+                audio_play(SOUND_TAB);
+            }
+            return true; /* Browse only; never also process A/install. */
+        }
+    }
     if(!view.update_confirm){
-        const bool have_new=update_view()->notes[0] && phase!=UPDATE_CURRENT;
+        const bool have_new=(update_view()->version[0]||update_view()->notes[0]) && phase!=UPDATE_CURRENT;
         if(hit==UI_UPDATE_NOTES_INSTALLED || (buttons&VPAD_BUTTON_L) ||
            (!have_new && (hit==UI_UPDATE_NOTES_FULL || (buttons&VPAD_BUTTON_X))) ||
            (have_new && (hit==UI_UPDATE_NOTES_FULL || (buttons&(VPAD_BUTTON_X|VPAD_BUTTON_R))))){
@@ -2106,7 +2117,7 @@ static bool update_input(int hit,uint32_t buttons,bool *network,bool *ac,bool ot
         } else {
             view.update_confirm=false;
             view.settings_selected=0;
-            if(update_install()) {
+            if(update_view()->downgrade?update_install_older():update_install()) {
                 home_menu_protect();
                 audio_play(SOUND_START);
             } else {

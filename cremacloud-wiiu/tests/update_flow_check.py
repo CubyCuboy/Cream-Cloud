@@ -25,7 +25,7 @@ fixture=r"""
 #include <string.h>
 #include "update.h"
 enum { UI_NONE=-1, UI_BACK=-2, UI_UPDATE_CHECK=-203, UI_UPDATE_INSTALL,
-       UI_UPDATE_CANCEL, UI_UPDATE_EXIT, UI_UPDATE_NOTES_UP, UI_UPDATE_NOTES_DOWN,UI_UPDATE_NOTES_FULL,UI_UPDATE_NOTES_INSTALLED,UI_UPDATE_RESTART };
+       UI_UPDATE_CANCEL, UI_UPDATE_EXIT, UI_UPDATE_NOTES_UP, UI_UPDATE_NOTES_DOWN,UI_UPDATE_NOTES_FULL,UI_UPDATE_NOTES_INSTALLED,UI_UPDATE_RESTART,UI_UPDATE_VERSION_PREV,UI_UPDATE_VERSION_NEXT };
 enum { UI_UPDATE_SETTINGS_TILE=8, UI_UPDATE_PAGE=16,UPDATE_LAYER_OFFER=1 };
 enum { VPAD_BUTTON_A=1, VPAD_BUTTON_B=2,
        VPAD_BUTTON_LEFT=4, VPAD_BUTTON_RIGHT=8, VPAD_BUTTON_UP=16, VPAD_BUTTON_DOWN=32,VPAD_BUTTON_X=64,VPAD_BUTTON_L=128,VPAD_BUTTON_R=256 };
@@ -42,6 +42,8 @@ static int checks,installs,cancels,protected_home,cue;
 static const UpdateView *mock_update_view(void){return &fake;}
 static bool mock_update_check(void){++checks;fake.phase=UPDATE_CHECKING;return true;}
 static bool mock_update_install(void){++installs;fake.phase=UPDATE_DOWNLOADING;return true;}
+bool update_install_older(void){return mock_update_install();}
+bool update_release_step(int direction){(void)direction;return false;}
 static bool mock_update_cancel(void){++cancels;fake.phase=UPDATE_IDLE;return true;}
 #define update_view mock_update_view
 #define update_check mock_update_check

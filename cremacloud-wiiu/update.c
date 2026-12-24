@@ -34,11 +34,26 @@ typedef struct {
 } UpdateOffer;
 typedef struct { unsigned part[4]; } Version;
 typedef enum { OFFER_BAD,OFFER_CURRENT,OFFER_AVAILABLE } OfferResult;
+/* GitHub supplies at most 30 releases per request. The extra slot represents
+ * this installed version even when its release is outside that window. Notes
+ * and asset identity are kept together, so browsing cannot reuse another SHA. */
+enum { UPDATE_CATALOG_MAX=31 };
+typedef struct {
+    Version parsed;
+    UpdateOffer asset;
+    char notes[sizeof(((UpdateView*)0)->notes)];
+} CatalogRelease;
+typedef struct {
+    unsigned count;
+    unsigned order[UPDATE_CATALOG_MAX];
+    CatalogRelease item[UPDATE_CATALOG_MAX];
+} UpdateCatalog;
 typedef struct { char *data; size_t length,capacity; bool overflow; } Metadata;
 typedef struct { FILE *file; uint64_t bytes,limit; bool failed; } Download;
 
 static UpdateView view,worker_view;
 static UpdateOffer offer,worker_offer,recovery_current;
+static UpdateCatalog release_catalog,worker_catalog;
 static bool recovery_job,recovery_authorized;
 static atomic_bool recovery_ready;
 static char recovery_candidate[768];
@@ -205,11 +220,13 @@ static void bounded_notes(char *out,size_t capacity,const char *source)
     out[used]=0;
 }
 
+static bool unique_stable_tag(const cJSON *list,const char *tag);
+
 /* Notes for the installed version have their own identity. They may be
    refreshed from GitHub, but an offer can never replace the installed notes. */
 static bool read_installed_notes(const cJSON *list,char *out,size_t capacity)
 {
-    if(!cJSON_IsArray(list))return false;
+    if(!cJSON_IsArray(list)||!unique_stable_tag(list,"wiiu-v" CREAM_UPDATE_VERSION))return false;
     const cJSON *release;
     cJSON_ArrayForEach(release,list){
         if(!cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(release,"draft")) ||
@@ -220,6 +237,50 @@ static bool read_installed_notes(const cJSON *list,char *out,size_t capacity)
     }
     return false;
 }
+/* One canonical stable tag, regardless of GitHub's chronological order. A
+ * duplicate identity is ambiguous and is not allowed to select an asset. */
+static bool stable_version(const cJSON *release,Version *version)
+{
+    const char *tag=json_text(release,"tag_name");
+    return cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(release,"draft")) &&
+        cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(release,"prerelease")) &&
+        !strncmp(tag,"wiiu-v",6) && parse_version(tag+6,version);
+}
+static bool unique_stable_tag(const cJSON *list,const char *tag)
+{
+    unsigned matches=0;
+    const cJSON *release;
+    cJSON_ArrayForEach(release,list){
+        Version version;
+        if(stable_version(release,&version)&&!strcmp(json_text(release,"tag_name"),tag)&&++matches>1)return false;
+    }
+    return matches==1;
+}
+static bool release_asset(const cJSON *release,UpdateOffer *out)
+{
+    const char *tag=json_text(release,"tag_name");
+    Version version;
+    if(!stable_version(release,&version))return false;
+    *out=(UpdateOffer){0};
+    snprintf(out->version,sizeof(out->version),"%s",tag+6);
+    snprintf(out->name,sizeof(out->name),"Cream-Cloud-WiiU-%s.wuhb",out->version);
+    int url_size=snprintf(out->url,sizeof(out->url),UPDATE_ASSETS "%s/%s",tag,out->name);
+    if(url_size<0 || (size_t)url_size>=sizeof(out->url))return false;
+    const cJSON *assets=cJSON_GetObjectItemCaseSensitive(release,"assets"),*asset;
+    if(!cJSON_IsArray(assets))return false;
+    bool found=false;
+    cJSON_ArrayForEach(asset,assets) {
+        if(strcmp(json_text(asset,"name"),out->name))continue;
+        if(found || strcmp(json_text(asset,"browser_download_url"),out->url) ||
+           !parse_digest(json_text(asset,"digest"),out->sha))return false;
+        const cJSON *size=cJSON_GetObjectItemCaseSensitive(asset,"size");
+        if(!cJSON_IsNumber(size) || !(size->valuedouble>=UPDATE_MIN_ASSET && size->valuedouble<=UPDATE_MAX_ASSET))return false;
+        out->bytes=(uint64_t)size->valuedouble;
+        if((double)out->bytes!=size->valuedouble)return false;
+        found=true;
+    }
+    return found;
+}
 static OfferResult read_offer(const cJSON *list,UpdateOffer *out,char *notes,size_t notes_capacity)
 {
     Version current,best;
@@ -227,36 +288,58 @@ static OfferResult read_offer(const cJSON *list,UpdateOffer *out,char *notes,siz
     best=current;
     const cJSON *release,*selected=NULL;
     cJSON_ArrayForEach(release,list) {
-        if(!cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(release,"draft")) ||
-           !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(release,"prerelease")))continue;
-        const char *tag=json_text(release,"tag_name");
         Version version;
-        if(strncmp(tag,"wiiu-v",6) || !parse_version(tag+6,&version) || compare_version(version,best)<=0)continue;
-        selected=release;
-        best=version;
+        if(!stable_version(release,&version)||compare_version(version,best)<=0)continue;
+        selected=release;best=version;
     }
     if(!selected)return OFFER_CURRENT;
-    const char *tag=json_text(selected,"tag_name");
-    snprintf(out->version,sizeof(out->version),"%s",tag+6);
-    snprintf(out->name,sizeof(out->name),"Cream-Cloud-WiiU-%s.wuhb",out->version);
-    int url_size=snprintf(out->url,sizeof(out->url),UPDATE_ASSETS "%s/%s",tag,out->name);
-    if(url_size<0 || (size_t)url_size>=sizeof(out->url))return OFFER_BAD;
-    const cJSON *assets=cJSON_GetObjectItemCaseSensitive(selected,"assets"),*asset;
-    if(!cJSON_IsArray(assets))return OFFER_BAD;
-    bool found=false;
-    cJSON_ArrayForEach(asset,assets) {
-        if(strcmp(json_text(asset,"name"),out->name))continue;
-        if(found || strcmp(json_text(asset,"browser_download_url"),out->url) ||
-           !parse_digest(json_text(asset,"digest"),out->sha))return OFFER_BAD;
-        const cJSON *size=cJSON_GetObjectItemCaseSensitive(asset,"size");
-        if(!cJSON_IsNumber(size) || !(size->valuedouble>=UPDATE_MIN_ASSET && size->valuedouble<=UPDATE_MAX_ASSET))return OFFER_BAD;
-        out->bytes=(uint64_t)size->valuedouble;
-        if((double)out->bytes!=size->valuedouble)return OFFER_BAD;
-        found=true;
-    }
-    if(!found)return OFFER_BAD;
+    /* Preserve fail-closed automatic checking of the newest stable tag.
+       The catalogue below never silently falls back to a lower offer. */
+    if(!unique_stable_tag(list,json_text(selected,"tag_name"))||!release_asset(selected,out))return OFFER_BAD;
     bounded_notes(notes,notes_capacity,json_text(selected,"body"));
     return OFFER_AVAILABLE;
+}
+static void catalog_insert(UpdateCatalog *catalog,Version parsed,const UpdateOffer *asset,const char *notes)
+{
+    if(catalog->count>=UPDATE_CATALOG_MAX)return;
+    unsigned n=catalog->count++,position=n;
+    CatalogRelease *entry=&catalog->item[n];
+    entry->parsed=parsed;entry->asset=*asset;
+    bounded_notes(entry->notes,sizeof(entry->notes),notes);
+    while(position&&compare_version(catalog->item[catalog->order[position-1]].parsed,parsed)<0){
+        catalog->order[position]=catalog->order[position-1];--position;
+    }
+    catalog->order[position]=n;
+}
+static const CatalogRelease *catalog_at(const UpdateCatalog *catalog,unsigned index)
+{
+    return index<catalog->count?&catalog->item[catalog->order[index]]:NULL;
+}
+static unsigned catalog_find(const UpdateCatalog *catalog,const char *version)
+{
+    for(unsigned i=0;i<catalog->count;++i)
+        if(!strcmp(catalog_at(catalog,i)->asset.version,version))return i;
+    return catalog->count;
+}
+static bool read_catalog(const cJSON *list,UpdateCatalog *catalog)
+{
+    catalog->count=0;
+    Version installed;
+    if(!cJSON_IsArray(list)||!parse_version(CREAM_UPDATE_VERSION,&installed))return false;
+    UpdateOffer current={0};
+    snprintf(current.version,sizeof(current.version),"%s",CREAM_UPDATE_VERSION);
+    /* Installed package is always a navigable entry, never a download. */
+    catalog_insert(catalog,installed,&current,"");
+    const cJSON *release;
+    cJSON_ArrayForEach(release,list){
+        Version version;
+        if(!stable_version(release,&version)||compare_version(version,installed)==0||
+           !unique_stable_tag(list,json_text(release,"tag_name")))continue;
+        UpdateOffer candidate;
+        if(!release_asset(release,&candidate))continue;
+        catalog_insert(catalog,version,&candidate,json_text(release,"body"));
+    }
+    return true;
 }
 
 static void fail(const char *status)
@@ -329,6 +412,34 @@ static size_t metadata_cb(char *bytes,size_t size,size_t count,void *userdata)
 
 static bool apply_verify(const char *,void *);
 static bool apply_file(const char *);
+/* Publish one coherent entry to the UI and its exact candidate to the job.
+   Only this routine changes browsed metadata; a worker gets its own copy
+   once installation is explicitly confirmed. */
+static bool select_catalog(UpdateView *target,UpdateOffer *asset,const UpdateCatalog *catalog,unsigned index)
+{
+    const CatalogRelease *chosen=catalog_at(catalog,index);
+    Version current;
+    if(!chosen||!parse_version(CREAM_UPDATE_VERSION,&current))return false;
+    const int relation=compare_version(chosen->parsed,current);
+    if(relation&&!chosen->asset.bytes)return false;
+    memset(target,0,sizeof(*target));
+    *asset=chosen->asset;
+    target->release_count=catalog->count;target->release_index=index;
+    target->downgrade=relation<0;
+    snprintf(target->version,sizeof(target->version),"%s",asset->version);
+    if(!relation){
+        target->phase=UPDATE_CURRENT;
+        snprintf(target->status,sizeof(target->status),"%s",cc_text(CC_TX_UP_CHOSEN_INSTALLED));
+        return true;
+    }
+    target->phase=UPDATE_AVAILABLE;
+    target->expected_bytes=(unsigned)asset->bytes;
+    snprintf(target->filename,sizeof(target->filename),"%s",asset->name);
+    snprintf(target->notes,sizeof(target->notes),"%s",chosen->notes);
+    char size[32];cream_display_bytes(size,sizeof(size),asset->bytes);
+    snprintf(target->status,sizeof(target->status),cc_text(relation<0?CC_TX_UP_OLDER_AVAILABLE:CC_TX_VERSION_S_AVAILABLE_U_MIB_1065),asset->version,size);
+    return true;
+}
 static void check_release(void)
 {
     Metadata input={0};
@@ -361,27 +472,8 @@ static void check_release(void)
         const cJSON *release;
         if(cJSON_IsArray(doc))cJSON_ArrayForEach(release,doc){
             const char *tag=json_text(release,"tag_name");
-            Version version;
-            if(!cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(release,"draft")) ||
-               !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(release,"prerelease")) ||
-                strncmp(tag,"wiiu-v",6)||!parse_version(tag+6,&version))continue;
-            UpdateOffer candidate={0};snprintf(candidate.version,sizeof(candidate.version),"%s",tag+6);
-            snprintf(candidate.name,sizeof(candidate.name),"Cream-Cloud-WiiU-%s.wuhb",candidate.version);
-            int used=snprintf(candidate.url,sizeof(candidate.url),UPDATE_ASSETS "%s/%s",tag,candidate.name);
-            if(used<0||(size_t)used>=sizeof(candidate.url))continue;
-            const cJSON *assets=cJSON_GetObjectItemCaseSensitive(release,"assets"),*asset;
-            if(!cJSON_IsArray(assets))continue;
-            unsigned matches=0;
-            cJSON_ArrayForEach(asset,assets)if(!strcmp(json_text(asset,"name"),candidate.name)){
-                ++matches;
-                const cJSON *size=cJSON_GetObjectItemCaseSensitive(asset,"size");
-                if(strcmp(json_text(asset,"browser_download_url"),candidate.url) ||
-                   !parse_digest(json_text(asset,"digest"),candidate.sha) ||
-                   !cJSON_IsNumber(size) || size->valuedouble<UPDATE_MIN_ASSET || size->valuedouble>UPDATE_MAX_ASSET)continue;
-                candidate.bytes=(uint64_t)size->valuedouble;
-                if((double)candidate.bytes!=size->valuedouble)candidate.bytes=0;
-            }
-            if(matches!=1||!candidate.bytes)continue;
+            UpdateOffer candidate;
+            if(!unique_stable_tag(doc,tag)||!release_asset(release,&candidate))continue;
             if(!strcmp(candidate.version,CREAM_UPDATE_VERSION)){
                 if(!recovery_job||apply_verify(running_app,&candidate)){recovery_current=candidate;current_ok=true;}
             }else if(recovery_job&&!previous_ok && apply_verify(recovery_candidate,&candidate)){
@@ -405,24 +497,16 @@ static void check_release(void)
     }
     (void)read_installed_notes(doc,worker_installed_notes,sizeof(worker_installed_notes));
     OfferResult result=read_offer(doc,&worker_offer,worker_view.notes,sizeof(worker_view.notes));
+    const bool catalog_ok=result!=OFFER_BAD&&read_catalog(doc,&worker_catalog);
+    const unsigned selected=catalog_find(&worker_catalog,result==OFFER_CURRENT?CREAM_UPDATE_VERSION:worker_offer.version);
     cJSON_Delete(doc);free(input.data);
-    if(result==OFFER_BAD) {
+    if(!catalog_ok||!select_catalog(&worker_view,&worker_offer,&worker_catalog,selected)){
+        worker_catalog.count=0;
         fail(cc_text(CC_TX_WII_U_RELEASE_LACKS_A_PACKAGE_WITH_PUB_0554));
         return;
     }
-    if(result==OFFER_CURRENT) {
-        worker_view.phase=UPDATE_CURRENT;
-        snprintf(worker_view.version,sizeof(worker_view.version),"%s",CREAM_UPDATE_VERSION);
-        snprintf(worker_view.status,sizeof(worker_view.status),cc_text(CC_TX_NO_NEWER_STABLE_VERSION_0642));
-        return;
-    }
-    worker_view.phase=UPDATE_AVAILABLE;
-    /* Presentation only: expose the already validated release asset size in its offer. */
-    worker_view.expected_bytes=(unsigned)worker_offer.bytes;
-    snprintf(worker_view.version,sizeof(worker_view.version),"%s",worker_offer.version);
-    snprintf(worker_view.filename,sizeof(worker_view.filename),"%s",worker_offer.name);
-    char size[32];cream_display_bytes(size,sizeof(size),worker_offer.bytes);
-    snprintf(worker_view.status,sizeof(worker_view.status),cc_text(CC_TX_VERSION_S_AVAILABLE_U_MIB_1065),worker_offer.version,size);
+    if(result==OFFER_CURRENT)
+        snprintf(worker_view.status,sizeof(worker_view.status),"%s",cc_text(CC_TX_NO_NEWER_STABLE_VERSION_0642));
 }
 
 /* The SD devoptab exports stat and has no FAT symlinks; lstat is not
@@ -639,7 +723,8 @@ static bool launch(bool installing)
     atomic_store(&worker_phase,installing?UPDATE_DOWNLOADING:UPDATE_CHECKING);
     snprintf(worker_installed_notes,sizeof(worker_installed_notes),"%s",installed_notes);
     if(installing){worker_view=view;worker_offer=offer;}
-    else{worker_view=(UpdateView){0};worker_offer=(UpdateOffer){0};view=(UpdateView){0};}
+    else{worker_view=(UpdateView){0};worker_offer=(UpdateOffer){0};view=(UpdateView){0};
+        release_catalog.count=worker_catalog.count=0;}
     view.phase=installing?UPDATE_DOWNLOADING:UPDATE_CHECKING;view.progress=0;view.status[0]=0;
     view.received_bytes=view.elapsed_seconds=0;view.expected_bytes=installing?(unsigned)offer.bytes:0;
     pthread_attr_t attrs;
@@ -689,10 +774,10 @@ void update_startup_poll(bool network,bool quiet){
     if(!launch(false))auto_job=false;
 }
 bool update_take_prompt(bool quiet){
-    if(!quiet||offer_dismissed_this_session||!boot_session.offer_pending||view.phase!=UPDATE_AVAILABLE)return false;
+    if(!quiet||offer_dismissed_this_session||!boot_session.offer_pending||view.phase!=UPDATE_AVAILABLE||view.downgrade)return false;
     boot_session.offer_pending=false;return cc_policy_offer(&policy,view.version,update_now());
 }
-void update_defer_prompt(void){if(!offer_dismissed_this_session && view.phase==UPDATE_AVAILABLE)boot_session.offer_pending=true;}
+void update_defer_prompt(void){if(!offer_dismissed_this_session && view.phase==UPDATE_AVAILABLE&&!view.downgrade)boot_session.offer_pending=true;}
 bool update_offer_action(UpdateOfferAction action){
     if(action==UPDATE_OFFER_OPEN)return true;
     if(action==UPDATE_OFFER_DISABLE)return update_set_automatic(false);
@@ -707,9 +792,28 @@ bool update_offer_action(UpdateOfferAction action){
     }else return false;
     return save_policy(&next);
 }
-bool update_install(void)
+bool update_release_step(int direction)
 {
-    if(view.phase!=UPDATE_AVAILABLE||active)return false;
+    if(active||recovery_ready||(view.phase!=UPDATE_AVAILABLE&&view.phase!=UPDATE_CURRENT&&view.phase!=UPDATE_ERROR)||
+       release_catalog.count!=view.release_count||!view.release_count||(direction!=-1&&direction!=1))return false;
+    const int next=(int)view.release_index+direction;
+    if(next<0||next>=(int)release_catalog.count||!select_catalog(&view,&offer,&release_catalog,(unsigned)next))return false;
+    /* Manual browsing is never an automatic offer, particularly a downgrade. */
+    boot_session.offer_pending=false;boot_session.session_checked=true;offer_dismissed_this_session=true;
+    return true;
+}
+static bool install_selected(bool older_confirmed)
+{
+    if(view.phase!=UPDATE_AVAILABLE||active||recovery_ready||!offer.bytes||view.downgrade!=older_confirmed||
+       view.release_count!=release_catalog.count)return false;
+    const CatalogRelease *selected=catalog_at(&release_catalog,view.release_index);
+    Version current;
+    if(!selected||!parse_version(CREAM_UPDATE_VERSION,&current)||strcmp(view.version,offer.version)||
+       strcmp(selected->asset.version,offer.version)||selected->asset.bytes!=offer.bytes||
+       memcmp(selected->asset.sha,offer.sha,sizeof(offer.sha))||
+       strcmp(selected->asset.name,offer.name)||strcmp(selected->asset.url,offer.url))return false;
+    const int relation=compare_version(selected->parsed,current);
+    if(!relation||(relation<0)!=older_confirmed)return false;
     if(!running_app[0] && (!mount_path[0]||!loader_destination())) {
         view.phase=UPDATE_ERROR;
         snprintf(view.status,sizeof(view.status),"%s",cc_text(CC_TX_UPDATE_TARGET_UNAVAILABLE));
@@ -717,6 +821,8 @@ bool update_install(void)
     }
     return launch(true);
 }
+bool update_install(void){return install_selected(false);}
+bool update_install_older(void){return install_selected(true);}
 bool update_recovery_available(void)
 {
     return boot_target[0]&&boot_backup[0]&&boot_marked;
@@ -760,7 +866,14 @@ bool update_tick(void)
     if(!active)return false;
     if(atomic_load(&finished)) {
         pthread_join(thread,NULL);
-        active=false;view=worker_view;offer=worker_offer;recovery_job=false;
+        active=false;view=worker_view;offer=worker_offer;
+        if(!install_job&&!recovery_job&&!atomic_load(&canceled)&&view.release_count==worker_catalog.count){
+            release_catalog=worker_catalog;
+            snprintf(installed_notes,sizeof(installed_notes),"%s",worker_installed_notes);
+        }else if(!install_job){
+            release_catalog.count=0;view.release_count=view.release_index=0;
+        }
+        recovery_job=false;
         if(!atomic_load(&canceled)){
             CcUpdatePolicy next=policy;
             if(!install_job)next.checked=update_now();
@@ -788,6 +901,7 @@ void update_init(const char *mount)
     recovery_job=recovery_ready=recovery_authorized=false;recovery_candidate[0]=0;
     offer_dismissed_this_session=false;installed_notes[0]=worker_installed_notes[0]=0;
     view=(UpdateView){0};offer=(UpdateOffer){0};mount_path[0]=0;running_app[0]=staged_app[0]=0;
+    release_catalog.count=worker_catalog.count=0;
     result_path[0]=0;
     if(mount && strlen(mount)<sizeof(mount_path))snprintf(mount_path,sizeof(mount_path),"%s",mount);
     if(mount_path[0]) {

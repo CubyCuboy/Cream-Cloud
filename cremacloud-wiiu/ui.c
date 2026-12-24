@@ -1986,6 +1986,7 @@ static const Rect cache_detail_action={182,357,640,46};
 static const Rect cache_cancel={182,357,302,46},cache_confirm={497,357,325,46};
 /* Full-screen update wizard; physical coordinates, independent of menu width. */
 static const Rect update_back={24,420,150,44},update_primary_button={440,420,390,44};
+static const Rect update_version_prev={185,420,44,44},update_version_next={385,420,44,44};
 static const Rect update_ready_return={174,290,506,46},update_ready_restart={440,290,240,46};
 static const Rect update_ready_menu_choice={174,290,250,46};
 static const Rect update_notes_open={24,326,806,74};
@@ -2063,7 +2064,7 @@ static int update_page_touch(const UiView *view,int x,int y)
     if(view->update_notes_full){
         if(contains(update_reader_back,x,y))return UI_BACK;
         if(contains(update_reader_installed,x,y))return UI_UPDATE_NOTES_INSTALLED;
-        if(update_view()->notes[0]&&update_view()->phase!=UPDATE_CURRENT&&contains(update_reader_new,x,y))return UI_UPDATE_NOTES_FULL;
+        if((update_view()->version[0]||update_view()->notes[0])&&update_view()->phase!=UPDATE_CURRENT&&contains(update_reader_new,x,y))return UI_UPDATE_NOTES_FULL;
         if(contains(update_reader_up,x,y))return UI_UPDATE_NOTES_UP;
         if(contains(update_reader_down,x,y))return UI_UPDATE_NOTES_DOWN;
         return UI_NONE;
@@ -2077,6 +2078,10 @@ static int update_page_touch(const UiView *view,int x,int y)
     if(phase!=UPDATE_VERIFYING && phase!=UPDATE_INSTALLING && contains(update_back,x,y))return UI_BACK;
     if(contains(update_notes_open,x,y))return UI_UPDATE_NOTES_FULL;
     if(!update_ui_busy(phase)&&contains(update_diag_entry,x,y))return UI_UP_DIAG;
+    if(!update_ui_busy(phase)&&update_view()->release_count>1){
+        if(update_view()->release_index&&contains(update_version_prev,x,y))return UI_UPDATE_VERSION_PREV;
+        if(update_view()->release_index+1<update_view()->release_count&&contains(update_version_next,x,y))return UI_UPDATE_VERSION_NEXT;
+    }
     if(contains(update_primary_button,x,y))return ui_update_primary(view);
     return UI_NONE;
 }
@@ -5958,7 +5963,7 @@ static const char *update_action_title(const UiView *view)
 {
     switch(ui_update_primary(view)) {
     case UI_UPDATE_CHECK:return update_view()->phase==UPDATE_ERROR?cc_text(CC_TX_A_RETRY_CHECK_0082):cc_text(CC_TX_A_CHECK_FOR_UPDATES_0061);
-    case UI_UPDATE_INSTALL:return cc_text(CC_TX_A_DOWNLOAD_AND_INSTALL_0071);
+    case UI_UPDATE_INSTALL:return cc_text(update_view()->downgrade?CC_TX_UP_CONFIRM_OLDER:CC_TX_A_DOWNLOAD_AND_INSTALL_0071);
     case UI_UPDATE_CANCEL:return cc_text(CC_TX_A_CANCEL_0062);
     case UI_UPDATE_EXIT:return cc_text(CC_TX_A_RETURN_TO_WII_U_MENU_0091);
     default:return NULL;
@@ -5983,7 +5988,7 @@ static int update_active_step(UpdatePhase p){
     default:return -1;
     }
 }
-static void update_version_pair(Rect box,const char *next,bool highlighted)
+static void update_version_pair(Rect box,const char *next,bool highlighted,bool selected)
 {
     card(box,highlighted?accent:border,cream);
     const int middle=box.x+box.w/2;
@@ -5992,7 +5997,7 @@ static void update_version_pair(Rect box,const char *next,bool highlighted)
     fit_label(box.x+18,box.y+36,side,3,ink,CREAM_UPDATE_VERSION);
     pill((Rect){middle-23,box.y+(box.h-32)/2,46,32},16,icon_mix(cream,accent,31));
     draw_touch_chevron(middle,box.y+box.h/2,true,highlighted?accent:muted);
-    fit_label(middle+40,box.y+11,side,1,highlighted?accent:muted,cc_text(CC_TX_NEW_VERSION_0715));
+    fit_label(middle+40,box.y+11,side,1,highlighted?accent:muted,cc_text(selected?CC_TX_UP_SELECTED_VERSION:CC_TX_NEW_VERSION_0715));
     fit_label(middle+40,box.y+36,side,3,highlighted?accent:ink,next);
 }
 /* The only targets are the explicit actions. The four stages are a connected
@@ -6014,11 +6019,13 @@ static void draw_update_settings(const UiView *view)
     const bool has_new=phase!=UPDATE_CURRENT && update->version[0];
     const char *new_version=has_new?update->version:phase==UPDATE_CURRENT?cc_text(CC_TX_NO_NEW_VERSION_0979):
         phase==UPDATE_CHECKING?cc_text(CC_TX_CHECKING_0311):cc_text(CC_TX_NOT_CHECKED_0941);
-    update_version_pair((Rect){24,78,806,67},new_version,has_new);
+    const bool browsing=!waiting&&update->release_count>1;
+    update_version_pair((Rect){24,78,806,67},browsing?update->version:new_version,has_new,browsing||update->downgrade);
 
     card(update_card,tone,cream);
     action_icon(45,169,2,phase==UPDATE_ERROR?ICON_INFO:phase==UPDATE_CURRENT?ICON_CHECK:ICON_UPDATE,tone);
-    fit_label(70,168,phase==UPDATE_DOWNLOADING?600:745,2,ink,update_phase_title(phase));
+    fit_label(70,168,phase==UPDATE_DOWNLOADING?600:745,2,ink,
+        update->downgrade&&phase==UPDATE_AVAILABLE?cc_text(CC_TX_UP_OLDER_SELECTED):update_phase_title(phase));
     const unsigned percent=update->progress>100?100:update->progress;
     if(phase==UPDATE_DOWNLOADING){
         char pct[16];snprintf(pct,sizeof(pct),"%u%%",percent);
@@ -6061,13 +6068,24 @@ static void draw_update_settings(const UiView *view)
     fit_label(42,294,770,1,phase==UPDATE_ERROR?problem:muted,status);
 
     /* A single viewer owns both release notes, including when no update exists. */
-    const bool new_notes=has_new&&update->notes[0];
+    const bool new_notes=has_new;
     card(update_notes_open,accent,icon_mix(cream,accent,20));
     action_icon(update_notes_open.x+16,update_notes_open.y+25,3,ICON_INFO,accent);
     fit_label(update_notes_open.x+53,update_notes_open.y+13,700,2,ink,cc_text(CC_TX_UP_VIEW_NOTES));
     fit_label(update_notes_open.x+53,update_notes_open.y+43,700,1,muted,new_notes?update->version:CREAM_UPDATE_VERSION);
     draw_touch_chevron(update_notes_open.x+778,update_notes_open.y+35,true,accent);
     if(phase!=UPDATE_VERIFYING && phase!=UPDATE_INSTALLING)shortcut_id(update_back,CC_TX_B_BACK_0208);
+    if(browsing){
+        const bool newer=update->release_index>0,older=update->release_index+1<update->release_count;
+        /* A single explicit selector; disabled ends have no hit regions. */
+        glossy_button_state(update_version_prev,newer);
+        glossy_button_state(update_version_next,older);
+        draw_touch_chevron(update_version_prev.x+22,update_version_prev.y+22,false,newer?accent:muted);
+        draw_touch_chevron(update_version_next.x+22,update_version_next.y+22,true,older?accent:muted);
+        char count[64];snprintf(count,sizeof(count),cc_text(CC_TX_U_OF_U_0024),update->release_index+1,update->release_count);
+        centered_notch_label(307,235,379,426,1,muted,cc_text(CC_TX_UP_CATALOG_VERSIONS));
+        centered_notch_label(307,235,379,446,1,ink,count);
+    }
     const char *action=update_action_title(view);
     if(action)shortcut_state(update_primary_button,action,true);
 }
@@ -6082,7 +6100,7 @@ static void draw_update_sheet(const UiView *view)
         card(update_reader,accent,cream);
         pill((Rect){89,51,42,42},12,icon_mix(cream,accent,40));
         action_icon(97,59,3,ICON_UPDATE,accent);
-        fit_label(146,52,589,3,ink,cc_text(view->update_notes_current?CC_TX_UP_INSTALLED_NOTES:CC_TX_UP_NEW_NOTES));
+        fit_label(146,52,589,3,ink,cc_text(view->update_notes_current?CC_TX_UP_INSTALLED_NOTES:CC_TX_UP_SELECTED_NOTES));
         fit_label(147,83,584,1,muted,view->update_notes_current?CREAM_UPDATE_VERSION:update->version);
         pill((Rect){89,103,671,2},1,border);
         const size_t max=ui_update_full_limit(view);const unsigned rows=update_reader_visible();
@@ -6103,8 +6121,8 @@ static void draw_update_sheet(const UiView *view)
         pill((Rect){89,383,671,2},1,border);
         shortcut_id(update_reader_back,CC_TX_B_BACK_0206);
         shortcut_state_id(update_reader_installed,CC_TX_UP_NOTE_CURRENT,view->update_notes_current);
-        if(update->notes[0]&&update->phase!=UPDATE_CURRENT)
-            shortcut_state_id(update_reader_new,CC_TX_UP_NOTE_NEW,!view->update_notes_current);
+        if((update->version[0]||update->notes[0])&&update->phase!=UPDATE_CURRENT)
+            shortcut_state_id(update_reader_new,CC_TX_UP_NOTE_SELECTED,!view->update_notes_current);
         char range[80];const size_t last=first+rows<update_notes_cache.count?first+rows:update_notes_cache.count;
         if(last){snprintf(range,sizeof(range),cc_text(CC_TX_LINES_U_U_OF_U_0588),(unsigned)first+1,(unsigned)last,(unsigned)update_notes_cache.count);
             fit_label(294,410,458,1,muted,range);}
@@ -6113,14 +6131,20 @@ static void draw_update_sheet(const UiView *view)
     card(update_confirm_panel,accent,cream);
     pill((Rect){101,83,50,50},14,icon_mix(cream,accent,42));
     action_icon(111,94,4,ICON_UPDATE,accent);
-    fit_label(169,86,563,3,ink,cc_text(CC_TX_DOWNLOAD_AND_INSTALL_0357));
+    fit_label(169,86,563,3,ink,cc_text(update->downgrade?CC_TX_UP_OLDER_SELECTED:CC_TX_DOWNLOAD_AND_INSTALL_0357));
     if(update->version[0])fit_label(170,116,558,2,muted,update->version);
     pill((Rect){101,151,652,2},1,border);
-    cloud_wrap(105,172,647,2,ink,cc_text(CC_TX_UPDATE_STAGE_CONSENT),4);
+    if(update->downgrade){
+        const int step=cloud_font_height(1)+2;
+        const int warning_y=179+cloud_wrap(105,172,647,1,ink,cc_text(CC_TX_UPDATE_STAGE_CONSENT),3);
+        const uint32_t warning=dark_mode?0xFFAB9EFF:0x982F27FF;
+        if(step>0&&warning_y<304)
+            cloud_wrap(105,warning_y,647,1,warning,cc_text(CC_TX_UP_OLDER_WARNING),(304-warning_y)/step);
+    }else cloud_wrap(105,172,647,2,ink,cc_text(CC_TX_UPDATE_STAGE_CONSENT),4);
     fit_label(105,304,644,1,muted,update->status[0]?update->status:cc_text(CC_TX_DOWNLOAD_BEGINS_WHEN_YOU_CONFIRM_0541));
     pill((Rect){101,333,652,2},1,border);
     shortcut_state_id(update_confirm_cancel,CC_TX_B_CANCEL_0202,view->settings_selected==0);
-    shortcut_state_id(update_confirm_ok,CC_TX_A_DOWNLOAD_AND_INSTALL_0071,view->settings_selected!=0);
+    shortcut_state_id(update_confirm_ok,update->downgrade?CC_TX_UP_CONFIRM_OLDER:CC_TX_A_DOWNLOAD_AND_INSTALL_0071,view->settings_selected!=0);
 
 }
 
@@ -12839,7 +12863,7 @@ static void draw_detected_update(const UiView *v){
     action_icon(86,51,3,ICON_TRAY,accent);
     fit_label(131,39,633,1,accent,cc_text(CC_TX_UP_CHANNEL));
     fit_label(131,61,633,3,ink,cc_text(CC_TX_UP_NEW_TITLE));
-    update_version_pair((Rect){75,99,704,65},u->version,true);
+    update_version_pair((Rect){75,99,704,65},u->version,true,false);
     const Rect package={75,172,704,48};
     card(package,border,cream);
     const bool sized=u->expected_bytes>0;int filename_w=sized?496:675;
@@ -13002,7 +13026,7 @@ static void draw_screen(const UiView *view)
         card((Rect){147,112,560,245},accent,cream);
         pill((Rect){175,146,43,43},15,icon_mix(cream,green,52));
         action_icon(185,155,3,ICON_CHECK,green);
-        fit_label(232,153,440,3,ink,cc_text(update_is_recovery()?CC_TX_RECOVERY_EXIT:CC_TX_NEW_VERSION_READY_0716));
+        fit_label(232,153,440,3,ink,cc_text(update_is_recovery()?CC_TX_RECOVERY_EXIT:update_view()->downgrade?CC_TX_UP_OLDER_READY:CC_TX_NEW_VERSION_READY_0716));
         fit_label(232,184,437,2,muted,update_view()->version);
         cloud_wrap(177,221,500,1,ink,view->settings_notice[0]?view->settings_notice:update_is_recovery()?update_view()->status:cc_text(CC_TX_UPDATE_FINALIZE_ON_EXIT),3);
         if(update_is_recovery()){

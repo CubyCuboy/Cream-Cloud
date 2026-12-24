@@ -2,10 +2,12 @@
 from pathlib import Path
 import hashlib
 import json
+import re
 import os
 import shutil
 import subprocess
 import tempfile
+from locale_fixture import spanish_c
 
 root=Path(__file__).resolve().parents[1]
 src=(root/"update.c").read_text(encoding="utf8")
@@ -22,12 +24,20 @@ def release(version,**changes):
         assets=[dict(name=name,browser_download_url=f"https://github.com/CubyCuboy/Cream-Cloud/releases/download/wiiu-v{version}/{name}",size=len(payload),digest=f"sha256:{digest}")]) | changes
 
 def quote_json(obj):return json.dumps(json.dumps(obj,ensure_ascii=True,separators=(",",":")))
-latest=release("0.10.0")
-wrong_url=release("0.12.0")
-wrong_url["assets"][0]["browser_download_url"]="https://github.com/Other/Cream-Cloud/releases/download/wiiu-v0.12.0/Cream-Cloud-WiiU-0.12.0.wuhb"
-bad_digest=release("0.11.0")
+current=re.search(r'#define CREAM_UPDATE_VERSION "([^"]+)"',(root/"update.h").read_text("utf8")).group(1)
+base,_,revision=current.partition("-fix")
+major,minor,patch=map(int,base.split("."))
+future=lambda offset:f"{major}.{minor+offset}.0"
+next_fix=max(2,int(revision or 0)+1)
+fix_a=f"{base}-fix{next_fix}"
+fix_b=f"{base}-fix{max(next_fix+1,10)}"
+older="0.0.1"
+latest=release(future(1))
+wrong_url=release(future(3))
+wrong_url["assets"][0]["browser_download_url"]=wrong_url["assets"][0]["browser_download_url"].replace("/CubyCuboy/","/Other/")
+bad_digest=release(future(2))
 bad_digest["assets"][0]["digest"]="sha1:"+digest
-huge=release("0.13.0")
+huge=release(future(4))
 huge["assets"][0]["size"]=900_000_000
 common=r"""
 #include <assert.h>
@@ -40,6 +50,7 @@ common=r"""
 #include <fcntl.h>
 #include <stdatomic.h>
 #include "update.h"
+#include "display_bytes.h"
 #include "third_party/cJSON.h"
 #if defined(_WIN32)
 #include <windows.h>
@@ -81,9 +92,21 @@ static void mbedtls_sha256_free(mbedtls_sha256_context *c){EVP_MD_CTX_free(*c);}
 static atomic_bool canceled;
 """
 decl=cut("#define UPDATE_REPO","typedef struct { char *data")
-funcs=cut("static bool parse_version","static void fail(")+cut("static int exclusive_file","static size_t download_cb")+cut("static bool verify_asset","static void install_release")
+funcs=cut("static bool parse_version","static void fail(")+cut("static bool select_catalog(","static void check_release(")+cut("static int exclusive_file","static size_t download_cb")+cut("static bool verify_asset","static void install_release")
+selection_globals=r"""
+static UpdateCatalog release_catalog;
+static UpdateView view;
+static UpdateOffer offer;
+static CcUpdateSession boot_session;
+static bool active,recovery_ready,offer_dismissed_this_session;
+static char running_app[64]="sd/fake.wuhb",mount_path[16]="sd";
+static unsigned launches,loader_calls;
+static bool launch(bool installing){assert(installing);++launches;return true;}
+static bool loader_destination(void){++loader_calls;return false;}
+"""
+selection=cut("bool update_release_step(","bool update_recovery_available(")
 checks=r"""
-static OfferResult offer(const char *json,UpdateOffer *out,char notes[2048]){
+static OfferResult fixture_offer(const char *json,UpdateOffer *out,char notes[2048]){
     cJSON *doc=cJSON_Parse(json);
     OfferResult status=read_offer(doc,out,notes,2048);
     cJSON_Delete(doc);return status;
@@ -96,23 +119,53 @@ int main(void){
     assert(compare_version(plain,fix)<0&&compare_version(fix,next)<0);
     assert(!parse_version("0.9.8-fix0",&invalid)&&!parse_version("0.9.8-fix01",&invalid)&&!parse_version("0.9.8-beta",&invalid));
     assert(!parse_version("0.9.8-fix2/../bad",&invalid)&&!parse_version("12345678.12345678.12345678-fix999",&invalid));
-    assert(offer(FIX_RELEASES,&parsed,notes)==OFFER_AVAILABLE&&!strcmp(parsed.version,"0.9.8-fix4"));
+    assert(fixture_offer(FIX_RELEASES,&parsed,notes)==OFFER_AVAILABLE&&!strcmp(parsed.version,FIX_B));
     bounded_notes(notes,2048,"# CreamCloud\n## Android\nmobile only\n## Wii U\nNetwork fix\n### Gallery\nSmooth scroll\n### Windows\ninstaller");
     assert(!strcmp(notes,"Network fix\n### Gallery\nSmooth scroll"));
     bounded_notes(notes,2048,"## PC\nPC only\n## Android\nAndroid only");assert(notes[0]==0);
     char tiny[4];bounded_notes(tiny,sizeof(tiny),"ab\xc3\xa9Z");assert(!strcmp(tiny,"ab"));
-    assert(offer(DEFAULT_RELEASES,&parsed,notes)==OFFER_AVAILABLE);
-    assert(!strcmp(parsed.version,"0.10.0") && parsed.bytes==128);
+    assert(fixture_offer(DEFAULT_RELEASES,&parsed,notes)==OFFER_AVAILABLE);
+    assert(!strcmp(parsed.version,LATEST) && parsed.bytes==128);
     assert(!strcmp(notes,"Cambios\nDos Tres"));
     update=parsed;
-    assert(offer(CURRENT_RELEASES,&parsed,notes)==OFFER_CURRENT);
+    assert(fixture_offer(CURRENT_RELEASES,&parsed,notes)==OFFER_CURRENT);
     cJSON *list=cJSON_Parse("[{\"tag_name\":\"wiiu-v" CREAM_UPDATE_VERSION "\",\"draft\":false,\"prerelease\":false,\"body\":\"Installed notes\"},{\"tag_name\":\"wiiu-v9.9.9\",\"draft\":false,\"prerelease\":false,\"body\":\"Other notes\"}]");
     assert(read_installed_notes(list,notes,sizeof(notes))&&!strcmp(notes,"Installed notes"));
     cJSON_Delete(list);
-    assert(offer(BAD_DIGEST,&parsed,notes)==OFFER_BAD);
-    assert(offer(WRONG_URL,&parsed,notes)==OFFER_BAD);
-    assert(offer(HUGE,&parsed,notes)==OFFER_BAD);
-    assert(offer(NO_PUBLISHED,&parsed,notes)==OFFER_BAD);
+    assert(fixture_offer(BAD_DIGEST,&parsed,notes)==OFFER_BAD);
+    assert(fixture_offer(WRONG_URL,&parsed,notes)==OFFER_BAD);
+    assert(fixture_offer(HUGE,&parsed,notes)==OFFER_BAD);
+    assert(fixture_offer(NO_PUBLISHED,&parsed,notes)==OFFER_BAD);
+    list=cJSON_Parse(CATALOG_RELEASES);
+    assert(read_catalog(list,&release_catalog)&&release_catalog.count==4);
+    assert(!strcmp(catalog_at(&release_catalog,0)->asset.version,FIX_B));
+    assert(!strcmp(catalog_at(&release_catalog,1)->asset.version,FIX_A));
+    assert(!strcmp(catalog_at(&release_catalog,2)->asset.version,CREAM_UPDATE_VERSION));
+    assert(!strcmp(catalog_at(&release_catalog,3)->asset.version,OLDER));
+    assert(catalog_find(&release_catalog,"0.0.2")==release_catalog.count); /* Duplicate tag excluded. */
+    assert(catalog_find(&release_catalog,BAD_VERSION)==release_catalog.count);
+    assert(select_catalog(&view,&offer,&release_catalog,0)&&view.phase==UPDATE_AVAILABLE&&!view.downgrade);
+    assert(!strcmp(view.notes,"Fix B notes")&&!strcmp(offer.version,FIX_B));
+    assert(!update_install_older()&&launches==0);
+    boot_session.offer_pending=true;
+    assert(update_release_step(1)&&!boot_session.offer_pending&&offer_dismissed_this_session);
+    assert(!strcmp(view.notes,"Fix A notes")&&!strcmp(offer.version,FIX_A));
+    assert(!strcmp(view.filename,offer.name)&&view.expected_bytes==128);
+    assert(strcmp(catalog_at(&release_catalog,0)->asset.url,offer.url));
+    assert(catalog_at(&release_catalog,0)->asset.sha[0]!=offer.sha[0]);
+    assert(update_release_step(1)&&view.phase==UPDATE_CURRENT&&!view.downgrade&&!offer.bytes&&!update_install());
+    assert(update_release_step(1)&&view.downgrade&&view.phase==UPDATE_AVAILABLE);
+    assert(!strcmp(view.notes,"Older exact notes")&&!strcmp(view.version,OLDER)&&!update_release_step(1));
+    assert(!update_install()&&launches==0);
+    offer.sha[0]^=1;assert(!update_install_older());offer.sha[0]^=1; /* no stale/hybrid asset */
+    assert(update_install_older()&&launches==1&&!loader_calls);
+    active=true;assert(!update_release_step(-1)&&!update_install_older());active=false;
+    view.phase=UPDATE_VERIFYING;assert(!update_release_step(-1));
+    cJSON_Delete(list);
+    list=cJSON_Parse(CURRENT_RELEASES);assert(read_catalog(list,&release_catalog));
+    assert(select_catalog(&view,&offer,&release_catalog,catalog_find(&release_catalog,CREAM_UPDATE_VERSION)));
+    assert(view.phase==UPDATE_CURRENT&&view.release_count>1&&update_release_step(1)&&view.downgrade);
+    cJSON_Delete(list);
     unsigned char payload[]={ PAYLOAD };
     FILE *f=fopen("test.part","w+b");assert(f);
     assert(fwrite(payload,1,128,f)==128 && fflush(f)==0);
@@ -130,25 +183,31 @@ int main(void){
 }
 """
 defines={
-    "DEFAULT_RELEASES":quote_json([latest,release("0.9.99"),release("9.0.0",prerelease=True),release("8.0.0",draft=True),
+    "DEFAULT_RELEASES":quote_json([latest,release(f"{major}.{minor}.{patch+99}"),release(future(10),prerelease=True),release(future(9),draft=True),
                                   release("7.0.0",tag_name="v7.0.0"),release("6.0.0",tag_name="wiiu-v06.0.0")]),
-    "FIX_RELEASES":quote_json([release("0.9.8-fix4"),release("0.9.8-fix3"),release("0.9.8-fix2"),release("0.9.8"),release("0.9.8-fix99",prerelease=True)]),
-    "CURRENT_RELEASES":quote_json([release("0.9.8-fix3"),release("0.9.8-fix2"),release("0.9.8"),release("0.9.0"),release("0.7.0")]),
+    "FIX_RELEASES":quote_json([release(fix_a),release(current),release(fix_b),release(base),release(future(8),prerelease=True)]),
+    "CURRENT_RELEASES":quote_json([release(current),release(older)]),
+    "FIX_A":json.dumps(fix_a),"FIX_B":json.dumps(fix_b),"LATEST":json.dumps(latest["tag_name"][6:]),"OLDER":json.dumps(older),
+    "BAD_VERSION":json.dumps(bad_digest["tag_name"][6:]),
     "BAD_DIGEST":quote_json([bad_digest,latest]), "WRONG_URL":quote_json([wrong_url,latest]),
-    "HUGE":quote_json([huge]),"NO_PUBLISHED":quote_json([release("0.15.0",assets=[])]),
+    "HUGE":quote_json([huge]),"NO_PUBLISHED":quote_json([release(future(5),assets=[])]),
     "PAYLOAD":",".join(map(str,payload))
 }
+fix_a_doc=release(fix_a,body="Fix A notes")
+fix_a_doc["assets"][0]["digest"]="sha256:"+("ff" if digest[:2]!="ff" else "00")+digest[2:]
+defines["CATALOG_RELEASES"]=quote_json([release(older,body="Older exact notes"),release(fix_b,body="Fix B notes"),
+    release("0.0.2"),fix_a_doc,bad_digest,release(current),release("0.0.2"),release(future(11),prerelease=True)])
 with tempfile.TemporaryDirectory() as d:
     tmp=Path(d)
-    code=common+decl+funcs+"\n".join(f"#define {k} {val}\n" for k,val in defines.items())+checks
-    (tmp/"check.c").write_text(code,encoding="utf8")
+    code=common+decl+funcs+selection_globals+selection+"\n".join(f"#define {k} {val}\n" for k,val in defines.items())+checks
+    (tmp/"check.c").write_text(spanish_c(code),encoding="utf8")
     if shutil.which("cl"):
         name="check.exe"
-        cmd=["cl","/nologo","/std:c11","/experimental:c11atomics",f"/I{root}","check.c",
+        cmd=["cl","/nologo","/std:c11","/utf-8","/experimental:c11atomics",f"/I{root}","check.c",
              str(root/"third_party/cJSON.c"),"/link","bcrypt.lib"]
     else:
         name="check"
         cmd=["cc","-std=c11",f"-I{root}","check.c",str(root/"third_party/cJSON.c"),"-lcrypto","-o",name]
     subprocess.run(cmd,cwd=tmp,check=True)
     subprocess.run([str(tmp/name)],cwd=tmp,check=True)
-print("Updater: stable version/asset, secure origin, SHA-256, size, WUHB magic and exclusive destination passed.")
+print("Updater: ordered independently selectable fixes, exact tag/notes/SHA, explicit downgrade gate, stable secure origin and exclusive destination passed.")
