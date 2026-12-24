@@ -42,6 +42,7 @@ static unsigned drops;
 #define connection_finish_drop(...) (++drops)
 #define lan_host_stop() ((void)0)
 #define audio_play(s) ((void)0)
+#define audio_connection_notice(s) ((void)0)
 #define add_transfer_issue(...) ((void)0)
 """ + cut(main,'static bool drop_refresh(','static void drop_open(') + cut(main,'static void drop_input(','#include "notice_input.inc"') + r"""
 int main(void){

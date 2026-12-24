@@ -46,7 +46,7 @@ static void SDL_FreeSurface(SDL_Surface*s){}
 static Rect sc_clip={0,0,WIDTH,HEIGHT};
 static uint32_t over_text(uint32_t dst,uint32_t val,unsigned a){return val;}
 static void centered_notch_label(int c,int l,int r,int y,int s,uint32_t color,const char*t){assert(0);}
-""" + cut('enum { BADGE_MASK_SLOTS','static TTF_Font *body_font;') + cut('static bool contains(Rect rect, int x, int y)\n{','static const Rect player_card') + cut('static Rect dock_card_action(','enum { DOCK_SUMMARY_ROWS') + cut('int ui_dock_link_action(','static const Rect dismiss_notice') + cut('static int dock_peer_card_touch(','static int ui_touch_at(int x,int y,const UiView *view);') + cut('static Rect badge_content_box(','static void notch_count_pill(') +r"""
+""" + cut('enum { BADGE_MASK_SLOTS','static TTF_Font *body_font;') + cut('static bool contains(Rect rect, int x, int y)\n{','static const Rect sound_viewport') + cut('static Rect dock_card_action(','enum { DOCK_SUMMARY_ROWS') + cut('int ui_dock_link_action(','static const Rect dismiss_notice') + cut('static int dock_peer_card_touch(','static int ui_touch_at(int x,int y,const UiView *view);') + cut('static Rect badge_content_box(','static void notch_count_pill(') +r"""
 int main(void){
     UiView v={.connection_count=3};
     for(int mode=0;mode<2;++mode){
