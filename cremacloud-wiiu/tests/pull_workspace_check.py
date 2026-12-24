@@ -61,7 +61,7 @@ int main(void){
    assert(app_hit(pane_unx(wide,seen.x+seen.w/2),seen.y+seen.h/2)==UI_NONE);
    Rect choices[]={appearance_resolution,appearance_save_grid,appearance_clock};
    for(int i=0;i<3;i++){
-     Rect a=pane_rect(wide,choices[i]);assert(a.w>=218 && a.h>=76);
+     Rect a=pane_rect(wide,choices[i]);assert(a.w>=210 && a.h>=76);
      if(i){Rect prev=pane_rect(wide,choices[i-1]);assert(prev.x+prev.w+3<=a.x);}
    }
  }

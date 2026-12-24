@@ -25,9 +25,13 @@ static inline Rect setup_box(const SetupWizard *w,unsigned i){
     unsigned n=setup_rows(w->step),foot=setup_items(w)-n;
     if(i<n){
         if(w->step==0)return (Rect){27,117+(int)i*83,800,74};
-        if(w->step==1){
-            if(i<7)return (Rect){27+(int)(i%3)*262,114+(int)(i/3)*70-w->appearance_scroll,254,65};
-            return (Rect){27+(int)((i-7)%3)*262,(i<10?326:397)-w->appearance_scroll,254,64};
+        if(w->step==SETUP_APPEARANCE){
+            const int top=111+setup_appearance_top(i)-w->appearance_scroll,h=setup_appearance_height(i);
+            const int x=27+CONTROL_DOC_INSET,wid=780-2*CONTROL_DOC_INSET,col=(wid-16)/3,half=(wid-8)/2;
+            if(i<7)return (Rect){x+(int)(i%3)*(col+8),top,col,h};
+            if(i<9)return (Rect){x+(int)(i-7)*(half+8),top,half,h};
+            if(i==9)return (Rect){x,top,wid,h};
+            return (Rect){x+(int)(i-10)*(col+8),top,col,h};
         }
         if(w->step==SETUP_PRIVACY)return (Rect){27,114+(int)i*85,800,78};
         if(w->step==SETUP_CONTROLS)return control_document_box(control_document_order[i],27,111-w->control_scroll,780);

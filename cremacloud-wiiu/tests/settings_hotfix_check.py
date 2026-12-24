@@ -67,5 +67,9 @@ heading=part(setup,'static void settings_panel_heading(','static void shared_con
 assert ',3,p->text,title,false)' in heading and 'SETTINGS_SECTION_H-2' in heading
 assert 'settings_panel_heading(pane_x(pane_wide,180)' in sound
 assert 'setting_switch((Rect)' in setup and 'shared_control_tile(r,p,focus,control_document_order[i]' in setup
-assert 'setting_switch(pane_rect(pane_wide' in s and 'contains(sound_display(player_controls[i],sound_pos),x,y)' in s
+assert 'if(i<7)setting_switch((Rect){r.x+r.w-65' in s and 'contains(sound_display(player_controls[i],sound_pos),x,y)' in s
+appearance=part(s,'/* Scroll only the document. Fixed heading','    const char *titles[]={cc_text(CC_TX_SETTINGS_0301)')
+assert appearance.count('card(viewport,border,cream)')==1 and 'appearance_heading(132-appearance_pos,CC_TX_STYLE_COLORS)' in appearance
+assert 'card((Rect){168,132,672,303},border,cream)' in appearance and 'notch_option_panel_row(notch_setting_row(i)' in appearance
+assert 'setup_outline((Rect){27,111,780,SETUP_APPEARANCE_H}' in setup and 'setup_appearance_headings[i]' in setup
 print('Settings Fix: real switch positions in all fourteen palettes, exact enabled audio controls, full-width accessible rows and scroll bounds.')

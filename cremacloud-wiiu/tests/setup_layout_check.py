@@ -9,6 +9,8 @@ typedef struct { int x,y,w,h; } Rect;
 #include "setup_layout.h"
 static int collides(Rect a,Rect b){return a.x<b.x+b.w && a.x+a.w>b.x && a.y<b.y+b.h && a.y+a.h>b.y;}
 int main(void){
+ const unsigned appearance_first[]={0,7,9};
+ for(unsigned i=0;i<3;++i)assert(setup_appearance_top(appearance_first[i])>=setup_appearance_headings[i]+SETTINGS_SECTION_H);
  for(unsigned first=0;first<2;++first)for(unsigned p=0;p<SETUP_PAGES;++p){
   SetupWizard w={0};w.first=first;w.step=p;
   unsigned n=setup_rows(p),k=setup_items(&w);
@@ -16,7 +18,7 @@ int main(void){
    w.focus=i;w.control_scroll=w.appearance_scroll=0;setup_reveal_control(&w);setup_reveal_appearance(&w);
    Rect r=setup_box(&w,i);assert(r.x>=24&&r.y>=110&&r.x+r.w<=830&&r.y+r.h<=467&&r.h>=41);
    if(i<n){assert(r.y+r.h<=391);
-      if(p==SETUP_APPEARANCE&&i<7)assert(r.w==254&&r.h==65);
+      if(p==SETUP_APPEARANCE&&i<7)assert(r.w==(780-2*CONTROL_DOC_INSET-16)/3&&r.h==65);
       else if(p==SETUP_PRIVACY)assert(r.w==800&&r.h==78);}
    else assert(r.y>=407 && r.w>=181);
    for(unsigned j=i+1;j<k;++j){

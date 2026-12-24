@@ -1898,15 +1898,15 @@ static Rect theme_card(unsigned i)
     return app_palette_card(i);
 }
 static int appearance_pos;static size_t appearance_last=(size_t)-1;
-static const Rect appearance_resolution={168,687,218,85},appearance_style={394,447,218,68},appearance_aero={168,447,218,68},appearance_enamel={620,447,218,68};
-static const Rect appearance_save_grid={394,687,218,85};
-static const Rect appearance_menu={168,837,670,55};
-static const Rect appearance_clock={620,687,218,85};
+static const Rect appearance_resolution={180,697,210,85},appearance_style={396,457,210,68},appearance_aero={180,457,210,68},appearance_enamel={612,457,210,68};
+static const Rect appearance_save_grid={396,697,210,85};
+static const Rect appearance_menu={180,847,642,55};
+static const Rect appearance_clock={612,697,210,85};
 static const Rect saved_layout_carousel={283,440,155,34},saved_layout_grid={445,440,155,34};
 static const Rect saved_layout_frame={168,139,672,253};
 static const Rect saved_layout_prev={169,402,43,31},saved_layout_next={796,402,43,31};
 static const Rect saved_layout_apply={613,440,226,34};
-static const Rect appearance_light={168,568,327,61},appearance_dark={511,568,327,61};
+static const Rect appearance_light={180,578,317,61},appearance_dark={505,578,317,61};
 static Rect app_choice(size_t id){
     if(id>=1&&id<=THEME_COUNT)return theme_card((unsigned)id-1);
     switch(id){case APPEARANCE_AERO:return appearance_aero;case APPEARANCE_SOLID:return appearance_style;case APPEARANCE_ENAMEL:return appearance_enamel;
@@ -2029,9 +2029,9 @@ unsigned ui_update_sheet(const UiView *v){
     return v->settings_open&&v->settings_page==UI_UPDATE_PAGE&&!v->cache_page?
         (v->update_notes_full?1u:v->update_confirm?2u:3u):0u;
 }
-static Rect notch_setting_row(unsigned index){return index==UI_NOTCH_PREVIEW_OPTION?(Rect){168,395,671,40}:
-    (Rect){168+(int)(index%2)*337,134+(int)(index/2)*64,329,55};}
-static Rect demo_option(unsigned i){return (Rect){168+(int)(i%2)*337,180+(int)(i/2)*48,329,43};}
+static Rect notch_setting_row(unsigned index){return index==UI_NOTCH_PREVIEW_OPTION?(Rect){180,387,642,42}:
+    (Rect){180+(int)(index%2)*325,index<6?168+(int)(index/2)*44:340,317,43};}
+static Rect demo_option(unsigned i){return (Rect){180+(int)(i%2)*325,208+(int)(i/2)*43,317,42};}
 static const Rect demo_prev={168,385,104,39},demo_next={735,385,104,39};
 static const Rect demo_play={280,385,447,39},demo_back={168,439,115,34};
 static const Rect demo_tab_prev={292,439,145,34},demo_tab_next={444,439,145,34},demo_pin={597,439,242,34};
@@ -5649,7 +5649,7 @@ static void draw_saved_layout(const UiView *view)
     const CcTextId amounts[]={CC_TX_4_GAMES_ONE_ROW_0048,CC_TX_12_GAMES_2_ROWS_OF_6_0045};
     for(unsigned m=0;m<2;++m){
         Rect r=saved_display(options[m]);bool chosen=grid==(m!=0),applied=save_grid_mode==(m!=0);
-        card(r,chosen?accent:border,chosen?beige:cream);
+        settings_panel_choice(r,appearance_material_palette(current_theme,dark_mode,solid_style),chosen,applied,true);
         int pad=render_wiimote?8:37;
         if(!render_wiimote)draw_pad_button(r.x+5,r.y+5,m?PAD_R:PAD_L,pad_colors(chosen));
         fit_label(r.x+pad,r.y+1,r.w-pad-21,1,ink,cc_text(modes[m]));
@@ -6010,8 +6010,17 @@ static void draw_movements(const UiView *v){
 }
 static void appearance_heading(int y,CcTextId caption)
 {
-    fit_label(168,y,670,2,ink,cc_text(caption));
-    horizontal(168,y+20,670,border);
+    if(y>=APP_DOC_TOP&&y+SETTINGS_SECTION_H<=APP_DOC_TOP+APP_DOC_HEIGHT)
+        settings_panel_heading(pane_x(pane_wide,180),y,pane_x(pane_wide,822)-pane_x(pane_wide,180),
+            appearance_material_palette(current_theme,dark_mode,solid_style),cc_text(caption));
+}
+static void notch_option_panel_row(Rect logical,const Palette *p,bool focus,unsigned i,const char *name){
+    Rect r=pane_rect(pane_wide,logical);
+    const bool on=i<6?!(notch_options&(1u<<i)):!!(notch_options&NOTCH_REDUCE_MOTION);
+    settings_panel_row(r,p,focus,(i%2)==0 || i<6);
+    setup_copy((Rect){r.x+12,r.y+3,r.w-86,r.h-6},2,p->text,name,false);
+    if(i<7)setting_switch((Rect){r.x+r.w-65,r.y+(r.h-28)/2,52,28},p,on,true);
+    else draw_pad_button_as(r.x+r.w-39,r.y+(r.h-24)/2,PAD_A,(PadColors){p->panel,p->primary,p->text},render_wiimote?CONTROL_WIIU:control_prefs.style);
 }
 #include "online_export_settings.inc"
 
@@ -6074,6 +6083,7 @@ static void draw_settings(const UiView *view)
                 appearance_last=view->settings_selected;
             }
             const Rect viewport={168,APP_DOC_TOP,672,APP_DOC_HEIGHT};
+            card(viewport,border,cream); /* one scrolling appearance document */
             appearance_pos=(int)sc_open(SC_APPEARANCE,viewport,1,1,APP_DOC_HEIGHT,0,APP_DOC_HEIGHT+APP_DOC_RANGE,(size_t)appearance_pos);
             if(!sc_paint)sc_clip=pane_rect(pane_wide,viewport);
             appearance_heading(132-appearance_pos,CC_TX_STYLE_COLORS);
@@ -6136,16 +6146,15 @@ static void draw_settings(const UiView *view)
         } else {
             const char *labels[]={cc_text(CC_TX_SHOW_NOTCH_0611),cc_text(CC_TX_ALLOW_EXPANSION_0764),cc_text(CC_TX_HIGHLIGHT_ALERTS_0891),cc_text(CC_TX_SHOW_DEVICES_0610),
                 cc_text(CC_TX_COUNT_UPLOADS_AND_DOWNLOADS_0313),cc_text(CC_TX_SHOW_PINNED_TRANSFER_0612),cc_text(CC_TX_REDUCE_MOTION_0866),cc_text(CC_TX_RESET_NOTCH_0900)};
-            for(unsigned i=0;i<8;++i) {
-                Rect row=notch_setting_row(i);
-                bool on=i<6?!(notch_options&(1u<<i)):!!(notch_options&NOTCH_REDUCE_MOTION);
-                bool focus=view->settings_selected==i;
-                card(row,focus?accent:border,focus?beige:cream);
-                fit_label(row.x+15,row.y+18,i==6?232:250,2,ink,labels[i]);
-                if(i==6)setting_switch(pane_rect(pane_wide,(Rect){row.x+265,row.y+14,52,28}),appearance_material_palette(current_theme,dark_mode,solid_style),on,true);
-                else fit_label(row.x+264,row.y+19,59,1,on?green:muted,i==7?cc_text(CC_TX_A_1241):on?cc_text(CC_TX_YES_1007):cc_text(CC_TX_NO_1220));
-            }
-            shortcut_state_id(notch_setting_row(UI_NOTCH_PREVIEW_OPTION),CC_TX_A_TRY_NOTCH_SIMULATION_0078,view->settings_selected==UI_NOTCH_PREVIEW_OPTION);
+            const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
+            card((Rect){168,132,672,303},border,cream);
+            settings_panel_heading(pane_x(pane_wide,180),132,pane_x(pane_wide,822)-pane_x(pane_wide,180),p,cc_text(CC_TX_STAGES_INDICATORS_AND_DEVICES_0453));
+            settings_panel_heading(pane_x(pane_wide,180),303,pane_x(pane_wide,822)-pane_x(pane_wide,180),p,cc_text(CC_TX_CONTROLS_GENERAL));
+            for(unsigned i=0;i<8;++i)notch_option_panel_row(notch_setting_row(i),p,view->settings_selected==i,i,labels[i]);
+            Rect sim=notch_setting_row(UI_NOTCH_PREVIEW_OPTION);
+            settings_panel_choice(pane_rect(pane_wide,sim),p,view->settings_selected==UI_NOTCH_PREVIEW_OPTION,false,true);
+            action_icon(sim.x+12,sim.y+12,2,ICON_PLAY,accent);
+            fit_label(sim.x+39,sim.y+12,sim.w-54,2,ink,cc_text(CC_TX_A_TRY_NOTCH_SIMULATION_0078));
         }
         shortcut_id(!page?saved_display(proto_settings_back):proto_settings_back,CC_TX_B_BACK_0208);
         if(page)fit_label(284,453,page==1?220:550,1,muted,cc_tr(view->settings_notice));
@@ -11818,21 +11827,15 @@ static void draw_notch_preview(const UiView *view)
     label(169,84,669,1,muted,cc_text(CC_TX_SETTINGS_NOTCH_SIMULATION_0108));
     static const CcTextId notes[]={CC_TX_TRY_IDLE,CC_TX_TRY_PEERS,CC_TX_TRY_UPLOAD,CC_TX_TRY_DOWNLOAD,CC_TX_TRY_BOTH};
     unsigned which=view->notch_preview_scenario%NOTCH_PREVIEW_SCENARIOS;
-    Rect stage={168,101,671,70};
-    card(stage,border,cream);
+    const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
+    Rect stage={180,101,642,70};
+    card((Rect){168,101,672,279},border,cream); /* simulation context plus its options in one panel */
     pill((Rect){stage.x+12,stage.y+11,42,43},10,beige);
     action_icon(stage.x+22,stage.y+20,3,which==0?ICON_INFO:which==1?ICON_LAN:which==2?ICON_SEND:which==3?ICON_TRAY:ICON_NETWORK,accent);
-    fit_label(stage.x+66,stage.y+6,590,2,ink,names[which]);
-    cloud_wrap(stage.x+66,stage.y+33,586,1,muted,cc_text(notes[which]),2);
-    for(unsigned i=0;i<8;++i){
-        Rect row=demo_option(i);
-        bool on=i<6?!(notch_options&(1u<<i)):!!(notch_options&NOTCH_REDUCE_MOTION);
-        bool focus=view->settings_selected==i;
-        card(row,focus?accent:border,focus?beige:cream);
-        fit_label(row.x+15,row.y+10,i==6?232:250,2,ink,labels[i]);
-        if(i==6)setting_switch(pane_rect(pane_wide,(Rect){row.x+265,row.y+7,52,28}),appearance_material_palette(current_theme,dark_mode,solid_style),on,true);
-        else fit_label(row.x+264,row.y+12,59,1,on?green:muted,i==7?cc_text(CC_TX_A_1241):on?cc_text(CC_TX_YES_1007):cc_text(CC_TX_NO_1220));
-    }
+    fit_label(stage.x+66,stage.y+6,stage.w-77,3,ink,names[which]);
+    cloud_wrap(stage.x+66,stage.y+36,stage.w-77,1,muted,cc_text(notes[which]),2);
+    settings_panel_heading(pane_x(pane_wide,180),172,pane_x(pane_wide,822)-pane_x(pane_wide,180),p,cc_text(CC_TX_CONTROLS_GENERAL));
+    for(unsigned i=0;i<8;++i)notch_option_panel_row(demo_option(i),p,view->settings_selected==i,i,labels[i]);
     shortcut_id(demo_prev,CC_TX_L_PREVIOUS_0528);
     shortcut_id(demo_next,CC_TX_R_NEXT_0836);
     shortcut(demo_play,names[view->notch_preview_scenario%NOTCH_PREVIEW_SCENARIOS]);

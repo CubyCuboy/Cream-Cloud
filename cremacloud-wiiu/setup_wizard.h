@@ -103,11 +103,14 @@ static inline void setup_reveal_control(SetupWizard *w){
     if(w->control_scroll<0)w->control_scroll=0;
     if(w->control_scroll>CONTROL_DOC_RANGE)w->control_scroll=CONTROL_DOC_RANGE;
 }
-enum { SETUP_APPEARANCE_RANGE=71 };
+enum { SETUP_APPEARANCE_H=280, SETUP_APPEARANCE_END=556, SETUP_APPEARANCE_RANGE=SETUP_APPEARANCE_END-SETUP_APPEARANCE_H };
+static const int setup_appearance_headings[]={0,252,365};
+static inline int setup_appearance_top(unsigned row){return row<7?37+(int)(row/3)*70:row<9?289:row==9?402:470;}
+static inline int setup_appearance_height(unsigned row){return row<7?65:row<9?64:row==9?60:74;}
 static inline void setup_reveal_appearance(SetupWizard *w){
     if(w->step!=SETUP_APPEARANCE || w->focus>=13)return;
-    unsigned row=w->focus;int top=row<7?114+(int)(row/3)*70:row<10?326:397;
-    int h=row<7?65:64;
+    unsigned row=w->focus;int top=111+setup_appearance_top(row);
+    int h=setup_appearance_height(row);
     if(top<111+w->appearance_scroll)w->appearance_scroll=top-111;
     if(top+h>391+w->appearance_scroll)w->appearance_scroll=top+h-391;
     if(w->appearance_scroll<0)w->appearance_scroll=0;
@@ -122,8 +125,8 @@ static inline bool setup_option_visible(const SetupWizard *w,unsigned row){
         return top>=w->control_scroll && bottom<=w->control_scroll+CONTROL_DOC_H;
     }
     if(w->step==SETUP_APPEARANCE && row<13){
-        int top=row<7?114+(int)(row/3)*70:row<10?326:397;
-        int h=row<7?65:64;
+        int top=111+setup_appearance_top(row);
+        int h=setup_appearance_height(row);
         return top>=111+w->appearance_scroll && top+h<=391+w->appearance_scroll;
     }
     return false;

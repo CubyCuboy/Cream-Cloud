@@ -63,9 +63,11 @@ static void setup_outline(Rect r,const Palette *p,bool focus,unsigned material){
 }
 /* These two components use exact physical rectangles, so the Settings
    pane and first-run wizard present identical cards without scaling glyphs. */
+static void settings_panel_choice(Rect,const Palette*,bool,bool,bool);
+static void settings_panel_tile(Rect,const Palette*,bool,Icon,const char*,const char*);
+static void settings_panel_tile_contents(Rect,const Palette*,Icon,const char*,const char*);
 static void shared_palette_tile(Rect r,const Palette *p,bool selected,bool focused,CcLanguageMode locale){
-    card(r,selected?p->primary:p->outline,selected?p->panel:p->surface);
-    if(focused)focus_line(r);
+    settings_panel_choice(r,p,focused,selected,true);
     const uint32_t tones[]={p->primary,p->secondary,p->success,p->base};
     for(unsigned j=0;j<4;++j){
         Rect sw={r.x+13+(int)j*33,r.y+10,28,26};
@@ -107,8 +109,12 @@ static void shared_setting_tile(Rect r,const Palette *p,bool focus,Icon icon,con
 static void shared_appearance_choice(Rect r,const Palette *p,bool focus,unsigned field,const SetupOptions *o,CcLanguageMode locale){
     const Icon icons[]={ICON_SUN,ICON_PALETTE,ICON_GEAR};
     const CcTextId labels[]={CC_TX_SETUP_16,CC_TX_SETUP_17,CC_TX_SETUP_18};
-    shared_setting_tile(r,p,focus,field==0&&o->dark?ICON_MOON:icons[field],
-        cc_text_in(labels[field],locale),cc_text_in((CcTextId)setup_value_id(o,field+1,SETUP_APPEARANCE),locale),o->solid);
+    const Icon icon=field==0&&o->dark?ICON_MOON:icons[field];
+    const char *title=cc_text_in(labels[field],locale),*value=cc_text_in((CcTextId)setup_value_id(o,field+1,SETUP_APPEARANCE),locale);
+    if(field<2){ /* true color/material choice sample, not a raised preference card */
+        settings_panel_choice(r,p,focus,false,true);
+        settings_panel_tile_contents(r,p,icon,title,value);
+    }else settings_panel_tile(r,p,focus,icon,title,value);
 }
 static void shared_appearance_display(Rect r,const Palette *p,bool focus,unsigned field,const SetupOptions *o,CcLanguageMode locale){
     const CcTextId captions[]={CC_TX_STYLE_TV_OUTPUT,CC_TX_SAVED_GAMES_LAYOUT_1081,CC_TX_STYLE_SYSTEM_TIME};
@@ -116,7 +122,7 @@ static void shared_appearance_display(Rect r,const Palette *p,bool focus,unsigne
     const unsigned heights[]={480,720,1080};char video[64];
     snprintf(video,sizeof video,cc_text_in(CC_TX_RESOLUTION_UP_0892,locale),heights[o->tv]);
     const char *values[]={video,cc_text_in(o->grid?CC_TX_GRID_0330:CC_TX_CAROUSEL_0276,locale),cc_text_in(clocks[o->clock],locale)};
-    shared_setting_tile(r,p,focus,field==0?ICON_DESKTOP:field==1?ICON_SAVE:o->clock==2?ICON_EYE_OFF:ICON_MOTION,cc_text_in(captions[field],locale),values[field],o->solid);
+    settings_panel_tile(r,p,focus,field==0?ICON_DESKTOP:field==1?ICON_SAVE:o->clock==2?ICON_EYE_OFF:ICON_MOTION,cc_text_in(captions[field],locale),values[field]);
 }
 /* Binary preferences are switches, not cycling value cards. Position, color and
    a readable state label communicate the state even without motion or color. */
@@ -140,13 +146,16 @@ static void settings_panel_choice(Rect r,const Palette *p,bool focus,bool select
         pill((Rect){r.x+1,r.y+1,r.w-2,r.h-2},8,p->surface);
     }
 }
-static void settings_panel_tile(Rect r,const Palette *p,bool focus,Icon icon,const char *title,const char *value){
-    settings_panel_row(r,p,focus,true);
+static void settings_panel_tile_contents(Rect r,const Palette *p,Icon icon,const char *title,const char *value){
     const int side=34;
     pill((Rect){r.x+10,r.y+(r.h-side)/2,side,side},9,p->panel);
     action_icon(r.x+18,r.y+(r.h-18)/2,2,icon,p->primary);
     setup_copy((Rect){r.x+53,r.y+3,r.w-70,r.h/2-2},2,p->text,title,false);
     setup_copy((Rect){r.x+53,r.y+r.h/2,r.w-70,r.h/2-3},1,p->secondary,value,false);
+}
+static void settings_panel_tile(Rect r,const Palette *p,bool focus,Icon icon,const char *title,const char *value){
+    settings_panel_row(r,p,focus,true);
+    settings_panel_tile_contents(r,p,icon,title,value);
 }
 static void setting_switch(Rect r,const Palette *p,bool on,bool allowed){
     uint32_t edge=allowed?(on?p->primary:p->outline):p->outline;
@@ -265,6 +274,7 @@ static void draw_setup(const UiView *v){
     setup_copy((Rect){758,18,63,33},2,p->primary,ordinal,true);
     for(unsigned i=0;i<SETUP_PAGES;++i)pill((Rect){27+(int)i*134,101,129,5},2,i<=page?p->primary:p->outline);
     if(page==SETUP_CONTROLS)setup_outline((Rect){27,111,780,CONTROL_DOC_H},p,false,o->solid);
+    if(page==SETUP_APPEARANCE)setup_outline((Rect){27,111,780,SETUP_APPEARANCE_H},p,false,o->solid);
     for(unsigned i=0;i<n;++i){
         Rect r=setup_box(w,i);bool focus=w->focus==i;
         if(page==SETUP_APPEARANCE&&!setup_control_visible(r))continue;
@@ -298,6 +308,14 @@ static void draw_setup(const UiView *v){
             action_icon(r.x+29,r.y+30,3,drive_setup_ready()?ICON_CHECK:ICON_CLOUD,p->primary);
             setup_copy((Rect){r.x+81,r.y+7,r.w-105,r.h-14},3,p->text,setup_text(w,drive_setup_ready()?2030:drive_view()->pending?2031:2029),false);
         }
+    }
+    if(page==SETUP_APPEARANCE){
+        const CcTextId sections[]={CC_TX_STYLE_COLORS,CC_TX_STYLE_MATERIAL,CC_TX_STYLE_DISPLAY};
+        for(unsigned i=0;i<3;++i){int y=111+setup_appearance_headings[i]-w->appearance_scroll;
+            if(y>=111&&y+SETTINGS_SECTION_H<=391)settings_panel_heading(27+CONTROL_DOC_INSET,y,780-2*CONTROL_DOC_INSET,p,setup_text(w,sections[i]));}
+        const int thumb=278*SETUP_APPEARANCE_H/SETUP_APPEARANCE_END;
+        pill((Rect){813,112,13,278},6,p->outline);
+        pill((Rect){813,112+(278-thumb)*w->appearance_scroll/SETUP_APPEARANCE_RANGE,13,thumb},6,p->primary);
     }
     if(page==SETUP_CONTROLS){
         shared_controls_headings(27+CONTROL_DOC_INSET,111-w->control_scroll,780-2*CONTROL_DOC_INSET,p,(CcLanguageMode)o->lang,111,391);
