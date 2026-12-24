@@ -242,6 +242,16 @@ interface LocalClientTransport {
         payloadSizeBytes: Int
     ): TestPacketAck
 
+    /** Only used after the person expressly requests a new connection. */
+    suspend fun connectTestPacket(
+        baseUrl: String,
+        senderName: String,
+        senderDeviceType: DeviceType,
+        message: String,
+        payloadSizeBytes: Int,
+        reconnectChallenge: String
+    ): TestPacketAck = sendTestPacket(baseUrl, senderName, senderDeviceType, message, payloadSizeBytes)
+
     suspend fun discoverServers(
         discoveryPort: Int = CremaProtocol.DEFAULT_DISCOVERY_PORT,
         timeoutMs: Int = 1200

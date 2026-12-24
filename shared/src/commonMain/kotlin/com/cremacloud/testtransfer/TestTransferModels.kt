@@ -94,7 +94,8 @@ data class MutualVerificationStatus(
     val dockProbe: com.cremacloud.core.DockProbeStatus? = null,
     val closedByServer: Boolean = false,
     val recentActivity: List<PeerRecentTransfer> = emptyList(),
-    val liveLatencyMs:Long? = null
+    val liveLatencyMs:Long? = null,
+    val reconnectChallenge: String? = null
 )
 
 interface TestTransferServerBridge {

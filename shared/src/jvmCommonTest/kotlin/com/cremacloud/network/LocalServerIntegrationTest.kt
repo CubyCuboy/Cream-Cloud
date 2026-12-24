@@ -208,8 +208,15 @@ class LocalServerIntegrationTest {
             assertEquals("PC", ended.serverName)
             assertTrue(server.verifiedPeers.value.isEmpty())
 
-            connect()
+            // Discovery/ping, automated probes, and stale reports cannot reconnect.
+            transport.ping(url)
+            assertFailsWith<IOException> { transport.sendTestPacket(url,"Samsung",DeviceType.ANDROID_CEMU,"Recovery",64) }
+            assertEquals(ended.reconnectChallenge,bridge.checkMutualVerification(url).reconnectChallenge)
+            val token = requireNotNull(ended.reconnectChallenge)
+            assertFailsWith<IOException> { transport.connectTestPacket(url,"Other",DeviceType.ANDROID_CEMU,"Test",64,token) }
+            transport.connectTestPacket(url,"Samsung",DeviceType.ANDROID_CEMU,"Explicit connect",64,token)
             assertTrue(!bridge.checkMutualVerification(url).closedByServer)
+            assertFailsWith<IOException> { transport.connectTestPacket(url,"Samsung",DeviceType.ANDROID_CEMU,"Stale",64,token) }
             val event = kotlinx.coroutines.CoroutineScope(coroutineContext).async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
                 kotlinx.coroutines.withTimeout(2_000) { server.peerDisconnects.first() }
             }
@@ -221,6 +228,45 @@ class LocalServerIntegrationTest {
         } finally {
             server.stop()
             root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun wiiuClientCannotRecoverAfterHostManualCloseOnAndroidOrWindows(): Unit = runBlocking {
+        for (hostType in listOf(DeviceType.ANDROID_CEMU,DeviceType.WINDOWS_CEMU)) {
+            val root=Files.createTempDirectory("cream-closed-session").toFile()
+            val server=EmbeddedLocalServer(); val client=HttpLocalClient(); val wire=HttpTestTransferClient()
+            try {
+                server.start(0,-1,"Host",hostType,root.absolutePath)
+                var url="http://127.0.0.1:"+server.state.value.port
+                client.ping(url);client.sendTestPacket(url,"Wii U",DeviceType.WIIU_APP,"First",64)
+                val ip=server.verifiedPeers.value.single().peerIp
+                assertTrue(server.closePeer(ip))
+                val retired=wire.checkMutualVerification(url)
+                assertTrue(retired.closedByServer);assertTrue(!retired.mutualVerified)
+                val challenge=requireNotNull(retired.reconnectChallenge)
+                // The same address and a valid test hash are not enough.
+                repeat(3) {
+                    client.ping(url)
+                    assertFailsWith<IOException>{client.sendTestPacket(url,"Wii U",DeviceType.WIIU_APP,"Automatic recovery",64)}
+                    assertTrue(wire.checkMutualVerification(url).closedByServer)
+                    assertTrue(server.verifiedPeers.value.isEmpty())
+                }
+                // Closure survives a host stop/start in this app session.
+                server.stop();server.start(0,-1,"Host",hostType,root.absolutePath)
+                url="http://127.0.0.1:"+server.state.value.port
+                client.ping(url)
+                assertEquals(challenge,wire.checkMutualVerification(url).reconnectChallenge)
+                assertFailsWith<IOException>{client.connectTestPacket(url,"Wii U",DeviceType.WIIU_APP,"Wrong generation",64,"bad-token")}
+                client.connectTestPacket(url,"Wii U",DeviceType.WIIU_APP,"Manual",64,challenge)
+                assertTrue(wire.checkMutualVerification(url).mutualVerified)
+                assertTrue(server.closePeer(ip))
+                val newChallenge=wire.checkMutualVerification(url).reconnectChallenge
+                assertTrue(challenge != newChallenge)
+                client.ping(url)
+                assertFailsWith<IOException>{client.connectTestPacket(url,"Wii U",DeviceType.WIIU_APP,"Stale",64,challenge)}
+                assertTrue(wire.checkMutualVerification(url).closedByServer)
+            } finally { server.stop();root.deleteRecursively() }
         }
     }
 

@@ -585,6 +585,7 @@ class HttpTestTransferClient(
                     it.name == obj.stringOrNull("dock_probe_phase")
                 }?.let { com.cremacloud.core.DockProbeStatus(it, obj.longOrNull("dock_probe_ms")?.takeIf { ms -> ms in 0L..60_000L }, obj.boolOrNull("dock_measure_here") == true, obj.stringOrNull("dock_request_id")) },
                 closedByServer = obj.boolOrNull("closed_by_server") == true,
+                reconnectChallenge = obj.stringOrNull("reconnect_challenge"),
                 recentActivity = if (obj.boolOrNull("mutual_verified") == true) {
                     obj.arrayOrNull("recent_activity")?.items.orEmpty().take(6).mapNotNull { value ->
                         val row = value as? JsonValue.Obj ?: return@mapNotNull null

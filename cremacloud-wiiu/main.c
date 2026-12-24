@@ -1656,7 +1656,7 @@ static void *run_link(void *unused)
         if(link_running()) lan_report_probe_result(&link_job.device,link_job.assist_id,link_job.probe_ms,link_running);
     } else {
         link_job.success=lan_verify_background(&link_job.device,&link_job.failure,link_running,
-            link_job.operation==CONNECT_LINK || link_job.operation==TEST_LINK ? link_progress : NULL,&link_job.probe_ms);
+            link_job.operation==CONNECT_LINK || link_job.operation==TEST_LINK ? link_progress : NULL,&link_job.probe_ms,link_job.operation==CONNECT_LINK);
     }
     atomic_store(&link_job.done, true);
     return NULL;
@@ -2144,7 +2144,7 @@ int main(int argc, char **argv)
             /* Peer has already terminated its session; do not prompt or notify it again. */
             drop_check.peers[0]=remote_close;drop_check.peers[0].port=0;drop_check.peers_n=1;drop_check.count=0;drop_check.ambiguous=false;
             send_queue_drop_list(&drop_check);(void)send_queue_drop_apply(&drop_check);
-            connection_retire_device(outbound,&remote_close);dirty=true;
+            lan_forget_peer(&remote_close);connection_retire_device(outbound,&remote_close);dirty=true;
         }
         if (view.lan_error_until && OSGetSystemTime() >= view.lan_error_until) {
             view.lan_error_until = 0;
@@ -4254,6 +4254,7 @@ int main(int argc, char **argv)
                 goto lan_detail_done;
             }
             if(view.lan_private_ips&&view.lan_action==6)view.lan_action=0;
+            if(remote_current && (buttons&VPAD_BUTTON_Y)){hit=UI_SEARCH;buttons&=~VPAD_BUTTON_Y;}
             if(buttons&VPAD_BUTTON_L){hit=active?UI_STOP:UI_HOST;buttons&=~VPAD_BUTTON_L;}
             else if(buttons&VPAD_BUTTON_R){hit=UI_SEARCH;buttons&=~VPAD_BUTTON_R;}
             bool peer_ip=(hit<=UI_LAN_PEER_IP0 && hit>UI_LAN_PEER_IP0-6);
@@ -4341,7 +4342,7 @@ int main(int argc, char **argv)
                 audio_play(SOUND_BACK);
             }
             if (hit != UI_NONE || buttons) dirty = true;
-            if ((buttons & VPAD_BUTTON_X) && hit == UI_NONE && !count) hit = UI_SEARCH;
+            if (!remote_current && (buttons & VPAD_BUTTON_X) && hit == UI_NONE && !count) hit = UI_SEARCH;
             buttons = 0;
             if (hit != UI_SEARCH && hit != UI_STOP && hit != UI_HOST) hit = UI_NONE;
         }
@@ -4934,9 +4935,11 @@ int main(int argc, char **argv)
                     connection_request_drop(outbound,&device,closing,&closing_count);dirty=true;
                 }
                 if (view.dock_details && view.connection_count && (hit==UI_ALL || (buttons & VPAD_BUTTON_Y))) {
-                    view.dock_close_confirm=true;
-                    view.dock_stop_confirm=false;
-                    audio_play(SOUND_OPEN);dirty=true;
+                    LanServer peers_to_close[CONNECTION_LIMIT];
+                    size_t n=view.connection_count<CONNECTION_LIMIT?view.connection_count:CONNECTION_LIMIT;
+                    for(size_t i=0;i<n;++i)peers_to_close[i]=view.connections[i].device;
+                    drop_open(peers_to_close,n,false,PREVIEW_PEER_LIMIT);
+                    dirty=true;
                 }
                 if (view.dock_details && hit==UI_STOP && view.hosting) {
                     view.dock_close_confirm=view.dock_stop_confirm=true;
@@ -5369,12 +5372,19 @@ int main(int argc, char **argv)
                             cc_text(CC_TX_ANOTHER_VERIFICATION_IS_IN_PROGRESS_0492) : cc_text(CC_TX_COULD_NOT_START_VERIFICATION_0686));
                     }
                     dirty = true;
-                } else if ((hit == UI_SEARCH || (buttons & VPAD_BUTTON_X)) && !discovery.started) {
-                    if (!network) network = start_network(&ac);
-                    if (network && start_scan(has_manual ? &manual : NULL)) {
-                        view.activity = UI_SCANNING;
-                        audio_play(SOUND_START);
-                        dirty = true;
+                } else if (hit == UI_SEARCH || (buttons & (remote_current?VPAD_BUTTON_Y:VPAD_BUTTON_X))) {
+                    if (discovery.started) {
+                        atomic_store(&discovery.cancel,true);
+                        view.activity=UI_IDLE;
+                        snprintf(t->message,sizeof(t->message),"%s",cc_text(CC_TX_SEARCH_CANCELED_0234));
+                        audio_play(SOUND_BACK);dirty=true;
+                    } else {
+                        if (!network) network = start_network(&ac);
+                        if (network && start_scan(has_manual ? &manual : NULL)) {
+                            view.activity = UI_SCANNING;
+                            t->message[0]=0;
+                            audio_play(SOUND_START);dirty = true;
+                        }
                     }
                 }
             } else if (t->page == TRANSFER_RESULT && (back || accept)) {

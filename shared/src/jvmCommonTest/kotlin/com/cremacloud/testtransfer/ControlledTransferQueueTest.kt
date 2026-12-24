@@ -62,4 +62,29 @@ class ControlledTransferQueueTest {
             assertTrue(q.rows.value.isEmpty())
         }
     }
+
+    @Test fun voluntaryCloseRetiresOnlyThatPeersQueuedAndActiveWork()=runBlocking {
+        withTimeout(5000) {
+            val q=ControlledTransferQueue()
+            val gate=CompletableDeferred<Unit>()
+            val active=async(start=CoroutineStart.UNDISPATCHED) {
+                q.execute("active","A","B","LAN",false,1,peerRoute="192.0.2.1"){ execution ->
+                    execution.capabilities(false,false)
+                    gate.await();execution.checkpoint()
+                }
+            }
+            val queued=async(start=CoroutineStart.UNDISPATCHED) {
+                q.execute("queued","A","B","LAN",false,1,peerRoute="192.0.2.1"){ error("Retired queue must never start") }
+            }
+            val unaffected=async(start=CoroutineStart.UNDISPATCHED) {
+                q.execute("other","A","C","LAN",false,1,peerRoute="192.0.2.2"){ "done" }
+            }
+            q.retirePeer("192.0.2.1")
+            assertFailsWith<TransferCancelled>{queued.await()}
+            gate.complete(Unit)
+            assertFailsWith<TransferCancelled>{active.await()}
+            assertEquals("done",unaffected.await())
+            assertTrue(q.rows.value.isEmpty())
+        }
+    }
 }

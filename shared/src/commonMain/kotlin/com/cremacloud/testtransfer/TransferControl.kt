@@ -17,7 +17,7 @@ data class ControlledTransfer(
     val link: String, val download: Boolean, val state: ControlledTransferState,
     val sample: TransferSample? = null, val priority: Boolean = false,
     val available: Set<TransferControlAction> = emptySet(), val elapsedMillis: Long? = null,
-    val active: Boolean = false, val sourceId:String? = null
+    val active: Boolean = false, val sourceId:String? = null, val peerRoute:String? = null
 )
 
 class TransferCancelled : CancellationException("Transfer cancelled")
@@ -61,11 +61,19 @@ internal class ControlledTransferQueue {
             if (items.compareAndSet(old,old.map { if(it.id==id)next else it })) return true
         }
     }
+    /** A retired link invalidates its queued and active work, including paused
+     * jobs. This is not a retryable network error and cannot be resumed later. */
+    fun retirePeer(peerRoute:String) {
+        if(peerRoute.isBlank())return
+        items.update { rows -> rows.map { row ->
+            if(row.peerRoute==peerRoute)row.copy(state=ControlledTransferState.CANCELLING,available=emptySet()) else row
+        } }
+    }
     suspend fun <T> execute(name:String,origin:String,destination:String,link:String,download:Boolean,total:Long?,sourceId:String?=null,
-                            task:suspend (TransferExecution)->T):T {
+                            peerRoute:String?=null, task:suspend (TransferExecution)->T):T {
         val id=id()
         val row=ControlledTransfer(id,name,origin,destination,link,download,ControlledTransferState.QUEUED,
-            TransferSample(0,total,null),available=queuedActions,sourceId=sourceId)
+            TransferSample(0,total,null),available=queuedActions,sourceId=sourceId,peerRoute=peerRoute)
         items.update { it+row }
         try {
             while(true){

@@ -654,16 +654,28 @@ static bool request(const LanServer *server, const char *path, const void *body,
                              show_error, keep_running, true);
 }
 
+/* Retire only a close reported by this exact linked peer, never a generic
+ * ping failure or the closure flag of a different device at a recycled IP. */
+static void record_remote_close(const LanServer *server);
+static bool peer_reports_close(const LanServer *server,const char *response)
+{
+    return json_matches(response,"closed_by_server","true") &&
+        json_matches(response,"server_name",server->name) &&
+        json_matches(response,"server_device_type",server->type);
+}
 static bool verified(const LanServer *server, bool (*running)(void), bool poll_host)
 {
     LanResponse response;
-    return request_with_pump(server, "/api/v1/verify-status", NULL, 0, 200, &response,
-                             false, running, poll_host) &&
-           json_matches(response.text, "mutual_verified", "true");
+    if(!request_with_pump(server, "/api/v1/verify-status", NULL, 0, 200, &response,
+                         false, running, poll_host))return false;
+    if(peer_reports_close(server,response.text)){record_remote_close(server);return false;}
+    return json_matches(response.text, "mutual_verified", "true") &&
+           json_matches(response.text,"server_name",server->name) &&
+           json_matches(response.text,"server_device_type",server->type);
 }
 
 bool lan_verify_background(LanServer *server, const char **failure, bool (*running)(void),
-                           void (*progress)(LanVerifyPhase), int *ping_ms)
+                           void (*progress)(LanVerifyPhase), int *ping_ms,bool deliberate)
 {
     LanResponse response;
     OSTime started = OSGetTime();
@@ -687,17 +699,29 @@ bool lan_verify_background(LanServer *server, const char **failure, bool (*runni
     int ping=(int)OSTicksToMilliseconds(OSGetTime()-started);
     WHBLogPrintf("Ping OK (%d ms)",ping);
 
+    char challenge[64]="", challenge_json[104]="";
+    /* A legacy host may not implement the extra field. A current host will
+       require its current closure challenge before permitting a new link. */
+    if(request_with_pump(server,"/api/v1/verify-status",NULL,0,200,&response,false,running,false) &&
+        peer_reports_close(server,response.text)){
+        if(!deliberate || !json_string(response.text,"reconnect_challenge",challenge,sizeof(challenge)) ||
+           !challenge[0] || strspn(challenge,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-")!=strlen(challenge)){
+            record_remote_close(server);*failure="El dispositivo cerró la conexión.";return false;
+        }
+        snprintf(challenge_json,sizeof(challenge_json),",\"reconnect_challenge\":\"%s\"",challenge);
+    }
+    if(!running())return false;
     if (progress) progress(LAN_VERIFY_PACKET);
     static atomic_uint sequence;
     char id[48];
     snprintf(id, sizeof(id), "wiiu-%llx-%u", (unsigned long long)OSGetTime(), atomic_fetch_add(&sequence, 1));
-    char packet[512];
+    char packet[640];
     /* Fixed test payload "hello", encoded as Base64 with its SHA-256. */
     snprintf(packet, sizeof(packet),
              "{\"packet_id\":\"%s\",\"sender_name\":\"Wii U\",\"sender_device_type\":\"wiiu_app\","
              "\"message\":\"Prueba LAN desde Wii U\",\"payload_base64\":\"aGVsbG8=\","
              "\"payload_size_bytes\":5,\"sha256\":"
-             "\"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824\"}", id);
+             "\"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824\"%s}", id,challenge_json);
     started = OSGetTime();
     *failure = "El dispositivo no confirmó el paquete de prueba.";
     if (!request_with_pump(server, "/api/v1/test-packet", packet, strlen(packet), 200, &response, true, running, false) ||
@@ -815,8 +839,11 @@ bool lan_poll_probe_request(const LanServer *server,char id[LAN_PROBE_ID_CAP],bo
     LanResponse response;
     id[0]=0;
     const OSTime started=OSGetSystemTime();
-    bool ok=request_with_pump(server,"/api/v1/verify-status",NULL,0,200,&response,false,running,false)
-        && json_matches(response.text,"mutual_verified","true")
+    bool received=request_with_pump(server,"/api/v1/verify-status",NULL,0,200,&response,false,running,false);
+    if(received && peer_reports_close(server,response.text)){
+        if(status_ms)*status_ms=-1;record_remote_close(server);id[0]=0;return false;
+    }
+    bool ok=received && json_matches(response.text,"mutual_verified","true")
         && json_matches(response.text,"server_name",server->name)
         && json_matches(response.text,"server_device_type",server->type);
     if(status_ms)*status_ms=ok?(int)OSTicksToMilliseconds(OSGetSystemTime()-started):-1;
@@ -909,7 +936,10 @@ static OutboxFile offers[OUTBOX_LIMIT];
 static pthread_mutex_t outbox_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint32_t client_ips[LAN_MAX_SERVERS];
 /* Explicit drops outlive a host stop/restart. Only a new connection choice clears them. */
-static _Atomic uint32_t disconnected_ips[256],remote_closed[LAN_MAX_SERVERS*2];
+#include "lan_close_session.h"
+static LanClosedSessions retired_peers;
+static pthread_mutex_t retired_lock=PTHREAD_MUTEX_INITIALIZER;
+static _Atomic uint32_t remote_closed[LAN_MAX_SERVERS*2];
 static atomic_bool remote_close_pending;
 static unsigned outbox_epochs[LAN_MAX_SERVERS];
 static size_t outbox_peer_slot(uint32_t ip){size_t i=0;while(i<LAN_MAX_SERVERS&&client_ips[i]!=ip)++i;return i;}
@@ -934,12 +964,38 @@ static atomic_uint outbox_sequence;
 
 static bool disconnected(uint32_t address)
 {
-    if (!address) return false;
-    for (size_t i = 0; i < sizeof(disconnected_ips) / sizeof(disconnected_ips[0]); ++i)
-        if (disconnected_ips[i] == address) return true;
-    return false;
+    pthread_mutex_lock(&retired_lock);
+    bool closed=lan_closed_find(&retired_peers,address)!=NULL;
+    pthread_mutex_unlock(&retired_lock);return closed;
 }
-
+static void exclude_peer(uint32_t address,const LanServer *server)
+{
+    pthread_mutex_lock(&retired_lock);
+    lan_closed_remember(&retired_peers,address,server->name,server->type,(uint64_t)OSGetSystemTime());
+    pthread_mutex_unlock(&retired_lock);
+}
+static void closure_challenge(uint32_t address,char out[64]){
+    out[0]=0;pthread_mutex_lock(&retired_lock);
+    LanClosedSession *session=lan_closed_find(&retired_peers,address);
+    if(session)snprintf(out,64,"%s",session->challenge);
+    pthread_mutex_unlock(&retired_lock);
+}
+static bool consume_closure(uint32_t address,const char *name,const char *type,const char *challenge){
+    pthread_mutex_lock(&retired_lock);
+    bool ok=lan_closed_reopen(&retired_peers,address,name,type,challenge);
+    pthread_mutex_unlock(&retired_lock);return ok;
+}
+static void record_remote_close(const LanServer *server){
+    struct in_addr ip;
+    if(inet_pton(AF_INET,server->host,&ip)!=1)return;
+    exclude_peer(ip.s_addr,server);
+    for(size_t i=0;i<sizeof(remote_closed)/sizeof(remote_closed[0]);++i){
+        uint32_t expected=0;
+        if(atomic_compare_exchange_strong(&remote_closed[i],&expected,ip.s_addr)||expected==ip.s_addr){
+            atomic_store(&remote_close_pending,true);break;
+        }
+    }
+}
 bool lan_peer_excluded(const LanServer *server){
     struct in_addr ip;
     return server && inet_pton(AF_INET,server->host,&ip)==1 && disconnected(ip.s_addr);
@@ -959,9 +1015,11 @@ bool lan_take_closed_peer(LanServer *out){
 void lan_allow_peer(const LanServer *server)
 {
     struct in_addr ip;
-    if (inet_pton(AF_INET, server->host, &ip) != 1) return;
-    for (size_t i = 0; i < sizeof(disconnected_ips) / sizeof(disconnected_ips[0]); ++i)
-        if (disconnected_ips[i] == ip.s_addr) disconnected_ips[i] = 0;
+    if(inet_pton(AF_INET,server->host,&ip)!=1)return;
+    pthread_mutex_lock(&retired_lock);
+    LanClosedSession *session=lan_closed_find(&retired_peers,ip.s_addr);
+    if(session)memset(session,0,sizeof(*session));
+    pthread_mutex_unlock(&retired_lock);
 }
 
 static bool ready_client(uint32_t address)
@@ -1511,13 +1569,7 @@ void lan_forget_peer(const LanServer *server)
 {
     struct in_addr ip;
     if (inet_pton(AF_INET, server->host, &ip) != 1) return;
-    if (!disconnected(ip.s_addr)) {
-        for (size_t i = 0; i < sizeof(disconnected_ips) / sizeof(disconnected_ips[0]); ++i) {
-            if (disconnected_ips[i]) continue;
-            disconnected_ips[i] = ip.s_addr;
-            break;
-        }
-    }
+    exclude_peer(ip.s_addr,server);
     remove_verified(ip.s_addr);
     LanPeer *peer = find_peer(ip.s_addr, false);
     if (peer) memset(peer, 0, sizeof(*peer));
@@ -1664,7 +1716,7 @@ static void handle_host_verify_report(const char *body)
 {
     cJSON *root=cJSON_Parse(body);
     const cJSON *probe=root?cJSON_GetObjectItemCaseSensitive(root,"dock_probe_phase"):NULL;
-    if(!probe) { cJSON_Delete(root); http_reply(200,"OK","{\"ok\":true}"); return; }
+    if(!probe) { cJSON_Delete(root); bool closed=disconnected(client_address);http_reply(closed?403:200,closed?"Forbidden":"OK",closed?"{\"closed_by_server\":true}":"{\"ok\":true}"); return; }
     LanPeer *peer=find_peer(client_address,false);
     bool ready=peer && peer->ready && !disconnected(client_address) &&
         !strcmp(peer->device.name,packet_field(root,"name")) &&
@@ -1697,10 +1749,6 @@ static void handle_host_verify_report(const char *body)
 
 static void handle_host_packet(const char *body)
 {
-    if (disconnected(client_address)) {
-        http_reply(403, "Forbidden", "{\"error\":\"Dispositivo desconectado desde Wii U\"}");
-        return;
-    }
     cJSON *packet = cJSON_ParseWithOpts(body, NULL, true);
     const char *base64 = packet_field(packet, "payload_base64");
     const char *id = packet_field(packet, "packet_id");
@@ -1723,7 +1771,14 @@ static void handle_host_packet(const char *body)
         return;
     }
 
-    LanPeer *peer = find_peer(client_address, false);
+    const char *challenge=packet_field(packet,"reconnect_challenge");
+    const char *sender_name=packet_field(packet,"sender_name"),*sender_kind=packet_field(packet,"sender_device_type");
+    bool retired=disconnected(client_address);
+    if((retired && !consume_closure(client_address,sender_name,sender_kind,challenge)) || (!retired && challenge[0])){
+        cJSON_Delete(packet);http_reply(403,"Forbidden","{\"closed_by_server\":true}");return;
+    }
+    LanPeer *peer = find_peer(client_address, retired);
+    if(retired && peer)peer->ping=true;
     if (peer && peer->ping) {
         struct in_addr ip = { .s_addr = client_address };
         inet_ntop(AF_INET, &ip, peer->device.host, sizeof(peer->device.host));
@@ -1901,14 +1956,16 @@ static void handle_host_request(const char *body)
         bool ready = !disconnected(client_address) && ((peer && peer->ready) || remote_verified(client_address));
         if (peer && ready) peer->seen = OSGetSystemTime();
         if (ready) refresh_offer_lease(client_address);
-        char status[340],dock[155]="";
+        char status[512],dock[155]="",challenge[64]="";
+        closure_challenge(client_address,challenge);
         if(ready && peer && peer->probe.requested_by_host && peer->probe.phase==LAN_PROBE_RUNNING) {
             snprintf(dock,sizeof(dock),",\"dock_probe_phase\":\"RUNNING\",\"dock_measure_here\":true,"
                 "\"dock_request_id\":\"%s\"",peer->probe.id);
         }
         snprintf(status, sizeof(status),
             "{\"mutual_verified\":%s,\"reported_ready\":false,\"server_name\":\"Wii U\","
-            "\"server_device_type\":\"wiiu_app\",\"peers\":[]%s}", ready ? "true" : "false",dock);
+            "\"server_device_type\":\"wiiu_app\",\"peers\":[],\"closed_by_server\":%s,\"reconnect_challenge\":\"%s\"%s}",
+            ready ? "true" : "false",challenge[0]?"true":"false",challenge,dock);
         cJSON *root=cJSON_Parse(status);
         const LanServer *identity=peer&&peer->ready?&peer->device:NULL;
         if(!identity&&ready)for(size_t i=0;i<LAN_MAX_SERVERS;++i)
@@ -1943,14 +2000,11 @@ static void handle_host_request(const char *body)
                close from an already-removed peer does not affect discovery. */
             struct in_addr address={.s_addr=client_address};
             LanServer closed={.port=LAN_DEFAULT_PORT};
+            if(peer&&peer->ready)closed=peer->device;
+            else for(size_t i=0;i<LAN_MAX_SERVERS;++i)
+                if(verified_remote_ips[i]==client_address){closed=verified_remote_identity[i];break;}
             if(inet_ntop(AF_INET,&address,closed.host,sizeof(closed.host))){
-                lan_forget_peer(&closed);
-                for(size_t i=0;i<sizeof(remote_closed)/sizeof(remote_closed[0]);++i){
-                    uint32_t expected=0;
-                    if(atomic_compare_exchange_strong(&remote_closed[i],&expected,client_address)||expected==client_address){
-                        atomic_store(&remote_close_pending,true);break;
-                    }
-                }
+                record_remote_close(&closed);lan_forget_peer(&closed);
             }
         }
         http_reply(200, "OK", "{\"closed\":true}");

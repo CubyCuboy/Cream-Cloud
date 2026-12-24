@@ -20,7 +20,7 @@ typedef struct {
 size_t lan_discover(LanServer servers[LAN_MAX_SERVERS], bool (*running)(void));
 typedef enum { LAN_VERIFY_PING, LAN_VERIFY_PACKET, LAN_VERIFY_CONFIRM } LanVerifyPhase;
 bool lan_verify_background(LanServer *server, const char **failure, bool (*running)(void),
-                           void (*progress)(LanVerifyPhase), int *ping_ms);
+                           void (*progress)(LanVerifyPhase), int *ping_ms, bool deliberate);
 void lan_register_verified(const LanServer *server);
 void lan_clear_verified(const LanServer *server);
 enum { LAN_PROBE_ID_CAP=65 };

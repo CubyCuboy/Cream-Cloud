@@ -2418,7 +2418,7 @@ static Rect dock_detail_footer(const UiView *view){
 }
 static Rect dock_link_button(unsigned action)
 {
-    return action==DOCK_SESSION_CLOSE?(Rect){40,378,199,34}:
+    return action==DOCK_SESSION_CLOSE?(Rect){552,425,230,35}:
            action==DOCK_SESSION_STOP?(Rect){249,378,179,34}:(Rect){0,0,0,0};
 }
 enum { DOCK_DETAIL_PEERS=2 };
@@ -2486,6 +2486,11 @@ int ui_dock_link_move(const UiView *view,int focus,int dx,int dy)
         return -1;
     }
     const int first=focus-focus%3;
+    if(first && dx) {
+        if(focus==DOCK_SESSION_STOP && dx>0 && ui_dock_link_action(view,DOCK_SESSION_CLOSE)!=UI_NONE)return DOCK_SESSION_CLOSE;
+        if(focus==DOCK_SESSION_CLOSE && dx<0 && ui_dock_link_action(view,DOCK_SESSION_STOP)!=UI_NONE)return DOCK_SESSION_STOP;
+        return focus;
+    }
     if(dx) {
         const int step=dx<0?-1:1;
         for(int i=focus+step;i>=first && i<first+3;i+=step)
@@ -6648,6 +6653,8 @@ static bool add_motion(Rect area, uint32_t color, MotionKind kind)
 static bool sending(SendState state);
 static bool notch_measured(const UiConnection *link);
 
+static const char *connection_type(const LanServer *device);
+static OSTime lan_arrival(const LanServer *peer,OSTime now);
 static void draw_transfer(const UiView *view)
 {
     const UiTransfer *t = &view->transfer;
@@ -6734,10 +6741,16 @@ static void draw_transfer(const UiView *view)
             const bool checked = (t->checked & (1u << index)) != 0;
             Rect rect = sc_box(device_row(row));
             const uint32_t fill=checked?theme_fill(0xE1EDE1FF,green):cream;
-            card(rect,index==t->selected?accent:border,fill);
+            OSTime now=OSGetSystemTime(),arrived=lan_arrival(device,now);
+            unsigned elapsed=(unsigned)OSTicksToMilliseconds(now-arrived);
+            uint32_t edge=index==t->selected?accent:border;
+            if(elapsed<440 && !(notch_options&NOTCH_REDUCE_MOTION))
+                edge=icon_mix(edge,accent,(440-elapsed)*180/440);
+            card(rect,edge,fill);
+            pill((Rect){rect.x+8,rect.y+5,42,32},9,icon_mix(fill,accent,34));
             device_icon(50,rect.y+9,device->type,accent,fill);
             fit_label(96,rect.y+4,400,2,ink,device->name);
-            fit_label(96,rect.y+22,392,1,muted,device->type);
+            fit_label(96,rect.y+22,336,1,muted,connection_type(device));
             bool verified = false;
             const UiConnection *link = NULL;
             for (size_t i = 0; i < view->link_count; ++i)
@@ -6762,8 +6775,11 @@ static void draw_transfer(const UiView *view)
                 fit_label(454,rect.y+4,293,2,ink,detail);
                 progress_bar((Rect){454,rect.y+23,292,4},tx->progress,accent);
             } else {
-                fit_label(482,rect.y+5,252,2,verified ? green : muted,link && link->status ? cc_tr(link->status) :
+                Rect state={rect.x+433,rect.y+5,283,32};
+                pill(state,8,icon_mix(fill,verified?green:accent,26));
+                fit_label(state.x+11,state.y+4,state.w-51,2,verified ? green : ink,link && link->status ? cc_tr(link->status) :
                           verified ? cc_text(CC_TX_CONNECTED_0292) : cc_text(CC_TX_A_LINK_0090));
+                if(!verified)fit_label(state.x+11,state.y+22,state.w-28,1,muted,cc_text(CC_TX_NOT_MEASURED_0953));
                 if (link && notch_measured(link)) {
                     unsigned ms = (unsigned)link->probe_ms;
                     unsigned bars = ms <= 20 ? 4 : ms <= 60 ? 3 : ms <= 150 ? 2 : 1;
@@ -6781,8 +6797,10 @@ static void draw_transfer(const UiView *view)
         if (!t->count)
             label(54, 221, 744, 2, muted, view->activity == UI_SCANNING ?
                   cc_text(CC_TX_SEARCHING_FOR_DEVICES_0226) : cc_text(CC_TX_OPEN_LAN_CONNECTION_ON_ANDROID_OR_PC_A_0110));
-        if (view->activity == UI_SCANNING) activity_line(36, 381, 782);
-        else shortcut_id(host_button, CC_TX_X_FIND_DEVICES_1103);
+        if (view->activity == UI_SCANNING) activity_line(36,371,782);
+        shortcut_id(host_button,view->wiimote_control?
+            (view->activity==UI_SCANNING?CC_TX_LAN_Y_CANCEL_SEARCH_3052:CC_TX_LAN_Y_SEARCH_3053):
+            (view->activity==UI_SCANNING?CC_TX_LAN_X_CANCEL_SEARCH_3051:CC_TX_X_FIND_DEVICES_1103));
         if (t->message[0]) label(36,384,782,2,muted,t->message);
         if (t->checked) shortcut_id(send_button, CC_TX_R_SEND_0829);
     } else {
@@ -8055,9 +8073,10 @@ static void draw_connections(const UiView *view)
             !strcmp(peer->host,view->lan_peer_ip_host);
         char status[90];
         if(link)connection_detail(link,status,sizeof(status));
-        else snprintf(status,sizeof(status),cc_text(CC_TX_S_DETECTED_0015),connection_type(peer));
+        else snprintf(status,sizeof(status),"%s",connection_type(peer));
         fit_label(target.x+43,target.y+30,target.w-(link?77:51),1,ink,ip_open?peer->host:status);
         if(link)draw_link_strength(target.x+target.w-34,target.y+45,bars,slot==active_slot&&active.cable>=0);
+        else if(!ip_open) fit_label(target.x+43,target.y+43,target.w-51,1,muted,cc_text(CC_TX_NOT_MEASURED_0953));
         Rect ip=lan_map_peer_ip(target),action=lan_map_action_for(target,view->lan_private_ips);
         pill((Rect){target.x+6,action.y-4,target.w-12,32},8,icon_mix(fill,tone,24));
         if(!view->lan_private_ips){
@@ -8093,7 +8112,9 @@ static void draw_connections(const UiView *view)
     if(view->activity!=UI_SCANNING && view->lan_error_until>now && view->notice && *view->notice)
         if(!local_ip)fit_label(pane_x(compact_drawer,430),79,compact_drawer?294:265,1,muted,cc_tr(view->notice));
     shortcut_id(pane_rect(compact_drawer,proto_lan_back),CC_TX_B_BACK_0208);
-    shortcut_state_id(pane_rect(compact_drawer,proto_lan_find),view->activity==UI_SCANNING?CC_TX_R_CANCEL_SEARCH_0834:CC_TX_R_FIND_DEVICES_0833,view->lan_action==1);
+    shortcut_state_id(pane_rect(compact_drawer,proto_lan_find),
+        view->wiimote_control?(view->activity==UI_SCANNING?CC_TX_LAN_Y_CANCEL_SEARCH_3052:CC_TX_LAN_Y_SEARCH_3053):
+        view->activity==UI_SCANNING?CC_TX_R_CANCEL_SEARCH_0834:CC_TX_R_FIND_DEVICES_0833,view->lan_action==1);
     shortcut_state_id(pane_rect(compact_drawer,proto_lan_ip),CC_TX_CONNECT_BY_IP_0295,view->lan_action==5);
     shortcut_state_tinted(pane_rect(compact_drawer,proto_lan_probe_all),
         cc_source(CC_TX_X_TEST_ALL_1121),cc_text(CC_TX_X_TEST_ALL_1121),view->lan_action==2,
@@ -12016,7 +12037,7 @@ static void draw_dock_panel(const UiView *view)
         dock_rail(106,257,DOCK_DETAIL_PEERS,count,first);
         if(sc_partial_rows)return;
         if(!count)empty_panel((Rect){36,129,782,155},MASK(pattern_lan),MASK(empty_lan),cc_text(CC_TX_NO_CONNECTED_DEVICES_0948),cc_text(CC_TX_DEVICES_IN_THIS_SESSION_APPEAR_HERE_0580));
-        if(!view->notch_demo && count)shortcut_state_id(dock_link_button(DOCK_SESSION_CLOSE),CC_TX_Y_CLOSE_ALL_LAN_1131,view->dock_link_focus==DOCK_SESSION_CLOSE);
+        if(!view->notch_demo && count)shortcut_state_id(dock_link_button(DOCK_SESSION_CLOSE),CC_TX_LAN_CLOSE_SHORT_3050,view->dock_link_focus==DOCK_SESSION_CLOSE);
         if(!view->notch_demo && view->hosting)shortcut_state_id(dock_link_button(DOCK_SESSION_STOP),CC_TX_STOP_SERVER_0168,view->dock_link_focus==DOCK_SESSION_STOP);
     } else if (view->dock_tab == DOCK_ALERTS) {
         draw_issues(view,true);
@@ -12963,7 +12984,9 @@ bool ui_animating(const UiView *view)
     const bool lan_scan_motion=!reduce_hud && view->connections_open && !view->lan_ip_open &&
         !view->target && !view->settings_open && !view->resting && !view->queue_open && !view->alerts_modal &&
         (view->activity==UI_SCANNING || view->hosting);
-    const bool lan_arrival_motion=!reduce_hud && view->connections_open && !view->lan_ip_open &&
+    const bool target_arrival_motion=!reduce_hud && view->transfer.page==TRANSFER_TARGETS &&
+        !view->settings_open && !view->queue_open && !view->resting && now<lan_arrival_until;
+    const bool lan_arrival_motion=!reduce_hud && ((view->connections_open && !view->lan_ip_open) || target_arrival_motion) &&
         !view->settings_open && !view->queue_open && !view->resting && now<lan_arrival_until;
     const bool lan_scan_changed=lan_scan_motion!=lan_scan_was_visible;
     lan_scan_was_visible=lan_scan_motion;
@@ -12990,7 +13013,8 @@ bool ui_animating(const UiView *view)
 #endif
     const bool lan_probe_changed = lan_probe_motion != lan_probe_was_visible;
     lan_probe_was_visible = lan_probe_motion;
-    lan_probe_repaint=lan_probe_motion || lan_probe_changed || lan_scan_changed || ((lan_scan_motion || lan_arrival_motion) && !renderer);
+    lan_probe_repaint=lan_probe_motion || lan_probe_changed || lan_scan_changed || target_arrival_motion ||
+        ((lan_scan_motion || lan_arrival_motion) && !renderer);
     lan_probe_scene_changed=lan_probe_changed || lan_scan_changed;
     notch_motion_repaint=notch_motion_started!=0;
 #ifndef CREAM_PERF_BASELINE

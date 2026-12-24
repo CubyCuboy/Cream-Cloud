@@ -55,7 +55,7 @@ static LanPeer *find_peer(uint32_t address,bool allow_create) {
 }
 static bool disconnected(uint32_t address){ return address==1 && fake_disconnect; }
 static void http_reply(int code,const char *reason,const char *body) {
-    (void)reason; assert(strstr(body,"ok")); host_code=code;
+    (void)reason; assert(strstr(body,"ok")||strstr(body,"closed_by_server")); host_code=code;
 }
 typedef struct { char text[512]; } LanResponse;
 static const char *reply;
@@ -71,7 +71,10 @@ static bool request_with_pump(const LanServer *s,const char *path,const void *bo
 static bool connected(void){return true;}
 '''+block(lan,'static const char *json_field','static bool json_matches')+r'''
 #define LAN_PROTOCOL_APP "Crema Cloud"
-'''+block(lan,'static bool json_matches','static void lan_display_ssid')+block(lan,'static bool dock_probe_id_valid','void lan_notify_disconnect')+block(lan,'static const char *packet_field','static void handle_host_packet')+r'''
+'''+block(lan,'static bool json_matches','static void lan_display_ssid')+r'''
+static bool remote_closed_event;
+static void record_remote_close(const LanServer *s){(void)s;remote_closed_event=true;}
+'''+block(lan,'static bool peer_reports_close','static bool verified')+block(lan,'static bool dock_probe_id_valid','void lan_notify_disconnect')+block(lan,'static const char *packet_field','static void handle_host_packet')+r'''
 int main(void) {
 #ifdef _WIN32
   _set_error_mode(_OUT_TO_STDERR);
@@ -190,6 +193,11 @@ int main(void) {
   assert(lan_poll_probe_request(&server,id,connected,NULL) && !*id);
   strcpy(server.name,"PC");strcpy(server.type,"windows");
   int ms;
+  reply="{\"mutual_verified\":false,\"closed_by_server\":true,\"server_name\":\"Different PC\",\"server_device_type\":\"windows\"}";
+  assert(!lan_poll_probe_request(&server,id,connected,&ms) && !remote_closed_event);
+  reply="{\"mutual_verified\":false,\"closed_by_server\":true,\"server_name\":\"PC\",\"server_device_type\":\"windows\"}";
+  assert(!lan_poll_probe_request(&server,id,connected,&ms) && remote_closed_event && ms==-1);
+  remote_closed_event=false;
   reply="{\"app\":\"Crema Cloud\",\"protocol_version\":1,\"status\":\"ok\",\"device_type\":\"windows\",\"device_name\":\"PC\"}";
   assert(lan_measure_probe(&server,connected,&ms) && ms>0);
   strcpy(server.name,"Different PC");

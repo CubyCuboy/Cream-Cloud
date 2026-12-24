@@ -56,11 +56,17 @@ class HttpLocalClient(
     }
 
     override suspend fun sendTestPacket(
-        baseUrl: String,
-        senderName: String,
-        senderDeviceType: DeviceType,
-        message: String,
-        payloadSizeBytes: Int
+        baseUrl: String, senderName: String, senderDeviceType: DeviceType, message: String, payloadSizeBytes: Int
+    ): TestPacketAck = sendPacket(baseUrl, senderName, senderDeviceType, message, payloadSizeBytes, null)
+
+    override suspend fun connectTestPacket(
+        baseUrl: String, senderName: String, senderDeviceType: DeviceType, message: String,
+        payloadSizeBytes: Int, reconnectChallenge: String
+    ): TestPacketAck = sendPacket(baseUrl, senderName, senderDeviceType, message, payloadSizeBytes, reconnectChallenge)
+
+    private suspend fun sendPacket(
+        baseUrl: String, senderName: String, senderDeviceType: DeviceType, message: String,
+        payloadSizeBytes: Int, reconnectChallenge: String?
     ): TestPacketAck = withContext(Dispatchers.IO) {
         val normalized = NetworkHelpers.normalizeBaseUrl(baseUrl)
         val safeSize = payloadSizeBytes.coerceIn(16, 1024 * 1024)
@@ -78,7 +84,8 @@ class HttpLocalClient(
                 "payload_base64" to NetworkHelpers.encodeBase64(payloadBytes),
                 "payload_size_bytes" to payloadBytes.size,
                 "sha256" to sha256,
-                "sent_at" to sentAt
+                "sent_at" to sentAt,
+                "reconnect_challenge" to reconnectChallenge
             )
         )
 
