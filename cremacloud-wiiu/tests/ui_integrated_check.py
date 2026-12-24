@@ -418,7 +418,7 @@ assert "%SAVE_CONTEXT_LAYERS" in main
 assert "UI_SAVE_FAVORITES || (buttons & VPAD_BUTTON_Y)" in main
 assert "removing?SOUND_FAVORITE_REMOVE:SOUND_FAVORITE_ADD" in main
 assert "saves_game_count()?SOUND_RESULTS:SOUND_NO_RESULTS" in main
-assert main.index("size_t next = view.game_selected;") < main.index("if (saves_select_game(view.game_selected))")
+assert main.index("size_t next = view.game_selected;") < main.index("&&saves_select_game(view.game_selected))")
 assert "view->dock_tab == DOCK_ALERTS && contains(dock_offer" in ui
 with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp)

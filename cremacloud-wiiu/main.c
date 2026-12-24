@@ -1185,6 +1185,113 @@ static bool account_scope_valid(const UiTransfer *t)
     return count==t->account_scope_count&&
         !memcmp(ids,t->account_scope_ids,count*sizeof(*ids));
 }
+/* Save the identity, not just a carousel index: visiting a game can reorder
+ * it, and returning from Drive may temporarily rebuild an account filter. */
+typedef enum { SAVE_PARENT_NONE,SAVE_PARENT_TRANSFER,SAVE_PARENT_PROFILES,
+               SAVE_PARENT_CLOUD,SAVE_PARENT_PENDING } SaveParentKind;
+typedef struct {
+    SaveParentKind kind;
+    uint64_t title;
+    bool usb,account_games;
+    uint32_t account_id;
+    size_t original_index;
+    unsigned layer,choice;
+    char query[sizeof(view.query)];
+} SaveParent;
+static SaveParent save_parent;
+static void open_section(int section);
+
+static bool save_parent_capture(SaveParent *parent,int action,SaveParentKind kind)
+{
+    SaveExport game;
+    if(!view.saved||!view.save_panel||!saves_export_info(view.game_selected,&game))return false;
+    *parent=(SaveParent){.kind=kind,.title=game.title_id,.usb=game.usb,
+        .account_games=view.account_games,.original_index=view.game_selected,
+        .layer=view.save_panel_layer,.choice=view.save_panel_choice};
+    memcpy(parent->query,view.query,sizeof(parent->query));
+    if(parent->account_games){
+        uint32_t ids[12];char names[12][64];
+        const size_t count=saves_accounts(ids,names);
+        if(view.account_selected>=count)return false;
+        parent->account_id=ids[view.account_selected];
+        if(!parent->account_id)return false;
+    }
+    const int *actions;
+    unsigned choices=ui_save_actions(parent->layer,&actions);
+    for(unsigned i=0;i<choices;++i)if(actions[i]==action){parent->choice=i;break;}
+    return true;
+}
+
+static bool save_parent_poll(void)
+{
+    if(save_parent.kind!=SAVE_PARENT_PENDING||!view.saved||saves_loading()||saves_filter_busy())return false;
+    const SaveParent parent=save_parent;
+    save_parent=(SaveParent){0}; /* One shot; an unrelated Back can never reopen this game. */
+    const size_t count=saves_game_count();
+    view.game_selected=count&&parent.original_index>=count?count-1:count?parent.original_index:0;
+    for(size_t i=0;i<count;++i){
+        SaveExport game;
+        if(!parent.title||!saves_export_info(i,&game)||game.title_id!=parent.title||game.usb!=parent.usb)continue;
+        view.game_selected=i;
+        view.save_panel=true;
+        view.save_panel_layer=parent.layer%SAVE_CONTEXT_LAYERS;
+        const int *actions;unsigned choices=ui_save_actions(view.save_panel_layer,&actions);
+        view.save_panel_choice=choices?parent.choice%choices:0;
+        view.save_panel_start=OSGetSystemTime();
+        break;
+    }
+    /* No match means the game vanished or is no longer in this filter. Stay
+       on the list without exposing another game's actions or stale target. */
+    return true;
+}
+
+static void save_parent_return(void)
+{
+    if(save_parent.kind==SAVE_PARENT_NONE)return;
+    SaveParent parent=save_parent;
+    if(!view.saved){
+        open_section(UI_SAVED);
+        const bool query_changed=strcmp(view.query,parent.query)!=0;
+        memcpy(view.query,parent.query,sizeof(view.query));
+        if(parent.account_games){
+            uint32_t ids[12];char names[12][64];
+            size_t count=saves_accounts(ids,names);
+            view.account_games=false;
+            for(size_t i=0;i<count;++i)if(ids[i]==parent.account_id){
+                view.account_selected=i;view.account_games=true;break;
+            }
+            /* If the account disappeared, return to the safe unfiltered
+               list without substituting another account or opening a game. */
+            saves_filter_account(view.account_games?parent.account_id:0,parent.query);
+            if(!view.account_games)parent.title=0;
+        }else if(query_changed)saves_set_filter(parent.query);
+    }
+    view.save_panel=view.account_panel=view.save_detail=false;
+    view.save_search=view.save_accounts=view.multi=false;
+    view.marked=0;view.save_control=0;
+    view.transfer=(UiTransfer){0};
+    save_parent=parent;save_parent.kind=SAVE_PARENT_PENDING;
+    (void)save_parent_poll();
+}
+
+/* The transfer wizard remains a stack of its own steps. Exiting its root
+ * returns to the game panel when it originated there, while a transfer from
+ * the Profiles page still returns to Profiles. */
+static void save_parent_finish_transfer(void)
+{
+    view.transfer.page=TRANSFER_NONE;
+    if(save_parent.kind==SAVE_PARENT_TRANSFER)save_parent_return();
+}
+
+static void save_parent_cloud_section(int section)
+{
+    const SaveParent origin=save_parent;
+    open_section(section);
+    if(origin.kind!=SAVE_PARENT_NONE&&origin.kind!=SAVE_PARENT_PENDING){
+        save_parent=origin;save_parent.kind=SAVE_PARENT_CLOUD;
+    }
+}
+
 static void enqueue_save(bool sd, bool local)
 {
     UiTransfer *t = &view.transfer;
@@ -1249,7 +1356,7 @@ static void enqueue_save(bool sd, bool local)
                        t->selection && view.save_detail ? view.marked_profiles : NULL,
                        t->profile_backup, local, &error);
     if (queued) {
-        t->page = TRANSFER_NONE;
+        save_parent_finish_transfer();
         view.multi = false;
         view.marked = 0;
         audio_play(SOUND_START);
@@ -1265,6 +1372,9 @@ static MediaItem resume_clip;
 
 static void open_section(int section)
 {
+    /* Any independent navigation abandons a contextual return. Only explicit
+       child-section and parent-return helpers carry the identity across it. */
+    save_parent=(SaveParent){0};
     if(cc_debug_verbose())cc_runtime_event(CC_LOG_NAVIGATION,section<0?-section:section);
     view.issue_actions=false;
     if(viewing_browser_file){file_browser_close();viewing_browser_file=false;}
@@ -1408,7 +1518,7 @@ static void start_scoped_cloud_upload(UiTransfer *t)
            t->selection&&!view.save_detail?view.marked_games:NULL,
            t->selection&&view.save_detail?view.marked_profiles:NULL,t->profile_backup)){
         drive_confirm_upload("","");
-        open_section(UI_CLOUD);
+        save_parent_cloud_section(UI_CLOUD);
         t->page=TRANSFER_NONE;
         view.cloud_progress=1;
         audio_play(SOUND_START);
@@ -5238,6 +5348,12 @@ int main(int argc, char **argv)
             buttons = 0;
             hit = UI_NONE;
         }
+        if(save_parent.kind==SAVE_PARENT_PENDING && view.saved){
+            dirty|=save_parent_poll();
+            /* Consume the input while restoring the original filter, but
+               continue the same loop's background filter/profile workers. */
+            buttons=0;hit=UI_NONE;
+        }
         if (view.saved && view.account_panel && !view.queue_open && view.transfer.page == TRANSFER_NONE) {
             const int actions[] = {UI_ACCOUNT_GAMES, UI_ACCOUNT_MARKED, UI_ACCOUNT_COMPLETE, UI_ACCOUNT_ONLINE};
             uint32_t ids[12]; char names[12][64];
@@ -5304,6 +5420,7 @@ int main(int argc, char **argv)
             int action = buttons & VPAD_BUTTON_B ? UI_BACK :
                 buttons & VPAD_BUTTON_A ? actions[view.save_panel_choice%choices] : hit;
             if (action == UI_BACK) {
+                save_parent=(SaveParent){0};
                 view.save_panel = false;
                 view.game_selected = saves_refresh_view_order(view.game_selected);
             } else if (games && !saves_loading()) {
@@ -5315,21 +5432,28 @@ int main(int argc, char **argv)
                     } else if (favorite) view.save_panel_start = OSGetSystemTime();
                 } else if(action==UI_SAVE_MANAGE || action==UI_COPY || action==UI_SEND_LAN || action==UI_DRIVE_UPLOAD) {
                     const unsigned destination=action==UI_SEND_LAN?1:action==UI_DRIVE_UPLOAD?2:0;
-                    if(begin_save_scope(destination,action!=UI_SAVE_MANAGE)){
-                        view.save_panel=false;audio_play(SOUND_OPEN);
+                    SaveParent origin;
+                    if(save_parent_capture(&origin,action,SAVE_PARENT_TRANSFER)&&begin_save_scope(destination,action!=UI_SAVE_MANAGE)){
+                        save_parent=origin;view.save_panel=false;audio_play(SOUND_OPEN);
                     }else transfer_feedback(SOUND_ERROR);
                 } else if(action==UI_SAVE_VERSION_HISTORY) {
-                    SaveExport game;
-                    if(!drive_view()->busy && saves_export_info(view.game_selected,&game)) {
-                        open_section(UI_SAVE_VERSION_HISTORY);
-                        drive_history_game(game.title_id);
+                    SaveParent origin;
+                    if(!drive_view()->busy && save_parent_capture(&origin,action,SAVE_PARENT_CLOUD)) {
+                        save_parent=origin;save_parent_cloud_section(UI_SAVE_VERSION_HISTORY);
+                        drive_history_game(origin.title);
                         view.save_panel=false;audio_play(SOUND_OPEN);
                     }
                 } else if(action==UI_SAVE_REVIEW) {
                     // Only open the received backups. Selection and restoration still require review.
-                    open_section(UI_RECEIVED);view.save_panel=false;audio_play(SOUND_OPEN);
+                    SaveParent origin;
+                    if(save_parent_capture(&origin,action,SAVE_PARENT_CLOUD)){
+                        save_parent=origin;save_parent_cloud_section(UI_RECEIVED);
+                        view.save_panel=false;audio_play(SOUND_OPEN);
+                    }
                 } else if (action == UI_SAVE_PANEL_PROFILES) {
-                    if (saves_select_game(view.game_selected)) {
+                    SaveParent origin;
+                    if (save_parent_capture(&origin,action,SAVE_PARENT_PROFILES)&&saves_select_game(view.game_selected)) {
+                        save_parent=origin;
                         view.save_detail = true;
                         view.profile_selected = 0;
                         view.save_panel = false;
@@ -5396,7 +5520,8 @@ int main(int argc, char **argv)
                 hit = UI_NONE;
             }
         }
-        if (view.saved && view.account_games && !view.account_panel && !view.queue_open && view.transfer.page == TRANSFER_NONE) {
+        if (view.saved && view.account_games && !view.account_panel && !view.save_panel && !view.save_detail &&
+            !view.queue_open && view.transfer.page == TRANSFER_NONE) {
             bool handled = true;
             if (hit == UI_BACK || (buttons & VPAD_BUTTON_B)) {
                 view.account_games = view.multi = false;
@@ -5498,7 +5623,7 @@ int main(int argc, char **argv)
             const bool next = (buttons & (VPAD_BUTTON_RIGHT | VPAD_BUTTON_DOWN)) != 0;
             if (t->page == TRANSFER_SCOPE) {
                 if (back) {
-                    t->page = TRANSFER_NONE;
+                    save_parent_finish_transfer();
                     audio_play(SOUND_BACK);
                 } else if(!saves_loading() && saves_profile_count()) {
                     size_t n=saves_profile_count();
@@ -5558,7 +5683,8 @@ int main(int argc, char **argv)
                 if (hit == UI_SEND_LAN) t->action = 1;
                 if (hit == UI_DRIVE_UPLOAD) t->action = 2;
                 if (back) {
-                    t->page = t->selection || t->profile_backup ? TRANSFER_NONE : TRANSFER_SCOPE;
+                    if(t->selection||t->profile_backup)save_parent_finish_transfer();
+                    else t->page=TRANSFER_SCOPE;
                     audio_play(SOUND_BACK);
                 } else if (choose) {
                     t->account_online=ACCOUNT_ONLINE_UNDECIDED;
@@ -5625,7 +5751,8 @@ int main(int argc, char **argv)
                     dirty = true;
                 }
                 if (back) {
-                    t->page = t->received || t->multimedia ? TRANSFER_NONE : t->fixed_action?TRANSFER_SCOPE:TRANSFER_ACTIONS;
+                    if(t->received||t->multimedia)save_parent_finish_transfer();
+                    else t->page=t->fixed_action?TRANSFER_SCOPE:TRANSFER_ACTIONS;
                     audio_play(SOUND_BACK);
                     dirty = true;
                 } else if (t->checked && (hit == UI_SEND || (buttons & VPAD_BUTTON_R))) {
@@ -5666,7 +5793,8 @@ int main(int argc, char **argv)
                     }
                 }
             } else if (t->page == TRANSFER_RESULT && (back || accept)) {
-                t->page = t->received || t->multimedia ? TRANSFER_TARGETS :
+                if(back&&save_parent.kind==SAVE_PARENT_TRANSFER)save_parent_finish_transfer();
+                else t->page = t->received || t->multimedia ? TRANSFER_TARGETS :
                    t->fixed_action?TRANSFER_SCOPE:TRANSFER_ACTIONS;
                 audio_play(SOUND_BACK);
                 dirty = true;
@@ -5813,9 +5941,12 @@ int main(int argc, char **argv)
                     dirty = true;
                 }
             } else if (view.save_detail && (hit == UI_BACK || (buttons & VPAD_BUTTON_B))) {
-                view.save_detail = false;
-                view.save_control = 0;
-                view.game_selected = saves_refresh_view_order(view.game_selected);
+                if(save_parent.kind==SAVE_PARENT_PROFILES)save_parent_return();
+                else{
+                    view.save_detail = false;
+                    view.save_control = 0;
+                    view.game_selected = saves_refresh_view_order(view.game_selected);
+                }
                 audio_play(SOUND_BACK);
                 dirty = true;
             } else if (buttons & VPAD_BUTTON_B) {
@@ -5952,7 +6083,9 @@ int main(int argc, char **argv)
                                          (buttons&VPAD_BUTTON_A)!=0)){
                 view.cloud_progress=0;audio_play(SOUND_BACK);
             }else if(view.cloud_progress==1 && (hit==UI_BACK || (buttons&VPAD_BUTTON_B))){
-                open_section(UI_SAVED);audio_play(SOUND_BACK);
+                if(save_parent.kind==SAVE_PARENT_CLOUD)save_parent_return();
+                else open_section(UI_SAVED);
+                audio_play(SOUND_BACK);
             }
             if(buttons||hit!=UI_NONE)dirty=true;
             buttons=0;hit=UI_NONE;
@@ -5964,7 +6097,8 @@ int main(int argc, char **argv)
             if ((hit == UI_BACK || (buttons & VPAD_BUTTON_B)) && !detail && !drive->slot_source &&
                 (drive->transfer || (!drive->busy && (drive->page != DRIVE_CLOUD || !drive->folder[0]))) &&
                 !drive->pending) {
-                if(drive->page==DRIVE_HISTORY)open_section(UI_SAVED);
+                if(save_parent.kind==SAVE_PARENT_CLOUD)save_parent_return();
+                else if(drive->page==DRIVE_HISTORY)open_section(UI_SAVED);
                 else if(view.activity_return)return_to_activity();
                 else open_section(view.files_origin ? UI_FILES : UI_HOME);
                 audio_play(SOUND_BACK);
