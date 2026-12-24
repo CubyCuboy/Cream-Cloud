@@ -610,6 +610,8 @@ static unsigned active_controller_kind=CC_PAD_GAMEPAD;
 static int active_controller_channel=-1;
 static CcBattery gamepad_battery,external_battery[4];
 static uint64_t gamepad_seen,external_seen[4],external_battery_poll[4];
+static uint32_t external_note_held[4],gamepad_note_held;
+static bool gamepad_notes_hold_fenced;
 static CcRumble remote_rumble;
 static int rumble_channel=-1;
 static bool rumble_motor;
@@ -705,6 +707,7 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
         }
         last_read[channel]=now;
         if(pad.error!=WPAD_ERROR_NONE) {
+            external_note_held[channel]=0;
             (void)wiimote_pointer_read(track,now,false,0,0,false,false);
             if(pad.error==WPAD_ERROR_NO_CONTROLLER) {
                 ir_enabled[channel]=false;
@@ -716,6 +719,7 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
             }
             continue;
         }
+        external_note_held[channel]=0; /* unknown extensions cannot retain an old D-pad hold */
         const bool remote=pad.extensionType==WPAD_EXT_CORE || pad.extensionType==WPAD_EXT_NUNCHUK ||
             pad.extensionType==WPAD_EXT_MPLUS || pad.extensionType==WPAD_EXT_MPLUS_NUNCHUK;
         if(remote) {
@@ -723,10 +727,11 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
                 if(ir_enabled[channel])KPADDisableDPD((KPADChan)channel);
                 ir_enabled[channel]=false;
                 *track=(WiiPointerTrack){0};
-                continue;
+                external_note_held[channel]=0;continue;
             }
             controller_external_battery(channel,CC_PAD_REMOTE,false,now);
             const uint32_t held=pad.hold&~pad.release;
+            external_note_held[channel]=(held&WPAD_BUTTON_UP?VPAD_BUTTON_UP:0)|(held&WPAD_BUTTON_DOWN?VPAD_BUTTON_DOWN:0);
             const WiiRestKeys cup=wii_rest_keys(&track->rest,(held&WPAD_BUTTON_PLUS)!=0,(held&WPAD_BUTTON_MINUS)!=0);
             external_plus_poll(channel,CC_PAD_REMOTE,cup.pressed,cup.held,cup.released,now);
             if(cup.plus_tap && ui_workspace_section(layout)>=0)buttons|=VPAD_BUTTON_ZL;
@@ -775,6 +780,7 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
             uint32_t in = pro ? pad.pro.trigger : pad.classic.trigger;
             const uint32_t held=pro?pad.pro.hold:pad.classic.hold;
             const uint32_t released=pro?pad.pro.release:pad.classic.release;
+            external_note_held[channel]=((held&~released)&WPAD_PRO_BUTTON_UP?VPAD_BUTTON_UP:0)|((held&~released)&WPAD_PRO_BUTTON_DOWN?VPAD_BUTTON_DOWN:0);
             external_plus_poll(channel,kind,(in&WPAD_PRO_BUTTON_PLUS)!=0,
                 (held&WPAD_PRO_BUTTON_PLUS)!=0,(released&WPAD_PRO_BUTTON_PLUS)!=0,now);
             float x = pad.extensionType == WPAD_EXT_PRO_CONTROLLER ? pad.pro.leftStick.x : pad.classic.leftStick.x;
@@ -797,7 +803,7 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
             if (in & WPAD_PRO_BUTTON_L) buttons |= VPAD_BUTTON_L;
             if (in & WPAD_PRO_BUTTON_R) buttons |= VPAD_BUTTON_R;
             const uint32_t reserved = WPAD_PRO_BUTTON_L | WPAD_PRO_BUTTON_DOWN | WPAD_PRO_BUTTON_MINUS;
-            if ((held & reserved) == reserved) buttons &= ~(VPAD_BUTTON_L | VPAD_BUTTON_DOWN | VPAD_BUTTON_MINUS);
+            if ((held & reserved) == reserved){buttons &= ~(VPAD_BUTTON_L | VPAD_BUTTON_DOWN | VPAD_BUTTON_MINUS);external_note_held[channel]=0;}
             if(in || before_buttons!=buttons || (released&WPAD_PRO_BUTTON_PLUS))external_action_channel=channel;
         } else if(remote) {
             uint32_t in = pad.trigger;
@@ -2146,22 +2152,21 @@ static bool update_input(int hit,uint32_t buttons,bool *network,bool *ac,bool ot
     const bool waiting=phase==UPDATE_CHECKING || update_staging(phase);
     const bool safe_cancel=phase==UPDATE_CHECKING || phase==UPDATE_DOWNLOADING;
     if(view.update_notes_full){
-        const size_t limit=ui_update_full_limit(&view);
-        if(hit==UI_UPDATE_NOTES_INSTALLED || (buttons&VPAD_BUTTON_L)){
-            view.update_notes_current=true;view.update_scroll=0;audio_play(SOUND_TAB);return true;
+        if(hit==UI_UPDATE_NOTES_INSTALLED || (hit==UI_NONE&&(buttons&(VPAD_BUTTON_L|VPAD_BUTTON_LEFT)))){
+            if(!view.update_notes_current){ui_update_notes_reset();view.update_notes_current=true;view.update_scroll=0;audio_play(SOUND_TAB);}return true;
         }
-        if((hit==UI_UPDATE_NOTES_FULL || (buttons&VPAD_BUTTON_R)) && (update_view()->version[0]||update_view()->notes[0])&&phase!=UPDATE_CURRENT){
-            view.update_notes_current=false;view.update_scroll=0;audio_play(SOUND_TAB);return true;
+        if((hit==UI_UPDATE_NOTES_FULL || (hit==UI_NONE&&(buttons&(VPAD_BUTTON_R|VPAD_BUTTON_RIGHT)))) && (update_view()->version[0]||update_view()->notes[0])&&phase!=UPDATE_CURRENT){
+            if(view.update_notes_current){ui_update_notes_reset();view.update_notes_current=false;view.update_scroll=0;audio_play(SOUND_TAB);}return true;
         }
         if(hit==UI_BACK || (buttons&(VPAD_BUTTON_B|VPAD_BUTTON_X))){
-            view.update_notes_full=false;view.update_scroll=0;
+            ui_update_notes_reset();view.update_notes_full=false;view.update_scroll=0;
             if(view.update_notes_from_offer){
                 view.update_notes_from_offer=false;view.home=true;view.settings_open=false;
                 view.update_layer=UPDATE_LAYER_OFFER;
             }
             audio_play(SOUND_BACK);
-        }else if((hit==UI_UPDATE_NOTES_UP||(buttons&VPAD_BUTTON_UP))&&view.update_scroll)--view.update_scroll;
-        else if((hit==UI_UPDATE_NOTES_DOWN||(buttons&VPAD_BUTTON_DOWN))&&view.update_scroll<limit)++view.update_scroll;
+        }else if(hit==UI_UPDATE_NOTES_UP||(buttons&VPAD_BUTTON_UP))ui_update_notes_step(&view,-1);
+        else if(hit==UI_UPDATE_NOTES_DOWN||(buttons&VPAD_BUTTON_DOWN))ui_update_notes_step(&view,1);
         return hit!=UI_NONE||buttons!=0;
     }
     if(!view.update_confirm&&!waiting&&update_view()->release_count>1){
@@ -2857,6 +2862,11 @@ int main(int argc, char **argv)
         bool action_plus = false;
         const uint64_t scroll_now=OSTicksToMilliseconds(OSGetSystemTime());
         const bool pad_sample=VPADRead(VPAD_CHAN_0, &pad, 1, &error)>0 && error==VPAD_READ_SUCCESS;
+        if(ui_update_sheet(&view)!=1)ui_update_notes_reset();
+        if(pad_sample)gamepad_note_held=(pad.hold&~pad.release)&(VPAD_BUTTON_UP|VPAD_BUTTON_DOWN);
+        else if(!gamepad_seen||scroll_now-gamepad_seen>=REST_INPUT_STALE_MS)gamepad_note_held=0;
+        if(!gamepad_note_held)gamepad_notes_hold_fenced=false;
+        else if(view.update_notes_full)gamepad_notes_hold_fenced=true;
 #include "setup_input.inc"
 #include "update_startup_input.inc"
         if(update_view()->phase==UPDATE_READY){
@@ -2932,6 +2942,9 @@ int main(int argc, char **argv)
             if(repeat_arrows&&(!view.queue_open||peer_arrows)){
                 uint32_t held=pad.hold&arrows;
                 if(!held)held=previous_vpad_stick&arrows;
+                /* Physical note navigation has its own continuous hold path.
+                   Keep the first edge, not the generic 116 ms row repeats. */
+                if((view.update_notes_full||gamepad_notes_hold_fenced)&&(held&(VPAD_BUTTON_UP|VPAD_BUTTON_DOWN)))held=0;
                 if(held && (held&(held-1)))held=0;
                 if(held!=last_nav_hold){nav_repeat=input_now+OSMillisecondsToTicks(350);last_nav_hold=held;}
                 else if(held&&input_now>=nav_repeat){
@@ -2949,7 +2962,7 @@ int main(int argc, char **argv)
             /* Stick edges and held-D-pad repeats are synthesized after sc_keys.
              * Transfer focus from the actual scrolled viewport before stepping. */
             if((buttons&arrows)&&!(sc_keys&scroll_nav)&&ui_scroll_frame(&view,scroll_now,true))dirty=true;
-            if ((pad.hold & aroma_combo) == aroma_combo) buttons &= ~aroma_combo;
+            if ((pad.hold & aroma_combo) == aroma_combo){buttons &= ~aroma_combo;gamepad_note_held=0;}
             bool can_hold = !view.resting && view.saved && !view.workspace_nav && !view.save_panel && !view.account_panel && !view.queue_open && !view.settings_open &&
                             !view.save_search && !view.multi && view.transfer.page == TRANSFER_NONE;
             if (can_hold && (pad.trigger & VPAD_BUTTON_A)) {
@@ -3410,7 +3423,25 @@ int main(int argc, char **argv)
             uint32_t sheet_keys=buttons&(VPAD_BUTTON_A|VPAD_BUTTON_B|VPAD_BUTTON_X|VPAD_BUTTON_Y|VPAD_BUTTON_L|VPAD_BUTTON_R|VPAD_BUTTON_UP|VPAD_BUTTON_DOWN|VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT);
             const bool busy=drive_view()->busy || lan_transfer_active() || send_queue_busy() ||
                 file_browser_view()->loading || saves_background_busy() || audio_picker_busy();
+            const bool notes_before=view.update_notes_full;
+            const bool notes_tab=view.update_notes_current;
             dirty|=update_input(hit,sheet_keys,&network,&ac,busy);
+            /* Only the foreground note reader may consume a physical held key.
+               Keep the selected controller's latest valid sample, not stale IR
+               position or button-trigger repeats. Switching tabs or touching
+               the document requires a fresh D-pad edge. */
+            if(notes_before&&view.update_notes_full&&notes_tab==view.update_notes_current){
+                const uint32_t vertical=VPAD_BUTTON_UP|VPAD_BUTTON_DOWN;
+                const int ch=active_controller_channel;
+                const bool gamepad=active_controller_kind==CC_PAD_GAMEPAD;
+                const int source=gamepad?0:ch>=0&&ch<4?ch+1:-1;
+                uint32_t held=gamepad?gamepad_note_held:
+                    source>0&&external_seen[ch]&&scroll_now>=external_seen[ch]&&scroll_now-external_seen[ch]<REST_INPUT_STALE_MS?
+                    external_note_held[ch]:0;
+                if(hit!=UI_NONE||(sheet_keys&~vertical))held=0;
+                const int direction=held==VPAD_BUTTON_UP?-1:held==VPAD_BUTTON_DOWN?1:0;
+                ui_update_notes_hold(&view,scroll_now,source,direction,(sheet_keys&vertical)==held&&held!=0);
+            }else ui_update_notes_hold(&view,scroll_now,-1,0,false);
             hit=UI_NONE;buttons=0;action_plus=false;touch_rest_held=false;
             goto update_modal_workers;
         }

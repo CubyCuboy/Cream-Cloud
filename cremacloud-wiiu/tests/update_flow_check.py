@@ -52,7 +52,8 @@ static bool mock_update_cancel(void){++cancels;fake.phase=UPDATE_IDLE;return tru
 static void home_menu_protect(void){++protected_home;}
 static void audio_play(int c){cue=c;}
 static bool start_network(bool *ac){*ac=true;return link_success;}
-static size_t ui_update_full_limit(const void *p){(void)p;return 12;}
+static void ui_update_notes_reset(void){}
+#define ui_update_notes_step(v,d) do{if((d)<0&&(v)->update_scroll)--(v)->update_scroll;else if((d)>0&&(v)->update_scroll<12)++(v)->update_scroll;}while(0)
 bool update_restart_supported(void){return restart_supported;}
 bool update_is_recovery(void){return false;}
 void update_recovery_authorize(void){}

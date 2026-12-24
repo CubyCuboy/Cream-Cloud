@@ -89,8 +89,8 @@ int main(void){
  v.k=SC_FILES;draw_test(&v,(Rect){36,223,765,164},4,4,false);
  v.k=SC_DOCK_PEER;draw_test(&v,(Rect){37,106,775,257},2,9,false);
  v.k=SC_ROCKOLA;draw_test(&v,(Rect){102,149,634,234},5,30,false);
- v.k=SC_NOTES_FULL;draw_test(&v,(Rect){92,116,597,256},5,12,false);
- assert(!ui_scroll_handle_at(&v,740,152)&&!ui_scroll_handle_at(&v,740,331)); /* both physical arrow buttons untouched */
+ v.k=SC_NOTES_FULL;draw_test(&v,(Rect){92,116,597,230},5,12,false);
+ assert(!ui_scroll_handle_at(&v,740,152)&&!ui_scroll_handle_at(&v,740,305)); /* both physical arrow buttons untouched */
  assert(sc_track(v.k,&sc_z[v.k].r).x==740);
  v.k=SC_ACCOUNTS;draw_test(&v,(Rect){169,140,669,251},4,12,true);
  v.k=SC_ALERTS;draw_test(&v,(Rect){50,90,757,240},4,14,false);

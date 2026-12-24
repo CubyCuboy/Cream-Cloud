@@ -2015,8 +2015,9 @@ static const Rect update_ready_return={174,290,506,46},update_ready_restart={440
 static const Rect update_ready_menu_choice={174,290,250,46};
 static const Rect update_notes_open={24,326,806,74};
 static const Rect update_reader_installed={290,393,191,41},update_reader_new={491,393,230,41};
-static const Rect update_reader={63,32,728,416},update_reader_up={721,111,43,41},update_reader_down={721,331,43,41};
-static const Rect update_reader_body={92,116,597,256};
+static const Rect update_reader={63,32,728,416},update_reader_up={721,111,43,41},update_reader_down={721,305,43,41};
+static const Rect update_reader_body={92,116,597,230};
+static const Rect update_reader_range={477,367,284,20};
 static const Rect update_reader_back={89,393,183,41};
 static const Rect update_card={24,155,806,161};
 static const Rect update_confirm_panel={74,61,706,360};
@@ -2089,8 +2090,10 @@ static int update_page_touch(const UiView *view,int x,int y)
         if(contains(update_reader_back,x,y))return UI_BACK;
         if(contains(update_reader_installed,x,y))return UI_UPDATE_NOTES_INSTALLED;
         if((update_view()->version[0]||update_view()->notes[0])&&update_view()->phase!=UPDATE_CURRENT&&contains(update_reader_new,x,y))return UI_UPDATE_NOTES_FULL;
-        if(contains(update_reader_up,x,y))return UI_UPDATE_NOTES_UP;
-        if(contains(update_reader_down,x,y))return UI_UPDATE_NOTES_DOWN;
+        if(ui_update_full_limit(view)){
+            if(contains(update_reader_up,x,y))return UI_UPDATE_NOTES_UP;
+            if(contains(update_reader_down,x,y))return UI_UPDATE_NOTES_DOWN;
+        }
         return UI_NONE;
     }
     if(view->update_confirm) {
@@ -6291,6 +6294,19 @@ static void draw_update_settings(const UiView *view)
 /* Foreground only: all coordinates are actual screen pixels regardless of
  * rail width. The notes' measure, scroll clip, gutter and footer never share
  * pixels, even while a partial row follows a finger. */
+static void update_reader_tab(Rect r,CcTextId id,bool chosen,bool selected_release)
+{
+    if(!render_wiimote){shortcut_state_id(r,id,chosen);return;}
+    /* Wii Remote really does have left/right navigation in this reader. Its
+     * hint must match that physical mapping, rather than an unavailable L/R. */
+    const PadButton key=selected_release?PAD_RIGHT:PAD_LEFT;
+    const int key_w=pad_width(key),text_x=r.x+key_w+21;
+    const char *description=cc_text(id);
+    if(description[0]&&description[1]==' '&&description[2]==' ')description+=3;
+    glossy_button_state(r,chosen);
+    draw_pad_button(r.x+10,r.y+(r.h-22)/2,key,pad_colors(chosen));
+    fit_label(text_x,r.y+(r.h-14)/2,r.x+r.w-text_x-10,2,ink,description);
+}
 static void draw_update_sheet(const UiView *view)
 {
     const UpdateView *update=update_view();const int step=update_notes_pitch();
@@ -6309,6 +6325,7 @@ static void draw_update_sheet(const UiView *view)
             cloud_line(line,update_notes_cache.text+update_notes_cache.offset[first+i],UPDATE_NOTES_WIDTH,1);
             cloud_top_label(body.x,body.y+(int)i*step-sc_diff,body.w,1,ink,line);
         }
+        const bool partial=sc_diff!=0;
         sc_close();
         if(max){
             glossy_button_state(update_reader_up,first>0);
@@ -6316,14 +6333,15 @@ static void draw_update_sheet(const UiView *view)
             draw_pad_button(update_reader_up.x+10,update_reader_up.y+8,PAD_UP,pad_colors(false));
             draw_pad_button(update_reader_down.x+10,update_reader_down.y+8,PAD_DOWN,pad_colors(false));
         }
-        pill((Rect){89,383,671,2},1,border);
+        pill((Rect){89,358,671,2},1,border);
         shortcut_id(update_reader_back,CC_TX_B_BACK_0206);
-        shortcut_state_id(update_reader_installed,CC_TX_UP_NOTE_CURRENT,view->update_notes_current);
+        update_reader_tab(update_reader_installed,CC_TX_UP_NOTE_CURRENT,view->update_notes_current,false);
         if((update->version[0]||update->notes[0])&&update->phase!=UPDATE_CURRENT)
-            shortcut_state_id(update_reader_new,CC_TX_UP_NOTE_SELECTED,!view->update_notes_current);
-        char range[80];const size_t last=first+rows<update_notes_cache.count?first+rows:update_notes_cache.count;
+            update_reader_tab(update_reader_new,CC_TX_UP_NOTE_SELECTED,!view->update_notes_current,true);
+        char range[80];const size_t shown=first+rows+partial;
+        const size_t last=shown<update_notes_cache.count?shown:update_notes_cache.count;
         if(last){snprintf(range,sizeof(range),cc_text(CC_TX_LINES_U_U_OF_U_0588),(unsigned)first+1,(unsigned)last,(unsigned)update_notes_cache.count);
-            fit_label(294,410,458,1,muted,range);}
+            fit_label(update_reader_range.x,update_reader_range.y,update_reader_range.w,1,muted,range);}
         return;
     }
     card(update_confirm_panel,accent,cream);
@@ -15825,6 +15843,7 @@ static int sc_context(const UiView *v){
   case SC_HISTORY:return (int)(v->activity_tab+8*v->activity_state_filter+(v->activity_device_filter[0]?(activity_peer_hash(0,v->activity_device_filter)&0x3fffffff):0));
   case SC_SAVES:return ui_saved_grid_active(v)+2*(int)saves_location_filter()+8*(int)saves_date_filter();
   case SC_CLOUD:return (int)v->cloud_location;
+  case SC_NOTES_FULL:return v->update_notes_current?0:1+(int)update_view()->release_index;
   default:return (int)v->settings_page;
  }
 }
@@ -15971,6 +15990,42 @@ bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
   if(row!=v->connection_selected){v->connection_selected=row;v->lan_action=0;return true;}
  }
  return false;
+}
+/* Physical note scrolling shares the actual touch/IR viewport and its
+ * frame pacing. The initial key edge is still handled by update_input. */
+void ui_update_notes_reset(void){
+    if(sc_owner==SC_NOTES_FULL)sc_reset();
+    if(sc_nav.kind==SC_NOTES_FULL)sc_nav.active=false;
+    sc_notes_hold=(CcNotesHold){0};sc_notes_running=false;
+}
+void ui_update_notes_step(UiView *v,int direction){
+    const size_t limit=ui_update_full_limit(v);
+    if(sc_owner==SC_NOTES_FULL){
+        v->update_scroll=(size_t)(sc_pos()/sc_z[SC_NOTES_FULL].pitch);
+        sc_reset();
+    }
+    if(direction<0&&v->update_scroll)--v->update_scroll;
+    else if(direction>0&&v->update_scroll<limit)++v->update_scroll;
+}
+void ui_update_notes_hold(UiView *v,uint64_t ms,int source,int direction,bool pressed){
+    if(ui_update_sheet(v)!=1 || !sc_scrollable(SC_NOTES_FULL) ||
+       (sc_owner==SC_NOTES_FULL&&sc_pointer)){
+        sc_notes_hold=(CcNotesHold){0};sc_notes_running=false;return;
+    }
+    ScZone *z=&sc_z[SC_NOTES_FULL];
+    float delta=cc_notes_hold_tick(&sc_notes_hold,ms,source,direction,pressed,z->pitch);
+    if(!delta){sc_notes_running=false;return;}
+    const float limit=(float)(z->count-z->visible)*z->pitch;
+    if(sc_owner!=SC_NOTES_FULL || sc_key!=sc_context(v)){
+        sc_reset();sc_owner=SC_NOTES_FULL;sc_key=sc_context(v);
+        sc_pan=(KineticScroll){.p=(float)z->base*z->pitch,.limit=limit};
+        sc_output_px=sc_pos();
+    }
+    if(sc_follow_owned){sc_follow=(CcScrollFollow){0};sc_follow_owned=false;}
+    sc_pan.v=0;sc_pan.limit=limit;
+    sc_pan.p=ks_clamp(sc_pan.p+delta,limit);
+    sc_notes_running=sc_pos()!=sc_output_px;
+    v->update_scroll=(size_t)(sc_pos()/z->pitch);
 }
 /* Debug has a bounded event window. Resolve it after BOTH touch/IR paths
  * and after the recorder's newest snapshot, immediately before painting.

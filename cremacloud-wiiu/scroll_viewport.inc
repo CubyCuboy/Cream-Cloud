@@ -2,6 +2,7 @@
  * hit-testing all use the same window. Registration occurs while drawing;
  * counts are never polled in the idle loop. Scrollers do not allocate. */
 #include "kinetic_scroll.h"
+#include "notes_hold.h"
 enum { SC_NONE,SC_DOCK_SUM,SC_DOCK_PEER,SC_DOCK_TX,SC_ALERTS,SC_SETTINGS,
  SC_GALLERY,SC_SAVES,SC_ACCOUNTS,SC_CLOUD,SC_MUSIC_PICK,SC_MUSIC_LIB,
  SC_ROCKOLA,SC_PRIVACY,SC_FILES,SC_NOTES,SC_NOTES_FULL,SC_HISTORY,SC_ISSUES,
@@ -12,6 +13,7 @@ static int sc_owner,sc_key,sc_pointer,sc_paint,sc_diff,sc_extra,sc_hit,sc_output
 static uint64_t sc_deadline30; /* shared phase, period is measured 30/60Hz */
 static CcScrollPacing sc_pacing;
 static CcScrollFollow sc_follow;static bool sc_follow_owned;
+static CcNotesHold sc_notes_hold;static bool sc_notes_running;
 static struct {int kind,key;ScZone zone;float from;uint64_t ms;bool active;} sc_nav;
 static uint64_t sc_sound_at;static bool sc_sound_played;
 static size_t sc_hit_first,sc_mapped_base;
@@ -40,7 +42,7 @@ static Rect sc_track(int k,const Rect *r){
   case SC_QUEUE:x=808;break;
   case SC_FILES:x=809;break;
   case SC_ROCKOLA:x=743;break;
-  case SC_NOTES_FULL:x=740;y=158;h=167;break; /* between the two real scroll buttons */
+  case SC_NOTES_FULL:x=740;y=158;h=141;break; /* between the two real scroll buttons */
   case SC_DEBUG:x=r->x+r->w+10;break;
   default:break;
  }
@@ -173,7 +175,7 @@ static void sc_close(void){
  sc_paint=0;sc_extra=sc_diff=0;sc_clip=(Rect){0,0,WIDTH,HEIGHT};}
 static bool sc_point(int x,int y){return x>=sc_clip.x && y>=sc_clip.y && x<sc_clip.x+sc_clip.w && y<sc_clip.y+sc_clip.h;}
 static void sc_reset(void){if(sc_pointer&&sc_pan.down)sc_revoked|=sc_bit(sc_pointer);sc_rail=false;sc_owner=0;sc_pointer=0;sc_deadline30=0;sc_pan=(KineticScroll){0};
- sc_follow=(CcScrollFollow){0};sc_follow_owned=false;sc_nav.active=false;sc_pacing=(CcScrollPacing){0};}
+ sc_follow=(CcScrollFollow){0};sc_follow_owned=false;sc_nav.active=false;sc_notes_running=false;sc_pacing=(CcScrollPacing){0};}
 static int sc_gesture_type(int kind){return kind>0 && kind<SC_TOTAL;}
 bool ui_scroll_at(const UiView *v,int x,int y){
  int k=sc_scope(v);if(!sc_scrollable(k))return false;
@@ -202,6 +204,7 @@ bool ui_scroll_lock_pointer(int pointer,int *x,int *y){
 }
 static bool sc_press(const UiView *v,int pointer,int x,int y,uint64_t ms){
  int k=sc_scope(v);unsigned bit=sc_bit(pointer);
+ if(k==SC_NOTES_FULL){sc_notes_hold=(CcNotesHold){0};sc_notes_running=false;}
  if(!bit)return false;
  sc_revoked&=~bit; /* only a fresh press from this source clears its own revoked release */
  if(!ui_scroll_at(v,x,y))return false;
@@ -269,7 +272,7 @@ bool ui_scroll_release(int id,uint64_t ms,bool reduce){
  bool used=ks_release(&sc_pan,ms,reduce);return used;
 }
 void ui_scroll_abort(int id){if(sc_pointer==id){sc_revoked|=sc_bit(id);sc_pointer=0;sc_rail=false;sc_pan.down=false;sc_pan.v=0;}}
-static bool sc_moving(void){return sc_follow.active||(sc_pan.drag&&sc_pan.down) || (!sc_pan.down&&sc_pan.v!=0);}
+static bool sc_moving(void){return sc_notes_running||sc_follow.active||(sc_pan.drag&&sc_pan.down) || (!sc_pan.down&&sc_pan.v!=0);}
 static size_t sc_reveal_target(size_t old,const ScZone *z){
  size_t base=(size_t)(sc_pos()/z->pitch)*z->per;
  size_t end=base+(size_t)z->per*z->visible;

@@ -73,6 +73,13 @@ static int cloud_measure(const char *s,int size){
     return width;
 }
 size_t ui_update_full_limit(const UiView *v);
+static void ui_update_notes_reset(void){}
+static void ui_update_notes_step(UiView *v,int d){size_t max=ui_update_full_limit(v);if(d<0&&v->update_scroll)--v->update_scroll;else if(d>0&&v->update_scroll<max)++v->update_scroll;}
+static void ui_update_notes_hold(UiView *v,uint64_t ms,int source,int d,bool press){(void)v;(void)ms;(void)source;(void)d;(void)press;}
+enum {CC_PAD_GAMEPAD=0, REST_INPUT_STALE_MS=350};
+static int active_controller_channel=-1,active_controller_kind=CC_PAD_GAMEPAD;
+static uint64_t external_seen[4],scroll_now;
+static uint32_t external_note_held[4],gamepad_note_held;
 const char *update_installed_notes(void){return "installed notes\nkeep original";}
 bool update_restart_supported(void){return restart_supported;}
 bool update_is_recovery(void){return false;}
@@ -116,6 +123,12 @@ int main(void){
     assert(disjoint(update_reader_body,update_reader_back)&&disjoint(update_reader_body,update_reader_up)&&disjoint(update_reader_body,update_reader_down));
     assert(update_reader.x*2+update_reader.w==854 && update_confirm_panel.x*2+update_confirm_panel.w==854);
     assert(update_reader_body.w>=UPDATE_NOTES_WIDTH && update_reader_back.y>update_reader_body.y+update_reader_body.h);
+    Rect footer[]={update_reader_back,update_reader_installed,update_reader_new,update_reader_range};
+    for(unsigned i=0;i<4;++i){
+        assert(disjoint(footer[i],update_reader_body)&&disjoint(footer[i],update_reader_up)&&disjoint(footer[i],update_reader_down));
+        assert(contains(update_reader,footer[i].x,footer[i].y)&&contains(update_reader,footer[i].x+footer[i].w-1,footer[i].y+footer[i].h-1));
+        for(unsigned j=i+1;j<4;++j)assert(disjoint(footer[i],footer[j]));
+    }
     assert(update_confirm_panel.w>=700&&update_confirm_cancel.h>=48&&update_confirm_ok.w>=340);
     assert(disjoint(update_ready_menu_choice,update_ready_restart));
     assert(disjoint(update_version_prev,update_back)&&disjoint(update_version_next,update_primary_button));
@@ -138,6 +151,9 @@ int main(void){
     assert(update_input(tap(update_reader_installed),0,&network,&ac,false)&&view.update_notes_current);
     ui_update_full_limit(&view);
     assert(!strcmp(update_notes_cache.raw,update_installed_notes()));
+    assert(tap(update_reader_up)==UI_NONE&&tap(update_reader_down)==UI_NONE);
+    assert(update_input(UI_NONE,VPAD_BUTTON_RIGHT,&network,&ac,false)&&!view.update_notes_current);
+    assert(update_input(UI_NONE,VPAD_BUTTON_LEFT,&network,&ac,false)&&view.update_notes_current);
     assert(update_input(UI_BACK,0,&network,&ac,false)&&!view.update_notes_full);
     assert(tap(update_notes_open)==UI_UPDATE_NOTES_FULL && update_input(tap(update_notes_open),0,&network,&ac,false));
     assert(view.update_notes_full && update_input(UI_NONE,VPAD_BUTTON_X,&network,&ac,false) && !view.update_notes_full);
