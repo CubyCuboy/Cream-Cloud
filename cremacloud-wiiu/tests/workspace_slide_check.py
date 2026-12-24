@@ -7,7 +7,7 @@ def cut(s,a,b):
     i=s.index(a);return s[i:s.index(b,i+len(a))]
 route=cut(u,'static int workspace_scene_route(', 'static bool cloud_entrance_safe(')
 handler=cut(m,'        int rail=ui_workspace_section(&view);','        if (!view.resting && !view.music_remove')
-composite=cut(u,'    if(transition_local==3 || transition_local==4){','    if(transition_local==10){')
+composite=cut(u,'    if(transition_local==3 || transition_local==4 || transition_local==CLOUD_ENTRANCE_TRANSITION){','    if(transition_local==10){')
 assert 'if(view->workspace_nav)return 10000u+' not in u
 assert 'saves_filter_busy()) return 13' not in u
 assert 'workspace_painted_drawer==drawer_now&&workspace_painted_rail==rail_motion.px' in u
@@ -15,7 +15,7 @@ assert 'const bool retain=workspace_safe&&workspace_same&&same_route;' in u
 assert 'workspace_entry_pending=cloud_entry_pending=false' in u
 assert 'const bool interrupt=(workspace_inflight||cloud_inflight)&&redraw&&!same_route&&workspace_safe&&workspace_same;' in u
 assert 'ws_freeze_slide(workspace_previous,canvas,WIDTH,zone,transition_direction,workspace_presented_elapsed)' in u
-assert 'ws_freeze_dissolve(workspace_previous,canvas,WIDTH,zone,cloud_entrance_old_alpha(workspace_presented_elapsed))' in u
+assert 'if(transition_local==3 || transition_local==4 || transition_local==CLOUD_ENTRANCE_TRANSITION)' in u
 assert '&& !workspace_settled;' in u
 assert 'if(cloud_entry_started||workspace_entry_started)transition_start=OSGetSystemTime();' in u
 assert 'body_moving?0:draw_motions(renderer,start)' in u
@@ -131,8 +131,13 @@ int main(void){
        expect_copy(base,third,f,z);ws_freeze_slide(old,third,W,z,-direction,89);
        assert(!memcmp(old,expected,sizeof(old)));
      }
-     /* Cloud's single native-size dissolve can be interrupted as well.
-        No blended pixels from the old rail/grip bleed into the page. */
+     /* Cloud entry uses the very same slices and the distinct transition
+        ID. Cover every endpoint without a second dissolve/placeholder. */
+     transition_local=CLOUD_ENTRANCE_TRANSITION;transition_direction=1;
+     assert(CLOUD_ENTRANCE_TRANSITION!=12);
+     assert(compose(100)==3&&src[1].x==z.x&&dst[2].x==z.x);
+     transition_local=3;
+     /* Dissolve utility remains valid for Gallery's genuine content fade. */
      for(int i=0;i<W*H;i++){old[i]=0x000000ff;fresh[i]=0xffffffff;}
      ws_freeze_dissolve(old,fresh,W,z,128);
      for(int y=0;y<H;y++)for(int x=0;x<W;x++)
@@ -148,7 +153,7 @@ int main(void){
  assert(!ws_repaint(true,true,true,70,WS_SLIDE_MS,true,&pending)&&pending);
  assert(ws_repaint(true,true,false,80,WS_SLIDE_MS,false,&pending)&&!pending);
  assert(ws_elapsed(100,120,WS_SLIDE_MS)==0);
- puts("Real rail activation and both native compositor layouts: directions, exact source/destination coverage, A->B->A/C interruption, Cloud blend retarget, deferred refresh and clock bounds passed.");
+ puts("Real rail activation and both native compositor layouts: directions, exact source/destination coverage, A->B->A/C interruption, Cloud route retarget, deferred refresh and clock bounds passed.");
 }
 """
 with tempfile.TemporaryDirectory() as d:

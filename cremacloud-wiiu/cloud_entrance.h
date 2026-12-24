@@ -3,7 +3,7 @@
 
 /* The requested Cloud workspace is one scene while Drive resolves its actual
  * page, list and account data. These IDs are independent of backend pages. */
-enum { CLOUD_WORKSPACE_SCENE=57, CLOUD_ENTRANCE_TRANSITION=12, CLOUD_ENTRANCE_MS=220 };
+enum { CLOUD_WORKSPACE_SCENE=57, CLOUD_ENTRANCE_TRANSITION=13, CLOUD_ENTRANCE_MS=220 };
 enum { CLOUD_SKELETON_LIMIT=24 };
 
 static inline bool cloud_workspace_scene(bool workspace,bool blocked,bool detail,bool listing)

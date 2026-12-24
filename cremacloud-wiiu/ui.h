@@ -366,6 +366,8 @@ enum { UI_CREDIT_PREVIOUS=-1250, UI_CREDIT_NEXT=-1251, UI_CREDIT_SECTION_NEXT=-1
 enum { UI_SETTINGS_SCROLL_UP=-680, UI_SETTINGS_SCROLL_DOWN=-681 };
 void ui_settings_scroll(UiView *v,int direction);
 void ui_settings_reveal(UiView *v);
+bool ui_settings_root_action(size_t id);
+void ui_setup_scroll_sync(UiView *v);
 size_t ui_settings_move(unsigned page,size_t current,int dx,int dy);
 bool ui_toggle_notch_setting(const char *mount,unsigned setting);
 bool ui_dock_allows_expansion(void);

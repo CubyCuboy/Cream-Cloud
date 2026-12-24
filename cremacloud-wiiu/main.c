@@ -9,6 +9,7 @@
 #include "ui.h"
 #include "wiimote_drawer.h"
 #include "lan_screen_input.h"
+#include "navigation_repeat.h"
 #include "gallery_focus.h"
 #include "localization.h"
 #include "gesture_swipe.h"
@@ -616,6 +617,15 @@ static CcBattery gamepad_battery,external_battery[4];
 static uint64_t gamepad_seen,external_seen[4],external_battery_poll[4];
 static uint32_t external_note_held[4],gamepad_note_held;
 static bool gamepad_notes_hold_fenced;
+static NavRepeat gamepad_nav_repeat,setup_nav_repeat,external_nav_repeat[4];
+static bool nav_repeat_allowed(const UiView *v){
+    if(v->update_notes_full||v->update_layer||v->gallery_full||v->media_detail||v->drop_plan||v->delete_dialog||v->offer_open)
+        return false;
+    return v->setup.active||v->settings_open||v->workspace_nav||v->cloud_workspace||v->connections_open||
+        v->saved||v->gallery||v->files_open||v->history||v->sent_open||v->issues_open||
+        v->queue_open||v->alerts_modal||(v->resting&&v->rest_rockola)||v->transfer.page!=TRANSFER_NONE;
+}
+
 static CcRumble remote_rumble;
 static int rumble_channel=-1;
 static bool rumble_motor;
@@ -770,7 +780,7 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
         }
         last_read[channel]=now;
         if(pad.error!=WPAD_ERROR_NONE) {
-            external_note_held[channel]=0;
+            external_note_held[channel]=0;external_nav_repeat[channel]=(NavRepeat){0};
             (void)wiimote_pointer_read(track,now,false,0,0,false,false);
             if(pad.error==WPAD_ERROR_NO_CONTROLLER) {
                 ir_enabled[channel]=false;
@@ -883,9 +893,25 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
             if (in & WPAD_PRO_BUTTON_R) buttons |= VPAD_BUTTON_R;
             const uint32_t reserved = WPAD_PRO_BUTTON_L | WPAD_PRO_BUTTON_DOWN | WPAD_PRO_BUTTON_MINUS;
             if ((held & reserved) == reserved){buttons &= ~(VPAD_BUTTON_L | VPAD_BUTTON_DOWN | VPAD_BUTTON_MINUS);external_note_held[channel]=0;}
+            const uint32_t hn=(held&~released);
+            const uint32_t proheld=(hn&WPAD_PRO_BUTTON_UP?VPAD_BUTTON_UP:0)|(hn&WPAD_PRO_BUTTON_DOWN?VPAD_BUTTON_DOWN:0)|
+                (hn&WPAD_PRO_BUTTON_LEFT?VPAD_BUTTON_LEFT:0)|(hn&WPAD_PRO_BUTTON_RIGHT?VPAD_BUTTON_RIGHT:0);
+            const uint32_t repeat_mask=layout->setup.active?(VPAD_BUTTON_UP|VPAD_BUTTON_DOWN):UINT32_MAX;
+            if((held&reserved)!=reserved)buttons|=nav_repeat(&external_nav_repeat[channel],(proheld?proheld:previous_stick[channel])&repeat_mask,
+                buttons&~before_buttons,now,nav_repeat_allowed(layout));
             if(in || before_buttons!=buttons || (released&WPAD_PRO_BUTTON_PLUS))external_action_channel=channel;
         } else if(remote) {
             uint32_t in = pad.trigger;
+            const uint32_t physical=pad.hold&~pad.release;
+            const uint32_t remoteheld=(physical&WPAD_BUTTON_UP?VPAD_BUTTON_UP:0)|(physical&WPAD_BUTTON_DOWN?VPAD_BUTTON_DOWN:0)|
+                (physical&WPAD_BUTTON_LEFT?VPAD_BUTTON_LEFT:0)|(physical&WPAD_BUTTON_RIGHT?VPAD_BUTTON_RIGHT:0);
+            const uint32_t remoteedge=(in&WPAD_BUTTON_UP?VPAD_BUTTON_UP:0)|(in&WPAD_BUTTON_DOWN?VPAD_BUTTON_DOWN:0)|
+                (in&WPAD_BUTTON_LEFT?VPAD_BUTTON_LEFT:0)|(in&WPAD_BUTTON_RIGHT?VPAD_BUTTON_RIGHT:0);
+            const uint32_t repeat_mask=layout->setup.active?(VPAD_BUTTON_UP|VPAD_BUTTON_DOWN):UINT32_MAX;
+            const uint32_t repeat=nav_repeat(&external_nav_repeat[channel],remoteheld&repeat_mask,remoteedge,now,
+                nav_repeat_allowed(layout)&&!track->grab.blocked&&!remote_drawer.consumed);
+            buttons|=repeat;if(repeat)external_action_channel=channel;
+
             if (in & WPAD_BUTTON_LEFT) buttons |= layout->setup.active?VPAD_BUTTON_L:VPAD_BUTTON_LEFT;
             if (in & WPAD_BUTTON_RIGHT) buttons |= layout->setup.active?VPAD_BUTTON_R:VPAD_BUTTON_RIGHT;
             if (in & WPAD_BUTTON_UP) buttons |= VPAD_BUTTON_UP;
@@ -3075,32 +3101,12 @@ int main(int argc, char **argv)
             gamepad_stick=stick_navigation(pad.leftStick.x,pad.leftStick.y,&previous_vpad_stick);
             buttons|=pad.trigger|gamepad_stick;
             const uint32_t aroma_combo = VPAD_BUTTON_L | VPAD_BUTTON_DOWN | VPAD_BUTTON_MINUS;
-            static OSTime down_repeat,nav_repeat;
-            static uint32_t last_nav_hold;
             OSTime input_now = OSGetSystemTime();
             const uint32_t arrows=VPAD_BUTTON_UP|VPAD_BUTTON_DOWN|VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT;
-            const bool peer_arrows=view.connections_open||(view.queue_open&&view.dock_tab==DOCK_LINKS);
-            const bool repeat_arrows=view.settings_open||view.workspace_nav||view.cloud_workspace||ui_saved_grid_active(&view)||peer_arrows;
-            if(repeat_arrows&&(!view.queue_open||peer_arrows)){
-                uint32_t held=pad.hold&arrows;
-                if(!held)held=previous_vpad_stick&arrows;
-                /* Physical note navigation has its own continuous hold path.
-                   Keep the first edge, not the generic 116 ms row repeats. */
-                if((view.update_notes_full||gamepad_notes_hold_fenced)&&(held&(VPAD_BUTTON_UP|VPAD_BUTTON_DOWN)))held=0;
-                if(held && (held&(held-1)))held=0;
-                if(held!=last_nav_hold){nav_repeat=input_now+OSMillisecondsToTicks(350);last_nav_hold=held;}
-                else if(held&&input_now>=nav_repeat){
-                    buttons|=held;
-                    nav_repeat=input_now+OSMillisecondsToTicks(116);
-                }
-                down_repeat=0;
-            } else if (!(pad.hold & VPAD_BUTTON_DOWN)) down_repeat = 0;
-            else if (pad.trigger & VPAD_BUTTON_DOWN) down_repeat = input_now + OSMillisecondsToTicks(350);
-            else if (down_repeat && input_now >= down_repeat) {
-                buttons |= VPAD_BUTTON_DOWN;
-                down_repeat = input_now + OSMillisecondsToTicks(105);
-            }
-            if(!repeat_arrows)last_nav_hold=0;
+            uint32_t held=(pad.hold&~pad.release)&arrows;
+            if(!held)held=previous_vpad_stick&arrows;
+            buttons|=nav_repeat(&gamepad_nav_repeat,held,buttons&arrows,
+                OSTicksToMilliseconds(input_now),nav_repeat_allowed(&view)&&!gamepad_notes_hold_fenced);
             /* Stick edges and held-D-pad repeats are synthesized after sc_keys.
              * Transfer focus from the actual scrolled viewport before stepping. */
             if((buttons&arrows)&&!(sc_keys&scroll_nav)&&ui_scroll_frame(&view,scroll_now,true))dirty=true;
@@ -5203,7 +5209,12 @@ int main(int argc, char **argv)
                     audio_preview_cue((SoundCue)(view.settings_selected-2));hit=UI_NONE;buttons=0;dirty=true;
                 }
             }
-            if (hit >= 0 && (size_t)hit < elements) view.settings_selected = (size_t)hit;
+            if(hit>=0){
+                const bool valid=!view.cache_page&&!view.settings_page?
+                    ui_settings_root_action((size_t)hit):(size_t)hit<elements;
+                if(valid)view.settings_selected=(size_t)hit;
+                else hit=UI_NONE;
+            }
             if(!view.cache_page && !view.settings_page && (hit==UI_SETTINGS_SCROLL_UP || hit==UI_SETTINGS_SCROLL_DOWN)) {
                 ui_settings_scroll(&view,hit==UI_SETTINGS_SCROLL_UP?-1:1);hit=UI_NONE;buttons=0;dirty=true;
             }
@@ -5273,6 +5284,7 @@ int main(int argc, char **argv)
                 } else if(view.cache_page==3 && index==1 && view.cache.ready && view.cache_expected){
                     home_menu_protect();cache_begin(true);audio_play(SOUND_START);
                 } else if(!view.settings_page && index==UI_SETUP_SETTINGS_TILE) {
+                    setup_nav_repeat=(NavRepeat){0};ui_scroll_abort(1);ui_scroll_abort(2);
                     view.setup=(SetupWizard){.active=true,.contact=touched,
                         .prefs=ui_setup_current(view.lan_private_ips,view.lan_live_status)};
                     view.settings_notice[0]=0;audio_play(SOUND_OPEN);

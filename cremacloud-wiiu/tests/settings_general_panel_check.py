@@ -68,6 +68,16 @@ int main(void){
         assert(settings_root_hit(r.x+r.w/2,p.y+p.h,pos)==UI_NONE);
     }
     assert(found==((1u<<13)-1u)-(1u<<10)); /* movements not a root tile */
+    for(unsigned action=0;action<13;++action)assert(ui_settings_root_action(action)==(action!=10));
+    assert(!ui_settings_root_action(13)&&ui_settings_root_action(UI_SETUP_SETTINGS_TILE));
+    /* ID 12 must be accepted even with exactly 12 root tiles, rather than
+       keeping the previously focused Debug action (ID 11). */
+    UiView entry={.settings_selected=UI_DEBUG_SETTINGS_TILE};
+    const unsigned slot=settings_slot(UI_SETUP_SETTINGS_TILE);
+    Rect tile=proto_settings_tile(slot);unsigned pos=settings_top(&(UiView){.settings_selected=UI_SETUP_SETTINGS_TILE});
+    int hit=settings_root_hit(tile.x+5,tile.y-(int)pos+5,pos);
+    if(hit>=0&&ui_settings_root_action((size_t)hit))entry.settings_selected=(size_t)hit;
+    assert(entry.settings_selected==UI_SETUP_SETTINGS_TILE);
     for(unsigned pos=0;pos<=SETTINGS_DOC_RANGE;pos++){
         for(unsigned i=0;i<12;i++){
             UiView v={.settings_selected=expected[i],.settings_top=pos};

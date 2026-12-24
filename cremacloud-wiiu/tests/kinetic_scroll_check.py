@@ -64,7 +64,8 @@ int main(void){
  assert(sc_open(v.k,viewport,120,3,2,0,50,6)==6);
  assert(sc_box((Rect){167,164,220,114}).y==124 && sc_extra==3);
  assert(!sc_point(167,163)&&!sc_point(167,398)&&sc_point(167,164));sc_close();
- int x=230,y=265;assert(sc_map(&v,&x,&y));assert(sc_index(6)==9&&y==185);
+ int x=230,y=265;assert(sc_map(&v,&x,&y));assert(sc_index(6)==6&&y==265);
+ sc_hit=0;sc_output_px=sc_pos();x=230;y=265;assert(sc_map(&v,&x,&y));assert(sc_index(6)==9&&y==185);
  sc_hit=0;assert(sc_reveal_target(49,&sc_z[v.k])<50);
  assert(ui_scroll_begin(&v,2,210,200,60));assert(!ui_scroll_drag(2,242,201,75));assert(!ui_scroll_release(2,82,false));
  assert(ui_scroll_begin(&v,2,210,205,100));

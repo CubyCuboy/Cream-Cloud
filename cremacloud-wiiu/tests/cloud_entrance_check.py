@@ -12,7 +12,7 @@ def fn(s,a):
 workspace=fn(ui,'static bool cloud_current_workspace(')+fn(ui,'static bool cloud_waiting_workspace(')
 paint=fn(ui,'static void cloud_skeleton_block(')
 batch=fn(ui,'static unsigned draw_cloud_skeletons(')
-blend=cut(ui,'    if(transition_local==CLOUD_ENTRANCE_TRANSITION){','    float t = (float)(duration - elapsed) / duration;')
+blend=cut(ui,'    if(transition_local==3 || transition_local==4 || transition_local==CLOUD_ENTRANCE_TRANSITION){','    if(transition_local==10){')
 library=cut(ui,'static void draw_cloud_library(','\nstatic ')
 page=fn(ui,'static int page_id(')
 assert 'if(cloud_current_workspace(view,drive))return CLOUD_WORKSPACE_SCENE;' in page
@@ -61,16 +61,17 @@ static void *appearance_material_palette(unsigned t,bool d,unsigned s){return NU
 static uint32_t appearance_skeleton(void*p,unsigned ms){return 0x444455ff+((ms%5)<<24);}
 static unsigned painted,groups,rects,copies;
 static SDL_Texture a={255,0},b={255,0};
-static SDL_Texture *copied[2];static unsigned copied_alpha[2];
+static SDL_Texture *copied[3];static SDL_Rect copied_src[3],copied_dst[3];static int transition_direction=1;
 static void pill(Rect r,int radius,uint32_t c){++painted;}
 static void SDL_SetRenderDrawColor(SDL_Renderer *r,unsigned a,unsigned b,unsigned c,unsigned d){}
 static void SDL_RenderFillRects(SDL_Renderer *r,const SDL_Rect *boxes,int n){
  ++groups;rects=(unsigned)n;for(int i=0;i<n;i++)assert(boxes[i].w>0&&boxes[i].h>0);
 }
 static void SDL_RenderCopy(SDL_Renderer *r,SDL_Texture *t,const SDL_Rect*src,const SDL_Rect*dst){
- assert(copies<2);
- if(copies==0){assert(!src&&!dst);} else if(workspace_transition_zone.w){assert(src&&dst&&src->x==workspace_transition_zone.x&&src->y==workspace_transition_zone.y&&src->w==workspace_transition_zone.w&&src->h==workspace_transition_zone.h&&memcmp(src,dst,sizeof(*src))==0);}else assert(!src&&!dst);
- copied[copies]=t;copied_alpha[copies++]=t->alpha;
+ assert(copies<3);
+ if(copies==0)assert(!src&&!dst);
+ else {assert(src&&dst);copied_src[copies]=*src;copied_dst[copies]=*dst;}
+ copied[copies++]=t;
 }
 static void SDL_GetTextureBlendMode(SDL_Texture*t,SDL_BlendMode*m){*m=t->blend;}
 static void SDL_GetTextureAlphaMod(SDL_Texture*t,Uint8*a){*a=t->alpha;}
@@ -105,8 +106,12 @@ int main(void){
  }
  assert(cloud_entrance_old_alpha(0)==255&&cloud_entrance_old_alpha(CLOUD_ENTRANCE_MS)==0);
  workspace_transition_zone=ws_zone(false,0,46,854,480);
- copies=0;assert(composite(100)==2&&copies==2&&copied[0]==&a&&copied[1]==&b);
- assert(copied_alpha[0]==255&&copied_alpha[1]==cloud_entrance_old_alpha(100)&&b.alpha==255&&b.blend==0);
+ assert(CLOUD_ENTRANCE_TRANSITION!=12);
+ copies=0;assert(composite(100)==3&&copies==3&&copied[0]==&a&&copied[1]==&b&&copied[2]==&a);
+ WsSlideFrame frame=ws_slide_frame(workspace_transition_zone,transition_direction,100);
+ assert(copied_dst[1].y==frame.old_dst.y&&copied_dst[2].y==frame.new_dst.y);
+ assert(copied_src[1].h+copied_src[2].h==workspace_transition_zone.h);
+ assert(copied_dst[1].y+copied_dst[1].h==copied_dst[2].y);
  for(unsigned i=0;i<16;++i)cloud_skeleton_block((Rect){100,100+i*5,40,8});
  assert(painted==16&&cloud_skeleton_count==16);
  transition_start=1;assert(!draw_cloud_skeletons(renderer,&v,100)&&!groups);
@@ -114,7 +119,7 @@ int main(void){
  compact_drawer=true;v.workspace_nav=true;assert(!draw_cloud_skeletons(renderer,&v,300)&&groups==1);
  v.workspace_nav=false;v.alerts_modal=true;assert(!draw_cloud_skeletons(renderer,&v,400)&&groups==1);
  v.alerts_modal=false;notch_options=NOTCH_REDUCE_MOTION;assert(!draw_cloud_skeletons(renderer,&v,500)&&groups==1);
- puts("Cloud: stable requested workspace, single two-texture workspace entrance, one batch of all 16 skeleton shapes, deferred repaint and modal fences.");
+ puts("Cloud: stable requested workspace, single two-texture vertical workspace entrance, one batch of all 16 skeleton shapes, deferred repaint and modal fences.");
 }
 """
 with tempfile.TemporaryDirectory() as td:

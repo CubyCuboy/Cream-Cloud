@@ -69,3 +69,6 @@ assert 'fit_label(' not in screen and 'font_display_text' not in screen and 'clo
 assert 'shared_palette_tile' in screen and 'shared_language_tile' in screen
 assert 'Rect r=setup_box(w,i)' in screen and 'contains(r,x,y)' in screen and 'setup_control_visible(r)' in screen
 print('Setup layout: all 12 first-run/settings flows, hit targets, footer focus/order and complete ES/EN control labels passed.')
+
+assert "r.y+r.h>111&&r.y<391" in screen
+assert "sc_open(SC_SETUP" in screen and "sc_close();" in screen

@@ -134,7 +134,7 @@ int main(void) {
         assert(f==2 && sc_extra==2 && sc_clip.x==169);
         Rect upper=sc_box(save_grid_card(0)),lower=sc_box(save_grid_card(1));
         assert(upper.x==169-26 && lower.x==upper.x && lower.y==266 && upper.y==140);
-        assert(!sc_point(168,150) && !sc_point(838,150));sc_close();
+        assert(!sc_point(168,150) && !sc_point(838,150));sc_close();sc_output_px=sc_pos();
         for(int row=0;row<2;++row) {
             int x=171,y=179+126*row;
             assert(sc_map(&v,&x,&y));assert(saved_library_hit(&v,29,x,y)==2+row);sc_hit=0;
@@ -145,7 +145,7 @@ int main(void) {
         assert(ui_scroll_saved_page(&selected,29,1) && selected%2==1 && sc_pos()==810);
         assert(ui_scroll_saved_page(&selected,29,1) && sc_pos()==1008 && selected<29);
         assert(!saved_grid_has_page(selected,29,1) && saved_grid_has_page(selected,29,-1));
-        int x=169+5*112+4,y=270;assert(sc_map(&v,&x,&y));assert(saved_library_hit(&v,29,x,y)==UI_NONE);sc_hit=0;
+        sc_output_px=sc_pos();int x=169+5*112+4,y=270;assert(sc_map(&v,&x,&y));assert(saved_library_hit(&v,29,x,y)==UI_NONE);sc_hit=0;
         assert(ui_scroll_saved_page(&selected,29,-1) && sc_pos()==336);
     }
     sc_reset();sc_open(SC_SAVES,shelf,112,2,6,1,13,save_grid_view_first(12,13));sc_close();

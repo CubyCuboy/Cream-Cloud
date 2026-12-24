@@ -89,7 +89,13 @@ int main(void){
  /* Long jumps, existing shelves and topology skip the follow instead of
     forcing a costly multi-page animation. */
  sc_nav_capture(&v,810,0);sc_open(v.k,r,1,1,280,0,901,620);sc_close();assert(!sc_owner);
- v.k=SC_GALLERY;sc_open(v.k,r,120,3,2,0,60,0);sc_close();sc_nav_capture(&v,820,-1.f);assert(!sc_nav.active);
+ v.k=SC_GALLERY;sc_open(v.k,r,120,3,2,0,60,0);sc_close();
+ sc_nav_capture(&v,820,-1.f);assert(sc_nav.active);
+ sc_open(v.k,r,120,3,2,0,60,3);sc_close();
+ assert(sc_follow_owned&&sc_follow.active&&sc_follow.to==120);
+ sc_pan.p=cc_scroll_follow_at(&sc_follow,880);assert(sc_pos()>0&&sc_pos()<120);
+ sc_reset();
+ v.k=SC_SAVES;sc_open(v.k,r,120,3,2,1,60,0);sc_close();sc_nav_capture(&v,900,-1.f);assert(!sc_nav.active);
  /* One quiet feedback per distance and interval, not per pixel/audio lock. */
  v.k=SC_SETTINGS_OTHER;sc_open(v.k,r,1,1,280,0,900,0);sc_close();
  sounds=0;sc_sound_played=false;

@@ -6,7 +6,7 @@
 enum { SC_NONE,SC_DOCK_SUM,SC_DOCK_PEER,SC_DOCK_TX,SC_ALERTS,SC_SETTINGS,
  SC_GALLERY,SC_SAVES,SC_ACCOUNTS,SC_CLOUD,SC_MUSIC_PICK,SC_MUSIC_LIB,
  SC_ROCKOLA,SC_PRIVACY,SC_FILES,SC_NOTES,SC_NOTES_FULL,SC_HISTORY,SC_ISSUES,
- SC_SETTINGS_OTHER,SC_SAVE_LEGACY,SC_RECEIVED,SC_QUEUE,SC_DRIVE,SC_DRIVE_DETAIL,SC_DEVICES,SC_TARGETS,SC_APPEARANCE,SC_LAN_MAP,SC_INPUT_SETTINGS,SC_CONNECTION_SETTINGS,SC_CACHE_SETTINGS,SC_DEBUG,SC_TOTAL };
+ SC_SETTINGS_OTHER,SC_SAVE_LEGACY,SC_RECEIVED,SC_QUEUE,SC_DRIVE,SC_DRIVE_DETAIL,SC_DEVICES,SC_TARGETS,SC_APPEARANCE,SC_LAN_MAP,SC_INPUT_SETTINGS,SC_CONNECTION_SETTINGS,SC_CACHE_SETTINGS,SC_DEBUG,SC_SETUP,SC_SAVE_PREVIEW,SC_TOTAL };
 typedef struct {Rect r;int pitch,per,visible,horiz;size_t count,base;} ScZone;
 static ScZone sc_z[SC_TOTAL];static KineticScroll sc_pan;
 static int sc_owner,sc_key,sc_pointer,sc_paint,sc_diff,sc_extra,sc_hit,sc_output_px;
@@ -28,7 +28,9 @@ static float sc_rail_offset;
  * This used to paint a second rail alongside page-specific rails and could
  * grab a position the user was not pointing at (notably Notes and Rockola). */
 static Rect sc_track(int k,const Rect *r){
- if(sc_z[k].horiz){int y=r->y+r->h+2;if(y>HEIGHT-8)y=HEIGHT-8;return(Rect){r->x,y,r->w,5};}
+ if(sc_z[k].horiz){int y=r->y+r->h+2;if(y>HEIGHT-8)y=HEIGHT-8;
+    if(k==SC_SAVE_PREVIEW)return(Rect){r->x+52,395,r->w-104,5};
+    return(Rect){r->x,y,r->w,5};}
  int x=r->x+r->w+2,y=r->y,h=r->h;
  switch(k){
   case SC_DOCK_SUM:case SC_DOCK_PEER:case SC_DOCK_TX:x=815;break;
@@ -44,6 +46,7 @@ static Rect sc_track(int k,const Rect *r){
   case SC_ROCKOLA:x=743;break;
   case SC_NOTES_FULL:x=740;y=158;h=141;break; /* between the two real scroll buttons */
   case SC_DEBUG:x=r->x+r->w+10;break;
+  case SC_SETUP:x=817;break;
   default:break;
  }
  if(x>WIDTH-9)x=WIDTH-9;return(Rect){x,y,5,h};
@@ -98,9 +101,10 @@ static void sc_feedback(const ScZone *z,int before,int after,uint64_t ms){
  audio_scroll_step(z->horiz,delta);sc_sound_played=true;sc_sound_at=ms;
 }
 static bool sc_follow_kind(int k){
- /* The LAN topology pages atomically and Debug fetches a bounded row
-  * window. The three animated shelves already have their own transitions. */
- return k!=SC_LAN_MAP&&k!=SC_DEBUG&&k!=SC_SAVES&&k!=SC_ACCOUNTS&&k!=SC_GALLERY&&k!=SC_RECEIVED&&k!=SC_SAVE_LEGACY;
+ /* LAN topology and Debug keep their native discrete viewport; horizontal
+  * saved shelves have their own transitions. Vertical gallery lists use
+  * this same retargeting follow path, never the live video player. */
+ return k!=SC_LAN_MAP&&k!=SC_DEBUG&&k!=SC_SAVES&&k!=SC_ACCOUNTS&&k!=SC_SAVE_LEGACY;
 }
 static void sc_nav_capture(const UiView *v,uint64_t ms,float from){
  int k=sc_scope(v);
@@ -249,11 +253,11 @@ static bool sc_press(const UiView *v,int pointer,int x,int y,uint64_t ms){
  return true;
 }
 static bool sc_map(const UiView *v,int *x,int *y){
- int k=sc_owner;if(!sc_scrollable(k)||k==SC_LAN_MAP||k==SC_SETTINGS||k==SC_APPEARANCE||k==SC_INPUT_SETTINGS||k==SC_CACHE_SETTINGS||k==SC_CONNECTION_SETTINGS||k==SC_DEBUG||(k==SC_SETTINGS_OTHER&&sc_z[k].pitch==1)||sc_scope(v)!=k||sc_context(v)!=sc_key)return false; /* appearance uses continuous document-space targets */
+ int k=sc_owner;if(!sc_scrollable(k)||k==SC_LAN_MAP||k==SC_SETTINGS||k==SC_APPEARANCE||k==SC_INPUT_SETTINGS||k==SC_CACHE_SETTINGS||k==SC_CONNECTION_SETTINGS||k==SC_DEBUG||k==SC_SETUP||(k==SC_SETTINGS_OTHER&&sc_z[k].pitch==1)||sc_scope(v)!=k||sc_context(v)!=sc_key)return false; /* appearance uses continuous document-space targets */
  ScZone *z=&sc_z[k];Rect r=z->r;
  if(*x<r.x||*x>=r.x+r.w||*y<r.y||*y>=r.y+r.h)return false;
  int *along=z->horiz?x:y,start=z->horiz?r.x:r.y;
- int p=*along-start+sc_pos();
+ int p=*along-start+sc_output_px;
  sc_hit_first=(size_t)(p/z->pitch)*z->per;
  /* Empty trailing cells must map to NONE, never fall back to a different row. */
  *along=start+p%z->pitch;sc_hit=k;return true;

@@ -3,7 +3,7 @@ from pathlib import Path
 import os, shutil, subprocess, tempfile
 root=Path(__file__).resolve().parents[1]
 u=(root/'ui.c').read_text('utf8')
-start=u.index('    if(transition_local==6){',u.index('static unsigned copy_scene('))
+start=u.index('    if(transition_local==6 || transition_local==2){',u.index('static unsigned copy_scene('))
 copy=u[start:u.index('    if(transition_local==12)',start)]
 assert 'gallery_interrupt=gallery_inflight&&gallery_same&&last_focus!=media_now&&redraw' in u
 assert 'redraw=ws_repaint(gallery_inflight,gallery_same&&last_focus==media_now,gallery_same,' in u
@@ -13,6 +13,8 @@ assert 'gallery_painted_mode==view->gallery_pair_mode' in u
 assert 'ordinary_photo&&!dual_photo' in u and '!clip_now&&!was_clip_playing' in u
 assert 'transition_local==12?GS_REVEAL_MS:GS_SLIDE_MS' in u
 assert 'gallery_ready&&!gallery_painted_ready' in u
+assert 'context_interrupt=context_inflight&&context_changed&&redraw' in u
+assert 'kind==2?context_zone:gallery_zone' in u
 assert 'gallery_mini_placeholder(mini,item,media_thumbnail_pending(index))' in u
 assert 'pending?gallery_loading_label(item)' in u
 source=r"""
@@ -76,6 +78,7 @@ int main(void){
             assert(!memcmp(expect,old,sizeof(old)));
         }
     }
+    transition_local=2;gallery_transition_zone=(WsRect){167,95,673,385};transition_direction=1;assert(compose(90)==3);
     assert(gs_reveal_alpha(0)==255&&gs_reveal_alpha(GS_REVEAL_MS)==0);
     for(unsigned i=1;i<=GS_REVEAL_MS;i++)assert(gs_reveal_alpha(i)<=gs_reveal_alpha(i-1));
     puts("Gallery: native horizontal slices, exact retarget, 150ms ready reveal, video/dual guard.");

@@ -30,8 +30,11 @@ assert "saved_preview_change?7:" in transition
 assert "transition_local==7){Rect r=saved_display(saved_layout_frame)" in ui
 assert "view.settings_open && view.settings_page==UI_SAVE_LAYOUT_PAGE && !view.queue_open &&" in main
 preview_render = between(ui, "static void draw_saved_layout(", "enum { UPDATE_NOTES_WIDTH")
-assert "draw_saved_shelf_card(saved_layout_card(i,grid)" in preview_render and "draw_saved_shelf_heading(view,true)" in preview_render
+assert "draw_saved_shelf_card(sc_box(saved_layout_card(i,grid))" in preview_render and "draw_saved_shelf_heading(view,true)" in preview_render
 assert "if(applied) action_icon" in preview_render
+assert "sc_open(SC_SAVE_PREVIEW" in preview_render and "sc_close();" in preview_render
+assert "draw_saved_shelf_filters(view,true)" not in preview_render
+assert "if(preview)return;" in ui
 assert tx("12 juegos · 2 filas de 6") in preview_render and "draw_pad_button" in preview_render
 assert all(api not in preview_render for api in ("saves_game(", "audio_picker", "stat(", "fopen("))
 
@@ -67,6 +70,7 @@ static bool write_appearance(const char *mount) {
     return true;
 }
 static const char *WHBGetSdCardMountPath(void){return "<test>";}
+static size_t sc_index(size_t nominal){return nominal;}
 static bool contains(Rect r,int x,int y){return x>=r.x&&x<r.x+r.w&&y>=r.y&&y<r.y+r.h;}
 """ + declarations + "\n" + "\n".join(
     s for s in ui.splitlines() if s.startswith(("static const Rect saved_layout_", "static const Rect proto_settings_back="))
@@ -100,6 +104,8 @@ static void geometry(bool grid,unsigned count){
     }
 }
 int main(void) {
+    assert(saved_layout_carousel.w>=200&&saved_layout_grid.w>=200&&saved_layout_carousel.h>=48&&saved_layout_grid.h>=48);
+    assert(disjoint(saved_layout_carousel,saved_layout_grid));
     geometry(false,4);geometry(true,12);compact_drawer=true;geometry(false,4);geometry(true,12);compact_drawer=false;
     open_from_appearance();assert(model.settings_page==UI_SAVE_LAYOUT_PAGE && model.saved_preview_cursor==0);
     assert(!model.saved_preview_grid && !writes && tap(saved_layout_prev)==UI_NONE);

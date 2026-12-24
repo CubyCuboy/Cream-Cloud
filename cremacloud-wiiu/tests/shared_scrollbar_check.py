@@ -27,7 +27,10 @@ code=r"""
 typedef struct{int x,y,w,h;} Rect;
 typedef struct{bool visible;int x,y;} Pointer;
 typedef struct{bool accepted;int x,y;} TouchFx;
-typedef struct{int k,ctx;Pointer controller_pointer;TouchFx touch_fx;} UiView;
+typedef struct{int k,ctx;Pointer controller_pointer;TouchFx touch_fx;struct{bool active;struct{unsigned theme,dark,solid;} prefs;} setup;} UiView;
+typedef struct {uint32_t surface,outline,primary,text;} Palette;
+static const Palette staged_palette={0x223344ff,0x8899aaff,0x66aabbff,0xffffffff};
+static const Palette *appearance_material_palette(unsigned theme,bool dark,unsigned style){return &staged_palette;}
 typedef void SDL_Renderer;
 enum{WIDTH=854,HEIGHT=480};
 static const uint32_t border=0x796B61FF,accent=0x805436FF,ink=0x30231DFF,cream=0xFFFAF3FF;
@@ -82,6 +85,15 @@ static void draw_test(UiView *v,Rect r,int visible,int count,bool horizontal){
  assert(draw_shared_scroll(NULL,v)==3&&calls==3&&painted[1].rounded);v->touch_fx=(TouchFx){0};
 }
 int main(void){
+ UiView wizard={.k=SC_SETUP,.ctx=1};wizard.setup.active=true;
+ sc_open(SC_SETUP,(Rect){27,111,780,280},1,1,280,0,700,0);sc_close();calls=0;
+ assert(draw_shared_scroll((SDL_Renderer*)1,&wizard)==2&&painted[1].color==staged_palette.primary);
+ assert(ui_scroll_handle_at(&wizard,817,200));
+ assert(ui_scroll_begin(&wizard,2,817,200,10));assert(ui_scroll_drag(2,817,390,30));
+ assert(sc_pos()==420&&ui_scroll_release(2,40,true));sc_reset();
+ UiView preview={.k=SC_SAVE_PREVIEW,.ctx=1};draw_test(&preview,(Rect){169,140,669,251},4,18,true);
+ assert(sc_track(SC_SAVE_PREVIEW,&sc_z[SC_SAVE_PREVIEW].r).w==669-104);
+
  UiView v={SC_INPUT_SETTINGS,1};
  draw_test(&v,(Rect){168,145,654,280},4,8,false);
  v.k=SC_CONNECTION_SETTINGS;draw_test(&v,(Rect){48,212,770,214},4,9,false);

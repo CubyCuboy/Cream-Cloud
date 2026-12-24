@@ -14,17 +14,26 @@ static unsigned setup_value_id(const SetupOptions *o,unsigned row,unsigned step)
 }
 static const unsigned setup_titles[]={2002,2003,CC_TX_SETUP_PRIVACY_TITLE,CC_TX_SETUP_CONTROL_TITLE,2005,2006};
 static const unsigned setup_subtitles[]={2007,2008,CC_TX_SETUP_PRIVACY_HINT,CC_TX_SETUP_CONTROL_HINT,2010,CC_TX_SETUP_REVIEW_HINT_2};
-static bool setup_control_visible(Rect r){return r.y>=111 && r.y+r.h<=111+CONTROL_DOC_H;}
-static bool setup_control_interior(Rect r){return r.y>=116 && r.y+r.h<=111+CONTROL_DOC_H-5;}
+static bool setup_control_visible(Rect r){return r.y+r.h>111&&r.y<391;}
+static bool setup_control_interior(Rect r){return setup_control_visible(r);}
+static bool setup_has_scroll(const SetupWizard *w){return w->step==SETUP_CONTROLS||w->step==SETUP_APPEARANCE;}
+static void setup_presented_scroll(SetupWizard *w){
+    if(sc_owner==SC_SETUP&&sc_key==(int)w->step){
+        const int pos=sc_output_px;
+        if(w->step==SETUP_CONTROLS)w->control_scroll=pos;
+        else if(w->step==SETUP_APPEARANCE)w->appearance_scroll=pos;
+    }
+}
 static int setup_hit(const UiView *v,int x,int y){
-    const SetupWizard *w=&v->setup;
+    SetupWizard copy=v->setup;setup_presented_scroll(&copy);const SetupWizard *w=&copy;
     if(w->step>=SETUP_PAGES)return UI_NONE;
+    if(ui_scroll_handle_at(v,x,y))return UI_NONE;
     for(unsigned i=0;i<setup_items(w);++i){
         Rect r=setup_box(w,i);
-        if((w->step==SETUP_CONTROLS||w->step==SETUP_APPEARANCE) && i<setup_rows(w->step) && !(w->step==SETUP_CONTROLS?setup_control_interior(r):setup_control_visible(r)))continue;
+        if(setup_has_scroll(w)&&i<setup_rows(w->step)&&
+           (!setup_control_visible(r)||x<27||x>=807||y<111||y>=391))continue;
         if(contains(r,x,y))return (int)i;
     }
-    if((w->step==SETUP_CONTROLS||w->step==SETUP_APPEARANCE) && x>=810 && y>=112 && y<391)return 100+(y-112)*(w->step==SETUP_CONTROLS?CONTROL_DOC_RANGE:SETUP_APPEARANCE_RANGE)/278;
     return UI_NONE;
 }
 /* Never shorten a button to "...". Measure the actual font and wrap whole words.
@@ -297,7 +306,7 @@ static void shared_controls_headings(int x,int y,int width,const Palette *p,CcLa
     const CcTextId labels[]={CC_TX_SETUP_BUTTON_SCHEME,CC_TX_CONTROL_ACCESSIBILITY,CC_TX_CONTROLS_STYLUS,CC_TX_CONTROLS_REMOTE};
     for(unsigned i=0;i<4;i++){
         int top=y+control_document_headings[i];
-        if(top>=min_y&&top+SETTINGS_SECTION_H<=max_y)
+        if(top+SETTINGS_SECTION_H>min_y&&top<max_y)
             settings_panel_heading(x,top,width,p,cc_text_in(labels[i],locale));
     }
 }
@@ -320,7 +329,7 @@ static void setup_footer(const SetupWizard *w,const Palette *p){
     }
 }
 static void draw_setup(const UiView *v){
-    const SetupWizard *w=&v->setup;const SetupOptions *o=&w->prefs;const Palette *p=appearance_material_palette(o->theme,o->dark!=0,o->solid);
+    SetupWizard shown=v->setup;const SetupWizard *w=&shown;const SetupOptions *o=&w->prefs;const Palette *p=appearance_material_palette(o->theme,o->dark!=0,o->solid);
     draw_app_wallpaper(p,o->solid,o->wallpaper,true);
     if(w->step==SETUP_WELCOME){
         unsigned t=w->welcome_frame>17?17:w->welcome_frame;int lift=(int)((17-t)*(17-t)/17);
@@ -347,8 +356,13 @@ static void draw_setup(const UiView *v){
     if(page==SETUP_CONTROLS)setup_outline((Rect){27,111,780,CONTROL_DOC_H},p,false,o->solid);
     if(page==SETUP_APPEARANCE)setup_outline((Rect){27,111,780,SETUP_APPEARANCE_H},p,false,o->solid);
     const unsigned doc_clip=content_clip.count;
-    if(page==SETUP_CONTROLS||page==SETUP_APPEARANCE)
-        material_content_begin((Rect){27,111,780,page==SETUP_CONTROLS?CONTROL_DOC_H:SETUP_APPEARANCE_H},o->solid,false,false,0);
+    if(setup_has_scroll(w)){
+        const Rect doc={27,111,780,280};
+        if(page==SETUP_CONTROLS)shown.control_scroll=(int)sc_open(SC_SETUP,doc,1,1,280,0,CONTROL_DOC_END,(size_t)shown.control_scroll);
+        else shown.appearance_scroll=(int)sc_open(SC_SETUP,doc,1,1,280,0,SETUP_APPEARANCE_END,(size_t)shown.appearance_scroll);
+        if(!sc_paint)sc_clip=doc;
+        material_content_begin(doc,o->solid,false,false,0);
+    }
     for(unsigned i=0;i<n;++i){
         Rect r=setup_box(w,i);bool focus=w->focus==i;
         if(page==SETUP_APPEARANCE&&!setup_control_visible(r))continue;
@@ -395,21 +409,15 @@ static void draw_setup(const UiView *v){
             setup_copy((Rect){r.x+81,r.y+7,r.w-105,r.h-14},3,p->text,setup_text(w,drive_setup_ready()?2030:drive_view()->pending?2031:2029),false);
         }
     }
-    material_content_end(doc_clip);
     if(page==SETUP_APPEARANCE){
         const CcTextId sections[]={CC_TX_STYLE_COLORS,CC_TX_STYLE_MATERIAL,CC_TX_STYLE_DISPLAY,CC_TX_WALLPAPER_SECTION,CC_TX_PANEL_PATTERN_SECTION};
         for(unsigned i=0;i<5;++i){int y=111+setup_appearance_headings[i]-w->appearance_scroll;
-            if(y>=111&&y+SETTINGS_SECTION_H<=391)settings_panel_heading(27+CONTROL_DOC_INSET,y,780-2*CONTROL_DOC_INSET,p,setup_text(w,sections[i]));}
-        const int thumb=278*SETUP_APPEARANCE_H/SETUP_APPEARANCE_END;
-        pill((Rect){813,112,13,278},6,p->outline);
-        pill((Rect){813,112+(278-thumb)*w->appearance_scroll/SETUP_APPEARANCE_RANGE,13,thumb},6,p->primary);
+            if(y+SETTINGS_SECTION_H>111&&y<391)settings_panel_heading(27+CONTROL_DOC_INSET,y,780-2*CONTROL_DOC_INSET,p,setup_text(w,sections[i]));}
     }
-    if(page==SETUP_CONTROLS){
+    if(page==SETUP_CONTROLS)
         shared_controls_headings(27+CONTROL_DOC_INSET,111-w->control_scroll,780-2*CONTROL_DOC_INSET,p,(CcLanguageMode)o->lang,111,391);
-        const int h=278*CONTROL_DOC_H/CONTROL_DOC_END;
-        pill((Rect){813,112,13,278},6,p->outline);
-        pill((Rect){813,112+(278-h)*w->control_scroll/CONTROL_DOC_RANGE,13,h},6,p->primary);
-    }
+    material_content_end(doc_clip);
+    if(setup_has_scroll(w))sc_close(); /* shared GPU/CPU rounded rail only */
     if(page==SETUP_DRIVE){
         const DriveView *d=drive_view();Rect panel={27,267,800,92};setup_outline(panel,p,false,o->solid);
         if(d->pending){

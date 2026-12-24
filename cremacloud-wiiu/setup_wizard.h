@@ -15,6 +15,7 @@ typedef struct { unsigned lang,theme,dark,drawer,solid,private_ips,live,hover,re
 typedef struct {
     SetupOptions prefs; unsigned step,focus,error; bool active,first,contact,auth_attempt;
     uint64_t welcome_at; unsigned welcome_frame; int control_scroll,appearance_scroll; bool scroll_grip;
+    unsigned scroll_source;int tap_choice;
 } SetupWizard;
 enum { SETUP_FRESH,SETUP_RESUME,SETUP_EXISTING };
 static inline bool setup_valid(SetupOptions o){
