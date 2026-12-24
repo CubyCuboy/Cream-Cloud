@@ -4,10 +4,10 @@
 /* Both contexts render the same document. x/y/w define the available pane. */
 static inline Rect control_document_box(unsigned option,int x,int y,int w){
     if(option<CONTROL_STYLE_COUNT){int width=(w-16)/3;return (Rect){x+(int)option*(width+8),y+control_document_top(option),width,control_document_height(option)};}
+    if(option==CONTROL_TOUCH_OPTION||option==CONTROL_REDUCE_MOTION)
+        return (Rect){x,y+control_document_top(option),w,control_document_height(option)};
     int col=0;
     switch(option){
-    case CONTROL_TOUCH_OPTION:break;
-    case CONTROL_REDUCE_MOTION:col=1;break;
     case CONTROL_TOUCH_TRAIL:break;
     case CONTROL_TOUCH_CLICK:col=1;break;
     case CONTROL_TOUCH_HOLD:break;

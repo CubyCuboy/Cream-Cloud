@@ -118,11 +118,22 @@ static void shared_appearance_display(Rect r,const Palette *p,bool focus,unsigne
     const char *values[]={video,cc_text_in(o->grid?CC_TX_GRID_0330:CC_TX_CAROUSEL_0276,locale),cc_text_in(clocks[o->clock],locale)};
     shared_setting_tile(r,p,focus,field==0?ICON_DESKTOP:field==1?ICON_SAVE:o->clock==2?ICON_EYE_OFF:ICON_MOTION,cc_text_in(captions[field],locale),values[field],o->solid);
 }
+/* Binary preferences are switches, not cycling value cards. Position, color and
+   a readable state label communicate the state even without motion or color. */
+static void setting_switch(Rect r,const Palette *p,bool on,bool allowed){
+    uint32_t edge=allowed?(on?p->primary:p->outline):p->outline;
+    pill(r,r.h/2,edge);
+    pill((Rect){r.x+2,r.y+2,r.w-4,r.h-4},(r.h-4)/2,on&&allowed?p->primary:p->panel);
+    int knob=r.h-8;
+    pill((Rect){on?r.x+r.w-knob-4:r.x+4,r.y+4,knob,knob},knob/2,
+         allowed?(on?p->base:p->text):p->secondary);
+}
 static void shared_control_tile(Rect r,const Palette *p,bool focus,unsigned option,InputPrefs input,bool reduced,bool allowed,CcLanguageMode locale,unsigned material){
     if(option<CONTROL_STYLE_COUNT){
         const CcTextId names[]={CC_TX_WII_U_1217,CC_TX_XBOX_1287,CC_TX_PS4_1288};
         const bool active=input.style==(ControllerStyle)option;
         setup_outline(r,p,focus,material);
+        if(active){pill((Rect){r.x+3,r.y+8,4,r.h-16},2,p->primary);}
         action_icon(r.x+10,r.y+10,2,ICON_GAMEPAD,p->primary);
         setup_copy((Rect){r.x+34,r.y+4,r.w-67,27},2,p->text,cc_text_in(names[option],locale),false);
         if(active)action_icon(r.x+r.w-27,r.y+9,2,ICON_CHECK,p->success);
@@ -132,9 +143,18 @@ static void shared_control_tile(Rect r,const Palette *p,bool focus,unsigned opti
         for(unsigned f=0;f<4;f++)draw_pad_button_as(r.x+10+(int)(f+1)*step,r.y+35,(PadButton)(PAD_A+f),colors,(ControllerStyle)option);
         return;
     }
-    if(option==CONTROL_TOUCH_OPTION){
-        shared_setting_tile(r,p,focus&&allowed,ICON_STYLUS,cc_text_in(CC_TX_GAMEPAD_TOUCHSCREEN_0741,locale),
-            cc_text_in(!allowed?CC_TX_GAMEPAD_ONLY_0985:input.touch_enabled?CC_TX_ENABLED_0137:CC_TX_DISABLED_0347,locale),material);
+    if(option==CONTROL_TOUCH_OPTION||option==CONTROL_REDUCE_MOTION){
+        const bool touch=option==CONTROL_TOUCH_OPTION,on=touch?input.touch_enabled:reduced,available=!touch||allowed;
+        const CcTextId title=touch?CC_TX_GAMEPAD_TOUCHSCREEN_0741:CC_TX_REDUCED_MOTION_0614;
+        const CcTextId details=!available?CC_TX_GAMEPAD_ONLY_0985:touch?CC_TX_TOUCH_ACCESS_DETAIL:CC_TX_MOTION_ACCESS_DETAIL;
+        setup_outline(r,p,focus&&available,material);
+        pill((Rect){r.x+12,r.y+12,34,34},9,p->panel);
+        action_icon(r.x+20,r.y+20,2,touch?ICON_STYLUS:ICON_MOTION,p->primary);
+        setup_copy((Rect){r.x+59,r.y+4,r.w-234,25},2,p->text,cc_text_in(title,locale),false);
+        setup_copy((Rect){r.x+59,r.y+28,r.w-234,25},1,p->secondary,cc_text_in(details,locale),false);
+        setup_copy((Rect){r.x+r.w-168,r.y+4,86,r.h-8},1,available?(on?p->primary:p->secondary):p->secondary,
+            cc_text_in(on?CC_TX_ENABLED_0138:CC_TX_DISABLED_0348,locale),true);
+        setting_switch((Rect){r.x+r.w-66,r.y+(r.h-28)/2,52,28},p,on,available);
         return;
     }
     static const CcTextId names[]={CC_TX_HAND_SIZE_1012,CC_TX_HAND_TRAIL_0450,CC_TX_DARK_HAND_GLOW_0587,
@@ -143,17 +163,22 @@ static void shared_control_tile(Rect r,const Palette *p,bool focus,unsigned opti
     static const CcTextId sizes[]={CC_TX_SMALL_0758,CC_TX_NORMAL_1234,CC_TX_LARGE_0475};
     const unsigned values[]={input.pointer_size,input.pointer_trail,input.pointer_light,input.touch_trail,input.touch_click,input.touch_hold,input.touch_vibration,reduced,input.hover};
     unsigned i=option-CONTROL_POINTER_SIZE,v=values[i];
-    CcTextId value=option==CONTROL_POINTER_SIZE?sizes[v]:option==CONTROL_HOVER?(v==2?CC_TX_NORMAL_1234:v==1?CC_TX_LOW_0210:CC_TX_DISABLED_0348):
-        option==CONTROL_REDUCE_MOTION?(v?CC_TX_ENABLED_0138:CC_TX_DISABLED_0348):levels[v];
-    shared_setting_tile_tail(r,p,focus,option>=CONTROL_TOUCH_TRAIL&&option<=CONTROL_TOUCH_VIBRATION?ICON_STYLUS:ICON_MOTION,cc_text_in(names[i],locale),cc_text_in(value,locale),material,56);
-    draw_input_sample(r,option,v);
+    CcTextId value=option==CONTROL_POINTER_SIZE?sizes[v]:option==CONTROL_HOVER?(v==2?CC_TX_NORMAL_1234:v==1?CC_TX_LOW_0210:CC_TX_DISABLED_0348):levels[v];
+    setup_outline(r,p,focus,material);
+    pill((Rect){r.x+10,r.y+12,34,34},9,p->panel);
+    action_icon(r.x+18,r.y+20,2,option>=CONTROL_TOUCH_TRAIL&&option<=CONTROL_TOUCH_VIBRATION?ICON_STYLUS:ICON_MOTION,p->primary);
+    /* The preview has its own quiet surface; title/value never compete for it. */
+    const Rect sample={r.x+r.w-57,r.y+8,47,r.h-16};
+    pill(sample,9,p->panel);
+    setup_copy((Rect){r.x+53,r.y+4,r.w-118,26},2,p->text,cc_text_in(names[i],locale),false);
+    setup_copy((Rect){r.x+53,r.y+30,r.w-118,22},1,p->primary,cc_text_in(value,locale),false);
+    draw_input_sample(sample,option,v);
 }
 static void shared_controls_headings(int x,int y,int width,const Palette *p,CcLanguageMode locale,int min_y,int max_y){
-    const int ys[]={0,169,325};
-    const CcTextId labels[]={CC_TX_CONTROLS_GENERAL,CC_TX_CONTROLS_STYLUS,CC_TX_CONTROLS_REMOTE};
-    for(unsigned i=0;i<3;i++)if(y+ys[i]>=min_y&&y+ys[i]+20<=max_y){
-        setup_copy((Rect){x,y+ys[i],width,18},1,p->primary,cc_text_in(labels[i],locale),false);
-        horizontal(x,y+ys[i]+19,width,p->outline);
+    const int ys[]={0,108,280,450};
+    const CcTextId labels[]={CC_TX_SETUP_BUTTON_SCHEME,CC_TX_CONTROL_ACCESSIBILITY,CC_TX_CONTROLS_STYLUS,CC_TX_CONTROLS_REMOTE};
+    for(unsigned i=0;i<4;i++)if(y+ys[i]>=min_y&&y+ys[i]+20<=max_y){
+        setup_copy((Rect){x,y+ys[i],width,20},1,p->primary,cc_text_in(labels[i],locale),false);
     }
 }
 static void setup_footer(const SetupWizard *w,const Palette *p){
@@ -237,7 +262,7 @@ static void draw_setup(const UiView *v){
     }
     if(page==SETUP_CONTROLS){
         shared_controls_headings(27,111-w->control_scroll,780,p,(CcLanguageMode)o->lang,111,391);
-        const int h=165;
+        const int h=278*CONTROL_DOC_H/CONTROL_DOC_END;
         pill((Rect){813,112,13,278},6,p->outline);
         pill((Rect){813,112+(278-h)*w->control_scroll/CONTROL_DOC_RANGE,13,h},6,p->primary);
     }

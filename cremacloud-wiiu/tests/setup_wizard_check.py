@@ -22,7 +22,7 @@ int main(int argc,char **argv){
  w.step=SETUP_PRIVACY;assert(setup_edit(&w,0,1)&&w.prefs.private_ips);assert(setup_edit(&w,2,1)&&w.prefs.quiet_notifications);
  w.step=SETUP_CONTROLS;assert(setup_edit(&w,4,1)&&w.prefs.reduce);assert(setup_edit(&w,1,1)&&w.prefs.button_style==1);
  assert(setup_edit(&w,3,1)&&!w.prefs.input.touch_enabled);assert(setup_edit(&w,9,1)&&w.prefs.input.pointer_size==2);
- w.focus=12;setup_reveal_control(&w);assert(w.control_scroll==192 && w.prefs.input_staged);
+ w.focus=12;setup_reveal_control(&w);assert(w.control_scroll==control_document_top(CONTROL_HOVER)+control_document_height(CONTROL_HOVER)-CONTROL_DOC_H && setup_option_visible(&w,w.focus) && w.prefs.input_staged);
  assert(setup_store(sd,&w,false));char p[512];setup_path(p,sizeof p,sd,"runtime.log");FILE *f=fopen(p,"wb");assert(f);fputs("first run log",f);fclose(f);
  assert(setup_probe(sd,&restored)==SETUP_RESUME && restored.step==SETUP_CONTROLS && restored.prefs.input_staged && restored.prefs.input.pointer_size==2 && !restored.prefs.input.touch_enabled && restored.prefs.button_style==1 && restored.prefs.display_staged && restored.prefs.grid==1 && restored.prefs.clock==1 && restored.prefs.tv==1);
  w.step=SETUP_REVIEW;assert(setup_store(sd,&w,false));assert(setup_probe(sd,&restored)==SETUP_RESUME && restored.step==SETUP_REVIEW);

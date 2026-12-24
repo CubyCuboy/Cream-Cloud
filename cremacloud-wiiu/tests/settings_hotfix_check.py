@@ -1,0 +1,56 @@
+"""The actual switch paint and sound document controls use bounded, shared geometry."""
+import os,shutil,subprocess,tempfile
+from pathlib import Path
+root=Path(__file__).resolve().parents[1]
+s=(root/'ui.c').read_text('utf8'); setup=(root/'setup_ui.inc').read_text('utf8')
+def part(src,a,b):
+ i=src.index(a);return src[i:src.index(b,i+len(a))]
+geometry=part(s,'static const Rect sound_viewport=','static Rect theme_card(')
+flag=part(s,'static bool sound_control_enabled(size_t i){','static void draw_sound_settings(')
+paint=part(setup,'static void setting_switch(','static void shared_control_tile(')
+c=r'''
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <assert.h>
+#include "appearance_theme.h"
+#include "setup_wizard.h"
+typedef struct{int x,y,w,h;}Rect;
+#include "setup_layout.h"
+static Rect painted[3];static uint32_t tint[3];static unsigned calls;
+static void pill(Rect r,int radius,uint32_t color){assert(calls<3);painted[calls]=r;tint[calls++]=color;}
+static bool has,output;
+static bool audio_has_tracks(void){return has;}
+static bool audio_music_output_available(void){return output;}
+'''+geometry+flag+paint+r'''
+int main(void){
+ for(unsigned dark=0;dark<2;++dark)for(unsigned theme=0;theme<THEME_COUNT;++theme){
+  const Palette*p=appearance_palette(theme,dark);Rect r={100,80,52,28};
+  calls=0;setting_switch(r,p,false,true);assert(calls==3&&painted[2].x==104&&painted[2].w==20&&tint[2]==p->text);
+  calls=0;setting_switch(r,p,true,true);assert(calls==3&&painted[2].x==128&&tint[2]==p->base);
+  calls=0;setting_switch(r,p,true,false);assert(calls==3&&painted[2].x==128&&tint[2]==p->secondary);
+ }
+ for(unsigned h=0;h<2;++h)for(unsigned o=0;o<2;++o){has=h;output=o;
+  for(unsigned i=0;i<12;++i)assert(sound_control_enabled(i)==((i>=4&&i!=8)||(h&&o)));}
+ for(unsigned i=0;i<CONTROL_OPTION_COUNT;++i){Rect r=control_document_box(i,168,145,654);
+  assert(r.x>=168&&r.x+r.w<=822&&r.h>=44);
+  if(i==CONTROL_TOUCH_OPTION||i==CONTROL_REDUCE_MOTION)assert(r.x==168&&r.w==654);
+ }
+ for(unsigned i=0;i<12;++i){Rect r=player_controls[i];assert(r.x>=sound_viewport.x&&r.x+r.w<=sound_viewport.x+sound_viewport.w&&r.h>=44);bool visible=false;
+  for(int y=0;y<=SOUND_DOC_RANGE;++y){Rect item=sound_display(r,y);if(item.y>=sound_viewport.y&&item.y+item.h<=sound_viewport.y+sound_viewport.h){visible=true;assert(item.y+item.h<=sound_back.y);}}
+  assert(visible);
+ }
+}
+'''
+with tempfile.TemporaryDirectory() as d:
+ p=Path(d);(p/'check.c').write_text(c)
+ args=['cl','/nologo','/utf-8','/std:c11','/I'+str(root),'check.c'] if shutil.which('cl') else ['cc','-std=c11','-I',str(root),'check.c','-o','check']
+ subprocess.run(args,cwd=p,check=True);subprocess.run([str(p/('check.exe' if os.name=='nt' else 'check'))],cwd=p,check=True)
+controller=part(s,'static void draw_controller_settings(','static bool sound_control_enabled(size_t i){')
+sound=part(s,'static void draw_sound_settings(','static void draw_saved_shelf_card(')
+assert 'sc_open(SC_INPUT_SETTINGS' in controller and 'sc_close();' in controller
+assert 'sc_open(SC_SETTINGS_OTHER' in sound and 'sc_close();' in sound
+assert 'pill((Rect){829,' not in controller and 'pill((Rect){807,' not in sound
+assert 'setting_switch((Rect)' in setup and 'shared_control_tile(r,p,focus,control_document_order[i]' in setup
+assert 'setting_switch(pane_rect(pane_wide' in s and 'contains(sound_display(player_controls[i],sound_pos),x,y)' in s
+print('Settings Fix: real switch positions in all fourteen palettes, exact enabled audio controls, full-width accessible rows and scroll bounds.')

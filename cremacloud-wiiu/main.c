@@ -4652,7 +4652,7 @@ int main(int argc, char **argv)
                 view.settings_page==5 || view.settings_page==11 || view.settings_page==UI_INPUT_SETTINGS_PAGE)) {
                 int dx=(buttons&VPAD_BUTTON_RIGHT)?1:(buttons&VPAD_BUTTON_LEFT)?-1:0;
                 int dy=(buttons&VPAD_BUTTON_DOWN)?1:(buttons&VPAD_BUTTON_UP)?-1:0;
-                if(view.settings_page==2 && (!audio_has_tracks() || !audio_music_output_available()) && (view.settings_selected<4 || view.settings_selected==8))view.settings_selected=4;
+                if(view.settings_page==2 && (!audio_has_tracks() || !audio_music_output_available()) && (view.settings_selected<4 || view.settings_selected==8))view.settings_selected=6;
                 if(dx||dy) {
                     const size_t next=ui_settings_move(view.settings_page,view.settings_selected,dy?0:dx,dy);
                     if(view.settings_page!=2 || (audio_has_tracks() && audio_music_output_available()) || (next>=4 && next!=8))view.settings_selected=next;
@@ -4732,7 +4732,7 @@ int main(int argc, char **argv)
                         audio_play(SOUND_OPEN);
                     }
                     view.settings_selected=view.settings_page==1?ui_appearance_open():view.settings_page==UI_INPUT_SETTINGS_PAGE?ui_controller_style():
-                        view.settings_page==2 && (!audio_has_tracks() || !audio_music_output_available())?4:0;
+                        view.settings_page==2 && (!audio_has_tracks() || !audio_music_output_available())?6:0;
                     view.settings_notice[0]=0;
                 } else if (view.settings_page>=7 && view.settings_page<=10) {
                     /* El código QR abre el repositorio desde otro dispositivo. */

@@ -1876,17 +1876,21 @@ static bool contains(Rect rect, int x, int y)
     return inside;
 }
 
-static const Rect sound_viewport={36,116,782,307},player_card={36,144,762,122},player_art={53,156,100,97},sound_back={36,437,85,36};
+/* Sound is a continuous, scrollable document in the same pane as Language.
+   Keep actual button indices stable for audio.c/main.c and D-pad actions. */
+static const Rect sound_viewport={168,145,654,280},player_card={168,169,654,120},player_art={181,182,90,94},sound_back={168,442,101,32};
 static const Rect player_controls[] = {
-    {170,212,151,40},{329,212,151,40},{488,212,151,40},
-    {36,276,762,43},{36,519,762,43},{36,729,762,43},
-    {36,329,373,45},{425,329,373,45},{647,212,139,40},
-    {36,570,762,43},{36,650,762,43},{36,420,762,55}
+    {282,235,126,44},{414,235,126,44},{546,235,126,44},
+    {168,301,654,48},{168,556,654,48},{168,778,654,48},
+    {168,361,323,50},{499,361,323,50},{678,235,131,44},
+    {168,616,654,52},{168,714,654,52},{168,456,654,60}
 };
-enum { SOUND_DOC_END=786, SOUND_DOC_RANGE=SOUND_DOC_END-423 };
+enum { SOUND_DOC_END=834, SOUND_DOC_RANGE=SOUND_DOC_END-425 };
 static int sound_pos;
 static size_t sound_last=(size_t)-1;
+static const unsigned sound_order[]={0,1,2,8,3,6,7,11,4,9,10,5};
 static Rect sound_display(Rect r,int pos){r.y-=pos;return r;}
+static bool sound_control_enabled(size_t i);
 static bool sound_visible(Rect r){return r.y+r.h>sound_viewport.y && r.y<sound_viewport.y+sound_viewport.h;}
 static Rect theme_card(unsigned i)
 {
@@ -2077,6 +2081,8 @@ static Rect controller_option_rect(unsigned id){
 static size_t controls_move(size_t current,int dx,int dy){
     if(current>=CONTROL_OPTION_COUNT)return CONTROL_WIIU;
     if(!dx&&!dy)return current;
+    /* Enter a two-column group at its first reading-order item. */
+    if(current==CONTROL_REDUCE_MOTION&&dy>0)return CONTROL_TOUCH_TRAIL;
     Rect a=controller_option_rect(current);int cx=a.x+a.w/2,cy=a.y+a.h/2;
     unsigned best=0xFFFFFFFFu;size_t next=current;
     for(unsigned i=0;i<CONTROL_OPTION_COUNT;++i){
@@ -2880,7 +2886,7 @@ static bool legacy_pane(const UiView *v){
     if(!compact_drawer || !v->settings_open || v->resting || v->setup.active || v->update_layer || v->alerts_modal ||
        v->drop_plan || v->offer_open || v->online_exporting)return false; /* backdrop keeps its existing workspace geometry */
     unsigned p=v->settings_page;
-    return v->cache_page || p==1 || p==5 || p==6 || p==11 || p==12 || p==13 || p==UI_LANGUAGE_PAGE ||
+    return v->cache_page || p==1 || p==2 || p==5 || p==6 || p==11 || p==12 || p==13 || p==UI_LANGUAGE_PAGE ||
        p==UI_INPUT_SETTINGS_PAGE || p==UI_MOVEMENT_PAGE || p==UI_DEBUG_PAGE ||
        p==UI_NOTCH_PREVIEW_PAGE || p==UI_UPDATE_PAGE || (p>=7 && p<=10);
 }
@@ -3449,7 +3455,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
             if(contains(sound_back,x,y))return UI_BACK;
             if(!contains(sound_viewport,x,y))return UI_NONE;
             for(int i=0;i<12;++i)
-                if(contains(sound_display(player_controls[i],(int)sc_index((size_t)sound_pos)),x,y))return (i<4 || i==8) && (!audio_has_tracks() || !audio_music_output_available())?UI_NONE:i;
+                if(contains(sound_display(player_controls[i],sound_pos),x,y))return sound_control_enabled((size_t)i)?i:UI_NONE;
             return UI_NONE;
         }
         if (!view->cache_page && view->settings_page==4)return music_library_touch(view,x,y);
@@ -5282,7 +5288,8 @@ static const Rect rest_music_art={72,368,47,35};
 static bool settings_music_meter(const UiView *view)
 {
     return view && !view->queue_open && !view->offer_open &&
-           ((view->resting && !view->rest_rockola) || (view->settings_open && view->settings_page==2 && !view->cache_page)) &&
+           ((view->resting && !view->rest_rockola) || (view->settings_open && view->settings_page==2 && !view->cache_page &&
+             settings_document_fully_visible(player_art,sound_viewport.y,sound_viewport.h,sound_pos))) &&
            audio_has_tracks() && !audio_music_art(view->resting,NULL,NULL);
 }
 static Rect music_bar(Rect area,unsigned index,unsigned level)
@@ -5460,9 +5467,9 @@ static void draw_controller_settings(const UiView *view)
 #include "workspace_begin.inc"
     draw_proto_shell(view,7);draw_notch(view);
     label(168,78,670,1,muted,cc_text(CC_TX_SETTINGS_INPUT_0106));
-    label(168,94,331,3,ink,cc_text(CC_TX_CONTROLS_0314));
-    fit_label(518,108,319,1,muted,private_hand_kind==1?cc_text(CC_TX_LOCAL_PNG_POINTER_0816):
-        private_hand_kind==2?cc_text(CC_TX_PRIVATE_TEST_REFERENCE_0867):cc_text(CC_TX_INCLUDED_ALTERNATE_POINTER_0817));
+    action_icon(170,97,3,ICON_GAMEPAD,accent);
+    label(208,96,608,3,ink,cc_text(CC_TX_CONTROLS_0314));
+    fit_label(168,126,650,1,muted,cc_text(CC_TX_CONTROL_SETTINGS_DETAIL));
     if(input_doc_last!=view->settings_selected){
         input_doc_pos=settings_document_reveal(input_doc_pos,controller_option_rect(view->settings_selected<CONTROL_OPTION_COUNT?view->settings_selected:0),145,CONTROL_DOC_H,CONTROL_DOC_RANGE);
         input_doc_last=view->settings_selected;
@@ -5479,11 +5486,114 @@ static void draw_controller_settings(const UiView *view)
             (notch_options&NOTCH_REDUCE_MOTION)!=0,view->gamepad_control,cc_language_mode(),solid_style);
     }
     sc_close();
-    pill((Rect){829,145,9,CONTROL_DOC_H},4,border);
-    const int h=CONTROL_DOC_H*CONTROL_DOC_H/CONTROL_DOC_END;
-    pill((Rect){829,145+(CONTROL_DOC_H-h)*input_doc_pos/CONTROL_DOC_RANGE,9,h},4,accent);
+    /* Shared scrollbar is drawn once by the HUD. No second baked rail. */
     shortcut_id(proto_settings_back,CC_TX_B_BACK_0208);
-    fit_label(284,453,550,1,muted,view->settings_notice[0]?view->settings_notice:cc_text(CC_TX_PRESS_A_OR_TAP_TO_CHANGE_LIVE_PREVIEW_0101));
+    fit_label(284,441,550,1,muted,view->settings_notice[0]?view->settings_notice:cc_text(CC_TX_PRESS_A_OR_TAP_TO_CHANGE_LIVE_PREVIEW_0101));
+    fit_label(284,459,550,1,muted,private_hand_kind==1?cc_text(CC_TX_LOCAL_PNG_POINTER_0816):
+        private_hand_kind==2?cc_text(CC_TX_PRIVATE_TEST_REFERENCE_0867):cc_text(CC_TX_INCLUDED_ALTERNATE_POINTER_0817));
+#include "workspace_end.inc"
+}
+
+/* Physical drawing rectangles are shared with input. Use pane_rect once so
+   artwork, labels, levels and switches align in both navigation modes. */
+static bool sound_control_enabled(size_t i){
+    return (i>=4&&i!=8)||(audio_has_tracks()&&audio_music_output_available());
+}
+static void draw_sound_settings(const UiView *view){
+#include "workspace_begin.inc"
+    draw_proto_shell(view,7);draw_notch(view);
+    label(168,78,670,1,muted,cc_text(CC_TX_SETTINGS_0154));
+    action_icon(170,97,3,ICON_SPEAKER,accent);
+    fit_label(208,96,608,3,ink,cc_text(CC_TX_SOUND_AND_VIBRATION_0992));
+    fit_label(168,126,650,1,muted,cc_text(CC_TX_SOUND_SETTINGS_DETAIL));
+    if(sound_last!=view->settings_selected && view->settings_selected<12){
+        sound_pos=settings_document_reveal(sound_pos,player_controls[view->settings_selected],sound_viewport.y,sound_viewport.h,SOUND_DOC_RANGE);
+        sound_last=view->settings_selected;
+    }
+    sound_pos=(int)sc_open(SC_SETTINGS_OTHER,sound_viewport,1,1,sound_viewport.h,0,sound_viewport.h+SOUND_DOC_RANGE,(size_t)sound_pos);
+    if(!sc_paint)sc_clip=pane_rect(pane_wide,sound_viewport);
+    const int sy=sound_pos;
+    const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
+    const struct {int y;CcTextId label;} heads[]={
+        {145,CC_TX_SOUND_PLAYBACK},{432,CC_TX_JUKEBOX_0907},{532,CC_TX_EFFECTS_0383},{690,CC_TX_SOUND_SECTION_OUTPUT}
+    };
+    for(unsigned h=0;h<sizeof(heads)/sizeof(heads[0]);++h){
+        int y=heads[h].y-sy;
+        if(y>=sound_viewport.y&&y+20<=sound_viewport.y+sound_viewport.h)
+            fit_label(168,y,654,1,accent,cc_text(heads[h].label));
+    }
+    const bool output=audio_music_output_available(),has_music=audio_has_tracks()&&output;
+    Rect pc=sound_display(player_card,sy);
+    if(sound_visible(pc)){
+        card(pc,border,cream);
+        draw_music_identity(pane_rect(pane_wide,sound_display(player_art,sy)));
+        fit_label(282,177-sy,334,1,muted,cc_text(CC_TX_CURRENT_TRACK_0738));
+        const char *track=audio_current();
+        fit_label(282,203-sy,525,2,ink,*track?track:has_music?cc_text(CC_TX_CHOOSE_A_TRACK_0399):cc_text(CC_TX_NO_MUSIC_0956));
+        Rect badge={644,174-sy,163,24};
+        pill(badge,8,beige);
+        fit_label(badge.x+9,badge.y+5,badge.w-18,1,ink,!output?cc_text(CC_TX_AUDIO_UNAVAILABLE_0192):!has_music?cc_text(CC_TX_LIBRARY_EMPTY_0213):
+             audio_paused_music()?cc_text(CC_TX_PAUSED_0408):audio_music_read_waiting()?cc_text(CC_TX_RETRYING_SD_0870):audio_music_buffering()?cc_text(CC_TX_LOADING_AUDIO_0264):cc_text(CC_TX_PLAYING_0885));
+    }
+    const char *names[]={cc_text(CC_TX_PREVIOUS_0165),audio_paused_music()?cc_text(CC_TX_PLAY_0890):cc_text(CC_TX_PAUSE_0755),cc_text(CC_TX_NEXT_0932),
+        cc_text(CC_TX_MUSIC_0621),cc_text(CC_TX_EFFECTS_0383),cc_text(CC_TX_VIBRATION_1069),cc_text(CC_TX_LIBRARY_0211),cc_text(CC_TX_ADD_FROM_SD_0150),
+        audio_loop_music()?cc_text(CC_TX_REPEAT_ON_0884):cc_text(CC_TX_REPEAT_OFF_0883)};
+    const char *bank_names[]={cc_text(CC_TX_BANK_ORIGINAL),"Qvantor","DAEDAL","NSFRL"};
+    for(size_t i=0;i<12;++i){
+        Rect r=sound_display(player_controls[i],sy);if(!sound_visible(r))continue;
+        bool allowed=sound_control_enabled(i),focus=view->settings_selected==i&&allowed;
+        if(i<3||i==8){
+            bool repeating=i==8&&audio_loop_music()&&allowed;
+            card(r,focus||repeating?accent:border,!allowed?icon_mix(cream,border,38):focus||repeating?beige:cream);
+            const int cy=r.y+r.h/2,cx=pane_x(pane_wide,r.x+19);
+            uint32_t tone=!allowed?muted:repeating?accent:ink;
+            if(i==1){if(audio_paused_music())action_icon(r.x+11,cy-8,2,ICON_PLAY,tone);else player_pause_glyph(cx,cy,tone);}
+            else if(i==8)player_repeat_glyph(cx,cy,tone);
+            else player_skip_glyph(cx,cy,i==2,tone);
+            fit_label(r.x+35,cy-7,r.w-42,1,tone,names[i]);
+            continue;
+        }
+        if(i>=3&&i<=5){
+            card(r,focus?accent:border,!allowed?icon_mix(cream,border,38):cream);
+            const uint32_t tone=allowed?ink:muted;
+            pill((Rect){r.x+9,r.y+8,33,32},8,beige);
+            if(i==5)action_icon(r.x+13,r.y+12,3,ICON_VIBRATE,tone);
+            else action_icon(r.x+17,r.y+16,2,ICON_SPEAKER,tone);
+            fit_label(r.x+53,r.y+5,204,2,tone,names[i]);
+            const CcTextId hints[]={CC_TX_SOUND_MUSIC_HINT,CC_TX_SOUND_EFFECT_HINT,CC_TX_SOUND_RUMBLE_HINT};
+            fit_label(r.x+53,r.y+27,255,1,muted,cc_text(hints[i-3]));
+            const int level=audio_level(i-3),x=r.x+332,y=r.y+24;
+            pill((Rect){x,y-3,190,6},3,border);
+            if(level>0)pill((Rect){x,y-3,190*level/100,6},3,allowed?accent:muted);
+            pill((Rect){x+190*level/100-6,y-6,12,12},6,allowed?accent:muted);
+            char value[16];snprintf(value,sizeof value,"%d%%",level);
+            fit_label(r.x+555,r.y+10,77,2,tone,value);
+            if(focus)focus_line(r);
+            continue;
+        }
+        const Rect actual=pane_rect(pane_wide,r);
+        if(i==6||i==7){
+            shared_setting_tile(actual,p,focus,i==6?ICON_SPEAKER:ICON_FOLDER, names[i],
+                cc_text(i==6?CC_TX_SOUND_LIBRARY_HINT:CC_TX_SOUND_IMPORT_HINT),solid_style);
+        }else if(i==11){
+            setup_outline(actual,p,focus,solid_style);
+            action_icon(r.x+15,r.y+20,2,ICON_SPEAKER,accent);
+            fit_label(r.x+46,r.y+7,r.w-124,2,ink,cc_text(CC_TX_SOUND_SHARED_TITLE));
+            fit_label(r.x+46,r.y+33,r.w-124,1,muted,cc_text(audio_shared_playback()?CC_TX_AUDIO_SHARED_ON:CC_TX_AUDIO_SHARED_OFF));
+            setting_switch((Rect){actual.x+actual.w-66,actual.y+(actual.h-28)/2,52,28},p,audio_shared_playback(),true);
+        }else if(i==9){
+            shared_setting_tile(actual,p,focus,ICON_SPEAKER,cc_text(CC_TX_SOUND_BANK_TITLE),bank_names[audio_effect_bank()%4],solid_style);
+        }else{
+            char speaker[16];snprintf(speaker,sizeof speaker,"%u%%",audio_remote_speaker_level()*100/3);
+            shared_setting_tile(actual,p,focus,ICON_GAMEPAD,cc_text(CC_TX_SOUND_REMOTE_TITLE),speaker,solid_style);
+        }
+    }
+    sc_close();
+    shortcut_id(sound_back,CC_TX_B_BACK_0208);
+    if(view->settings_notice[0])fit_label(284,441,550,1,ink,cc_tr(view->settings_notice));
+    else if(!output||!has_music)fit_label(284,441,550,1,muted,!output?cc_text(CC_TX_AUDIO_UNAVAILABLE_RESTART_CREAMCLOUD_0194):cc_text(CC_TX_THE_LIBRARY_IS_EMPTY_ADD_A_TRACK_FROM_0539));
+    else fit_label(284,441,550,1,muted,cc_text(CC_TX_SOUND_LEVEL_HINT));
+    draw_direction_caption(284,459,550,PAD_UP,PAD_DOWN,cc_text(CC_TX_MOVE_APPLY_WITH_A_0613),muted);
 #include "workspace_end.inc"
 }
 
@@ -5920,6 +6030,7 @@ static void draw_settings(const UiView *view)
     if(page==UI_LANGUAGE_PAGE){draw_language_settings(view);return;}
     if(page==UI_INPUT_SETTINGS_PAGE){draw_controller_settings(view);return;}
     if(page==UI_SAVE_LAYOUT_PAGE){draw_saved_layout(view);return;}
+    if(page==2){draw_sound_settings(view);return;}
     if(page==3){draw_music_picker(view);return;}
     if(page==4){draw_music_library(view);return;}
     if(!page || page==1 || page==11) {
@@ -6030,8 +6141,9 @@ static void draw_settings(const UiView *view)
                 bool on=i<6?!(notch_options&(1u<<i)):!!(notch_options&NOTCH_REDUCE_MOTION);
                 bool focus=view->settings_selected==i;
                 card(row,focus?accent:border,focus?beige:cream);
-                fit_label(row.x+15,row.y+18,250,2,ink,labels[i]);
-                fit_label(row.x+264,row.y+19,59,1,on?green:muted,i==7?cc_text(CC_TX_A_1241):on?cc_text(CC_TX_YES_1007):cc_text(CC_TX_NO_1220));
+                fit_label(row.x+15,row.y+18,i==6?232:250,2,ink,labels[i]);
+                if(i==6)setting_switch(pane_rect(pane_wide,(Rect){row.x+265,row.y+14,52,28}),appearance_material_palette(current_theme,dark_mode,solid_style),on,true);
+                else fit_label(row.x+264,row.y+19,59,1,on?green:muted,i==7?cc_text(CC_TX_A_1241):on?cc_text(CC_TX_YES_1007):cc_text(CC_TX_NO_1220));
             }
             shortcut_state_id(notch_setting_row(UI_NOTCH_PREVIEW_OPTION),CC_TX_A_TRY_NOTCH_SIMULATION_0078,view->settings_selected==UI_NOTCH_PREVIEW_OPTION);
         }
@@ -6096,108 +6208,6 @@ static void draw_settings(const UiView *view)
         return;
     }
     label(36,85,782,3,ink,titles[page]);
-    if (page==2) {
-        if(sound_last!=view->settings_selected && view->settings_selected<12){
-            Rect selected=player_controls[view->settings_selected];
-            if(selected.y<sound_viewport.y+sound_pos)sound_pos=selected.y-sound_viewport.y-8;
-            if(selected.y+selected.h>423+sound_pos)sound_pos=selected.y+selected.h-423+8;
-            if(sound_pos<0)sound_pos=0;if(sound_pos>SOUND_DOC_RANGE)sound_pos=SOUND_DOC_RANGE;
-            sound_last=view->settings_selected;
-        }
-        sound_pos=(int)sc_open(SC_SETTINGS_OTHER,sound_viewport,1,1,sound_viewport.h,0,sound_viewport.h+SOUND_DOC_RANGE,(size_t)sound_pos);
-        if(!sc_paint)sc_clip=pane_rect(pane_wide,sound_viewport);
-        const int sy=sound_pos;
-        const struct {int y;CcTextId label;} heads[]={
-            {120,CC_TX_MUSIC_0621},{395,CC_TX_JUKEBOX_0907},{495,CC_TX_EFFECTS_0383},
-            {626,CC_TX_AUDIO_REMOTE_SECTION},{705,CC_TX_VIBRATION_1069}
-        };
-        for(unsigned h=0;h<sizeof(heads)/sizeof(heads[0]);++h){
-            int y=heads[h].y-sy;if(y+22>116&&y<423){fit_label(36,y,762,2,ink,cc_text(heads[h].label));horizontal(36,y+21,762,border);}
-        }
-        const bool output=audio_music_output_available(),has_music=audio_has_tracks() && output;
-        Rect pc=sound_display(player_card,sy);
-        if(sound_visible(pc)){
-            card(pc,border,cream);
-            draw_music_identity(sound_display(player_art,sy));
-        label(171,158-sy,474,1,muted,cc_text(CC_TX_CURRENT_TRACK_0738));
-        const char *track=audio_current();
-        fit_label(170,174-sy,630,2,ink,*track?track:has_music?cc_text(CC_TX_CHOOSE_A_TRACK_0399):cc_text(CC_TX_NO_MUSIC_0956));
-        pill((Rect){609,152-sy,177,22},7,beige);
-        fit_label(618,155-sy,159,1,ink,!output?cc_text(CC_TX_AUDIO_UNAVAILABLE_0192):!has_music?cc_text(CC_TX_LIBRARY_EMPTY_0213):
-            audio_paused_music()?cc_text(CC_TX_PAUSED_0408):audio_music_read_waiting()?cc_text(CC_TX_RETRYING_SD_0870):audio_music_buffering()?cc_text(CC_TX_LOADING_AUDIO_0264):cc_text(CC_TX_PLAYING_0885));
-        }
-        const char *names[]={cc_text(CC_TX_PREVIOUS_0165),audio_paused_music() ? cc_text(CC_TX_PLAY_0890) : cc_text(CC_TX_PAUSE_0755),cc_text(CC_TX_NEXT_0932),
-            cc_text(CC_TX_MUSIC_0621),cc_text(CC_TX_EFFECTS_0383),cc_text(CC_TX_VIBRATION_1069),cc_text(CC_TX_LIBRARY_0211),cc_text(CC_TX_ADD_FROM_SD_0150),audio_loop_music()?cc_text(CC_TX_REPEAT_ON_0884):cc_text(CC_TX_REPEAT_OFF_0883)};
-        const char *bank_names[]={cc_text(CC_TX_BANK_ORIGINAL),"Qvantor","DAEDAL","NSFRL"};
-        char bank_caption[90],speaker_caption[90];
-        snprintf(bank_caption,sizeof(bank_caption),cc_text(CC_TX_BANK_FORMAT),bank_names[audio_effect_bank()%4]);
-        snprintf(speaker_caption,sizeof(speaker_caption),cc_text(CC_TX_REMOTE_VOLUME),audio_remote_speaker_level()*100/3);
-        for (size_t i=0;i<12;++i) {
-            Rect r=sound_display(player_controls[i],sy);
-            if(!sound_visible(r))continue;
-            if(i==11){
-                card(r,view->settings_selected==i?accent:border,view->settings_selected==i?beige:cream);
-                fit_label(r.x+15,r.y+8,r.w-30,2,ink,cc_text(audio_shared_playback()?CC_TX_AUDIO_SHARED_ON:CC_TX_AUDIO_SHARED_OFF));
-                fit_label(r.x+15,r.y+32,r.w-30,1,muted,cc_text(CC_TX_AUDIO_SHARED_DETAIL));
-                continue;
-            }
-            if(i>=9){shortcut_state(r,i==9?bank_caption:speaker_caption,view->settings_selected==i);continue;}
-            const bool focused=view->settings_selected==i;
-            if((i<4 || i==8) && !has_music) {
-                card(r,border,icon_mix(cream,border,47));
-                if(i==1)action_icon(r.x+15,r.y+12,2,ICON_PLAY,muted);
-                else if(i<3)player_skip_glyph(r.x+22,r.y+r.h/2,i==2,muted);
-                else if(i==8)player_repeat_glyph(r.x+22,r.y+r.h/2,muted);
-                fit_label(r.x+(i<3 || i==8?39:12),r.y+10,r.w-45,i==8?1:2,muted,names[i]);
-                if(i==3)fit_label(708,r.y+9,90,1,muted,output?cc_text(CC_TX_NO_TRACKS_0961):cc_text(CC_TX_NO_AUDIO_0938));
-                continue;
-            }
-            if(i<3 || i==8) {
-                const bool repeating=i==8 && audio_loop_music();
-                card(r,focused||repeating?accent:border,focused||repeating?beige:cream);
-                const int cy=r.y+r.h/2;
-                pill((Rect){r.x+9,cy-11,27,22},10,icon_mix(cream,accent,focused?61:36));
-                if(i==1) {
-                    if(audio_paused_music())action_icon(r.x+15,cy-8,2,ICON_PLAY,ink);
-                    else player_pause_glyph(r.x+22,cy,ink);
-                } else if(i==8) {
-                    player_repeat_glyph(r.x+22,cy,repeating?accent:ink);
-                    if(repeating)pill((Rect){r.x+r.w-8,r.y+5,4,4},2,accent);
-                } else player_skip_glyph(r.x+22,cy,i==2,ink);
-                fit_label(r.x+40,cy-8,r.w-48,i==8?1:2,ink,names[i]);
-            } else if(i>=3 && i<=5) {
-                card(r,focused?accent:border,focused?beige:cream);
-                const int cx=r.x+18,cy=r.y+r.h/2;
-                if(i==3) {
-                    pill((Rect){cx-3,cy+2,8,6},3,ink);
-                    pill((Rect){cx+3,cy-9,3,14},1,ink);
-                    pill((Rect){cx+4,cy-9,7,4},1,ink);
-                } else if(i==4)action_icon(cx-8,cy-8,2,ICON_SPEAKER,ink);
-                else {
-                    action_icon(cx-12,cy-12,3,ICON_VIBRATE,ink);
-                }
-                fit_label(r.x+34,r.y+8,220,2,ink,names[i]);
-            } else shortcut_state(r,names[i],focused);
-            if (i>=3 && i<=5) {
-                int level=audio_level(i-3);
-                progress_bar((Rect){380,r.y+15,270,6},level,accent);
-                char value[28]; snprintf(value,sizeof(value),"%d%%",level);
-                label(708,r.y+11,75,2,ink,value);
-            }
-        }
-        sc_close();
-        pill((Rect){807,116,7,307},3,border);
-        pill((Rect){806,116+(int)(sound_pos*(307-119)/SOUND_DOC_RANGE),9,119},4,accent);
-    }
-    if(page==2) {
-        shortcut_id(sound_back,CC_TX_B_BACK_0208);
-        if(audio_music_output_available() && audio_has_tracks())
-            draw_direction_caption(139,438,671,PAD_LEFT,PAD_RIGHT,cc_text(CC_TX_ADJUST_VOLUME_OR_CHOOSE_A_CONTROL_0152),muted);
-        else fit_label(139,438,671,1,muted,!audio_music_output_available()?cc_text(CC_TX_AUDIO_UNAVAILABLE_RESTART_CREAMCLOUD_0194):
-            cc_text(CC_TX_THE_LIBRARY_IS_EMPTY_ADD_A_TRACK_FROM_0539));
-        if(view->settings_notice[0])fit_label(139,458,671,1,ink,cc_tr(view->settings_notice));
-        return;
-    }
     if (page==1) {
         label(36,387,782,2,muted,cc_tr(view->settings_notice));
         shortcut_id(saved_button,CC_TX_B_BACK_0206);
@@ -11819,8 +11829,9 @@ static void draw_notch_preview(const UiView *view)
         bool on=i<6?!(notch_options&(1u<<i)):!!(notch_options&NOTCH_REDUCE_MOTION);
         bool focus=view->settings_selected==i;
         card(row,focus?accent:border,focus?beige:cream);
-        fit_label(row.x+15,row.y+10,250,2,ink,labels[i]);
-        fit_label(row.x+264,row.y+12,59,1,on?green:muted,i==7?cc_text(CC_TX_A_1241):on?cc_text(CC_TX_YES_1007):cc_text(CC_TX_NO_1220));
+        fit_label(row.x+15,row.y+10,i==6?232:250,2,ink,labels[i]);
+        if(i==6)setting_switch(pane_rect(pane_wide,(Rect){row.x+265,row.y+7,52,28}),appearance_material_palette(current_theme,dark_mode,solid_style),on,true);
+        else fit_label(row.x+264,row.y+12,59,1,on?green:muted,i==7?cc_text(CC_TX_A_1241):on?cc_text(CC_TX_YES_1007):cc_text(CC_TX_NO_1220));
     }
     shortcut_id(demo_prev,CC_TX_L_PREVIOUS_0528);
     shortcut_id(demo_next,CC_TX_R_NEXT_0836);
@@ -13464,8 +13475,8 @@ static unsigned draw_settings_music_meter(SDL_Renderer *output,const UiView *vie
     if(!settings_music_meter(view) || audio_paused_music())return 0;
     unsigned level[AUDIO_SPECTRUM_BARS];
     audio_music_spectrum(level);
-    const Rect area=view->resting?rest_music_art:sound_display(player_art,sound_pos);
-    if(!view->resting && (area.y<sound_viewport.y || area.y+area.h>423))return 0;
+    const Rect area=view->resting?rest_music_art:pane_rect(legacy_pane(view),sound_display(player_art,sound_pos));
+    if(!view->resting && (area.y<sound_viewport.y || area.y+area.h>sound_viewport.y+sound_viewport.h))return 0;
     for(unsigned i=0;i<AUDIO_SPECTRUM_BARS;++i)
         if(level[i])lan_render_fill(output,music_bar(area,i,level[i]),icon_mix(beige,accent,105+(int)i*15));
     return AUDIO_SPECTRUM_BARS;
@@ -14575,7 +14586,14 @@ bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
     case SC_SAVE_LEGACY:if(v->save_detail){SC_SYNC(v->profile_selected);}else{SC_SYNC(v->game_selected);}break;
     case SC_ACCOUNTS:SC_SYNC(v->account_selected);break;
     case SC_GALLERY:case SC_RECEIVED:{size_t i=media_selected(),t=i;SC_SYNC(t);if(i!=t)media_select(t);break;}
-    case SC_SETTINGS_OTHER:if(v->settings_page==2){sound_pos=sc_pos();sound_last=v->settings_selected;}else SC_SYNC(v->settings_selected);break;
+    case SC_SETTINGS_OTHER:if(v->settings_page==2){
+        sound_pos=sc_pos();
+        if(v->settings_selected>=12||!sound_control_enabled(v->settings_selected)||
+           !settings_document_fully_visible(player_controls[v->settings_selected],sound_viewport.y,sound_viewport.h,sound_pos))
+            for(unsigned j=0;j<12;++j){unsigned i=sound_order[j];if(sound_control_enabled(i)&&
+                settings_document_fully_visible(player_controls[i],sound_viewport.y,sound_viewport.h,sound_pos)){v->settings_selected=i;break;}}
+        sound_last=v->settings_selected;
+    }else SC_SYNC(v->settings_selected);break;
     case SC_MUSIC_PICK:case SC_MUSIC_LIB:case SC_PRIVACY:SC_SYNC(v->settings_selected);break;
     case SC_FILES:SC_SYNC(v->files_selected);break;case SC_HISTORY:SC_SYNC(v->activity_cursor);break;
     case SC_ROCKOLA:SC_SYNC(v->rest_rockola_cursor);break;case SC_TARGETS:SC_SYNC(v->transfer.selected);break;

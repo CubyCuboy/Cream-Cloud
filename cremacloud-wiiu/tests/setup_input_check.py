@@ -52,7 +52,7 @@ int main(int argc,char **argv){assert(argc==2);mount_arg=argv[1];
  view.setup.focus=2;step(VPAD_BUTTON_A);assert(view.setup.prefs.quiet_notifications==1);
  step(VPAD_BUTTON_R);assert(view.setup.step==SETUP_CONTROLS && view.setup.prefs.theme==1);
  view.setup.focus=1;step(VPAD_BUTTON_A);assert(view.setup.prefs.button_style==1);
- view.setup.focus=11;step(VPAD_BUTTON_DOWN);assert(view.setup.control_scroll==192);
+ view.setup.focus=11;step(VPAD_BUTTON_DOWN);assert(view.setup.control_scroll==control_document_top(CONTROL_HOVER)+control_document_height(CONTROL_HOVER)-CONTROL_DOC_H && setup_option_visible(&view.setup,view.setup.focus));
  view.setup.focus=0;ir=(Ir){.visible=true,.clicked=true,.held=true,.x=100+CONTROL_DOC_RANGE};step(0);
  assert(view.setup.control_scroll==CONTROL_DOC_RANGE && setup_option_visible(&view.setup,view.setup.focus) && view.setup.prefs.button_style==1);
  ir=(Ir){0};step(0);

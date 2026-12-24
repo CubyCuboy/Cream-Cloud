@@ -298,11 +298,14 @@ assert(input_remote_has_button(PAD_LEFT) && input_remote_has_button(PAD_Y) && !i
     assert(ui_settings_move(5,0,1,0)==0 && ui_settings_move(5,2,-1,0)==2);
     assert(ui_settings_move(5,1,0,1)==2 && ui_settings_move(5,4,1,0)==4);
     assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_WIIU,1,0)==CONTROL_XBOX);
-    assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_PS4,0,1)==CONTROL_REDUCE_MOTION);
-    assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_TOUCH_OPTION,0,-1)==CONTROL_WIIU);
+    assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_PS4,0,1)==CONTROL_TOUCH_OPTION);
+    assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_TOUCH_OPTION,0,-1)==CONTROL_XBOX);
     assert(disjoint(controller_tile(0),controller_tile(1)) && disjoint(controller_tile(1),controller_tile(2)));
     assert(disjoint(controller_tile(2),touch_pref_card()));
-assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_TOUCH_OPTION,0,1)==CONTROL_TOUCH_TRAIL);
+assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_TOUCH_OPTION,0,1)==CONTROL_REDUCE_MOTION);
+assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_REDUCE_MOTION,0,1)==CONTROL_TOUCH_TRAIL);
+assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_REDUCE_MOTION,0,-1)==CONTROL_TOUCH_OPTION);
+assert(touch_pref_card().w==input_effect_card(CONTROL_REDUCE_MOTION).w);
 assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_POINTER_TRAIL,-1,0)==CONTROL_POINTER_SIZE);
 assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_POINTER_SIZE,0,1)==CONTROL_POINTER_LIGHT);
 assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_POINTER_TRAIL,0,-1)==CONTROL_TOUCH_VIBRATION);

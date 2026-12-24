@@ -23,9 +23,10 @@ library+=part(audio,"const char *audio_current(void)","void audio_play(SoundCue"
 touch=part(ui,"static const Rect library_back","static Rect music_pick_row")
 router_end="            buttons=0;hit=UI_NONE;\n        }"
 router=part(main,"        if(view.settings_open && view.settings_page==4 && !view.cache_page",router_end)+router_end
-assert "(i<4 || i==8) && (!audio_has_tracks() || !audio_music_output_available())?UI_NONE:i" in ui
+assert "return sound_control_enabled((size_t)i)?i:UI_NONE;" in ui
 assert "audio_has_tracks()" in main and "audio_has_tracks()" in ui
-assert "if((i<4 || i==8) && !has_music)" in ui and "if(has_music) {" in ui
+assert "bool allowed=sound_control_enabled(i),focus=view->settings_selected==i&&allowed;" in ui
+assert "return (i>=4&&i!=8)||(audio_has_tracks()&&audio_music_output_available());" in ui
 source=r"""
 #include <assert.h>
 #include <stdbool.h>

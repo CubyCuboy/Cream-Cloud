@@ -78,18 +78,21 @@ static inline bool setup_store(const char *m,const SetupWizard *w,bool done){
 }
 /* Visual document order, shared by settings and the staged wizard. */
 static const unsigned control_document_order[]={CONTROL_WIIU,CONTROL_XBOX,CONTROL_PS4,CONTROL_TOUCH_OPTION,CONTROL_REDUCE_MOTION,CONTROL_TOUCH_TRAIL,CONTROL_TOUCH_CLICK,CONTROL_TOUCH_HOLD,CONTROL_TOUCH_VIBRATION,CONTROL_POINTER_SIZE,CONTROL_POINTER_TRAIL,CONTROL_POINTER_LIGHT,CONTROL_HOVER};
-enum { CONTROL_DOC_H=280, CONTROL_DOC_END=474, CONTROL_DOC_RANGE=CONTROL_DOC_END-CONTROL_DOC_H };
+enum { CONTROL_DOC_H=280, CONTROL_DOC_END=610, CONTROL_DOC_RANGE=CONTROL_DOC_END-CONTROL_DOC_H };
+/* Four deliberate groups: button style, accessibility, stylus, Wii Remote.
+   The accessibility switches are full width and have a separate explanation. */
 static inline int control_document_top(unsigned option){
     if(option<CONTROL_STYLE_COUNT)return 23;
     switch(option){
-    case CONTROL_TOUCH_OPTION:case CONTROL_REDUCE_MOTION:return 101;
-    case CONTROL_TOUCH_TRAIL:case CONTROL_TOUCH_CLICK:return 192;
-    case CONTROL_TOUCH_HOLD:case CONTROL_TOUCH_VIBRATION:return 257;
-    case CONTROL_POINTER_SIZE:case CONTROL_POINTER_TRAIL:return 348;
-    default:return 413;
+    case CONTROL_TOUCH_OPTION:return 132;
+    case CONTROL_REDUCE_MOTION:return 198;
+    case CONTROL_TOUCH_TRAIL:case CONTROL_TOUCH_CLICK:return 304;
+    case CONTROL_TOUCH_HOLD:case CONTROL_TOUCH_VIBRATION:return 370;
+    case CONTROL_POINTER_SIZE:case CONTROL_POINTER_TRAIL:return 474;
+    default:return 540;
     }
 }
-static inline int control_document_height(unsigned option){return option<CONTROL_STYLE_COUNT?69:59;}
+static inline int control_document_height(unsigned option){return option<CONTROL_STYLE_COUNT?69:58;}
 static inline void setup_reveal_control(SetupWizard *w){
     if(w->step!=SETUP_CONTROLS || w->focus>=CONTROL_OPTION_COUNT)return;
     unsigned option=control_document_order[w->focus];

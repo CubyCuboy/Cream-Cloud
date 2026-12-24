@@ -48,8 +48,9 @@ int main(void) {
 assert "action_icon(x-12,y-12,3,ICON_REPEAT,tone);" in ui
 assert "ICON_GAMEPAD,ICON_MII,ICON_SEARCH,ICON_COPY,ICON_PHOTO" in ui
 assert "player_repeat_glyph(cx,cy,tone);" in ui
-assert "player_repeat_glyph(r.x+22,cy,repeating?accent:ink);" in ui
-assert "action_icon(cx-12,cy-12,3,ICON_VIBRATE,ink);" in ui
+assert "player_repeat_glyph(cx,cy,tone);" in ui
+assert "cx=pane_x(pane_wide,r.x+19)" in ui and "repeating?accent:ink" in ui
+assert "action_icon(r.x+13,r.y+12,3,ICON_VIBRATE,tone);" in ui
 with tempfile.TemporaryDirectory() as d:
     p=Path(d);(p/"check.c").write_text(source,encoding="utf-8")
     exe="check.exe" if os.name=="nt" else "check"
