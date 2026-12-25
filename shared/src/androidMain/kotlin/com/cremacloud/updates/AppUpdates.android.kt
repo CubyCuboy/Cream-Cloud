@@ -19,8 +19,20 @@ internal actual fun runningAppVersion(): String? {
     return context.packageManager.getPackageInfo(context.packageName, 0).versionName
 }
 
-internal actual suspend fun checkAppUpdate(target: UpdateTarget): UpdateCheck =
-    ReleaseFeed.check(target, installedUpdateBuild(target))
+private fun androidSignedFeedDirectory(): java.io.File? =
+    CremaAndroidContext.appContext()?.filesDir?.resolve("CreamCloudSignedFeed")
+
+internal actual suspend fun checkAppUpdate(target: UpdateTarget): UpdateCheck {
+    val directory = androidSignedFeedDirectory() ?: return UpdateCheck.Unsupported
+    return ReleaseFeed.check(directory, target, installedUpdateBuild(target))
+}
+
+internal actual suspend fun cachedVerifiedUpdate(target: UpdateTarget, candidate: UpdateRelease,
+    legacyTag: Boolean): UpdateRelease? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    if (target != UpdateTarget.ANDROID) return@withContext null
+    val directory = androidSignedFeedDirectory() ?: return@withContext null
+    ReleaseFeed.authorizedCachedRelease(directory, target, candidate, legacyTag)
+}
 
 internal actual suspend fun downloadAppUpdate(
     target: UpdateTarget, release: UpdateRelease, progress: (Long) -> Unit
@@ -28,7 +40,8 @@ internal actual suspend fun downloadAppUpdate(
     val context = CremaAndroidContext.appContext() ?: return null
     val root = context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS) ?: return null
     if (target != UpdateTarget.ANDROID) return null
-    return ReleaseFeed.download(java.io.File(root, "CreamCloudUpdates"), target, release, progress)
+    val feed = androidSignedFeedDirectory() ?: return null
+    return ReleaseFeed.download(java.io.File(root, "CreamCloudUpdates"), feed, target, release, progress)
 }
 
 internal actual fun installPermissionGranted(): Boolean =
@@ -55,7 +68,9 @@ internal actual suspend fun openVerifiedInstaller(target: UpdateTarget, release:
     if (!file.isFile) return UpdateHandoff.MISSING
     try {
         val verified = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            if (!ReleaseFeed.verifiedLocal(java.io.File(parent,"CreamCloudUpdates"),target,release,file))
+            val feed = androidSignedFeedDirectory() ?: return@withContext false
+            if (ReleaseFeed.authorizedCachedRelease(feed,target,release) == null ||
+                !ReleaseFeed.verifiedLocal(java.io.File(parent,"CreamCloudUpdates"),target,release,file))
                 return@withContext false
             val pm = context.packageManager
             val flags = android.content.pm.PackageManager.GET_SIGNATURES

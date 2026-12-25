@@ -29,7 +29,9 @@ internal actual suspend fun openVerifiedUnsignedWindowsInstaller(
     if (!file.isFile) return UpdateHandoff.MISSING
     try {
         val verified=withContext(Dispatchers.IO) {
-            if (!ReleaseFeed.verifiedLocal(folder,target,release,file)) return@withContext false
+            val feed = windowsSignedFeedDirectory() ?: return@withContext false
+            if (ReleaseFeed.authorizedCachedRelease(feed,target,release) == null ||
+                !ReleaseFeed.verifiedLocal(folder,target,release,file)) return@withContext false
             val launcher=ProcessHandle.current().info().command().orElse(null)?.let(::File)
                 ?: return@withContext false
             if (!launcher.name.equals("Cream Cloud.exe",true) || !launcher.isFile) return@withContext false

@@ -42,6 +42,19 @@ class VerifiedInstallFlowTest {
         }
         store.clear(p);assertNull(store.read(p,6,1100))
     }
+    @Test fun assetTagPersistsButLegacyTagNeedsSignedCatalogRecovery() {
+        val p=mutablePreferencesOf()
+        val tagged=release.copy(tag="android-windows-v1.0.8")
+        store.write(p,PendingUpdate(tagged,"/own/folder/file.apk",InstallGate.REQUESTED_PERMISSION,1000))
+        assertEquals(tagged,store.read(p,6,1100)?.release)
+        assertFalse(assertNotNull(store.read(p,6,1100)).legacyTag)
+        p.remove(stringPreferencesKey("updates_android_verified_tag"))
+        val legacy=assertNotNull(store.read(p,6,1100))
+        assertTrue(legacy.legacyTag)
+        assertEquals(PREVIEW_RELEASE_TAG,legacy.release.tag)
+        p[stringPreferencesKey("updates_android_verified_tag")]="../arbitrary"
+        assertNull(store.read(p,6,1100))
+    }
     @Test fun invalidPersistedMetadataCannotArmAnInstaller() {
         val p=mutablePreferencesOf()
         store.write(p,PendingUpdate(release.copy(sha256="invalid"),"/own/folder/file.apk",InstallGate.WAIT_IDLE,1000))

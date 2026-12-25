@@ -3,24 +3,35 @@ package com.cremacloud.updates
 internal actual fun installedUpdateBuild(target: UpdateTarget): Int? {
     if (target != UpdateTarget.WINDOWS || !System.getProperty("os.name").startsWith("Windows", ignoreCase = true)) return null
     val version = runningAppVersion() ?: return null
-    val parts = version.split(".").map { it.toIntOrNull() ?: return null }
-    if (parts.size != 3 || parts.any { it !in 0..999 }) return null
-    return parts[0] * 1_000_000 + parts[1] * 1_000 + parts[2]
+    return windowsVersionBuild(version)
 }
 
 internal actual fun runningAppVersion(): String? =
     object {}.javaClass.getResource("/creamcloud-update-version.txt")
         ?.openStream()?.bufferedReader()?.use { it.readLine() }
 
-internal actual suspend fun checkAppUpdate(target: UpdateTarget): UpdateCheck =
-    ReleaseFeed.check(target, installedUpdateBuild(target))
+internal fun windowsSignedFeedDirectory(): java.io.File? =
+    System.getenv("LOCALAPPDATA")?.let { java.io.File(it, "CreamCloud/SignedFeed") }
+
+internal actual suspend fun checkAppUpdate(target: UpdateTarget): UpdateCheck {
+    val directory = windowsSignedFeedDirectory() ?: return UpdateCheck.Unsupported
+    return ReleaseFeed.check(directory, target, installedUpdateBuild(target))
+}
+
+internal actual suspend fun cachedVerifiedUpdate(target: UpdateTarget, candidate: UpdateRelease,
+    legacyTag: Boolean): UpdateRelease? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    if (target != UpdateTarget.WINDOWS) return@withContext null
+    val directory = windowsSignedFeedDirectory() ?: return@withContext null
+    ReleaseFeed.authorizedCachedRelease(directory, target, candidate, legacyTag)
+}
 
 internal actual suspend fun downloadAppUpdate(
     target: UpdateTarget, release: UpdateRelease, progress: (Long) -> Unit
 ): String? {
     if (installedUpdateBuild(target) == null) return null
     val local = System.getenv("LOCALAPPDATA") ?: return null
-    return ReleaseFeed.download(java.io.File(local, "CreamCloud/Updates"), target, release, progress)
+    val feed = windowsSignedFeedDirectory() ?: return null
+    return ReleaseFeed.download(java.io.File(local, "CreamCloud/Updates"), feed, target, release, progress)
 }
 
 internal actual fun installPermissionGranted(): Boolean = true
@@ -35,7 +46,9 @@ internal actual suspend fun openVerifiedInstaller(target: UpdateTarget, release:
     if (!file.isFile) return UpdateHandoff.MISSING
     try {
         val outcome = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            if (!ReleaseFeed.verifiedLocal(java.io.File(local,"CreamCloud/Updates"),target,release,file))
+            val feed = windowsSignedFeedDirectory() ?: return@withContext 1
+            if (ReleaseFeed.authorizedCachedRelease(feed,target,release) == null ||
+                !ReleaseFeed.verifiedLocal(java.io.File(local,"CreamCloud/Updates"),target,release,file))
                 return@withContext 1
             val launcher = ProcessHandle.current().info().command().orElse(null)?.let(::javaFile) ?: return@withContext 1
             if (!launcher.name.equals("Cream Cloud.exe", true) || !launcher.isFile) return@withContext 1

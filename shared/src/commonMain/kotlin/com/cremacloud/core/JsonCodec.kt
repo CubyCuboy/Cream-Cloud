@@ -68,8 +68,17 @@ fun toJsonValue(value: Any?): JsonValue = when (value) {
 }
 
 object JsonCodec {
-    fun parse(input: String): JsonValue {
-        val parser = Parser(input)
+    fun parse(input: String): JsonValue = parse(input, strict = false)
+
+    /** Security-sensitive local protocols may reject noncanonical syntax,
+     * duplicate fields and pathological nesting without changing the legacy
+     * JSON tolerance of the app's unrelated protocols. */
+    fun parseStrictObject(input: String): JsonValue.Obj =
+        parse(input, strict = true) as? JsonValue.Obj
+            ?: throw IllegalArgumentException("Expected strict JSON object")
+
+    private fun parse(input: String, strict: Boolean): JsonValue {
+        val parser = Parser(input, strict)
         val result = parser.readValue()
         parser.skipWhitespace()
         if (!parser.isAtEnd()) {
@@ -168,24 +177,26 @@ object JsonCodec {
         sb.append('"')
     }
 
-    private class Parser(private val src: String) {
+    private class Parser(private val src: String, private val strict: Boolean) {
+        private var nodes = 0
         var index: Int = 0
             private set
 
         fun isAtEnd(): Boolean = index >= src.length
 
         fun skipWhitespace() {
-            while (index < src.length && src[index].isWhitespace()) {
+            while (index < src.length && (if (strict) src[index] in " \t\r\n" else src[index].isWhitespace())) {
                 index++
             }
         }
 
-        fun readValue(): JsonValue {
+        fun readValue(depth: Int = 0): JsonValue {
+            if (strict) require(depth <= 24 && ++nodes <= 16_384) { "JSON structure limit exceeded" }
             skipWhitespace()
             if (isAtEnd()) throw IllegalArgumentException("Unexpected end of JSON input")
             return when (val ch = src[index]) {
-                '{' -> readObject()
-                '[' -> readArray()
+                '{' -> readObject(depth)
+                '[' -> readArray(depth)
                 '"' -> JsonValue.Str(readString())
                 't', 'f' -> readBoolean()
                 'n' -> readNull()
@@ -194,7 +205,7 @@ object JsonCodec {
             }
         }
 
-        private fun readObject(): JsonValue.Obj {
+        private fun readObject(depth: Int): JsonValue.Obj {
             expect('{')
             skipWhitespace()
             val map = LinkedHashMap<String, JsonValue>()
@@ -208,7 +219,8 @@ object JsonCodec {
                 val key = readString()
                 skipWhitespace()
                 expect(':')
-                val value = readValue()
+                if (strict) require(key !in map) { "Duplicate JSON field" }
+                val value = readValue(depth + 1)
                 map[key] = value
                 skipWhitespace()
                 when (val next = peek()) {
@@ -222,7 +234,7 @@ object JsonCodec {
             }
         }
 
-        private fun readArray(): JsonValue.Arr {
+        private fun readArray(depth: Int): JsonValue.Arr {
             expect('[')
             skipWhitespace()
             val list = ArrayList<JsonValue>()
@@ -231,7 +243,7 @@ object JsonCodec {
                 return JsonValue.Arr(list)
             }
             while (true) {
-                list.add(readValue())
+                list.add(readValue(depth + 1))
                 skipWhitespace()
                 when (val next = peek()) {
                     ',' -> index++
@@ -250,7 +262,19 @@ object JsonCodec {
             while (index < src.length) {
                 val ch = src[index++]
                 when (ch) {
-                    '"' -> return sb.toString()
+                    '"' -> {
+                        val value = sb.toString()
+                        if (strict) {
+                            var i = 0
+                            while (i < value.length) {
+                                val c = value[i++]
+                                if (c in '\uD800'..'\uDBFF') {
+                                    require(i < value.length && value[i++] in '\uDC00'..'\uDFFF')
+                                } else require(c !in '\uDC00'..'\uDFFF')
+                            }
+                        }
+                        return value
+                    }
                     '\\' -> {
                         if (isAtEnd()) throw IllegalArgumentException("Unterminated escape sequence")
                         when (val esc = src[index++]) {
@@ -268,12 +292,16 @@ object JsonCodec {
                                 }
                                 val hex = src.substring(index, index + 4)
                                 index += 4
+                                if (strict) require(hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' })
                                 sb.append(hex.toInt(16).toChar())
                             }
                             else -> throw IllegalArgumentException("Unknown escape '\\$esc'")
                         }
                     }
-                    else -> sb.append(ch)
+                    else -> {
+                        if (strict) require(ch >= ' ') { "Unescaped JSON control" }
+                        sb.append(ch)
+                    }
                 }
             }
             throw IllegalArgumentException("Unterminated string literal")
@@ -306,7 +334,7 @@ object JsonCodec {
                 index++
             }
             val raw = src.substring(start, index)
-            if (raw.toDoubleOrNull() == null) {
+            if ((strict && !Regex("-?(0|[1-9][0-9]*)([.][0-9]+)?([eE][+-]?[0-9]+)?").matches(raw)) || raw.toDoubleOrNull() == null) {
                 throw IllegalArgumentException("Invalid number '$raw' at index $start")
             }
             return JsonValue.Num(raw)

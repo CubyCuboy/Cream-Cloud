@@ -187,10 +187,19 @@ internal class UpdateSession(val target: UpdateTarget, private val scope: Corout
             }
         }
         val existing=pending.read(snapshot,installed,now())
-        if(existing != null) {
-            result=UpdateCheck.Available(existing.release); path=existing.path
+        val trusted = existing?.let { cachedVerifiedUpdate(target,it.release,it.legacyTag) }
+        if(existing != null && trusted != null) {
+            result=UpdateCheck.Available(trusted); path=existing.path
             gate=existing.gate; grantRequestedAt=existing.at
-        } else themeDataStore.edit { pending.clear(it) }
+            // Upgrade pre-1.1 pending metadata only after matching the verified
+            // signed catalog; notes, label and asset tag come from that catalog.
+            if (existing.legacyTag || trusted != existing.release)
+                themeDataStore.edit { pending.write(it, existing.copy(release=trusted,legacyTag=false)) }
+        } else {
+            // Retain the downloaded file. A new signed check can reuse it by
+            // checksum, but unverified old metadata never resumes an installer.
+            themeDataStore.edit { pending.clear(it) }
+        }
         restored=true
         // A previously authorized permission return takes precedence over the startup check.
         pump()
@@ -224,7 +233,8 @@ internal class UpdateSession(val target: UpdateTarget, private val scope: Corout
             else if (outcome == UpdateCheck.NoChannel || outcome == UpdateCheck.Unsupported) catalog = emptyList()
             val failed = outcome is UpdateCheck.Problem || outcome == UpdateCheck.Failed
             automaticFailures = if (failed) (automaticFailures + 1).coerceAtMost(5) else 0
-            nextAutomaticCheck = now() + (30_000L shl automaticFailures)
+            nextAutomaticCheck = maxOf(now() + (30_000L shl automaticFailures),
+                (outcome as? UpdateCheck.Problem)?.retryAtMillis ?: 0L)
             val candidate = (outcome as? UpdateCheck.Available)?.release
             val prior=(result as? UpdateCheck.Available)?.release
             val keepOffline=path != null && (outcome is UpdateCheck.Problem || outcome == UpdateCheck.Failed)

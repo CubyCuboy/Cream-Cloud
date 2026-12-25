@@ -17,8 +17,9 @@ import java.util.concurrent.TimeUnit
 
 internal object ReleaseFeed {
     private const val maxManifest = 32768
-    private const val assets = "$RELEASES_PAGE/download/creamcloud-preview/"
-    private const val manifest = assets + "creamcloud-updates.properties"
+    // The old properties parser below is retained solely for legacy-format
+    // tests and is never consulted by the production updater.
+    private val sessions = mutableMapOf<String, SignedFeedSession>()
     private val allowedHosts = setOf("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com")
 
     private val client by lazy {
@@ -33,6 +34,37 @@ internal object ReleaseFeed {
     private val packageClient by lazy {
         client.newBuilder().callTimeout(10, TimeUnit.MINUTES).readTimeout(20, TimeUnit.SECONDS).build()
     }
+
+    private fun fetchSignedFeed(etag: String?): SignedFeedResponse {
+        val builder = Request.Builder().url(STATIC_UPDATE_FEED)
+            .header("Accept", "application/json")
+        if (etag != null) builder.header("If-None-Match", etag)
+        // This fixed Pages URL has no redirect fallback and no GitHub API
+        // token. The asset client below separately handles normal CDN redirects.
+        return client.newCall(builder.build()).execute().use { response ->
+            val envelope = if (response.code == 200) {
+                val body = response.body ?: throw IllegalArgumentException("Missing update manifest")
+                require(body.contentLength() <= SIGNED_FEED_MAX_BYTES)
+                body.byteStream().use(::readSignedEnvelope)
+            } else null
+            SignedFeedResponse(response.code, response.header("ETag"), response.header("Retry-After"), envelope)
+        }
+    }
+
+    @Synchronized
+    private fun session(directory: File): SignedFeedSession =
+        sessions.getOrPut(directory.canonicalPath) {
+            SignedFeedSession(productionManifestVerifier, directory.canonicalFile, ::fetchSignedFeed)
+        }
+
+    internal fun packageUrl(target: UpdateTarget, release: UpdateRelease): String {
+        require(validUpdateRelease(release, target))
+        return RELEASES_PAGE + "/download/" + release.tag + "/" + release.file
+    }
+
+    internal fun authorizedCachedRelease(directory: File, target: UpdateTarget, release: UpdateRelease,
+        legacyTag: Boolean = false): UpdateRelease? =
+        try { session(directory).authorized(target, release, legacyTag) } catch (_: Exception) { null }
 
     private fun trusted(request: Request) {
         val url = request.url
@@ -78,14 +110,13 @@ internal object ReleaseFeed {
     }
 
     suspend fun download(
-        directory: File, target: UpdateTarget, release: UpdateRelease, progress: (Long) -> Unit
+        directory: File, cacheDirectory: File, target: UpdateTarget, release: UpdateRelease, progress: (Long) -> Unit
     ): String? = withContext(Dispatchers.IO) {
         val context = currentCoroutineContext()
         var temporary: File? = null
         try {
-            require(release.file.matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,90}[.]" + target.extension)) &&
-                ".." !in release.file && release.bytes in 1..1_073_741_824L &&
-                release.version.length <= 32 && release.version.matches(Regex("[0-9]+[.][0-9]+([.][0-9]+)?")))
+            require(authorizedCachedRelease(cacheDirectory, target, release) != null)
+            val packageUrl = packageUrl(target, release)
             val folder = directory.canonicalFile
             if (!folder.isDirectory && !folder.mkdirs()) return@withContext null
             val targetFile = File(folder, "CreamCloud-" + release.version + "-" + release.build + "." + target.extension)
@@ -93,7 +124,7 @@ internal object ReleaseFeed {
             if (targetFile.exists()) return@withContext targetFile.absolutePath.takeIf {
                 verifiedLocal(folder, target, release, targetFile)
             }
-            var request = Request.Builder().url(assets + release.file).build()
+            var request = Request.Builder().url(packageUrl).build()
             repeat(4) {
                 context.ensureActive()
                 trusted(request)
@@ -187,35 +218,10 @@ internal object ReleaseFeed {
         return UpdateRelease(version, build, notes, file, bytes, sha.lowercase(), label)
     }
 
-    suspend fun check(target: UpdateTarget, installed: Int?): UpdateCheck = withContext(Dispatchers.IO) {
+    suspend fun check(directory: File, target: UpdateTarget, installed: Int?): UpdateCheck = withContext(Dispatchers.IO) {
         if (installed == null) return@withContext UpdateCheck.Unsupported
-        try {
-            var request = Request.Builder().url(manifest).build()
-            repeat(4) {
-                val url = request.url
-                trusted(request)
-                client.newCall(request).execute().use { response ->
-                    when {
-                        response.code == 404 -> return@withContext UpdateCheck.NoChannel
-                        response.isRedirect -> {
-                            val next = response.header("Location")?.let(url::resolve) ?: error("Missing redirect")
-                            request = Request.Builder().url(next).build()
-                        }
-                        response.isSuccessful -> {
-                            val body = response.body ?: error("Missing manifest")
-                            return@withContext body.byteStream().use { parse(readManifest(it), target, installed) }
-                        }
-                        else -> return@withContext UpdateCheck.Problem(UpdateProblem.SERVER)
-                    }
-                }
-            }
-            UpdateCheck.Failed
-        } catch (_: java.io.IOException) {
-            UpdateCheck.Problem(UpdateProblem.NETWORK)
-        } catch (_: IllegalArgumentException) {
-            UpdateCheck.Problem(UpdateProblem.MANIFEST)
-        } catch (_: IllegalStateException) {
-            UpdateCheck.Problem(UpdateProblem.MANIFEST)
-        }
+        try { session(directory).check(target, installed) }
+        catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+        catch (_: Exception) { UpdateCheck.Problem(UpdateProblem.MANIFEST) }
     }
 }
