@@ -20,6 +20,18 @@ assert len({es for k,i,es,en in new})==len({en for k,i,es,en in new})==60
 assert sum('_TIP_' in k for k,i,es,en in new)==26
 assert sum('_JOKE_' in k for k,i,es,en in new)==24
 assert sum('_QUIET_' in k for k,i,es,en in new)==10
+added=[(k,*v) for k,v in entries.items() if k.startswith('CC_TX_REST_11_')]
+assert len(added)==44
+assert all(5800<=i<=5869 and es and en and len(es)<=68 and len(en)<=68 for k,i,es,en in added)
+combined=new+added
+assert len({es for k,i,es,en in combined})==len({en for k,i,es,en in combined})==104
+assert sum('_TIP_' in k for k,i,es,en in added)==22
+assert sum('_JOKE_' in k for k,i,es,en in added)==22
+assert set(k for k,i,es,en in added)==set(re.findall(r'CC_TX_REST_11_\w+',phase))
+rest_keys=re.findall(r'\{CC_TX_\w+,(CC_TX_\w+),[^}]+\}',phase)
+assert len(rest_keys)==len(set(rest_keys))==122
+assert len({entries[k][1] for k in rest_keys})==len({entries[k][2] for k in rest_keys})==122
+
 assert 'rest_hint_button(300' in u and 'rest_hint_copy(300,-1' in u
 assert 'pill(rest_hint_progress(hint,tips),2,light)' in u
 assert 'if(!view->rest_volume_open&&!view->rest_seek_open)' in u
@@ -107,7 +119,7 @@ static void exercise_widths(void){
         quiet+=rest_hints[i].kind==CC_TX_REST_QUIET_KIND;
         if(i>=18)assert(rest_hints[i].key<0);
     }
-    assert(count==78&&tip>=26&&joke>=24&&quiet==10);
+    assert(count==122&&tip>=48&&joke>=46&&quiet==10);
     unsigned f,h;rest_phase((uint64_t)count*REST_HINT_MS,false,&f,&h);assert(f==0&&h==0);
     rest_phase((uint64_t)count*REST_HINT_MS*50000000ull+5*REST_HINT_MS,false,&f,&h);assert(f==0&&h==5);
     for(lang=0;lang<2;++lang)for(unsigned mode=0;mode<3;++mode){
@@ -133,7 +145,7 @@ static void contrast(void){
     assert((wallpaper_luminance(light)+0.05)/(wallpaper_luminance(surface)+0.05)>=4.5);
  }
 }
-int main(void){exercise_widths();contrast();puts("Rest: 78 bilingual hints, exact 12-second cycle and wrap, full UTF-8 copy for bitmap/standard/wide fonts, key fallback and rail bounds; contrast across all materials/palettes passed.");}
+int main(void){exercise_widths();contrast();puts("Rest: 122 bilingual hints, exact 12-second cycle and wrap, full UTF-8 copy for bitmap/standard/wide fonts, key fallback and rail bounds; contrast across all materials/palettes passed.");}
 """
 with tempfile.TemporaryDirectory() as tmp:
     d=Path(tmp);(d/'check.c').write_text(code,'utf8')
