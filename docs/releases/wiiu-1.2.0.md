@@ -15,6 +15,7 @@
 
 ## Retoques
 - Panel de gestión de mandos y energía ampliado, con espacio para etiquetas y controles.
+- Esquema de botones y pictogramas Nintendo, Xbox o PlayStation para mandos identificados por Wii U como Pro Controller, incluidos adaptadores compatibles; GamePad y Wiimote mantienen su propia identidad.
 - Tutoriales con búsqueda por contenido y título, recuento de coincidencias y transiciones.
 - Conserva los respaldos y la identidad del lanzador. Los catálogos alternativos no permiten formatos sin firma ni bajar la secuencia ya verificada.
 - Esta publicación corresponde a Wii U; las versiones de Android y Windows permanecen en 1.1.0.
