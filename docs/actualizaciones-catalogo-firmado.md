@@ -1,0 +1,51 @@
+# Catálogo firmado de actualizaciones (CreamCloud 1.1)
+
+## Formato y frontera de confianza
+
+Desde 1.1 los clientes consultan un único documento público, sin autenticación:
+
+`https://cubycuboy.github.io/Cream-Cloud/updates.json`
+
+El publicador **no** es un servicio de ejecución de la app. Se ejecuta localmente por el mantenedor, usando metadatos de las releases públicas oficiales. No modifica GitHub ni descarga instaladores, APK, WUHB o contenido multimedia. No introducir tokens, credenciales ni claves privadas en el repositorio, en la rama de Pages, en Actions, en la aplicación ni en las notas. La firma del catálogo no sustituye las comprobaciones de identidad/firma del instalador ni del paquete, ni autoriza instalar automáticamente.
+
+- Sobre JSON exacto: `{schema:1,alg:"RS256",keyId:"<sha256 SPKI>",payload:"<base64>",signature:"<base64>"}`. Ambos base64 son estándar, con relleno cuando corresponde, sin separadores.
+- Payload UTF-8 firmado **tal cual**: `{schema:1,sequence:1,publishedAt:<segundos UTC>,channels:{wiiu:[...],android:[...],windows:[...]}}`. El serializador ordena las claves, sin espacios, conserva caracteres Unicode. Las firmas RSA-3072/e65537, PKCS#1 v1.5 + SHA-256, se calculan sobre los bytes descodificados del payload, no sobre una reserialización.
+- Secuencia positiva de hasta 2147483647. Inicio en 1; cada siguiente publicación debe superar la secuencia del último sobre servido, verificado con la misma clave. No reutilizar una secuencia con distintos bytes. Conservar el último sobre y no reinicializar el contador al restaurar contenido de la rama. La hora de publicación no debe retroceder.
+- Límite total del sobre: 512 KiB. Wii U: hasta 30 releases, de mayor a menor versión, estables y con etiqueta dedicada `wiiu-vX.Y.Z[-fixN]`; exactamente el WUHB `Cream-Cloud-WiiU-X.Y.Z[-fixN].wuhb`, publicado, con URL oficial canónica, tamaño 64 B–192 MiB y digest real. Se excluyen paquetes no compatibles (por ejemplo, un ZIP antiguo sin WUHB dedicado) y prereleases.
+- Android/Windows: hasta 21 versiones por plataforma, orden ascendente por build, con `version,build,label,notes,file,bytes,sha256,tag`. Tamaño máximo 1 GiB. Para migración, la release `creamcloud-preview` (beta ya publicada) conserva el catálogo histórico. Releases futuras explícitas `android-windows-vX.Y.Z` deben ser estables y su etiqueta debe coincidir con la versión numérica.
+- Una misma build no puede señalar a distintos archivos, tags, bytes, hashes o versiones; nunca se asigna un binario a dos builds. No se añade un digest inventado ni se sustituye un archivo firmado bajo la misma identidad. Los historiales anteriores solo se conservan si los assets siguen publicados y coinciden. Publicar una versión nueva con identidad única para cualquier binario cambiado.
+- El catálogo no contiene tokens ni claves privadas. La clave pública fijada en los clientes debe coincidir con el descriptor JSON `{"alg":"RS256","keyId":"<hex sha256 SPKI>","publicKeySpkiBase64":"<DER SPKI base64>"}`. El mantenedor custodia la privada externa RSA-3072; la rotación requiere plan cliente + clave pública nueva, fuera del alcance de este publicador.
+
+## Preparación manual sin publicar
+
+Requisitos: Python 3.9+ y `cryptography` (entorno virtual local recomendado, versión actual revisada por el mantenedor).
+
+1. Verificar aplicaciones y publicar primero sus paquetes de release. No dirigir el feed a artefactos de Actions ni a drafts. Conservar nombres versionados únicos si se desean entradas históricas.
+2. Obtener con el rol autorizado un token temporal en la variable de entorno `GH_TOKEN`, únicamente para consulta de metadatos. Ejecutar:
+
+       python tools/publish_update_catalog.py discover --output public-release-metadata.json
+
+   La consulta fija es la API GitHub de `CubyCuboy/Cream-Cloud`; comprueba que el repositorio sea público, descarta drafts/no publicados, recorre páginas y conserva para los candidatos solo los campos necesarios (incluyendo `published_at` y el estado de cada asset). Rechaza redirecciones. Borrar GH_TOKEN del entorno al terminar. Si ya se dispone de una captura autenticada y verificada, se admite el mismo objeto `{"repository":"CubyCuboy/Cream-Cloud","releases":[...]}` sin llamar a la red; debe preservar los valores oficiales, sin completar datos ausentes artificialmente.
+3. Obtener por separado **el archivo de propiedades exacto publicado** de la release legacy `creamcloud-preview` (no copiar/pegar ni transformar el fin de línea; tamaño máximo 32 KiB). El script verifica su SHA-256 y tamaño contra el asset público, después valida cada descriptor y cada nombre, URL, digest y tamaño de paquete contra los metadatos. Si no coincide, detenerse y corregir el release real o la fuente; no desactivar verificaciones.
+4. Para versiones companion explícitas posteriores, preparar `verified-companion.json` con dos listas, `{"android":[],"windows":[]}`. Cada entrada normalizada contiene los ocho campos indicados arriba. Solo debe registrar builds comprobadas por el mantenedor, con las notas reales y metadatos coincidentes con la release correspondiente. No rellenar a partir de suposiciones.
+5. Firmar offline con la clave privada externa. El archivo de salida debe ser nuevo, nunca el último catálogo publicado (para conservar el anterior y poder comparar). Ejemplo de primera firma:
+
+       python tools/publish_update_catalog.py build --releases public-release-metadata.json --legacy creamcloud-updates.properties --public-key manifest-public-key.json --private-key /ruta/externa/manifest-rsa3072.pem --initial --sequence 1 --output updates.json
+
+   Para cada actualización posterior reemplazar `--initial` por `--previous /ruta/segura/ultimo-updates.json` y subir `--sequence` estrictamente. Añadir `--companion verified-companion.json` cuando corresponda. `--published-at` sirve para fixture/reproducción; en producción omitir (hora UTC actual).
+6. Validar por segunda vez antes de publicar:
+
+       python tools/publish_update_catalog.py verify --public-key manifest-public-key.json --envelope updates.json
+
+   Comparar los contadores y los cambios de versiones con las releases aprobadas. Confirmar los binarios independientemente. El publicador rechaza duplicados, digests ausentes, tamaños incorrectos, URL no canónica, tags no permitidos, cambios de hash bajo una identidad previa, secuencias inválidas y firmas que no coinciden con la clave pública. No descarga el contenido de los paquetes: los hashes provienen de la API oficial y de los descriptores exactos publicados; el cliente verifica nuevamente los bytes descargados.
+
+## Publicación de Pages (operación del mantenedor)
+
+1. Separar la rama `update-catalog` de las fuentes del proyecto. Configurar GitHub Pages para servir la raíz de esa rama mediante la configuración del repositorio. No utilizar el README, main ni releases como sustitutos de este punto fijo.
+2. Publicar el nuevo `updates.json` ya firmado, únicamente contenido público (puede acompañarse de `.nojekyll` para entrega estática). Mantener la protección y los permisos de escritura de la rama limitados al mantenedor. El CLI anterior nunca configura Pages, realiza commits o empuja.
+3. Comprobar por HTTPS que la URL fija responde 200 con el sobre exacto (comparar SHA-256 del documento servido con el preparado). Guardar ese documento como referencia de secuencia de la siguiente publicación. No anunciar el canal hasta que la URL sirva y el catálogo se verifique con la clave pública fijada.
+4. Mantener `creamcloud-updates.properties` y las releases existentes para clientes anteriores a 1.1; la migración al catálogo firmado no elimina ni modifica retroactivamente los paquetes ya publicados. Los clientes 1.1 no necesitan tokens de GitHub; deben rechazar un sobre inválido, no degradarse al manifiesto antiguo.
+
+## Pruebas locales
+
+`python tools/test_publish_update_catalog.py` usa metadatos sintéticos y genera una clave RSA-3072 **solo de prueba**, efímera; no carga la clave de producción ni contacta GitHub. Comprueba determinismo, firma, modificaciones/tamper, formato, exactitud de los assets, secuencia, orden, límites, rechazo de tags incorrectos, retención y propiedades históricas.
