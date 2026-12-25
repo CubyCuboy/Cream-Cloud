@@ -16,6 +16,18 @@ static inline bool rest_controller_single_allowed(unsigned mask,unsigned channel
     (gamepad_live||(mask&~(1u<<channel))!=0);}
 enum { REST_POWER_ALL=5,REST_POWER_KEEP=6,REST_POWER_LCD=7,REST_POWER_PREFERRED=8,
        REST_KEEP_GAMEPAD=0,REST_KEEP_UNSELECTED=5 };
+/* The settings LCD action requires an explicit Rest consent. A newly opened
+ * prompt defaults to No. Back wins over accept; a directional edge only moves
+ * focus, so mixed events cannot approve a mode change accidentally. */
+typedef enum { REST_LCD_WAIT, REST_LCD_DECLINE, REST_LCD_ENTER } RestLcdConsent;
+static inline RestLcdConsent rest_lcd_consent(bool *yes,bool left,bool right,
+        bool accept,bool back,bool touch_yes,bool touch_no){
+    if(back||touch_no)return REST_LCD_DECLINE;
+    if(touch_yes)return REST_LCD_ENTER;
+    if(left||right){if(left!=right)*yes=right;return REST_LCD_WAIT;}
+    if(accept)return *yes?REST_LCD_ENTER:REST_LCD_DECLINE;
+    return REST_LCD_WAIT;
+}
 /* Rest entrance is a separate opt-in from the manual LCD prompt.
  * GamePad cannot be electrically switched off here. An external selection
  * must still be the same connected input episode, never a reused slot. */

@@ -4190,9 +4190,25 @@ concentration_dispatch:
                         }
                     }
                 }else if(view.rest_disconnect_target){
-                    if(hit==UI_REST_DISCONNECT_CANCEL || (buttons&VPAD_BUTTON_B)){
+                    const bool lcd=view.rest_disconnect_target==REST_POWER_LCD;
+                    bool cancel=hit==UI_REST_DISCONNECT_CANCEL||(buttons&VPAD_BUTTON_B);
+                    bool confirm=hit==UI_REST_DISCONNECT_ACCEPT||(buttons&VPAD_BUTTON_A);
+                    if(lcd){
+                        const bool before=view.rest_lcd_consent_yes;
+                        if(!gamepad_live)view.rest_lcd_consent_yes=false;
+                        const RestLcdConsent choice=rest_lcd_consent(&view.rest_lcd_consent_yes,
+                            (buttons&(VPAD_BUTTON_LEFT|VPAD_BUTTON_UP))!=0,
+                            gamepad_live&&(buttons&(VPAD_BUTTON_RIGHT|VPAD_BUTTON_DOWN))!=0,
+                            (buttons&VPAD_BUTTON_A)!=0,(buttons&VPAD_BUTTON_B)!=0,
+                            hit==UI_REST_DISCONNECT_ACCEPT,hit==UI_REST_DISCONNECT_CANCEL);
+                        cancel=choice==REST_LCD_DECLINE;confirm=choice==REST_LCD_ENTER;
+                        if(before!=view.rest_lcd_consent_yes){audio_play(SOUND_KEY);dirty=true;}
+                    }
+                    if(cancel){
                         view.rest_disconnect_target=view.rest_power_stage=0;
-                    }else if(hit==UI_REST_DISCONNECT_ACCEPT || (buttons&VPAD_BUTTON_A)){
+                        view.rest_lcd_consent_yes=false;
+                        if(lcd)audio_play(SOUND_BACK);
+                    }else if(confirm){
                         unsigned action=view.rest_disconnect_target,drop=0;
                         unsigned mask=rest_probe_controllers(&view);
                         bool unchanged=rest_power_unchanged(&view);
@@ -4228,6 +4244,7 @@ concentration_dispatch:
                         if(!allowed)snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(unchanged?CC_TX_REST_KEEP_CONTROLLER:CC_TX_POWER_CHANGED));
                         audio_play(allowed?SOUND_ACCEPT:SOUND_ERROR);
                         view.rest_disconnect_target=view.rest_power_stage=0;view.rest_controller_cursor=0;
+                        view.rest_lcd_consent_yes=false;
                     }
                 }else if(hit==UI_REST_CONTROLLER_CLOSE || (buttons&VPAD_BUTTON_B)){
                     view.rest_controller_menu=false;audio_play(SOUND_BACK);
@@ -4276,6 +4293,7 @@ concentration_dispatch:
                             view.rest_power_keep=0;while(view.rest_power_keep<4&&!(mask&(1u<<view.rest_power_keep)))view.rest_power_keep++;
                             if(rest_controller_plan(cursor,mask,(int)view.rest_power_keep,gamepad_live,true,&drop)){
                                 view.rest_disconnect_target=cursor;view.rest_power_stage=cursor==REST_POWER_KEEP?1:2;
+                                view.rest_lcd_consent_yes=false; /* every LCD prompt starts on No */
                                 rest_power_capture(&view);
                                 view.settings_notice[0]=0;audio_play(SOUND_OPEN);
                             }else{snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(CC_TX_REST_KEEP_CONTROLLER));audio_play(SOUND_ERROR);}

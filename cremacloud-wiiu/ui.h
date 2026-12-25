@@ -119,7 +119,7 @@ typedef struct {
     unsigned rest_sleep_choice;
     unsigned sensor_bar_status;
     unsigned rest_controller_cursor,rest_controller_mask,rest_disconnect_target;
-    unsigned rest_power_stage,rest_power_keep;uint32_t rest_power_signature;bool rest_gamepad_live;
+    unsigned rest_power_stage,rest_power_keep;uint32_t rest_power_signature;bool rest_gamepad_live,rest_lcd_consent_yes;
     uint32_t rest_power_generations[4];bool rest_entry_enabled,rest_preferred_enabling;
     unsigned rest_entry_keep,rest_entry_choices;uint32_t rest_entry_keep_generation;bool rest_entry_keeper_live;
     unsigned rest_controller_kinds[4];

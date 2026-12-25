@@ -15179,11 +15179,29 @@ static void draw_rest_controllers(const UiView *view)
             shortcut_id(rest_disconnect_no,CC_TX_B_CANCEL_0207);return;
         }
         const unsigned action=view->rest_disconnect_target;
-        const CcTextId title=action==REST_POWER_ALL?CC_TX_POWER_ALL_ASK:action==REST_POWER_KEEP?CC_TX_POWER_KEEP_ASK:action==REST_POWER_LCD?CC_TX_POWER_LCD_ASK:CC_TX_REST_DISCONNECT_ASK;
-        fit_label(114,130,626,3,ink,cc_text(title));
-        cloud_wrap(114,177,626,2,muted,cc_text(action==REST_POWER_LCD?CC_TX_POWER_LCD_CONFIRM:CC_TX_REST_DISCONNECT_HINT),2);
         unsigned drop=0;bool permitted=rest_controller_plan(action,view->rest_controller_mask,(int)view->rest_power_keep,view->rest_gamepad_live,true,&drop);
-        if(action!=REST_POWER_LCD){
+        if(action==REST_POWER_LCD){
+            /* This is a choice about Rest, not merely another disconnect
+               confirmation. Without Rest the owned LCD path wakes immediately. */
+            fit_label(72,125,710,3,ink,cc_text(CC_TX_POWER_LCD_ASK));
+            cloud_wrap(72,171,710,2,ink,cc_text(CC_TX_POWER_LCD_CONFIRM),2);
+            cloud_wrap(72,236,710,2,muted,cc_text(CC_TX_POWER_LCD_NO_EFFECT),2);
+            cloud_wrap(72,301,710,1,muted,cc_text(CC_TX_LCD_CHORD_WAKE),2);
+            draw_direction_caption(72,354,280,PAD_LEFT,PAD_RIGHT,cc_text(CC_TX_CHOOSE_0392),muted);
+            draw_pad_hint_id(370,350,200,CC_TX_A_CONFIRM_0064,false);
+            draw_pad_hint_id(586,350,196,CC_TX_B_CANCEL_0207,false);
+            shortcut_state_id(rest_disconnect_no,CC_TX_POWER_LCD_NO,!view->rest_lcd_consent_yes);
+            if(permitted)shortcut_state_id(rest_disconnect_yes,CC_TX_POWER_LCD_YES,view->rest_lcd_consent_yes);
+            else{
+                card(rest_disconnect_yes,border,background);
+                fit_label(rest_disconnect_yes.x+14,rest_disconnect_yes.y+12,rest_disconnect_yes.w-28,2,muted,cc_text(CC_TX_POWER_LCD_YES));
+            }
+            return;
+        }
+        const CcTextId title=action==REST_POWER_ALL?CC_TX_POWER_ALL_ASK:action==REST_POWER_KEEP?CC_TX_POWER_KEEP_ASK:CC_TX_REST_DISCONNECT_ASK;
+        fit_label(114,130,626,3,ink,cc_text(title));
+        cloud_wrap(114,177,626,2,muted,cc_text(CC_TX_REST_DISCONNECT_HINT),2);
+        {
             card((Rect){114,239,626,70},border,beige);
             if(action<REST_POWER_ALL)rest_named_controller(view,action-1,(Rect){126,250,368,44},accent);
             else if(action==REST_POWER_KEEP)rest_named_controller(view,view->rest_power_keep,(Rect){126,250,368,44},accent);
@@ -15193,7 +15211,7 @@ static void draw_rest_controllers(const UiView *view)
         }
         shortcut_id(rest_disconnect_no,CC_TX_B_CANCEL_0207);
         card(rest_disconnect_yes,permitted?accent:border,permitted?beige:background);
-        fit_label(rest_disconnect_yes.x+14,rest_disconnect_yes.y+12,rest_disconnect_yes.w-28,2,permitted?ink:muted,cc_text(action==REST_POWER_LCD?CC_TX_SLEEP_KEEP_CONTROLLERS:CC_TX_REST_DISCONNECT));
+        fit_label(rest_disconnect_yes.x+14,rest_disconnect_yes.y+12,rest_disconnect_yes.w-28,2,permitted?ink:muted,cc_text(CC_TX_REST_DISCONNECT));
     }
 }
 static void draw_rest_sleep_prompt(const UiView *view)
