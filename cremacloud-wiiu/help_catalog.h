@@ -1,5 +1,6 @@
 #pragma once
 #include "localization.h"
+#include "search_edit_policy.h"
 #include <string.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -113,9 +114,19 @@ static void cc_help_category(CcHelpState *s,int direction){
     s->page=0;s->focus=1;
 }
 static void cc_help_query_begin(CcHelpState *s){memcpy(s->draft,s->query,sizeof s->draft);s->keyboard=true;}
-static void cc_help_query_end(CcHelpState *s,bool submit){
-    if(submit){memcpy(s->query,s->draft,sizeof s->query);s->category=0;s->page=0;s->focus=0;}
+static bool cc_help_query_clear(CcHelpState *s){
+    if(cc_search_blank(s->query))return false;
+    s->query[0]=s->draft[0]=0;s->category=s->page=s->focus=0;
+    return true;
+}
+static CcSearchEdit cc_help_query_end(CcHelpState *s,bool submit){
+    const CcSearchEdit edit=cc_search_resolve(s->query,s->draft,submit);
+    if(edit==CC_SEARCH_CLEAR)cc_help_query_clear(s);
+    else if(edit==CC_SEARCH_APPLY){
+        memcpy(s->query,s->draft,sizeof s->query);s->category=s->page=s->focus=0;
+    }else memcpy(s->draft,s->query,sizeof s->draft);
     s->keyboard=false;
+    return edit;
 }
 static bool cc_help_turn(CcHelpState *s,unsigned n,int dir){
     unsigned *p=s->article?&s->step_page:&s->page;

@@ -76,7 +76,7 @@ typedef struct{int x,y,w,h;}Rect;
 static bool contains(Rect r,int x,int y){return x>=r.x&&x<r.x+r.w&&y>=r.y&&y<r.y+r.h;}
 enum{WIDTH=854,HEIGHT=480};
 static const Rect saved_button={36,408,177,44};
-enum{UI_KEY_LAYER=26,UI_KEY_SHIFT,UI_KEY_ERASE,UI_KEY_SPACE,UI_KEY_SUBMIT,UI_KEY_CLOSE,UI_KEY_COUNT};
+enum{UI_KEY_LAYER=26,UI_KEY_SHIFT,UI_KEY_ERASE,UI_KEY_SPACE,UI_KEY_SUBMIT,UI_KEY_CLOSE,UI_KEY_CLEAR,UI_KEY_COUNT};
 enum{UI_SUPPORT_PAGE=23,UI_HELP_PAGE=24,UI_HELP_SETTINGS_TILE=13,UI_NONE=-4,UI_BACK=-8,UI_SUPPORT_OPEN=-580,UI_HELP_OPEN=-581,
  UI_HELP_SEARCH=-582,UI_HELP_CAT_PREV=-583,UI_HELP_CAT_NEXT=-584,UI_HELP_PREV=-585,UI_HELP_NEXT=-586,UI_HELP_ROW0=-590};
 enum{VPAD_BUTTON_UP=1,VPAD_BUTTON_DOWN=2,VPAD_BUTTON_LEFT=4,VPAD_BUTTON_RIGHT=8,VPAD_BUTTON_A=16,
@@ -85,7 +85,7 @@ enum{SOUND_OPEN,SOUND_BACK,SOUND_KEY,SOUND_SEARCH,SOUND_ERASE,SOUND_SPACE};
 typedef struct { bool active; } Setup;
 typedef struct {
  bool settings_open,queue_open,offer_open,delete_dialog,alerts_modal,workspace_nav,lan_ip_open,drive_rename_open,save_search,numeric_keys;
- unsigned cache_page,settings_page,settings_selected,shift_mode,upload_prompt_step;
+ unsigned cache_page,settings_page,settings_selected,shift_mode,upload_prompt_step,search_revision;
  size_t key_selected;uint64_t key_pulse_at,last_shift;
  char settings_notice[120],lan_ip[64],rename[241],query[41];
  Setup setup;CcHelpState help;
@@ -165,9 +165,20 @@ int main(void){
  assert(click(key_rect_for(&view,UI_KEY_SUBMIT))&&!view.help.keyboard&&!strcmp(view.help.query,"qr")&&view.help.category==0);
  assert(click(help_search)&&view.help.keyboard);assert(dispatch(VPAD_BUTTON_B,UI_NONE));
  assert(click(key_rect_for(&view,UI_KEY_CLOSE))&&!view.help.keyboard&&!strcmp(view.help.query,"qr"));
- /* Reset search by selecting real keyboard erases and accepting blank. */
+ /* Delete all text and close without sending an empty search. */
+ unsigned before=view.search_revision;
  assert(click(help_search));assert(dispatch(VPAD_BUTTON_B,UI_NONE));assert(dispatch(VPAD_BUTTON_B,UI_NONE));
- assert(dispatch(VPAD_BUTTON_PLUS,UI_NONE)&&!view.help.query[0]);
+ assert(click(key_rect_for(&view,UI_KEY_CLOSE))&&!view.help.query[0]&&!view.help.keyboard);
+ assert(view.search_revision==before+1&&cc_help_results(&view.help,ids)==CC_HELP_ARTICLES);
+ assert(click(help_search)&&view.help.keyboard);
+ assert(click(key_rect_for(&view,0)));assert(click(key_rect_for(&view,3)));
+ assert(click(key_rect_for(&view,UI_KEY_SUBMIT))&&!strcmp(view.help.query,"qr"));
+ assert(click(help_search)&&click(key_rect_for(&view,UI_KEY_CLEAR))&&!view.help.draft[0]);
+ assert(click(key_rect_for(&view,UI_KEY_CLOSE))&&!view.help.query[0]);
+ assert(click(help_search)&&click(key_rect_for(&view,0)));
+ assert(click(key_rect_for(&view,UI_KEY_SUBMIT))&&view.help.query[0]);
+ assert(dispatch(VPAD_BUTTON_B,UI_NONE)&&!view.help.query[0]&&view.settings_page==UI_HELP_PAGE);
+ assert(cc_help_results(&view.help,ids)==CC_HELP_ARTICLES);
  assert(click(help_page_next)&&view.help.page==1);assert(click(help_page_next)&&view.help.page==2);assert(click(help_page_next)&&view.help.page==3);assert(click(help_page_next)&&view.help.page==4);
  assert(help_touch(&view,help_page_next.x+10,help_page_next.y+10)==UI_NONE);
  assert(click(help_row(3))&&view.help.article==15);assert(dispatch(VPAD_BUTTON_B,UI_NONE)&&view.help.page==4);

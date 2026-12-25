@@ -26,9 +26,12 @@ if(view.settings_open&&!view.cache_page&&!view.queue_open&&!view.offer_open&&!vi
             if(clicked)key=(size_t)hit;
             if(view.key_selected!=key){view.key_selected=key;dirty=true;}
             if(hit==UI_BACK||((clicked||accept)&&key==UI_KEY_CLOSE)){
-                cc_help_query_end(help,false);audio_play(SOUND_BACK);dirty=true;
+                if(cc_help_query_end(help,false)!=CC_SEARCH_KEEP)++view.search_revision;
+                audio_play(SOUND_BACK);dirty=true;
             }else if((buttons&VPAD_BUTTON_PLUS)||((clicked||accept)&&key==UI_KEY_SUBMIT)){
-                cc_help_query_end(help,true);audio_play(SOUND_SEARCH);dirty=true;
+                const CcSearchEdit edit=cc_help_query_end(help,true);
+                if(edit!=CC_SEARCH_KEEP)++view.search_revision;
+                audio_play(edit==CC_SEARCH_APPLY?SOUND_SEARCH:SOUND_BACK);dirty=true;
             }else{
                 if((clicked||accept)&&keyboard_edit(&view,key)){audio_play(keyboard_cue(key));dirty=true;}
                 if((buttons&VPAD_BUTTON_B)&&keyboard_edit(&view,UI_KEY_ERASE)){audio_play(SOUND_ERASE);dirty=true;}
@@ -38,6 +41,7 @@ if(view.settings_open&&!view.cache_page&&!view.queue_open&&!view.offer_open&&!vi
             }
         }else if(back){
             if(help->article){help->article=0;help->step_page=0;}
+            else if(cc_help_query_clear(help))++view.search_revision;
             else {view.settings_page=0;view.settings_selected=UI_HELP_SETTINGS_TILE;}
             audio_play(SOUND_BACK);dirty=true;
         }else{

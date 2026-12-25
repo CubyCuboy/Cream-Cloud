@@ -91,6 +91,7 @@ typedef struct {
     const LanServer *devices, *peer, *target, *links;
     const QueueView *queue;
     uint64_t key_pulse_at;size_t key_pulse_key;
+    unsigned search_revision; /* committed result changes, not individual keystrokes */
     size_t count, selected, game_selected, profile_selected, account_selected, key_selected, link_count, queue_selected, queue_cursor;
     unsigned account_network;
     bool account_games, account_panel, account_favorite_pending;
@@ -288,7 +289,7 @@ enum { UI_ROCKOLA_ROWS=5, UI_SAVE_VERSION_HISTORY=-560,UI_SAVE_LOCATION_FILTER=-
 enum { UI_VIDEO_RESUME=-532,UI_VIDEO_RESTART=-533,UI_ISSUE_ACTIONS=-534,UI_ISSUE_EXECUTE=-535 };
 size_t ui_rockola_first(size_t cursor,size_t count);
 
-enum { UI_KEY_LAYER = 26, UI_KEY_SHIFT, UI_KEY_ERASE, UI_KEY_SPACE, UI_KEY_SUBMIT, UI_KEY_CLOSE, UI_KEY_COUNT };
+enum { UI_KEY_LAYER = 26, UI_KEY_SHIFT, UI_KEY_ERASE, UI_KEY_SPACE, UI_KEY_SUBMIT, UI_KEY_CLOSE, UI_KEY_CLEAR, UI_KEY_COUNT };
 size_t ui_move_key(const UiView *view, int dx, int dy);
 bool ui_edit_query(UiView *view, size_t key);
 size_t ui_queue_live_rows(const UiView *view);

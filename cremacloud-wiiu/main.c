@@ -1245,6 +1245,35 @@ static void rest_abort_hold(RestHold *hold){if(hold->source)hold->settled=true;}
 static char saved_search_previous[sizeof(view.query)];
 static uint64_t saved_search_feedback_after;
 
+static bool clear_saved_search(void)
+{
+    if(cc_search_blank(view.query) && cc_search_blank(saved_search_previous))return false;
+    view.query[0]=saved_search_previous[0]=0;
+    saved_search_feedback_after=0;
+    saves_set_filter(view.query);
+    view.game_selected=view.save_control=0;
+    ++view.search_revision;
+    return true;
+}
+
+static void finish_saved_search(bool submit)
+{
+    const CcSearchEdit edit=cc_search_resolve(saved_search_previous,view.query,submit);
+    view.save_search=false;
+    if(edit==CC_SEARCH_CLEAR){
+        clear_saved_search();audio_play(SOUND_BACK);
+    }else if(edit==CC_SEARCH_APPLY){
+        saves_set_filter(view.query);
+        saved_search_feedback_after=OSGetSystemTime()+OSMillisecondsToTicks(200);
+        view.game_selected=view.save_control=0;
+        memcpy(saved_search_previous,view.query,sizeof(view.query));
+        ++view.search_revision;audio_play(SOUND_SEARCH);
+    }else{
+        memcpy(view.query,saved_search_previous,sizeof(view.query));
+        audio_play(SOUND_BACK);
+    }
+}
+
 static void open_saved_search(void)
 {
     memcpy(saved_search_previous,view.query,sizeof(view.query));
@@ -1253,7 +1282,7 @@ static void open_saved_search(void)
     view.numeric_keys=false;
     view.shift_mode=0;
     view.last_shift=0;
-    view.key_selected=0;
+    view.key_selected=0;view.key_pulse_at=0;
     view.save_control=0;
     audio_play(SOUND_OPEN);
 }
@@ -1280,7 +1309,7 @@ static bool toggle_saved_favorite(void)
 static bool keyboard_edit(UiView *v,size_t key)
 {
     const bool changed=ui_edit_query(v,key);
-    if(changed&&(key==UI_KEY_ERASE||key==UI_KEY_SPACE||key<UI_KEY_LAYER)){
+    if(changed&&(key==UI_KEY_ERASE||key==UI_KEY_CLEAR||key==UI_KEY_SPACE||key<UI_KEY_LAYER)){
         v->key_pulse_at=OSGetSystemTime();v->key_pulse_key=key;
     }
     return changed;
@@ -1289,6 +1318,7 @@ static SoundCue keyboard_cue(size_t key)
 {
     switch(key) {
         case UI_KEY_SHIFT: return view.shift_mode?SOUND_SHIFT_ON:SOUND_SHIFT_OFF;
+        case UI_KEY_CLEAR:
         case UI_KEY_ERASE: return SOUND_ERASE;
         case UI_KEY_SPACE: return SOUND_SPACE;
         default: return SOUND_KEY;
@@ -7125,56 +7155,70 @@ concentration_dispatch:
                 view.key_selected = focus;
                 dirty = true;
             }
-            if ((hit >= 0 || (buttons & VPAD_BUTTON_A)) && view.key_selected == UI_KEY_CLOSE) {
-                hit = UI_BACK;
-                buttons &= ~VPAD_BUTTON_A;
-            }
-            const bool submit_search=!rename_slot && ((buttons & VPAD_BUTTON_PLUS) ||
-                ((hit >= 0 || (buttons & VPAD_BUTTON_A)) && view.key_selected == UI_KEY_SUBMIT));
-            if (hit >= 0 || (buttons & VPAD_BUTTON_A)) {
-                bool submit = view.key_selected == UI_KEY_SUBMIT;
-                if (rename_slot && submit) {
-                    submit_drive_keyboard();
-                } else if (keyboard_edit(&view,view.key_selected) && !submit)
-                    audio_play(keyboard_cue(view.key_selected));
-                if (submit) audio_play(rename_slot?SOUND_ACCEPT:SOUND_SEARCH);
-                dirty = true;
-            }
-            if (buttons & VPAD_BUTTON_STICK_R) {
-                keyboard_edit(&view, UI_KEY_LAYER);
-                dirty = true;
-            }
-            if (buttons & VPAD_BUTTON_X) {
-                if (keyboard_edit(&view, UI_KEY_SPACE)) audio_play(keyboard_cue(UI_KEY_SPACE));
-                dirty = true;
-            }
-            if (buttons & VPAD_BUTTON_Y) {
-                if (keyboard_edit(&view, UI_KEY_SHIFT)) audio_play(keyboard_cue(UI_KEY_SHIFT));
-                dirty = true;
-            }
-            if (buttons & VPAD_BUTTON_B) {
-                if (keyboard_edit(&view, UI_KEY_ERASE)) audio_play(keyboard_cue(UI_KEY_ERASE));
-                dirty = true;
-            }
-            if (hit == UI_BACK || (buttons & VPAD_BUTTON_PLUS)) {
-                if (rename_slot && (buttons & VPAD_BUTTON_PLUS)) submit_drive_keyboard();
-                else {
-                    if (view.upload_prompt_step) drive_cancel_upload_prompt();
-                    view.upload_prompt_step = 0;
-                    view.save_search = view.drive_rename_open = false;
+            const bool action=(hit>=0 && hit<UI_KEY_COUNT)||(buttons&VPAD_BUTTON_A);
+            if(!rename_slot){
+                if(hit==UI_BACK || (action&&view.key_selected==UI_KEY_CLOSE))
+                    finish_saved_search(false);
+                else if((buttons&VPAD_BUTTON_PLUS)||(action&&view.key_selected==UI_KEY_SUBMIT))
+                    finish_saved_search(true);
+                else{
+                    if(action&&keyboard_edit(&view,view.key_selected))audio_play(keyboard_cue(view.key_selected));
+                    if((buttons&VPAD_BUTTON_STICK_R)&&keyboard_edit(&view,UI_KEY_LAYER))audio_play(keyboard_cue(UI_KEY_LAYER));
+                    if((buttons&VPAD_BUTTON_X)&&keyboard_edit(&view,UI_KEY_SPACE))audio_play(keyboard_cue(UI_KEY_SPACE));
+                    if((buttons&VPAD_BUTTON_Y)&&keyboard_edit(&view,UI_KEY_SHIFT))audio_play(keyboard_cue(UI_KEY_SHIFT));
+                    if((buttons&VPAD_BUTTON_B)&&keyboard_edit(&view,UI_KEY_ERASE))audio_play(keyboard_cue(UI_KEY_ERASE));
                 }
-                audio_play(rename_slot ? SOUND_BACK : SOUND_SEARCH);
-                dirty = true;
+                if(buttons||hit!=UI_NONE)dirty=true;
+                buttons=0;hit=UI_NONE;
+            }else{
+                if ((hit >= 0 || (buttons & VPAD_BUTTON_A)) && view.key_selected == UI_KEY_CLOSE) {
+                    hit = UI_BACK;
+                    buttons &= ~VPAD_BUTTON_A;
+                }
+                if (hit >= 0 || (buttons & VPAD_BUTTON_A)) {
+                    bool submit = view.key_selected == UI_KEY_SUBMIT;
+                    if (rename_slot && submit) {
+                        submit_drive_keyboard();
+                    } else if (keyboard_edit(&view,view.key_selected) && !submit)
+                        audio_play(keyboard_cue(view.key_selected));
+                    if (submit) audio_play(rename_slot?SOUND_ACCEPT:SOUND_SEARCH);
+                    dirty = true;
+                }
+                if (buttons & VPAD_BUTTON_STICK_R) {
+                    keyboard_edit(&view, UI_KEY_LAYER);
+                    dirty = true;
+                }
+                if (buttons & VPAD_BUTTON_X) {
+                    if (keyboard_edit(&view, UI_KEY_SPACE)) audio_play(keyboard_cue(UI_KEY_SPACE));
+                    dirty = true;
+                }
+                if (buttons & VPAD_BUTTON_Y) {
+                    if (keyboard_edit(&view, UI_KEY_SHIFT)) audio_play(keyboard_cue(UI_KEY_SHIFT));
+                    dirty = true;
+                }
+                if (buttons & VPAD_BUTTON_B) {
+                    if (keyboard_edit(&view, UI_KEY_ERASE)) audio_play(keyboard_cue(UI_KEY_ERASE));
+                    dirty = true;
+                }
+                if (hit == UI_BACK || (buttons & VPAD_BUTTON_PLUS)) {
+                    if (rename_slot && (buttons & VPAD_BUTTON_PLUS)) submit_drive_keyboard();
+                    else {
+                        if (view.upload_prompt_step) drive_cancel_upload_prompt();
+                        view.upload_prompt_step = 0;
+                        view.save_search = view.drive_rename_open = false;
+                    }
+                    audio_play(rename_slot ? SOUND_BACK : SOUND_SEARCH);
+                    dirty = true;
+                }
+                buttons = 0;
+                hit = UI_NONE;
             }
-            if (!rename_slot && !view.save_search) {
-                if (submit_search) {
-                    saves_set_filter(view.query);
-                    saved_search_feedback_after=OSGetSystemTime()+OSMillisecondsToTicks(200);
-                    view.game_selected=0;
-                } else memcpy(view.query,saved_search_previous,sizeof(view.query));
-            }
-            buttons = 0;
-            hit = UI_NONE;
+        }
+        if (view.saved && !view.save_search && !view.save_panel && !view.save_detail &&
+            !view.save_accounts && !view.account_games && !view.account_panel && !view.multi &&
+            !view.queue_open && view.transfer.page==TRANSFER_NONE && !cc_search_blank(view.query) &&
+            (hit==UI_BACK||(buttons&VPAD_BUTTON_B))){
+            clear_saved_search();audio_play(SOUND_BACK);dirty=true;buttons=0;hit=UI_NONE;
         }
         if (view.saved && !view.save_search && !view.save_panel) {
             const size_t entries = view.save_detail ? saves_profile_count() : saves_game_count();

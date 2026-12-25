@@ -968,11 +968,12 @@ static unsigned settings_axis_painted;
 static size_t motion_count;
 static OnlineExportVisual online_visual;
 static CloudTrashVisual cloud_trash_visual;
-enum { CLOUD_TRASH_SCENE=58,ROCKOLA_TRANSITION=18 };
+enum { CLOUD_TRASH_SCENE=58,ROCKOLA_TRANSITION=18,SEARCH_RESULTS_TRANSITION=19,SEARCH_RESULTS_MS=180 };
 static bool add_motion(Rect area, uint32_t color, MotionKind kind);
 static bool tv_initialized[2];
 static bool have_frame, transition_cards, transition_panel;
-static unsigned last_file_content;
+static unsigned last_file_content,last_search_revision;
+static WsRect search_transition_zone;
 static int last_page, transition_direction;
 static size_t last_focus;
 enum { CAPTURE_STRIDE = (WIDTH * 3 + 3) & ~3 };
@@ -2947,6 +2948,7 @@ static Rect saved_display(Rect r){return pane_rect(compact_drawer,r);}
 static const Rect proto_save_search={390,87,141,38},proto_save_favs={541,87,151,38};
 static const Rect proto_save_prev={169,402,43,31},proto_save_next={796,402,43,31};
 static const Rect proto_save_location={224,402,300,31};
+static const Rect proto_search_clear_back={169,440,154,34};
 /* Reserve 18 logical pixels between the counter and adjacent controls. Soft
  * control shadows reach six pixels sideways; this leaves twelve pixels of
  * clean padding even in the narrower classic layout. The shelf is untouched. */
@@ -3030,6 +3032,7 @@ static int saved_library_hit(const UiView *view,size_t count,int x,int y)
     const bool grid=ui_saved_grid_active(view);
     const unsigned slots=grid?SAVE_GRID_SLOTS:PROTO_SAVE_SLOTS;
     const size_t first=sc_index(grid?save_grid_view_first(view->game_selected,count):proto_save_first(view->game_selected,count));
+    if(view->query[0]&&contains(saved_display(proto_search_clear_back),x,y))return UI_BACK;
     if(contains(saved_display(proto_save_search),x,y))return UI_FIND_GAME;
     if(contains(saved_display(proto_save_favs),x,y))return UI_SAVE_FAVORITES;
     if(contains(saved_display(proto_save_location),x,y))return UI_SAVE_LOCATION_FILTER;
@@ -3301,6 +3304,8 @@ static bool key_visible(const UiView *view, size_t key)
 {
     if(view->lan_ip_open)return key<=10 || key==UI_KEY_ERASE || key==UI_KEY_SPACE ||
         key==UI_KEY_SUBMIT || key==UI_KEY_CLOSE;
+    if(key==UI_KEY_CLEAR)return !view->drive_rename_open&&!view->upload_prompt_step&&
+        (view->save_search||(view->settings_open&&view->settings_page==UI_HELP_PAGE&&view->help.keyboard));
     return key < UI_KEY_COUNT;
 }
 
@@ -3317,6 +3322,7 @@ static Rect key_rect_for(const UiView *view,size_t key)
     static const Rect actions[] = {{36,350,105,45},{151,350,153,45},{314,350,130,45},
                                    {454,350,153,45},{617,350,201,45}};
     if (key == UI_KEY_CLOSE) return saved_button;
+    if (key == UI_KEY_CLEAR) return (Rect){620,408,198,44};
     if (key >= UI_KEY_LAYER) return actions[key-UI_KEY_LAYER];
     size_t start = key < 10 ? 0 : key < 19 ? 10 : 19;
     int x = start == 0 ? 36 : start == 10 ? 75 : 154;
@@ -3358,7 +3364,7 @@ bool ui_edit_query(UiView *view, size_t key)
 {
     const bool faq=view->settings_open&&view->settings_page==UI_HELP_PAGE&&view->help.keyboard;
     char *query = faq ? view->help.draft : view->lan_ip_open ? view->lan_ip : view->drive_rename_open ? view->rename : view->query;
-    if(view->lan_ip_open && (key==UI_KEY_LAYER || key==UI_KEY_SHIFT || !key_visible(view,key)))return false;
+    if(!key_visible(view,key))return false;
     if (key == UI_KEY_LAYER) { view->numeric_keys = !view->numeric_keys; view->key_selected = 0; return true; }
     if (key == UI_KEY_SHIFT) {
         uint64_t now = OSGetSystemTime();
@@ -3370,6 +3376,10 @@ bool ui_edit_query(UiView *view, size_t key)
         return true;
     }
     size_t length = strlen(query);
+    if(key==UI_KEY_CLEAR){
+        if(!length)return false;
+        query[0]=0;return true;
+    }
     if (key == UI_KEY_SUBMIT) {
         view->save_search = false;
         return false;
@@ -4539,7 +4549,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
             if (contains(profile_actions(wide_profile),x,y)) return UI_TRANSFER;
             if (contains(drive_entry,x,y)) return UI_CLOUD;
         }
-        if (contains(saved_button, x, y) && !view->save_detail && !view->multi) return UI_LOCAL;
+        if (contains(saved_button, x, y) && !view->save_detail && !view->multi) return view->query[0]?UI_BACK:UI_LOCAL;
         if (view->save_detail && contains(saved_button, x, y)) return UI_BACK;
         if (!view->multi && !view->save_detail) {
             if (contains(save_games_tab,x,y)) return UI_SAVE_GAMES_TAB;
@@ -6883,6 +6893,8 @@ static void draw_search(const UiView *view)
             rect.x+=inset;rect.y+=inset;rect.w-=2*inset;rect.h-=2*inset;}
         if (key == UI_KEY_CLOSE) {
             shortcut_state_id(rect,CC_TX_CLOSE_KEYBOARD_0280,selected);
+        } else if (key == UI_KEY_CLEAR) {
+            shortcut_state_id(rect,CC_TX_SEARCH_CLEAR_ALL,selected);
         } else if (key == UI_KEY_SHIFT) {
             glossy_button_state(rect,selected || view->shift_mode);
             uint32_t color = view->shift_mode ? (dark_mode?accent:0x674225FF) : ink;
@@ -9385,6 +9397,7 @@ static void draw_proto_saves(const UiView *view)
     else snprintf(position,sizeof(position),"%s",busy?cc_text(CC_TX_LOADING_SAVES_0271):cc_text(CC_TX_NO_GAMES_0952));
     draw_saved_shelf_filters(view,false);
     setup_copy(saved_count_box(),1,muted,position,true);
+    if(view->query[0])shortcut_id(saved_display(proto_search_clear_back),CC_TX_SEARCH_CLEAR_BACK);
     if(view->save_panel) {
         save_context_backdrop();
         draw_game_context(view);
@@ -9490,7 +9503,7 @@ static void draw_saves(const UiView *view)
         shortcut_id(saved_button, CC_TX_B_BACK_0206);
         if (count) shortcut_id(profile_actions(wide_profile), CC_TX_X_ACTIONS_1098);
     } else {
-        shortcut_id(saved_button, CC_TX_B_BACK_0206);
+        shortcut_id(saved_button,view->query[0]?CC_TX_SEARCH_CLEAR_BACK:CC_TX_B_BACK_0206);
         char order[64];
         snprintf(order,sizeof(order),cc_text(CC_TX_ORDER_S_0727),saves_order_name());
         shortcut_state(save_order,order,view->save_control == 1);
@@ -18074,6 +18087,7 @@ static void draw_frame(const UiView *view, bool redraw)
     last_page = page;
     last_focus = focus;
     last_file_content = view->file_content_revision;
+    last_search_revision=view->search_revision;
     const bool busy = (view->saved && (saves_loading() || saves_thumbnails_loading() || saves_filter_busy())) || (view->gallery && media_loading()) || (view->target && !view->verification) || view->activity == UI_SCANNING || view->queue->active;
     if (redraw || busy || dock_started || view->rest_pour_started || (!renderer&&view->alerts_modal&&
         view->inbox.popup==NP_PROBE&&nc_probe_active(&view->inbox.probe)&&!ui_notice_reduced_motion())) {
@@ -18632,6 +18646,7 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
     unsigned duration = transition_local==CLOUD_ENTRANCE_TRANSITION?CLOUD_ENTRANCE_MS:
         transition_local==3 || transition_local==4 || transition_local==15 || transition_local==ROCKOLA_TRANSITION ? WS_SLIDE_MS :
         (transition_local==6||transition_local==2) ? GS_SLIDE_MS : (transition_local==12||transition_local==14||transition_local==17) ? GS_REVEAL_MS :
+        transition_local==SEARCH_RESULTS_TRANSITION?SEARCH_RESULTS_MS:
         transition_local==10 || transition_local==11 ? 180u : transition_cards || transition_panel ? 165u : 240u;
     if (elapsed >= duration) {
         transition_start = 0;
@@ -18640,10 +18655,11 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
     }
     float t = (float)(duration - elapsed) / duration;
     int shift = (int)((transition_cards ? 86 : 34) * t * t * t);
-    if (!shift && transition_local!=2 && transition_local!=3 && transition_local!=4 && transition_local!=10 && transition_local!=5 && transition_local!=6 && transition_local!=7 && transition_local!=8 && transition_local!=9 && transition_local!=11 && transition_local!=12 && transition_local!=14 && transition_local!=15 && transition_local!=17 && transition_local!=ROCKOLA_TRANSITION && transition_local!=CLOUD_ENTRANCE_TRANSITION) { music_scene_copy(renderer, texture, NULL, NULL); return 1; }
+    if (!shift && transition_local!=2 && transition_local!=3 && transition_local!=4 && transition_local!=10 && transition_local!=5 && transition_local!=6 && transition_local!=7 && transition_local!=8 && transition_local!=9 && transition_local!=11 && transition_local!=12 && transition_local!=14 && transition_local!=15 && transition_local!=17 && transition_local!=ROCKOLA_TRANSITION && transition_local!=CLOUD_ENTRANCE_TRANSITION && transition_local!=SEARCH_RESULTS_TRANSITION) { music_scene_copy(renderer, texture, NULL, NULL); return 1; }
     SDL_Rect zone = {transition_cards ? 94 : 0, transition_cards ? CAROUSEL_Y : transition_panel ? 115 : 84,
                      transition_cards ? 664 : WIDTH, transition_cards ? CAROUSEL_H : transition_panel ? 283 : HEIGHT - 84};
-    if(transition_local==10)zone=(SDL_Rect){0,70,WIDTH,HEIGHT-70};
+    if(transition_local==SEARCH_RESULTS_TRANSITION)zone=(SDL_Rect){search_transition_zone.x,search_transition_zone.y,search_transition_zone.w,search_transition_zone.h};
+    else if(transition_local==10)zone=(SDL_Rect){0,70,WIDTH,HEIGHT-70};
     else if(transition_local==1)zone=(SDL_Rect){167,162,673,266};
     else if(transition_local==2){Rect f=pane_rect(compact_drawer,proto_save_feature);zone=(SDL_Rect){f.x,f.y,f.w,f.h};}
     else if(transition_local==3)zone=(SDL_Rect){167,78,673,352};
@@ -18770,7 +18786,8 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
         return 3;
     }
     if(transition_local==2 || transition_local==4 || transition_local==5 ||
-       transition_local==7 || transition_local==8 || transition_local==10 || transition_local==11) {
+       transition_local==7 || transition_local==8 || transition_local==10 || transition_local==11 ||
+       transition_local==SEARCH_RESULTS_TRANSITION) {
         /* Keep the panels and text at native size throughout these transitions. */
         music_scene_copy(renderer,texture,NULL,NULL);
         SDL_BlendMode blend=SDL_BLENDMODE_NONE;
@@ -19696,6 +19713,24 @@ static void gpu_frame(const UiView *view, bool redraw)
         transition_start=0;workspace_snapshot_valid=false;
         redraw=true; /* finish the exact native endpoint, then release updates */
     }
+    const bool search_saved=route_page==3&&proto_saves_layout(view)&&!view->workspace_nav;
+    const bool search_help=route_page==162&&!view->workspace_nav;
+    const bool search_scope=(search_saved&&(last_page==3||last_page==5))||
+        (search_help&&(last_page==162||last_page==164));
+    const bool search_safe=search_scope&&have_frame&&previous_texture&&!layout_change&&!reset_output&&
+        !warning_open&&!notch_changed&&!gpu_notch_started&&!gpu_dock_tab_started&&!gpu_dock_exit_started&&
+        !notch&&!view->queue_open&&!view->alerts_modal&&!view->offer_open&&!view->delete_dialog&&
+        !view->save_panel&&!(notch_options&NOTCH_REDUCE_MOTION);
+    const bool search_changed=search_safe&&view->search_revision!=last_search_revision;
+    const bool search_inflight=transition_start&&transition_local==SEARCH_RESULTS_TRANSITION;
+    static bool search_entry_pending;
+    const bool search_retain=search_safe&&route_page==last_page&&!search_changed;
+    redraw=ws_repaint(search_inflight,search_retain,search_retain,visual_elapsed,
+        SEARCH_RESULTS_MS,redraw,&search_entry_pending);
+    if(search_inflight&&(!search_retain||visual_elapsed>=SEARCH_RESULTS_MS)){
+        transition_start=0;redraw=true;
+    }
+    if(search_changed)redraw=true;
     const WsRect rockola_zone={0,DOCK_TOP,WIDTH,HEIGHT-DOCK_TOP};
     const bool rockola_safe=view->resting&&have_frame&&previous_texture&&!view->queue_open&&!view->offer_open&&
         !view->alerts_modal&&!view->rest_controller_menu&&!view->rest_sleep_prompt&&!view->rest_order_phase&&
@@ -19746,9 +19781,9 @@ static void gpu_frame(const UiView *view, bool redraw)
         const bool can_transition=!warning_open && !view->alerts_modal && !gpu_notch_started && !gpu_dock_tab_started &&
             !gpu_dock_exit_started && !notch && have_frame && previous_texture && !context_edge &&
             !(notch_options&NOTCH_REDUCE_MOTION) && !layout_change && !workspace_settled;
-        bool wanted=can_transition && (rockola_changed||context_move||filter_slide||regular_slide||cards||folder||film_move||film_reveal||film_chrome||player_chrome_change||saved_preview_change||media_page_move||saved_grid_move||credit_move);
+        bool wanted=can_transition && (search_changed||rockola_changed||context_move||filter_slide||regular_slide||cards||folder||film_move||film_reveal||film_chrome||player_chrome_change||saved_preview_change||media_page_move||saved_grid_move||credit_move);
         /* Section change outranks any local page/focus rule. */
-        unsigned kind=rockola_changed?ROCKOLA_TRANSITION:cloud_entry?CLOUD_ENTRANCE_TRANSITION:section_changed&&regular_slide?3:credit_sections||credit_move?11:saved_preview_change?7:media_page_move?9:saved_grid_move?8:player_chrome_change?17:film_chrome?14:film_move?6:film_reveal?12:filter_slide?15:context_move?2:settings_slide?4:folder?15:cards&&page==3?5:regular_slide?3:0;
+        unsigned kind=search_changed?SEARCH_RESULTS_TRANSITION:rockola_changed?ROCKOLA_TRANSITION:cloud_entry?CLOUD_ENTRANCE_TRANSITION:section_changed&&regular_slide?3:credit_sections||credit_move?11:saved_preview_change?7:media_page_move?9:saved_grid_move?8:player_chrome_change?17:film_chrome?14:film_move?6:film_reveal?12:filter_slide?15:context_move?2:settings_slide?4:folder?15:cards&&page==3?5:regular_slide?3:0;
         const bool body_motion=kind==3||kind==4||kind==15||kind==CLOUD_ENTRANCE_TRANSITION;
         if((body_motion&&(!workspace_safe||!workspace_same))||(interrupt&&!body_motion))wanted=false;
         if(wanted&&body_motion&&!workspace_transition_source(zone,interrupt))wanted=false;
@@ -19766,9 +19801,15 @@ static void gpu_frame(const UiView *view, bool redraw)
             swap_scene_buffers();transition_start=start;
             transition_cards=cards;transition_panel=folder;
             transition_local=kind;
+            if(kind==SEARCH_RESULTS_TRANSITION){
+                /* Native keyboard and Tutoriales fill the width. On a saved
+                 * catalogue-only reset leave the lateral rail untouched. */
+                search_transition_zone=(search_help||last_page==5)?
+                    (WsRect){0,DOCK_TOP,WIDTH,HEIGHT-DOCK_TOP}:zone;
+            }
             if(!body_motion&&!rockola_motion)workspace_snapshot_valid=false;
             if(!gallery_motion)gallery_snapshot_valid=false;
-            cloud_entry_started=kind==CLOUD_ENTRANCE_TRANSITION;workspace_entry_started=transition_local==3||transition_local==4||transition_local==15||gallery_motion||rockola_motion;
+            cloud_entry_started=kind==CLOUD_ENTRANCE_TRANSITION;workspace_entry_started=transition_local==3||transition_local==4||transition_local==15||gallery_motion||rockola_motion||kind==SEARCH_RESULTS_TRANSITION;
             const bool forward=rockola_motion?view->rest_rockola:body_motion?(folder||ws_direction(workspace_painted_route,route,last_page,page)>0):
                 context_move?(context_painted_game!=view->game_selected?view->game_selected>context_painted_game:
                   !view->save_panel_backward):
@@ -19792,7 +19833,7 @@ static void gpu_frame(const UiView *view, bool redraw)
             !(view->gallery&&view->media_detail&&gallery_video())&&!clip_now;
         rockola_painted_valid=view->resting&&!view->queue_open&&!view->offer_open&&!view->alerts_modal&&!view->rest_controller_menu&&!view->rest_sleep_prompt&&!view->rest_order_phase;
         rockola_painted_open=view->rest_rockola;
-        last_page=page;last_focus=focus;last_file_content=view->file_content_revision;old_context=view->save_panel;old_rail_focus=view->workspace_nav;
+        last_page=page;last_focus=focus;last_file_content=view->file_content_revision;last_search_revision=view->search_revision;old_context=view->save_panel;old_rail_focus=view->workspace_nav;
         gallery_painted_safe=gallery_safe;gallery_painted_zone=gallery_zone;gallery_painted_ready=gallery_ready;
         gallery_painted_mode=view->gallery_pair_mode;
         context_painted_ready=context_safe;context_painted_zone=context_zone;
@@ -19842,7 +19883,8 @@ static void gpu_frame(const UiView *view, bool redraw)
     const bool cloud_dissolving=transition_start&&transition_local==CLOUD_ENTRANCE_TRANSITION;
     const bool body_sliding=transition_start&&(transition_local==3||transition_local==4||transition_local==15);
     const bool gallery_moving=transition_start&&(transition_local==6||transition_local==12||transition_local==14||transition_local==17||transition_local==2);
-    const bool body_moving=cloud_dissolving||body_sliding||gallery_moving||ui_rockola_transition_active();
+    const bool body_moving=cloud_dissolving||body_sliding||gallery_moving||ui_rockola_transition_active()||
+        (transition_start&&transition_local==SEARCH_RESULTS_TRANSITION);
     if(gallery_moving)gallery_presented_elapsed=(unsigned)OSTicksToMilliseconds(scene_now>=transition_start?scene_now-transition_start:0);
     if(body_moving)workspace_presented_elapsed=(unsigned)OSTicksToMilliseconds(scene_now>=transition_start?scene_now-transition_start:0);
     unsigned draws=music_scene_or_default(renderer,texture,previous_texture,view,scene_now,notch_present,start);
