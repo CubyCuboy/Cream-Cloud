@@ -5,6 +5,8 @@ root=Path(__file__).resolve().parents[1]
 main=(root/'main.c').read_text('utf8');ui=(root/'ui.c').read_text('utf8')
 row=ui[ui.index('NoticeRow ui_inbox_row('):ui.index('unsigned ui_alert_item_count(',ui.index('NoticeRow ui_inbox_row('))]
 gate=main[main.index('        const bool sim_alerts='):main.index('        /* Dedicated preview consumes')]
+return_start=main.index('static bool update_return_to_notice(void)')
+return_impl=main[return_start:main.index('static bool update_staging',return_start)]
 # Execute the actual scene/overlay routing against inexpensive draw spies.
 overlay_start=ui.index('    const unsigned sheet=ui_update_sheet(view);')
 overlay=ui[overlay_start:ui.index('    if (update_notification_popups()&&view->toast_started',overlay_start)]
@@ -31,10 +33,10 @@ static void audio_play(int cue){(void)cue;}
 static bool same_device(const LanServer *a,const LanServer *b){return a->port==b->port&&!strcmp(a->host,b->host);}
 static bool remove_transfer_issue(unsigned j){assert(j<view.issue_count);memmove(view.issues+j,view.issues+j+1,(--view.issue_count-j)*sizeof(*view.issues));return true;}
 #include "update.h"
-static unsigned update_reads,update_laters;
+static unsigned update_reads,update_laters,updater_opens;
 bool update_notice_flag(const char *version,unsigned flag,bool value){assert(!strcmp(version,"0.11.0-fix1"));if(flag==CC_UPDATE_NOTICE_READ&&value)++update_reads;return true;}
 bool update_notice_later(const char *version){assert(!strcmp(version,"0.11.0-fix1"));++update_laters;return true;}
-static void open_section(int section){assert(section==UI_SETTINGS);view.home=false;}
+static void open_section(int section){assert(section==UI_SETTINGS);view.home=false;view.saved=false;++updater_opens;}
 const LanOffer *lan_pending_offer(void){static LanOffer o;o.serial=live_offer;return live_offer?&o:NULL;}
 void lan_resolve_offer(LanPermission action){assert(action==LAN_ONCE||action==LAN_DENY);++offers;++mutations;live_offer=0;}
 bool drive_can_retry_ticket(unsigned t){return t&&t==drive_ok;}
@@ -59,6 +61,7 @@ const UiView *ui_inbox_model(const UiView *v){
 }
 '''+row+r'''
 #include "notice_input.inc"
+'''+return_impl+r'''
 static void paint(void){
  const UiView *m=ui_inbox_model(&view);memset(painted,0,sizeof(painted));
  for(unsigned i=0;i<m->issue_count+m->offer_pending;i++)painted[i]=ui_inbox_row(m,i).id;
@@ -222,14 +225,25 @@ int main(void){
  dispatch(UI_NONE,VPAD_BUTTON_B);assert(!view.alerts_modal);
  dispatch(UI_DOCK_ALERTS,0);assert(view.alerts_modal);dispatch(UI_NONE,VPAD_BUTTON_A);assert(!view.alerts_modal);
  /* A durable update record gets three scoped actions, never invokes queue/Drive transfer or install. */
- view=(UiView){.home=true,.issue_count=1};view.issues[0]=(TransferIssue){.serial=812,.notice_kind=NC_UPDATE};
+ view=(UiView){.saved=true,.issue_count=1,.settings_selected=7};view.issues[0]=(TransferIssue){.serial=812,.notice_kind=NC_UPDATE};
+ strcpy(view.settings_notice,"prior workspace");
  strcpy(view.issues[0].update_version,"0.11.0-fix1");before=mutations;dispatch(UI_DOCK_ALERTS,0);paint();tap(0,NC_MENU);
  assert(view.inbox.available==((1u<<NA_UPDATE_DETAILS)|(1u<<NA_UPDATE_OPEN)|(1u<<NA_UPDATE_LATER)));
  option(2);assert(update_laters==1&&view.alerts_modal&&mutations==before);paint();tap(0,NC_MENU);option(0);
- assert(!view.alerts_modal&&view.settings_open&&view.settings_page==UI_UPDATE_PAGE&&view.update_notice_notes&&!strcmp(view.update_notice_request,"0.11.0-fix1")&&update_reads&&mutations==before);
- view=(UiView){.home=true,.issue_count=1};view.issues[0]=(TransferIssue){.serial=813,.notice_kind=NC_UPDATE};strcpy(view.issues[0].update_version,"0.11.0-fix1");
- dispatch(UI_DOCK_ALERTS,0);paint();tap(0,NC_MENU);option(1);
- assert(!view.alerts_modal&&view.settings_open&&!view.update_notice_notes&&!strcmp(view.update_notice_request,"0.11.0-fix1")&&mutations==before);
+ /* Details opens the reader over the existing workspace; only explicit
+    Update/Open enters Settings. An exact durable notice may move while
+    metadata/notes are being read; return by version, not stale row index. */
+ assert(!view.alerts_modal&&view.saved&&!view.settings_open&&view.settings_selected==7&&view.update_notice_notes&&
+     !strcmp(view.update_notice_request,"0.11.0-fix1")&&!strcmp(view.update_notice_return,"0.11.0-fix1")&&
+     update_reads&&!updater_opens&&mutations==before);
+ view.issues[1]=view.issues[0];view.issues[0]=(TransferIssue){.serial=813,.notice_kind=NC_INFO};view.issue_count=2;
+ view.offer_pending=true;view.offer.serial=live_offer=14;view.update_notes_full=true;
+ assert(update_return_to_notice()&&view.alerts_modal&&view.saved&&!view.settings_open&&!view.update_notes_full&&
+     !view.update_notice_return[0]&&view.alerts_cursor==2&&view.inbox.popup==NP_NONE&&
+     !strcmp(view.settings_notice,"prior workspace")&&view.settings_selected==7&&mutations==before);
+ paint();assert(painted[view.alerts_cursor]==812);tap(view.alerts_cursor,NC_MENU);option(1);
+ assert(!view.alerts_modal&&view.settings_open&&view.settings_page==UI_UPDATE_PAGE&&!view.saved&&updater_opens==1&&
+     !view.update_notice_notes&&!view.update_notice_return[0]&&!strcmp(view.update_notice_request,"0.11.0-fix1")&&mutations==before);
  return 0;
 }
 '''
