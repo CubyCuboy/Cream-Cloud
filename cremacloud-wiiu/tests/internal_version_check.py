@@ -13,11 +13,13 @@ typedef struct { char version[32]; } UpdateOffer;
 typedef struct { unsigned part[4]; } Version;
 '''+fn+r'''
 int main(void){
- Version old,base,installed,newer,rejected;
+ Version old,base,installed,newer,public11,rejected;
  assert(parse_version("0.10.0-fix2",&old));
  assert(parse_version("0.10.0-fix3",&base));
  assert(parse_installed_version(&installed));
  assert(parse_version("0.10.0-fix4",&newer));
+ assert(parse_version("1.1.0",&public11));
+ assert(compare_version(newer,public11)<0);
  assert(compare_version(old,installed)<0);
  assert(!parse_version("0.10.0-fix3-i1",&rejected));
  assert(!parse_version("0.10.0-fix3-i2",&rejected));
@@ -25,10 +27,10 @@ int main(void){
  assert(!parse_version("0.10.0-fix3-i4",&rejected));
  assert(!parse_version("0.10.0-fix3-i5",&rejected));
  #ifdef CREAM_INTERNAL_BUILD
- assert(compare_version(installed,newer)<0);
+ assert(compare_version(installed,newer)<0&&compare_version(installed,public11)<0);
  assert(compare_version(base,installed)<0);
  #else
- assert(compare_version(base,installed)<0&&compare_version(newer,installed)==0);
+ assert(compare_version(base,installed)<0&&compare_version(newer,installed)<0&&compare_version(public11,installed)==0);
  #endif
  return 0;
 }
