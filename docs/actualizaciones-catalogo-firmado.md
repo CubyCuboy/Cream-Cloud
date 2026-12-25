@@ -56,3 +56,11 @@ Requisitos: Python 3.9+ y `cryptography` (entorno virtual local recomendado, ver
 ## Pruebas locales
 
 `python tools/test_publish_update_catalog.py` usa metadatos sintéticos y genera una clave RSA-3072 **solo de prueba**, efímera; no carga la clave de producción ni contacta GitHub. Comprueba determinismo, firma, modificaciones/tamper, formato, exactitud de los assets, secuencia, orden, límites, rechazo de tags incorrectos, retención y propiedades históricas.
+ 
+## Respaldo del catálogo desde Wii U 1.2
+ 
+- Firebase continúa siendo la fuente principal. La URL alternativa es `https://raw.githubusercontent.com/CubyCuboy/Cream-Cloud/update-catalog/updates.json`, un archivo estático, no la API REST de GitHub.
+- Publicar un único sobre firmado por secuencia. Copiar **los mismos bytes** a Firebase Hosting y a `updates.json` en la rama exclusiva `update-catalog` de GitHub, mediante un commit normal y sin reescribir el historial. No se requiere activar GitHub Pages; Firebase conserva la web oficial.
+- Antes de firmar, leer y verificar ambas fuentes y usar la secuencia válida más reciente como referencia, conservando una copia de los catálogos anteriores. No firmar dos contenidos distintos con la misma secuencia. Después de la publicación, comprobar con HTTPS, CA incluida y sin redirecciones, la firma, secuencia y SHA-256 exacto de ambas copias. Si la caché CDN de GitHub demora, esperar la revalidación en la URL normal; no generar una secuencia nueva para forzarla.
+- Los clientes Wii U 1.2 verifican la misma clave y el mismo límite de secuencia persistente entre orígenes. Un error de Firebase o ausencia de una oferta nueva permite consultar el respaldo con espera limitada; respuestas antiguas, alteradas o sin firma no sustituyen la copia validada. Un catálogo que no ofrece una versión más nueva no equivale a una autenticación exitosa de cualquier dato de otra fuente. La instalación sigue verificando el paquete por separado.
+- Las versiones Android y Windows 1.1 mantienen su comportamiento existente; su catálogo permanece íntegro al publicar una versión Wii U.
