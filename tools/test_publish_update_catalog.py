@@ -137,6 +137,98 @@ class PublisherTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.channels()
 
+    def add_bridge(self, target, entry, **stable_changes):
+        """Two public releases must independently verify their asset copies."""
+        preview = next(r for r in self.snapshot["releases"] if r["tag_name"] == pub.PREVIEW)
+        if not any(a["name"] == entry["file"] for a in preview["assets"]):
+            preview["assets"].append(asset(pub.PREVIEW, entry["file"], entry["bytes"], entry["sha256"]))
+        if entry not in self.legacy_parsed[target]:
+            self.legacy_parsed[target].append(entry)
+        stable = {**entry, **stable_changes}
+        stable["tag"] = "android-windows-v" + stable["version"]
+        self.future[target].append(stable)
+        rel = next((r for r in self.snapshot["releases"] if r["tag_name"] == stable["tag"]), None)
+        if rel is None:
+            rel = release(stable["tag"], [])
+            self.snapshot["releases"].append(rel)
+        rel["assets"].append(asset(stable["tag"],stable["file"],stable["bytes"],stable["sha256"]))
+        return stable
+
+    def test_exact_bridge_prefers_stable_only_for_new_builds(self):
+        previous_raw = pub.sign_payload(self.payload(),self.public,self.private)
+        previous = pub.verify_envelope(previous_raw,self.public)
+        old_stable = self.add_bridge("android",self.current)
+        new_android = companion("android","1.1.0",12)
+        new_windows = companion("windows","1.1.0",1001000)
+        stable_a = self.add_bridge("android",new_android)
+        stable_w = self.add_bridge("windows",new_windows)
+        self.assertEqual(self.channels()["android"],[self.historic,old_stable,stable_a])
+        seq2=pub.verify_envelope(pub.sign_payload(self.payload(2,previous),self.public,self.private),self.public)
+        self.assertEqual(seq2["channels"]["android"],[self.historic,self.current,stable_a])
+        self.assertEqual(seq2["channels"]["windows"],[stable_w])
+        # No stable descriptor in the next run: preserve the previous signed
+        # stable source while the legacy manifest still names its exact mirror.
+        self.future={"android":[],"windows":[]}
+        seq3=pub.verify_envelope(pub.sign_payload(self.payload(3,seq2),self.public,self.private),self.public)
+        self.assertEqual(seq3["channels"],seq2["channels"])
+        self.assertGreater(seq3["sequence"],seq2["sequence"])
+
+    def test_bridge_exact_fields_or_reject_even_when_both_assets_verify(self):
+        for field,value in [("version","1.0.9"),("file","alternate.apk"),("bytes",129),
+                            ("sha256","b"*64),("label","Changed"),("notes","Different notes"),
+                            ("build",9)]:
+            self.setUp()
+            stable=self.add_bridge("android",self.current,**{field:value})
+            pub.verify_companion_asset(stable,pub.indexed_releases(self.snapshot))
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.channels()
+
+    def test_same_tag_conflict_and_duplicate_input(self):
+        previous=self.payload()
+        self.legacy_parsed["android"][0]={**self.current,"notes":"Changed"}
+        with self.assertRaises(ValueError):
+            self.channels(previous)
+        self.setUp()
+        self.legacy_parsed["android"].append(self.current)
+        with self.assertRaises(ValueError):
+            self.channels()
+        self.setUp()
+        stable=self.add_bridge("android",self.current)
+        self.future["android"].append(stable)
+        with self.assertRaises(ValueError):
+            self.channels()
+        self.setUp()
+        self.future["android"].append(self.current)
+        with self.assertRaisesRegex(ValueError,"not a preview/stable alias"):
+            self.channels()
+
+    def test_bridge_both_assets_must_be_published_and_same_data(self):
+        for tag_type in ("preview","stable"):
+            self.setUp()
+            stable=self.add_bridge("android",self.current)
+            tag=pub.PREVIEW if tag_type=="preview" else stable["tag"]
+            indexed=pub.indexed_releases(self.snapshot)
+            chosen=pub.matching_asset(indexed[tag],self.current["file"])
+            chosen["digest"]="sha256:"+"b"*64
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                self.channels()
+
+    def test_missing_previously_signed_asset_cannot_rebind_to_alias(self):
+        previous=self.payload()
+        self.add_bridge("android",self.current)
+        preview=next(r for r in self.snapshot["releases"] if r["tag_name"]==pub.PREVIEW)
+        preview["assets"]=[a for a in preview["assets"] if a["name"]!=self.current["file"]]
+        self.legacy_parsed["android"].remove(self.current)
+        with self.assertRaisesRegex(ValueError,"Previously signed source asset"):
+            self.channels(previous)
+        self.setUp()
+        stable=self.add_bridge("android",self.current)
+        previous=self.payload()
+        self.future["android"].clear()
+        self.snapshot["releases"]=[r for r in self.snapshot["releases"] if r["tag_name"]!=stable["tag"]]
+        with self.assertRaisesRegex(ValueError,"Previously signed source asset"):
+            self.channels(previous)
+
     def test_exact_live_metadata(self):
         for field,value in [("digest",None),("digest","sha256:"+"b"*64),("size",129),
                             ("state","new"),("browser_download_url",pub.ASSETS+"other-repo/foo.apk")]:

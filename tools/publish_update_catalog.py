@@ -318,30 +318,68 @@ def catalog_from_sources(snapshot, legacy, future, previous):
         require(isinstance(future[target], list), "Malformed companion descriptor list")
         by_build = {}
         identities = {}
-        def add(entry):
-            existing = by_build.get(entry["build"])
-            identity = entry["tag"], entry["file"]
-            if existing is not None:
-                require(all(existing[k] == entry[k] for k in COMPANION_FIELDS - {"notes", "label"}),
-                        "Conflicting identity for same build")
-            require(identity not in identities or identities[identity] == entry["build"],
+        # Keep the signed identity even when its source was removed. Missing
+        # assets stay out of the new catalog; a newly offered alias cannot
+        # silently change the previous signed URL for the same build.
+        prior = {e["build"]: e for e in previous["channels"][target]} if previous else {}
+        filenames = {}
+        def record_identity(entry):
+            build, tag, name = entry["build"], entry["tag"], entry["file"]
+            identity = tag, name
+            require(identity not in identities or identities[identity] == build,
                     "One published asset assigned to multiple builds")
-            identities[identity] = entry["build"]
+            named = filenames.setdefault(name, {})
+            # Preview and stable may alias one versioned filename only for
+            # this exact build. Do not disguise a build change by changing tags.
+            for other, assigned in named.items():
+                if other != tag and PREVIEW in (other, tag):
+                    require(assigned == build, "Preview/stable asset assigned to different builds")
+            identities[identity] = build
+            named[tag] = build
+
+        def add(entry):
+            build = entry["build"]
+            signed = prior.get(build)
+            existing = signed or by_build.get(build)
+            if existing is not None:
+                require(all(existing[k] == entry[k] for k in COMPANION_FIELDS - {"tag"}),
+                        "Conflicting descriptor for same build")
+                if existing["tag"] != entry["tag"]:
+                    require({existing["tag"], entry["tag"]} == {PREVIEW, "android-windows-v" + entry["version"]},
+                            "Conflicting release identity for same build")
+            record_identity(entry)
+            if signed is not None:
+                # The prior entry itself is inserted only after its asset has
+                # been reverified below. If its source vanished, a matching
+                # alternate tag is insufficient to rebind an already signed URL.
+                require(build in by_build, "Previously signed source asset is no longer available")
+                return
+            # A build entering the signed channel for the first time may have
+            # two independently verified copies. Prefer the official stable tag.
+            if existing is None or existing["tag"] == PREVIEW:
+                by_build[build] = entry
+
+        # Keep verified prior descriptors while the originally signed assets
+        # remain published, and reserve their identities even if unavailable.
+        for entry in prior.values():
+            record_identity(entry)
+            release = releases.get(entry["tag"])
+            if not release or not matching_asset(release, entry["file"]):
+                continue
+            verify_companion_asset(entry, releases)
             by_build[entry["build"]] = entry
-        # Keep history from verified previous manifest only while assets remain present.
-        if previous:
-            for entry in previous["channels"][target]:
-                release = releases.get(entry["tag"])
-                if not release or not matching_asset(release, entry["file"]):
-                    continue
-                verify_companion_asset(entry, releases)
-                add(entry)
+        input_builds = {}
         for collection in (legacy[target], future[target]):
             seen = set()
             for raw in collection:
                 entry = validate_companion(raw, target)
                 require(entry["build"] not in seen, "Duplicate input companion build")
                 seen.add(entry["build"])
+                other = input_builds.get(entry["build"])
+                if other is not None:
+                    require({other, entry["tag"]} == {PREVIEW, "android-windows-v" + entry["version"]},
+                            "Duplicate build is not a preview/stable alias")
+                input_builds[entry["build"]] = entry["tag"]
                 verify_companion_asset(entry, releases)
                 add(entry)
         channels[target] = sorted(by_build.values(), key=lambda e: e["build"])[-21:]
