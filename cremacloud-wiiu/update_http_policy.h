@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <string.h>
 
-/* Only the public, verified GitHub metadata endpoint uses this cache.
+/* Only the fixed public HTTPS signed-feed endpoint uses this cache.
  * Parse a bounded allow-list of response headers; never copy arbitrary
  * header bytes back into a request. */
 enum { CC_UPDATE_ETAG_CAP=160 };

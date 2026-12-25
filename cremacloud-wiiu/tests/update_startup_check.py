@@ -47,6 +47,7 @@ static struct {unsigned count;} release_catalog,worker_catalog;
 static UpdateView worker_view;
 static UpdateOffer worker_offer;
 static bool worker_maintenance,retention_discover,launch_ok=true,canceled,finished;
+static unsigned manifest_loads;static void manifest_floor_load(const char *mount){assert(mount);manifest_loads++;}
 static unsigned worker_phase,worker_progress,worker_received;
 static uint64_t worker_retry_ms,download_start_ms,mono;
 static int64_t policy_last_flush;
@@ -95,7 +96,7 @@ static void complete(UpdatePhase phase,const char *version,uint64_t at){
 }
 int main(void){
  mkdir("sd",0777);mkdir("sd/wiiu",0777);mkdir("sd/wiiu/apps",0777);mkdir("sd/wiiu/apps/Cream_Cloud",0777);mkdir("sd/wiiu/apps/Cream_Cloud/confi",0777);
- retention_discover=true;update_init("sd");assert(policy.automatic&&!launch_calls&&!loader_reads&&!boot_marked&&!retention_discover);
+ retention_discover=true;update_init("sd");assert(policy.automatic&&!launch_calls&&!loader_reads&&!boot_marked&&!retention_discover&&manifest_loads==1);
  update_startup_poll(false,true,1000);update_startup_poll(true,false,1000);assert(!launch_calls);
  update_startup_poll(true,true,1000);update_startup_poll(true,true,1001);assert(launch_calls==1&&auto_job&&active);
  assert(view.phase==UPDATE_IDLE); /* no visible state overwritten for an idle probe */

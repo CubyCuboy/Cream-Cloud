@@ -1,5 +1,7 @@
 #include "update.h"
 #include "update_http_policy.h"
+#include "update_manifest.h"
+#include "update_manifest_key.h"
 #include "display_bytes.h"
 #include "update_transaction.h"
 #include "cream_paths.h"
@@ -25,9 +27,8 @@
 
 extern unsigned char drive_ca_begin[],drive_ca_end[];
 #define UPDATE_REPO "CubyCuboy/Cream-Cloud"
-#define UPDATE_API "https://api.github.com/repos/" UPDATE_REPO "/releases?per_page=30"
 #define UPDATE_ASSETS "https://github.com/" UPDATE_REPO "/releases/download/"
-enum { UPDATE_MAX_METADATA=512*1024, UPDATE_MAX_ASSET=192*1024*1024, UPDATE_MIN_ASSET=64 };
+enum { UPDATE_MAX_METADATA=CC_MANIFEST_MAX_ENVELOPE, UPDATE_MAX_ASSET=192*1024*1024, UPDATE_MIN_ASSET=64 };
 typedef struct {
     char version[32],url[256],name[96];
     uint64_t bytes;
@@ -35,10 +36,10 @@ typedef struct {
 } UpdateOffer;
 typedef struct { unsigned part[4]; } Version;
 typedef enum { OFFER_BAD,OFFER_CURRENT,OFFER_AVAILABLE } OfferResult;
-/* GitHub supplies at most 30 releases per request. The extra slot represents
+/* The signed Wii U channel contains at most 30 releases. The extra slot represents
  * this installed version even when its release is outside that window. Notes
  * and asset identity are kept together, so browsing cannot reuse another SHA. */
-enum { UPDATE_CATALOG_MAX=31 };
+enum { UPDATE_CATALOG_MAX=CC_MANIFEST_MAX_RELEASES+1 };
 typedef struct {
     Version parsed;
     UpdateOffer asset;
@@ -249,7 +250,7 @@ static void bounded_notes(char *out,size_t capacity,const char *source)
 static bool unique_stable_tag(const cJSON *list,const char *tag);
 
 /* Notes for the installed version have their own identity. They may be
-   refreshed from GitHub, but an offer can never replace the installed notes. */
+   refreshed from the signed release feed, but an offer can never replace the installed notes. */
 static bool read_installed_notes(const cJSON *list,char *out,size_t capacity)
 {
     if(!cJSON_IsArray(list)||!unique_stable_tag(list,"wiiu-v" CREAM_UPDATE_VERSION))return false;
@@ -443,6 +444,10 @@ static bool apply_absent(const char *);
 static void migrate_recovery(const UpdateCatalog *);
 static void retain_recovery(const UpdateCatalog *,const char *,const char *,const char *);
 static void resolve_boot_backup(void);
+static int probe_path(const char *,struct stat *);
+static bool flush_file(FILE *);
+#include "update_manifest_store.inc"
+#include "update_manifest_catalog.inc"
 /* Publish one coherent entry to the UI and its exact candidate to the job.
    Only this routine changes browsed metadata; a worker gets its own copy
    once installation is explicitly confirmed. */
@@ -501,9 +506,9 @@ static void check_release(void)
     if(!recovery_job&&worker_maintenance)migrate_recovery(NULL);
     if(atomic_load(&canceled))return;
     Metadata input={0};
-    CURL *curl=update_connection(UPDATE_API,false);
+    CURL *curl=update_connection(CC_MANIFEST_URL,false);
     if(!curl){fail(cc_text(CC_TX_COULD_NOT_CONFIGURE_A_SECURE_CONNECTIO_0664));return;}
-    struct curl_slist *headers=curl_slist_append(NULL,"Accept: application/vnd.github+json");
+    struct curl_slist *headers=curl_slist_append(NULL,"Accept: application/json");
     const bool conditional=!recovery_job&&metadata_cache.data&&metadata_cache.length&&
         cc_update_etag_valid(metadata_etag,strlen(metadata_etag));
     if(headers&&conditional){
@@ -524,24 +529,38 @@ static void check_release(void)
     }
     curl_easy_cleanup(curl);curl_slist_free_all(headers);
     worker_retry_ms=cc_update_http_delay(&http,response,(int64_t)time(NULL));
-    /* A 304 may reuse only the exact, previously fully validated public
-       response tied to the If-None-Match request, never an arbitrary disk
-       file or stale selection. Recovery still requires fresh metadata. */
+    /* A 304 may reuse only the exact, previously signature-validated envelope
+       tied to If-None-Match. It is verified again below. Recovery requires a
+       fresh response and cannot reuse cached metadata. */
     bool reused=rc==CURLE_OK&&response==304&&conditional;
     if(reused){free(input.data);input=metadata_cache;}
     if(rc!=CURLE_OK || (response!=200&&!reused) || !input.length || memchr(input.data,0,input.length)) {
         if(!reused)free(input.data);else clear_metadata_cache();
-        fail(input.overflow?cc_text(CC_TX_GITHUB_RELEASE_LIST_EXCEEDS_THE_LIMIT_0542):
-             (response==403 || response==429)?cc_text(CC_TX_GITHUB_RATE_LIMITED_REQUESTS_TRY_AGAIN_0473):
-             cc_text(CC_TX_COULD_NOT_QUERY_GITHUB_OVER_HTTPS_0666));
+        fail(input.overflow?cc_text(CC_TX_MANIFEST_LIMIT):
+             (response==403 || response==429)?cc_text(CC_TX_MANIFEST_RATE_LIMIT):
+             cc_text(CC_TX_MANIFEST_HTTPS));
         return;
     }
-    /* cJSON decodes U+0000 into C strings; reject it before ID/name matching. */
-    cJSON *doc=strstr(input.data,"\\u0000")?NULL:cJSON_ParseWithOpts(input.data,NULL,true);
+    /* Static Pages returns an untrusted envelope. Only a valid pinned
+       signature over the exact payload and a monotonic durable checkpoint
+       can expose its release catalog to any UI or recovery path. */
+    const CcManifestKey pinned={cc_update_key_spki,sizeof(cc_update_key_spki),cc_update_key_id};
+    CcManifest manifest={0};
+    if(!cc_manifest_open(input.data,input.length,&pinned,&manifest)||!manifest_wiiu_catalog(manifest.wiiu)){
+        cc_manifest_close(&manifest);if(!reused)free(input.data);clear_metadata_cache();worker_catalog.count=0;
+        fail(cc_text(CC_TX_MANIFEST_INVALID));return;
+    }
+    if(atomic_load(&canceled)){cc_manifest_close(&manifest);if(!reused)free(input.data);return;}
+    CcManifestFloorResult accepted=manifest_floor_accept(&manifest);
+    if(accepted!=CC_MANIFEST_FLOOR_OK){
+        cc_manifest_close(&manifest);if(!reused)free(input.data);clear_metadata_cache();worker_catalog.count=0;
+        fail(cc_text(accepted==CC_MANIFEST_FLOOR_STALE?CC_TX_MANIFEST_STALE:CC_TX_MANIFEST_CHECKPOINT));return;
+    }
+    const cJSON *doc=manifest.wiiu;
     {
         recovery_current=(UpdateOffer){0};
-        /* No guess based on filename or WUHB magic. Only public stable releases
-           from the HTTPS-verified GitHub repository may identify either package. */
+        /* No guess based on filename or WUHB magic. Only exact public stable
+           releases in the signature-verified feed may identify either package. */
         bool current_ok=false,previous_ok=false;
         const cJSON *release;
         if(cJSON_IsArray(doc))cJSON_ArrayForEach(release,doc){
@@ -557,7 +576,7 @@ static void check_release(void)
             if(atomic_load(&canceled)||(current_ok&&(!recovery_job||previous_ok)))break;
         }
         if(recovery_job){
-        cJSON_Delete(doc);free(input.data);
+        cc_manifest_close(&manifest);free(input.data);
         if(!current_ok||!previous_ok||atomic_load(&canceled)){
             fail(cc_text(CC_TX_RECOVERY_NO_VERIFIED_PAIR));return;
         }
@@ -573,7 +592,7 @@ static void check_release(void)
     OfferResult result=read_offer(doc,&worker_offer,worker_view.notes,sizeof(worker_view.notes));
     const bool catalog_ok=result!=OFFER_BAD&&read_catalog(doc,&worker_catalog);
     const unsigned selected=catalog_find(&worker_catalog,result==OFFER_CURRENT?CREAM_UPDATE_VERSION:worker_offer.version);
-    cJSON_Delete(doc);
+    cc_manifest_close(&manifest);
     const bool valid=catalog_ok&&select_catalog(&worker_view,&worker_offer,&worker_catalog,selected);
     if(!valid){
         if(!reused)free(input.data);
@@ -1135,6 +1154,7 @@ void update_init(const char *mount)
     release_catalog.count=worker_catalog.count=0;
     result_path[0]=0;
     if(mount && strlen(mount)<sizeof(mount_path))snprintf(mount_path,sizeof(mount_path),"%s",mount);
+    manifest_floor_load(mount_path);
     if(mount_path[0]) {
         int n=snprintf(result_path,sizeof(result_path),"%s" CREAM_CONFIG_DIR "/update-result.txt",mount_path);
         if(n<=0||n>=(int)sizeof(result_path))result_path[0]=0;

@@ -51,6 +51,7 @@ common=r"""
 #include <fcntl.h>
 #include <stdatomic.h>
 #include "update.h"
+#include "update_manifest_limits.h"
 #include "display_bytes.h"
 #include "third_party/cJSON.h"
 #if defined(_WIN32)
