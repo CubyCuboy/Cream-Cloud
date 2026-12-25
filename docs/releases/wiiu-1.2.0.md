@@ -3,12 +3,12 @@
 ## Contenido nuevo
 - Búsqueda contextual en Guardados y Tutoriales, con sugerencias seleccionables.
 - Guías técnicas actualizadas de Google Drive, con códigos QR para leer las instrucciones con la IA elegida.
-- Gestión de energía de los mandos durante Descanso: interruptor y selección del mando que se conserva.
+- Gestión de energía de los mandos durante Descanso: interruptor y selección del mando que se conserva. Desconecta los mandos externos no seleccionados solo si permanece un control disponible; el GamePad conserva una vía de recuperación. Si cambia la conexión del mando elegido, es necesario seleccionarlo de nuevo.
 - Fuente alternativa estática en GitHub para el catálogo de actualizaciones, manteniendo Firebase como fuente principal. Ambos catálogos deben llevar la misma firma y controles de seguridad.
 
 ## Bugs y correcciones
 - Revisión del soporte de Wii U Pro Controller y reconexión de mandos compatibles, sin ordenar apagados durante la conexión.
-- Acceso a Descanso desde mandos externos; gestión segura de la entrada y salida del modo.
+- Acceso a Descanso desde mandos externos manteniendo + durante tres segundos; las pulsaciones cortas y las combinaciones existentes mantienen sus acciones.
 - Evita el fondo difuminado persistente al salir rápidamente de Concentración.
 - Limpieza de búsquedas: salir del teclado tras borrar todo, botón de vaciado y volver sin filtro con B.
 - Aviso de actualizaciones al entrar y retorno a la notificación tras consultar las notas.
