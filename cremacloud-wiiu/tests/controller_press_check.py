@@ -23,7 +23,7 @@ assert "const int x=r.x+(r.w-legend_w)/2,y=r.y+REST_LCD_EYE_H+3;" in u
 assert "if(power){sc_close();alerts_blur();draw_rest_controllers(view);}" in u
 assert "view.rest_sleep_disconnect=false;view.rest_display_error=false;" in m
 assert "audio_rest_mode(true);rest_display_close(&view.rest_display,controller_now);" in m
-assert "rest_power_signature==rest_controller_signature(mask,view.rest_nunchuk_mask,view.rest_controller_kinds)" in m
+assert "rest_power_unchanged(&view)" in m and "view.rest_power_generations[ch]!=external_episode[ch].generation" in m
 src=r'''
 #include <assert.h>
 #include <stdio.h>

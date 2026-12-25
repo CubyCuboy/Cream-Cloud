@@ -59,9 +59,9 @@ assert "!touch_rest_held && !view.resting" in touch_owner
 assert "!view.now_playing && rest_touch!=UI_NOW_OPEN" in touch_owner
 assert "touch_rest_held=!scroll_touch && (rest_touch==UI_REST_HOLD || rest_touch==UI_REST_RESUME)" in main
 assert "draw_rest_logo(out" not in cup and "rest_glyph_draw(out,false" in cup
-assert "const bool chord=view->wiimote_control;" in hud
+assert "const bool chord=view->nunchuk_control;" in hud
 assert "draw_rest_key(out,key,view,true,true);" in hud
-assert "if(cup.plus_tap && ui_workspace_section(layout)>=0)buttons|=VPAD_BUTTON_ZL" in main
+assert "if(short_plus&&ui_workspace_section(layout)>=0)buttons|=VPAD_BUTTON_ZL" in main
 assert "if(remote_rest.short_plus && !view.resting && external_plus_kind!=CC_PAD_REMOTE)" in main
 cap = extract(ui, "enum { REST_PLUS_W", "static void draw_rest_key")
 layout = "typedef struct { int x,y,w,h; } Rect;\n" + extract(ui, "enum { HUD_EDGE", "static const Rect rest_player")

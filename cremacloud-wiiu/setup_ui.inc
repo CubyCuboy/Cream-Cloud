@@ -453,11 +453,11 @@ static void setup_footer(const SetupWizard *w,const Palette *p){
         Rect r=setup_box(w,i);
         if(primary){
             material_control(r,focus?p->text:p->primary,p->primary,p->primary,w->prefs.solid,(p->base>>24)<128,focus);
-            draw_pad_button_as(r.x+12,r.y+18,w->step==SETUP_REVIEW?PAD_A:PAD_RIGHT,(PadColors){p->panel,p->surface,p->text},render_wiimote?CONTROL_WIIU:(ControllerStyle)w->prefs.button_style);
+            draw_pad_button_as(r.x+12,r.y+18,w->step==SETUP_REVIEW?PAD_A:PAD_RIGHT,(PadColors){p->panel,p->surface,p->text},cc_controller_button_style(render_pad_kind,(ControllerStyle)w->prefs.button_style));
             setup_copy((Rect){r.x+45,r.y+4,r.w-57,r.h-8},2,p->base,setup_text(w,id),true);
         }else{
             setup_outline(r,p,focus,w->prefs.solid);
-            draw_pad_button_as(r.x+9,r.y+18,prev?PAD_LEFT:PAD_B,(PadColors){p->surface,p->primary,p->text},render_wiimote?CONTROL_WIIU:(ControllerStyle)w->prefs.button_style);
+            draw_pad_button_as(r.x+9,r.y+18,prev?PAD_LEFT:PAD_B,(PadColors){p->surface,p->primary,p->text},cc_controller_button_style(render_pad_kind,(ControllerStyle)w->prefs.button_style));
             setup_copy((Rect){r.x+40,r.y+4,r.w-49,r.h-8},2,p->text,setup_text(w,id),true);
         }
     }

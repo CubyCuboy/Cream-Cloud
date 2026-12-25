@@ -120,6 +120,8 @@ typedef struct {
     unsigned sensor_bar_status;
     unsigned rest_controller_cursor,rest_controller_mask,rest_disconnect_target;
     unsigned rest_power_stage,rest_power_keep;uint32_t rest_power_signature;bool rest_gamepad_live;
+    uint32_t rest_power_generations[4];bool rest_entry_enabled,rest_preferred_enabling;
+    unsigned rest_entry_keep,rest_entry_choices;uint32_t rest_entry_keep_generation;bool rest_entry_keeper_live;
     unsigned rest_controller_kinds[4];
     size_t rest_rockola_cursor;
     uint64_t rest_volume_tap;
@@ -444,4 +446,4 @@ int ui_received_tab(const UiView *view);
 size_t ui_settings_count(const UiView *view);
 
 enum { UI_REST_SLEEP_KEEP=-8100,UI_REST_SLEEP_DISCONNECT=-8101,UI_REST_SLEEP_CANCEL=-8102 };
-enum { UI_POWER_ALL=-8200,UI_POWER_KEEP=-8201,UI_POWER_LCD=-8202,UI_POWER_KEEP0=-8203 };
+enum { UI_POWER_ALL=-8200,UI_POWER_KEEP=-8201,UI_POWER_LCD=-8202,UI_POWER_KEEP0=-8203,UI_POWER_PREFERRED=-8208 };

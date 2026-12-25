@@ -124,13 +124,17 @@ static const Rect rest_music_prev={36,416,68,40},rest_music_play={110,416,68,40}
 static const Rect rest_title_lane={102,384,390,25},rest_seek_summary={502,382,307,27},
                   rest_seek_panel={169,274,516,76},rest_seek_track={217,309,420,8};
 static const Rect rest_volume_track={265,306,324,6};
-static const Rect rest_order_panel={440,197,371,200},rest_controller_panel={30,48,794,426};
+static const Rect rest_order_panel={440,197,371,200},rest_controller_panel={12,48,830,426};
 static Rect rest_order_row(unsigned i,int dy){return (Rect){454,233+(int)i*42+dy,343,36};}
-static Rect rest_controller_row(unsigned i){return (Rect){48,116+(int)i*56,435,52};}
-static Rect rest_power_row(unsigned i){return (Rect){496,116+(int)(i-REST_POWER_ALL)*92,310,84};}
-static Rect rest_keep_row(unsigned i){return (Rect){114+(int)(i%2)*322,178+(int)(i/2)*64,304,56};}
-static const Rect rest_controller_back={48,426,142,36},
-                  rest_disconnect_panel={96,110,662,284},rest_disconnect_yes={446,337,294,44},rest_disconnect_no={114,337,294,44};
+static Rect rest_controller_row(unsigned i){return (Rect){28,116+(int)i*56,454,52};}
+static Rect rest_power_row(unsigned i){return (Rect){494,116+(int)(i-REST_POWER_ALL)*74,332,68};}
+static Rect rest_keep_row(unsigned i){return (Rect){56+(int)(i%2)*374,178+(int)(i/2)*70,358,62};}
+static Rect rest_preferred_row(unsigned i){
+    if(!i)return (Rect){56,156,732,52};
+    --i;return (Rect){56+(int)(i%2)*374,218+(int)(i/2)*65,358,58};
+}
+static const Rect rest_controller_back={28,430,142,36},
+                  rest_disconnect_panel={42,94,770,368},rest_disconnect_yes={430,402,358,44},rest_disconnect_no={56,402,358,44};
 static int rest_order_offset(const UiView *view,uint64_t now,bool reduce)
 {
     if(reduce || !view->rest_order_phase)return 0;
@@ -3789,7 +3793,10 @@ int ui_touch(int x, int y, const UiView *view)
     if(view->rest_controller_menu){
         if(view->rest_power_stage==1){
             if(contains(rest_disconnect_no,x,y))return UI_REST_DISCONNECT_CANCEL;
-            for(unsigned i=0;i<4;++i)if((view->rest_controller_mask&(1u<<i))&&contains(rest_keep_row(i),x,y))return UI_POWER_KEEP0-(int)i;
+            const bool preferred=view->rest_disconnect_target==REST_POWER_PREFERRED;
+            const unsigned choices=preferred?view->rest_entry_choices:view->rest_controller_mask;
+            for(unsigned i=0;i<(preferred?5u:4u);++i)
+                if((choices&(1u<<i))&&contains(preferred?rest_preferred_row(i):rest_keep_row(i),x,y))return UI_POWER_KEEP0-(int)i;
             return UI_NONE;
         }
         if(view->rest_disconnect_target){
@@ -3804,6 +3811,7 @@ int ui_touch(int x, int y, const UiView *view)
         if(contains(rest_power_row(REST_POWER_ALL),x,y)&&rest_controller_plan(REST_POWER_ALL,view->rest_controller_mask,-1,view->rest_gamepad_live,true,&drop))return UI_POWER_ALL;
         if(contains(rest_power_row(REST_POWER_KEEP),x,y)&&(view->rest_controller_mask&(view->rest_controller_mask-1u)))return UI_POWER_KEEP;
         if(contains(rest_power_row(REST_POWER_LCD),x,y)&&view->rest_gamepad_live)return UI_POWER_LCD;
+        if(contains(rest_power_row(REST_POWER_PREFERRED),x,y)&&view->rest_entry_choices)return UI_POWER_PREFERRED;
         return UI_NONE;
     }
 
@@ -6421,6 +6429,8 @@ static void draw_control_dpad(int x,int y,PadButton direction,PadColors colors,C
 }
 #include "control_key_art.h"
 static bool render_wiimote,render_nunchuk,render_nunchuk_c_alias;
+static unsigned render_pad_kind=CC_PAD_GAMEPAD;
+static ControllerStyle render_button_style(void){return cc_controller_button_style(render_pad_kind,control_prefs.style);}
 static const uint8_t *render_press,*render_stick_press;
 static unsigned pad_pressure(PadButton key){
     return !render_pad_preview&&render_press&&(unsigned)key<CC_PRESS_KEYS?render_press[key]:0;
@@ -6549,14 +6559,14 @@ static void draw_touch_chevron(int x,int y,bool forward,uint32_t color)
 }
 static void draw_pad_button(int x,int y,PadButton button,PadColors colors)
 {
-    if(!render_wiimote){draw_pad_button_as(x,y,button,colors,control_prefs.style);return;}
+    if(!render_wiimote){draw_pad_button_as(x,y,button,colors,render_button_style());return;}
     if(!visible_pad_button(button))return;
     const PadButton physical=cc_remote_live_hint(render_press,button,render_nunchuk,render_nunchuk_c_alias);
     unsigned pressure=pad_pressure(physical);
     if(render_nunchuk&&(physical==PAD_ZL||physical==PAD_ZR)){
         const char *legend=physical==PAD_ZL?"Z":"C";const int w=pad_width(button);
         const int cap=physical==PAD_ZR?22:w;
-        const KeyCenter c=draw_keycap_state(x+(w-cap)/2,y,cap,physical==PAD_ZR,colors,control_prefs.style,pressure);
+        const KeyCenter c=draw_keycap_state(x+(w-cap)/2,y,cap,physical==PAD_ZR,colors,CONTROL_WIIU,pressure);
         key_centered_legend(c,14,13,colors,legend);
     }else if(physical==PAD_X||physical==PAD_Y){
         const KeyCenter c=draw_keycap_state(x,y,22,true,colors,CONTROL_WIIU,pressure);
@@ -6570,7 +6580,7 @@ static void draw_pad_button(int x,int y,PadButton button,PadColors colors)
         key_centered_legend(c,14,13,colors,"B");
     }else if(render_nunchuk&&button>=PAD_LEFT&&button<=PAD_DOWN&&stick_pressure(button)>pad_pressure(button)){
         const int dx=button==PAD_LEFT?-4:button==PAD_RIGHT?4:0,dy=button==PAD_UP?-4:button==PAD_DOWN?4:0;
-        const KeyCenter c=draw_keycap_state(x,y,22,true,colors,control_prefs.style,stick_pressure(button));
+        const KeyCenter c=draw_keycap_state(x,y,22,true,colors,CONTROL_WIIU,stick_pressure(button));
         pill((Rect){c.x-7,c.y-7,14,14},7,colors.outline);
         pill((Rect){c.x-4+dx/2,c.y-4+dy/2,8,8},4,colors.legend);
     }else if(button>=PAD_LEFT && button<=PAD_DOWN)draw_wiimote_dpad(x,y,button,colors);
@@ -6699,7 +6709,7 @@ static void draw_vertical_pad(int x,int y){
         PadButton direction=stick_pressure(PAD_UP)>=stick_pressure(PAD_DOWN)?PAD_UP:PAD_DOWN;
         draw_pad_button(x,y,direction,pad_colors(false));return;
     }
-    ControllerStyle style=render_wiimote?CONTROL_WIIU:control_prefs.style;
+    ControllerStyle style=render_button_style();
     if((unsigned)style>=CONTROL_STYLE_COUNT)style=CONTROL_WIIU;
     PadColors up=pad_colors(false),down=up;
     if(!(notch_options&NOTCH_REDUCE_MOTION) && !add_motion((Rect){x,y,DPAD_SIDE,DPAD_SIDE},accent,MOTION_VERTICAL_PAD) && !capture){
@@ -8839,7 +8849,7 @@ static void notch_option_panel_row(Rect logical,const Palette *p,bool focus,unsi
     settings_panel_row(r,p,focus,(i%2)==0 || i<6);
     setup_copy((Rect){r.x+12,r.y+3,r.w-86,r.h-6},2,p->text,name,false);
     if(i<7||i==UI_NOTCH_POPUPS_OPTION||i==UI_NOTCH_MUSIC_OPTION)setting_switch_keyed((Rect){r.x+r.w-65,r.y+(r.h-28)/2,52,28},p,on,true,i);
-    else draw_pad_button_as(r.x+r.w-39,r.y+(r.h-24)/2,PAD_A,(PadColors){p->panel,p->primary,p->text},render_wiimote?CONTROL_WIIU:control_prefs.style);
+    else draw_pad_button_as(r.x+r.w-39,r.y+(r.h-24)/2,PAD_A,(PadColors){p->panel,p->primary,p->text},render_button_style());
 }
 #include "online_export_settings.inc"
 #include "music_customization_ui.inc"
@@ -13255,7 +13265,7 @@ static uint32_t rest_plus_pixel(int x,int y,unsigned style,unsigned material,uns
 static void draw_rest_key(SDL_Renderer *out,Rect area,const UiView *view,bool allowed,bool minus)
 {
     const bool resting=view->resting;
-    const unsigned style=view->nunchuk_control?10+2*ui_controller_style()+(minus?1:0):minus?3:view->wiimote_control?CONTROL_WIIU:ui_controller_style();
+    const unsigned style=view->nunchuk_control?10+2*CONTROL_WIIU+(minus?1:0):minus?3:cc_controller_button_style(view->controller_kind,(ControllerStyle)ui_controller_style());
     const PadButton key=view->nunchuk_control?(minus?PAD_ZL:PAD_ZR):(minus?PAD_MINUS:PAD_PLUS);
     const unsigned step=(view->controller_press[key]+15u)/32u,pressure=step>=8?255:step*32;
     const unsigned material=key_material(),cache_key=style|(material<<8)|(step<<16);
@@ -13519,7 +13529,7 @@ static void draw_rest_controls_layer(SDL_Renderer *out,const UiView *view,OSTime
     if(view->rest_arc_progress)hud_ring_fraction(out,rest_hold_button.x+rest_hold_button.w/2,rest_hold_button.y+20,21,view->rest_arc_progress,accent,232);
     rest_gpu_progress=view->rest_progress;rest_gpu_arc=view->rest_arc_progress;
     Rect key=rest_plus_rect(rest_hold_button);
-    const bool chord=view->wiimote_control;
+    const bool chord=view->nunchuk_control;
     if(chord){
         key.w=20;
         key.x=rest_hold_button.x+(rest_hold_button.w-43)/2;
@@ -14809,9 +14819,9 @@ static void draw_rest_lcd_control(const UiView *view,uint32_t base,uint32_t halo
         const int left=pad_width(PAD_L3),right=pad_width(PAD_R3),legend_w=left+right+8;
         const int x=r.x+(r.w-legend_w)/2,y=r.y+REST_LCD_EYE_H+3;
         const PadColors colors=pad_colors(false);
-        draw_pad_button_as(x,y,PAD_L3,colors,ui_controller_style());
+        draw_pad_button_as(x,y,PAD_L3,colors,cc_controller_button_style(view->controller_kind,(ControllerStyle)ui_controller_style()));
         fit_label(x+left,y+3,8,1,light,"+");
-        draw_pad_button_as(x+left+8,y,PAD_R3,colors,ui_controller_style());
+        draw_pad_button_as(x+left+8,y,PAD_R3,colors,cc_controller_button_style(view->controller_kind,(ControllerStyle)ui_controller_style()));
     }
     if(view->rest_display.phase==REST_DISPLAY_ASLEEP && !view->rest_display.wake_hint_until_ms)
         fit_label(460,94,290,1,light,cc_text(CC_TX_LCD_CHORD_WAKE));
@@ -15079,10 +15089,6 @@ static void draw_pro_family_icon(Rect r,ControllerStyle style)
 }
 static const char *rest_controller_name(unsigned kind)
 {
-    if(kind==CC_PAD_PRO){
-        if(ui_controller_style()==CONTROL_XBOX)return cc_text(CC_TX_PAD_DISPLAY_XBOX);
-        if(ui_controller_style()==CONTROL_PS4)return cc_text(CC_TX_PAD_DISPLAY_PS);
-    }
     switch(kind){case 1:return cc_text(CC_TX_WII_REMOTE_1283);case 2:return cc_text(CC_TX_WII_U_PRO_CONTROLLER_1284);
         case 3:return cc_text(CC_TX_CLASSIC_CONTROLLER_0591);default:return cc_text(CC_TX_CONTROLLER_0590);}
 }
@@ -15098,18 +15104,18 @@ static void draw_rest_controllers(const UiView *view)
 {
     const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
     card(rest_controller_panel,accent,cream);
-    pill((Rect){48,62,40,40},10,beige);action_icon(56,70,3,ICON_CONTROLLER,accent);
-    fit_label(102,61,690,3,ink,cc_text(CC_TX_POWER_MANAGEMENT));
-    fit_label(102,90,690,1,muted,cc_text(CC_TX_REST_CONTROLLER_HINT));
+    pill((Rect){28,60,40,40},10,beige);action_icon(36,68,3,ICON_CONTROLLER,accent);
+    fit_label(82,59,734,3,ink,cc_text(CC_TX_POWER_MANAGEMENT));
+    fit_label(82,88,734,1,muted,cc_text(CC_TX_REST_ENTRY_HINT));
     for(unsigned i=0;i<5;++i){
         Rect row=rest_controller_row(i);bool enabled=!i||(view->rest_controller_mask&(1u<<(i-1)));
         bool focus=view->rest_controller_cursor==i&&enabled;
         card(row,focus?accent:border,focus?beige:background);
         if(focus)focus_line(row);
         if(!i){
-            fit_label(row.x+14,row.y+6,row.w-98,2,ink,cc_text(CC_TX_POWER_AUTO_SHORT));
-            fit_label(row.x+14,row.y+30,row.w-98,1,muted,cc_text(CC_TX_POWER_AUTO_DETAIL));
-            setting_switch((Rect){row.x+row.w-66,row.y+12,52,28},p,view->rest_disconnect_on_sleep,true);
+            fit_label(row.x+14,row.y+6,row.w-98,2,ink,cc_text(CC_TX_REST_ENTRY_SWITCH));
+            fit_label(row.x+14,row.y+30,row.w-98,1,muted,cc_text(CC_TX_REST_ENTRY_SWITCH_DETAIL));
+            setting_switch((Rect){row.x+row.w-66,row.y+12,52,28},p,view->rest_entry_enabled,true);
         }else{
             rest_named_controller(view,i-1,(Rect){row.x+9,row.y+4,row.w-(enabled?135:20),row.h-8},enabled?ink:muted);
             if(enabled){
@@ -15119,12 +15125,12 @@ static void draw_rest_controllers(const UiView *view)
             }
         }
     }
-    const CcTextId titles[]={CC_TX_POWER_ALL,CC_TX_POWER_KEEP,CC_TX_SLEEP_KEEP_CONTROLLERS};
-    const CcTextId details[]={CC_TX_POWER_ALL_DETAIL,CC_TX_POWER_KEEP_DETAIL,CC_TX_POWER_LCD_DETAIL};
-    const Icon icons[]={ICON_STOP,ICON_CONTROLLER,ICON_EYE_OFF};
+    const CcTextId titles[]={CC_TX_POWER_ALL,CC_TX_POWER_KEEP,CC_TX_SLEEP_KEEP_CONTROLLERS,CC_TX_REST_ENTRY_KEEP};
+    const CcTextId details[]={CC_TX_POWER_ALL_DETAIL,CC_TX_POWER_KEEP_DETAIL,CC_TX_POWER_LCD_DETAIL,CC_TX_REST_ENTRY_SELECT};
+    const Icon icons[]={ICON_STOP,ICON_CONTROLLER,ICON_EYE_OFF,ICON_CHECK};
     const bool allowed[]={view->rest_gamepad_live&&view->rest_controller_mask,
-        (view->rest_controller_mask&(view->rest_controller_mask-1u))!=0,view->rest_gamepad_live};
-    for(unsigned i=0;i<3;i++){
+        (view->rest_controller_mask&(view->rest_controller_mask-1u))!=0,view->rest_gamepad_live,view->rest_entry_choices!=0};
+    for(unsigned i=0;i<4;i++){
         Rect r=rest_power_row(i+REST_POWER_ALL);bool focus=view->rest_controller_cursor==i+REST_POWER_ALL&&allowed[i];
         card(r,focus?accent:border,focus?beige:background);
         if(focus)focus_line(r);
@@ -15132,26 +15138,44 @@ static void draw_rest_controllers(const UiView *view)
         pill((Rect){r.x+12,r.y+9,32,32},8,allowed[i]?beige:background);
         action_icon(r.x+20,r.y+17,2,icons[i],tone);
         fit_label(r.x+53,r.y+11,r.w-65,2,tone,cc_text(titles[i]));
-        cloud_wrap(r.x+14,r.y+46,r.w-28,1,muted,cc_text(details[i]),2);
+        if(i==3&&view->rest_entry_keeper_live){
+            if(view->rest_entry_keep==REST_KEEP_GAMEPAD)
+                fit_label(r.x+14,r.y+41,r.w-28,1,accent,cc_text(CC_TX_POWER_GAMEPAD));
+            else {
+                char msg[96];const unsigned ch=view->rest_entry_keep-1;
+                snprintf(msg,sizeof msg,"%u · %s",ch+1,(view->rest_nunchuk_mask&(1u<<ch))?cc_text(CC_TX_REMOTE_NUNCHUK_NAME):rest_controller_name(view->rest_controller_kinds[ch]));
+                fit_label(r.x+14,r.y+41,r.w-28,1,accent,msg);
+            }
+        }else cloud_wrap(r.x+14,r.y+40,r.w-28,1,muted,cc_text(i==3&&view->rest_entry_enabled?CC_TX_REST_ENTRY_RESELECT:details[i]),2);
     }
-    pill((Rect){48,398,435,24},8,beige);
-    action_icon(58,402,2,ICON_GAMEPAD,view->rest_gamepad_live?accent:muted);
-    fit_label(82,402,385,1,muted,cc_text(view->rest_gamepad_live?CC_TX_POWER_GAMEPAD:CC_TX_POWER_GAMEPAD_OFFLINE));
+    pill((Rect){28,398,454,24},8,beige);
+    action_icon(38,402,2,ICON_GAMEPAD,view->rest_gamepad_live?accent:muted);
+    fit_label(62,402,404,1,muted,cc_text(view->rest_gamepad_live?CC_TX_POWER_GAMEPAD:CC_TX_POWER_GAMEPAD_OFFLINE));
     shortcut_id(rest_controller_back,CC_TX_B_BACK_0208);
-    if(view->settings_notice[0])fit_label(206,437,596,1,muted,cc_tr(view->settings_notice));
-    else if(view->wiimote_control)fit_label(206,437,596,1,muted,cc_text(view->nunchuk_control?CC_TX_NUNCHUK_HINT:CC_TX_POWER_REMOTE_HINT));
+    if(view->settings_notice[0])cloud_wrap(186,434,634,1,muted,cc_tr(view->settings_notice),2);
+    else if(view->wiimote_control)cloud_wrap(186,434,634,1,muted,cc_text(view->nunchuk_control?CC_TX_NUNCHUK_REST_HINT:CC_TX_REMOTE_REST_HINT),2);
+    else cloud_wrap(186,434,634,1,muted,cc_text(CC_TX_REST_ENTRY_EXTERNAL_FALLBACK),2);
     if(view->rest_disconnect_target){
         dim_zone((Rect){0,0,WIDTH,HEIGHT},background,132);
         card(rest_disconnect_panel,accent,cream);
         if(view->rest_power_stage==1){
-            fit_label(114,130,626,3,ink,cc_text(CC_TX_POWER_KEEP_PICK));
-            for(unsigned i=0;i<4;i++){
-                Rect k=rest_keep_row(i);bool enabled=(view->rest_controller_mask&(1u<<i))!=0,focus=enabled&&view->rest_power_keep==i;
+            const bool preferred=view->rest_disconnect_target==REST_POWER_PREFERRED;
+            const unsigned choices=preferred?view->rest_entry_choices:view->rest_controller_mask;
+            fit_label(56,108,732,3,ink,cc_text(preferred?CC_TX_REST_ENTRY_PICK:CC_TX_POWER_KEEP_PICK));
+            if(preferred)fit_label(56,137,732,1,muted,cc_text(CC_TX_REST_ENTRY_EXTERNAL_FALLBACK));
+            for(unsigned i=0;i<(preferred?5u:4u);i++){
+                Rect k=preferred?rest_preferred_row(i):rest_keep_row(i);
+                bool enabled=(choices&(1u<<i))!=0,focus=enabled&&view->rest_power_keep==i;
                 card(k,focus?accent:border,focus?beige:background);
                 if(focus)focus_line(k);
-                rest_named_controller(view,i,(Rect){k.x+8,k.y+3,k.w-38,k.h-6},enabled?ink:muted);
-                if(focus)action_icon(k.x+k.w-24,k.y+20,2,ICON_CHECK,accent);
+                if(preferred&&!i){
+                    action_icon(k.x+14,k.y+18,2,ICON_GAMEPAD,enabled?accent:muted);
+                    fit_label(k.x+48,k.y+16,k.w-84,2,enabled?ink:muted,
+                        cc_text(enabled?CC_TX_POWER_GAMEPAD:CC_TX_POWER_GAMEPAD_OFFLINE));
+                }else rest_named_controller(view,preferred?i-1:i,(Rect){k.x+8,k.y+3,k.w-38,k.h-6},enabled?ink:muted);
+                if(focus)action_icon(k.x+k.w-28,k.y+(k.h-16)/2,2,ICON_CHECK,accent);
             }
+            if(preferred)cloud_wrap(56,354,732,1,muted,cc_text(CC_TX_REST_ENTRY_PICK_NOTE),2);
             shortcut_id(rest_disconnect_no,CC_TX_B_CANCEL_0207);return;
         }
         const unsigned action=view->rest_disconnect_target;
@@ -17409,7 +17433,7 @@ static void draw_screen_base(const UiView *view)
 #ifdef CC_HOVER_SHAPES
     if(!capture&&!sc_frame_only && ++hover_surfaces.generation==0)++hover_surfaces.generation;
 #endif
-    render_wiimote=view->wiimote_control;render_nunchuk=view->nunchuk_control;
+    render_pad_kind=view->controller_kind;render_wiimote=view->wiimote_control;render_nunchuk=view->nunchuk_control;
     render_nunchuk_c_alias=cc_nunchuk_c_alias(view->resting||view->now_playing,view->queue_open,view->notch_preview_level);
     render_press=view->controller_press;render_stick_press=view->controller_stick_press;
     pane_wide=legacy_pane(view);
@@ -18320,7 +18344,7 @@ static unsigned draw_motions(SDL_Renderer *renderer, OSTime now)
             draws+=8;continue;
         }
         if(m->kind==MOTION_VERTICAL_PAD){
-            const unsigned style=render_wiimote?CONTROL_WIIU:control_prefs.style;
+            const unsigned style=render_button_style();
             if(style>=CONTROL_STYLE_COUNT)continue;
             SDL_Texture **t=&vertical_pad_mask[renderer==pad_renderer][style];
             if(!*t){

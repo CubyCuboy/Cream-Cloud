@@ -3,7 +3,7 @@ from pathlib import Path
 import os, shutil, subprocess, tempfile
 root=Path(__file__).resolve().parents[1]
 main=(root/'main.c').read_text(encoding='utf8')
-plus=main[main.index("static void external_plus_lost"):main.index("static void controller_rumble_tick")]
+plus=main[main.index("static void external_plus_lost(int channel)\n{"):main.index("static void controller_rumble_tick")]
 code=r"""
 #include <assert.h>
 #include "controller_status.h"

@@ -19,6 +19,9 @@ static inline CcControllerArt cc_controller_art(CcControllerArtKind kind){
 #undef CC_ART_ENTRY
 /* Only the depiction of an actual Pro Controller follows the button alias
  * family. A GamePad, Remote and Classic Controller retain physical identity. */
+static inline ControllerStyle cc_controller_button_style(unsigned physical,ControllerStyle preference){
+    return physical==CC_PAD_PRO&&(unsigned)preference<CONTROL_STYLE_COUNT?preference:CONTROL_WIIU;
+}
 static inline CcControllerArtKind cc_controller_depiction(unsigned physical,ControllerStyle style,bool nunchuk){
     switch(physical){
     case CC_PAD_GAMEPAD:return CC_ART_GAMEPAD;

@@ -6,9 +6,9 @@ m=(root/'main.c').read_text('utf8');u=(root/'ui.c').read_text('utf8')
 auto=m[m.index('if(VPADSetLcdMode(VPAD_CHAN_0,VPAD_LCD_OFF)==0)'):m.index('display->phase==REST_DISPLAY_ASLEEP && power==REST_POWER_WAKE')]
 assert auto.index('display->phase=REST_DISPLAY_ASLEEP;')<auto.index('rest_controller_auto_allowed')
 assert 'WPADDisconnect' not in auto and 'rest_disconnect_controller(ch,gamepad_live)' in auto
-helper=m[m.index('static void rest_disconnect_controller('):m.index('static void external_plus_lost(')]
+helper=m[m.index('static void rest_disconnect_controller('):m.index('static void external_plus_lost(int channel)\n{')]
 assert 'WPADDisconnect((WPADChan)channel);' in helper and 'VPADSetLcdMode' not in helper and 'OSShutdown' not in helper
-assert 'rest_controller_plan(action,mask,(int)view.rest_power_keep,gamepad_live,' in m and 'view.rest_power_signature==rest_controller_signature(mask,view.rest_nunchuk_mask,view.rest_controller_kinds)' in m
+assert 'rest_controller_plan(action,mask,(int)view.rest_power_keep,fresh_gamepad,' in m and 'rest_power_unchanged(&view)' in m and 'rest_power_generations[ch]!=external_episode[ch].generation' in m
 assert "if(index==CONTROL_POWER_SETTINGS)" in m
 assert "if(index==CONTROL_SENSOR_BAR)" in m
 assert "VPADSetSensorBar(VPAD_CHAN_0,TRUE)" in m and "VPADSetSensorBar(VPAD_CHAN_0,FALSE)" not in m
@@ -43,7 +43,7 @@ def repeat_rect(name,anchor):
     match=re.search(pattern,u);assert match,name
     x,y,p,w,h=map(int,match.groups());return lambda i:(x,y+p*i,w,h)
 left=repeat_rect("rest_controller_row","i");right=repeat_rect("rest_power_row",r"\(i-REST_POWER_ALL\)")
-rows=[left(i) for i in range(5)]+[right(i) for i in range(3)]
+rows=[left(i) for i in range(5)]+[right(i) for i in range(4)]
 for i,r in enumerate(rows):
     assert contains(controller,r) and r[3]>=50
     assert all(disjoint(r,a) for a in rows[:i])

@@ -42,11 +42,11 @@ assert "wiimote_owner_accept(&owner,channel,now)" in main
 assert "WIIMOTE_OWNER_TIMEOUT_MS" in (root/"wiimote_pointer.h").read_text(encoding="utf-8")
 assert "(in & WPAD_BUTTON_PLUS) buttons |= VPAD_BUTTON_ZL" not in main
 assert "external_plus_poll(channel,CC_PAD_REMOTE,combined&&!previous,combined,!combined&&previous,now)" in main
-assert "wii_rest_keys(&track->rest,(held&WPAD_BUTTON_PLUS)!=0,(held&WPAD_BUTTON_MINUS)!=0)" in main
+assert "wii_rest_keys(&track->rest,physical_plus,(held&WPAD_BUTTON_MINUS)!=0)" in main
 assert "if(remote_rest_hold.source==1)remote_rest_hold=(RestHold){0};" in main
 assert "last_external_plus_epoch!=external_plus_epoch" in main
 assert "remote_rest.short_plus && !view.resting" in main
-assert "if(cup.plus_tap && ui_workspace_section(layout)>=0)buttons|=VPAD_BUTTON_ZL" in main
+assert "if(short_plus&&ui_workspace_section(layout)>=0)buttons|=VPAD_BUTTON_ZL" in main
 assert "input_remote_shortcut(buttons,count,join)" in ui
 assert "draw_wiimote_dpad(x,y,button,colors)" in ui
 assert "if(!visible_pad_button(button))return;" in ui

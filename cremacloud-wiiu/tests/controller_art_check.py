@@ -7,7 +7,7 @@ assert "cc_controller_depiction(view->rest_controller_kinds[ch]" in u
 assert "cc_controller_depiction(kind,(ControllerStyle)ui_controller_style(),view->nunchuk_control)" in u
 assert "cc_controller_depiction(CC_PAD_PRO,(ControllerStyle)option,false)" in setup
 assert "if(icon==ICON_GAMEPAD){draw_controller_art" in u
-assert "draw_keycap_state(x+(w-cap)/2,y,cap,physical==PAD_ZR" in u and "control_prefs.style);" in u
+assert "draw_keycap_state(x+(w-cap)/2,y,cap,physical==PAD_ZR" in u and "physical==PAD_ZR,colors,CONTROL_WIIU,pressure" in u
 assert "action_icon(x-8,y-8,2,forward?ICON_SEEK_FWD:ICON_SEEK_BACK,color);" in u
 assert "action_icon(x-8,y-8,2,forward?ICON_SKIP_NEXT:ICON_SKIP_PREV,color);" in u
 assert "MUSIC_ORDER_SHUFFLE?ICON_SHUFFLE:order==MUSIC_ORDER_SEQUENTIAL?ICON_IN_ORDER:ICON_MANUAL" in u
@@ -81,6 +81,11 @@ static unsigned right_wire(const uint8_t *a,unsigned w,unsigned h){
 int main(void){
     static uint8_t a[CC_ART_MAX_PIXELS];
     for(unsigned style=0;style<CONTROL_STYLE_COUNT;style++){
+        assert(cc_controller_button_style(CC_PAD_GAMEPAD,style)==CONTROL_WIIU);
+        assert(cc_controller_button_style(CC_PAD_REMOTE,style)==CONTROL_WIIU);
+        assert(cc_controller_button_style(CC_PAD_CLASSIC,style)==CONTROL_WIIU);
+        assert(cc_controller_button_style(CC_PAD_UNKNOWN,style)==CONTROL_WIIU);
+        assert(cc_controller_button_style(CC_PAD_PRO,style)==style);
         assert(cc_controller_depiction(CC_PAD_GAMEPAD,style,false)==CC_ART_GAMEPAD);
         assert(cc_controller_depiction(CC_PAD_REMOTE,style,false)==CC_ART_REMOTE);
         assert(cc_controller_depiction(CC_PAD_REMOTE,style,true)==CC_ART_NUNCHUK);

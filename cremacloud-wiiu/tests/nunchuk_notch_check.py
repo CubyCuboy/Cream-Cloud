@@ -39,7 +39,7 @@ static unsigned route(UiView *layout,WiiRestKeys cup,WiiRestKeys nunchuk,bool ca
  WiiPointerTrack tracker={0},*track=&tracker;Drawer d={0},*drawer=&d;
  track->grab.blocked=captured;
  bool external_nunchuk_notch=false,near_1=false,near_2=false;
- unsigned buttons=0;
+ unsigned buttons=0;bool short_plus=cup.plus_tap;
 """+mapping+first+second+final+r"""
 }
 static int notch(UiView view,unsigned *keys,bool external_nunchuk_notch){
@@ -78,6 +78,8 @@ int main(void){
  view=(UiView){0};assert(!route(&view,idle,c_up,true,0,false,false,false,false));
  assert(route(&view,idle,idle,false,WPAD_BUTTON_2,false,false,false,false)==VPAD_BUTTON_Y);
  assert(route(&view,idle,(WiiRestKeys){.minus_tap=true},false,0,false,false,false,false)==VPAD_BUTTON_ZL);
+ assert(route(&view,(WiiRestKeys){.plus_tap=true},idle,false,0,false,false,false,false)==VPAD_BUTTON_X);
+ assert(route(&view,(WiiRestKeys){.plus_tap=true},idle,false,0,false,false,true,false)==VPAD_BUTTON_L);
  /* Both ways of entering Rest consume both release edges, not a notch or delete. */
  ext=(WiiRestChord){0};
  wii_rest_keys(&ext,true,false);WiiRestKeys both=wii_rest_keys(&ext,true,true);
