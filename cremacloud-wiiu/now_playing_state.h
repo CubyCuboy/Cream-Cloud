@@ -2,7 +2,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-enum { NP_TOAST_MS=3400, NP_ENTER_MS=180, NP_EXIT_MS=230, NP_OPEN_MS=180, NP_ART_WAIT_MS=2000,
+enum { NP_TOAST_MS=3400, NP_ENTER_MS=180, NP_EXIT_MS=230, NP_OPEN_MS=180, NP_ART_WAIT_MS=500,
        NP_W=356, NP_H=96, NP_LEFT=26, NP_RIGHT=828, NP_TOP=48, NP_BOTTOM=461, NP_TOAST_Y=74 };
 typedef struct { int x,y,w,h; } NpBox;
 typedef struct {
@@ -14,7 +14,7 @@ typedef struct {
     unsigned order_phase,order_selected;
     uint64_t order_since;
     uint32_t preview_position;
-    uint64_t last_level_paint;
+    uint64_t last_level_paint,art_ready_since;
 } NowPlayingState;
 static inline unsigned np_elapsed(uint64_t now,uint64_t then){
     if(now<then)return 0;
@@ -81,8 +81,8 @@ static inline bool np_observe_art_ready(NowPlayingState *s,bool *open,unsigned r
             s->art_wait_since=art_pending?(now?now:1):0;
         }
     }
-    /* Most covers finish before the toast enters. Keep the wait bounded so
-     * a slow or unreadable SD card never suppresses track notifications. */
+    /* Queued art often arrives before the track. Otherwise wait just a short
+     * grace period, show real pending dots, and let late art reveal smoothly. */
     if(s->art_wait_since&&(!art_pending||np_elapsed(now,s->art_wait_since)>=NP_ART_WAIT_MS)){
         s->art_wait_since=0;
         if(!*open){s->since=now?now:1;s->late_art_wait=art_pending;redraw=true;}

@@ -1372,6 +1372,10 @@ static uint32_t icon_mix(uint32_t from,uint32_t to,unsigned amount);
 
 static void hud_ring(SDL_Renderer *,int,int,int,unsigned,uint32_t,unsigned);
 static void hud_pixel(int,int,uint32_t,unsigned);
+static void music_pending_dots(SDL_Renderer *,int,int,OSTime);
+static void music_art_overlay(SDL_Renderer *,const UiView *,Rect,OSTime);
+static void music_pending_overlay(SDL_Renderer *,const UiView *,OSTime);
+static bool music_pending_visible(const UiView *);
 static void hud_line(SDL_Renderer *,int,int,int,int,uint32_t,unsigned);
 static unsigned hud_round_stroke(SDL_Renderer *,int,int,int,int,uint32_t,unsigned,int);
 static unsigned hud_spotlight(SDL_Renderer *,int,int,uint32_t,unsigned,int);
@@ -1771,6 +1775,7 @@ static void present_flat(const UiView *view)
     }
     if(view->concentration.target.kind)focus_gpu_draw(renderer,view,now);
     np_draw_overlay(renderer,view,now);
+    music_pending_overlay(renderer,view,now);
     draw_controller_pointer(renderer,view);
     SDL_RenderPresent(renderer);
     if (pad_renderer) {
@@ -1785,6 +1790,7 @@ static void present_flat(const UiView *view)
         draw_gamepad_eyelids(pad_renderer,view,now);
         if(view->concentration.target.kind)focus_gpu_draw(pad_renderer,view,now);
         np_draw_overlay(pad_renderer,view,now);
+        music_pending_overlay(pad_renderer,view,now);
         draw_controller_pointer(pad_renderer,view);
         SDL_RenderPresent(pad_renderer);
     }
@@ -4030,7 +4036,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
         }
         if(contains(notch_bell,x,y))return UI_DOCK_ALERTS;
         if(ui_dock_allows_expansion() && (view->queue_open||ui_dock_has_content(view)) && contains(notch_toggle,x,y))return UI_QUEUE;
-        if(rest_eye_visible(view)&&contains(rest_lcd_button,x,y))return UI_REST_SLEEP;
+        if(rest_eye_visible(view)&&!ui_rockola_transition_active()&&contains(rest_lcd_button,x,y))return UI_REST_SLEEP;
         if(view->rest_rockola){
             if(contains(rockola_back,x,y))return UI_REST_ROCKOLA_CLOSE;
             if(audio_picker_busy())return UI_NONE;
@@ -7436,7 +7442,7 @@ static bool settings_music_meter(const UiView *view)
     return view && !view->queue_open && !view->offer_open &&
            (view->settings_open && view->settings_page==2 && !view->cache_page &&
              settings_document_fully_visible(player_art,sound_viewport.y,sound_viewport.h,sound_pos)) &&
-           audio_has_tracks() && !audio_music_art(view->resting,NULL,NULL);
+           audio_has_tracks() && !audio_music_art_pending() && !audio_music_art(view->resting,NULL,NULL);
 }
 static Rect music_bar(Rect area,unsigned index,unsigned level)
 {
@@ -7468,6 +7474,7 @@ static void draw_music_identity(Rect area)
     unsigned w=0,h=0;
     const uint32_t *art=audio_music_art(area.h==rest_music_art.h,&w,&h);
     pill(area,10,cream);
+    if(audio_music_art_pending()&&!art)return;
     if(!audio_has_tracks()) {
         action_icon(area.x+(area.w-18)/2,area.y+(area.h-18)/2,2,ICON_SPEAKER,muted);
         return;
@@ -12894,6 +12901,36 @@ static SDL_Texture *hud_fx_mask(SDL_Renderer *out,unsigned kind)
     SDL_SetTextureBlendMode(tex,SDL_BLENDMODE_BLEND);SDL_SetTextureScaleMode(tex,SDL_ScaleModeLinear);
     *cache=tex;return tex;
 }
+/* Real asynchronous music/art activity. Eight small points share one clock
+ * and the actual theme; no fake waveform, no per-frame tile reraster. */
+static void music_pending_dots(SDL_Renderer *out,int x,int y,OSTime tick){
+    static const int dx[]={0,6,9,6,0,-6,-9,-6},dy[]={-9,-6,0,6,9,6,0,-6};
+    unsigned lead=(notch_options&NOTCH_REDUCE_MOTION)?0:(unsigned)(OSTicksToMilliseconds(tick)/90u)%8u;
+    for(unsigned k=0;k<8;++k){
+        unsigned tail=(lead+8u-k)%8u;
+        uint32_t tone=icon_mix(beige,accent,255u-tail*28u);
+        if(out){
+            SDL_SetRenderDrawColor(out,tone>>24,tone>>16,tone>>8,255);
+            SDL_Rect rows[]={{x+dx[k]-1,y+dy[k]-2,3,1},{x+dx[k]-2,y+dy[k]-1,5,3},{x+dx[k]-1,y+dy[k]+2,3,1}};
+            SDL_RenderFillRects(out,rows,3);
+        }else pill((Rect){x+dx[k]-2,y+dy[k]-2,5,5},2,tone);
+    }
+}
+static unsigned music_art_fade(const UiView *v,OSTime tick){
+    if(!v->now_music.art_ready_since||(notch_options&NOTCH_REDUCE_MOTION)||!audio_music_art_available())return 0;
+    uint64_t now=OSTicksToMilliseconds(tick),start=v->now_music.art_ready_since;
+    unsigned age=now>=start?(unsigned)(now-start):0;return age<180u?(180u-age)*190u/180u:0u;
+}
+static void music_art_overlay(SDL_Renderer *out,const UiView *v,Rect area,OSTime tick){
+    if(audio_music_art_pending()){music_pending_dots(out,area.x+area.w/2,area.y+area.h/2,tick);return;}
+    unsigned alpha=music_art_fade(v,tick);if(!alpha||area.w<6||area.h<6)return;
+    Rect r={area.x+2,area.y+2,area.w-4,area.h-4};
+    if(out){
+        SDL_BlendMode old;SDL_GetRenderDrawBlendMode(out,&old);SDL_SetRenderDrawBlendMode(out,SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(out,beige>>24,beige>>16,beige>>8,alpha);
+        SDL_Rect dst={r.x,r.y,r.w,r.h};SDL_RenderFillRect(out,&dst);SDL_SetRenderDrawBlendMode(out,old);
+    }else dim_zone(r,beige,alpha);
+}
 static void hud_fx_color(SDL_Texture *tex,uint32_t color,unsigned alpha)
 {
     SDL_SetTextureColorMod(tex,color>>24,color>>16,color>>8);
@@ -14902,8 +14939,10 @@ static void draw_rockola(const UiView *view)
     if(sc_partial_rows)return;
     if(!count)fit_label(68,186,724,2,muted,cc_text(CC_TX_NO_COMPATIBLE_TRACKS_0638));
     if(audio_picker_busy()){
-        if(audio_picker_scanning())fit_label(56,392,734,1,muted,cc_text(CC_TX_READING_SD_FOLDER_0568));
-        progress_bar((Rect){56,409,738,5},-1,accent);
+        if(audio_picker_scanning()){
+            fit_label(56,392,734,1,muted,cc_text(CC_TX_READING_SD_FOLDER_0568));
+            progress_bar((Rect){56,409,738,5},-1,accent);
+        }else fit_label(56,400,696,1,muted,cc_text(CC_TX_PREPARING_TRACK_0782));
     }else fit_label(56,400,734,1,muted,view->rest_music_notice[0]?view->rest_music_notice:cc_text(CC_TX_X_FAVORITE_Y_EXCLUDE_INCLUDE_A_PLAY_1110));
     shortcut_id(rockola_back,audio_picker_busy()?CC_TX_B_CANCEL_0207:CC_TX_B_BACK_0208);
     if(!audio_picker_busy()){
@@ -16819,6 +16858,36 @@ static void blur_backdrop(uint32_t **pixels,bool *ready,unsigned shade){
 static void alerts_blur_level(unsigned shade){blur_backdrop(&alerts_backdrop,&alerts_backdrop_ready,shade);}
 static void alerts_blur(void){alerts_blur_level(148);}
 #include "now_playing_ui.inc"
+static bool music_pending_visible(const UiView *v){
+    if(!v||v->queue_open||v->offer_open||v->alerts_modal||v->concentration.target.kind)return false;
+    const bool art=audio_music_art_pending();
+    return (v->now_playing&&art)||(v->resting&&!v->rest_controller_menu&&!v->rest_sleep_prompt&&
+        (v->rest_rockola?audio_picker_rockola_pending():art||audio_next_music_waiting()))||
+        (v->settings_open&&v->settings_page==2&&!v->cache_page&&art);
+}
+static void music_pending_overlay(SDL_Renderer *out,const UiView *v,OSTime tick){
+    if(!v||v->queue_open||v->offer_open||v->alerts_modal||v->concentration.target.kind||ui_rockola_transition_active())return;
+    const bool pending=audio_music_art_pending(),waiting=audio_next_music_waiting();
+    if(!(pending||waiting||audio_picker_rockola_pending()||music_art_fade(v,tick)))return;
+    if(v->now_playing){
+        const uint64_t now=OSTicksToMilliseconds(tick);
+        const bool settled=np_open_progress(&v->now_music,now,ui_notice_reduced_motion())>=1000;
+        NpBox b=settled?np_album_box():np_modal_box(&v->now_music,now,ui_notice_reduced_motion());
+        Rect art=settled?np_rect(b):(Rect){b.x+10,b.y+10,68,68};
+        music_art_overlay(out,v,art,tick);
+    }else if(v->resting&&!v->rest_controller_menu&&!v->rest_sleep_prompt&&!v->rest_order_phase){
+        if(v->rest_rockola){
+            if(audio_picker_rockola_pending()&&!audio_picker_scanning())music_pending_dots(out,785,401,tick);
+        }else{
+            music_art_overlay(out,v,rest_music_art,tick);
+            if(waiting&&!pending)music_pending_dots(out,rest_music_art.x+rest_music_art.w-12,rest_music_art.y+12,tick);
+        }
+    }else if(v->settings_open&&v->settings_page==2&&!v->cache_page&&
+             settings_document_fully_visible(player_art,sound_viewport.y,sound_viewport.h,sound_pos)){
+        music_art_overlay(out,v,pane_rect(legacy_pane(v),sound_display(player_art,sound_pos)),tick);
+    }
+}
+
 #include "concentration_ui.inc"
 static CcTextId inbox_action_label(unsigned a){
     static const CcTextId ids[]={CC_TX_NC_ACCEPT_ONCE,CC_TX_NC_DENY,CC_TX_NC_WITHDRAW,CC_TX_NC_RETRY,CC_TX_NC_CONNECT,CC_TX_NC_PROBE,CC_TX_NC_DISCONNECT,CC_TX_NC_OPEN_FILE,CC_TX_NC_NO_ACTIONS,CC_TX_UP_OPEN_NOTES,CC_TX_UP_OPEN,CC_TX_UP_LATER};return ids[a];
@@ -17607,6 +17676,10 @@ bool ui_animating(const UiView *view)
         if(!cc_scroll_due(sc_deadline30,OSTicksToMilliseconds(OSGetSystemTime())))return false;
     }
     if(np_show(view,np_time())&&OSGetSystemTime()-last_present>=OSMillisecondsToTicks(30))return true;
+    if(!(notch_options&NOTCH_REDUCE_MOTION)&&
+       ((music_pending_visible(view)&&OSGetSystemTime()-last_present>=OSMillisecondsToTicks(90))||
+        ((view->now_playing||(view->resting&&!view->rest_rockola)||(view->settings_open&&view->settings_page==2))&&
+         music_art_fade(view,OSGetSystemTime())&&OSGetSystemTime()-last_present>=OSMillisecondsToTicks(33))))return true;
     bool busy = !view->resting && ((view->saved && (saves_loading() || saves_thumbnails_loading() || saves_filter_busy())) ||
         (view->gallery && media_loading()) || (view->target && !view->verification) || view->activity == UI_SCANNING);
     OSTime now = OSGetSystemTime();
@@ -18007,7 +18080,7 @@ static void draw_frame(const UiView *view, bool redraw)
     if(!renderer)draw_clock_layer(NULL,view,now);
     if(!renderer)draw_rest_controls_layer(NULL,view,now);
     if(!renderer)pour_overlay(view,NULL,now);
-    if(!renderer)np_draw_overlay(NULL,view,now);
+    if(!renderer){np_draw_overlay(NULL,view,now);music_pending_overlay(NULL,view,now);}
     if (renderer) {
         update_scene();
         OSTime before_present = OSGetSystemTime();
@@ -19705,7 +19778,7 @@ static void gpu_frame(const UiView *view, bool redraw)
         workspace_painted_ready=eligible>=0&&route>=0&&!notch&&!view->alerts_modal&&!warning_open&&!view->offer_open&&
             !view->delete_dialog&&!view->gallery_full&&!view->save_panel&&!view->cloud_account_open&&
             !(view->gallery&&view->media_detail&&gallery_video())&&!clip_now;
-        rockola_painted_valid=view->resting&&!view->queue_open&&!view->offer_open&&!view->alerts_modal&&!view->rest_controller_menu&&!view->rest_sleep_prompt;
+        rockola_painted_valid=view->resting&&!view->queue_open&&!view->offer_open&&!view->alerts_modal&&!view->rest_controller_menu&&!view->rest_sleep_prompt&&!view->rest_order_phase;
         rockola_painted_open=view->rest_rockola;
         last_page=page;last_focus=focus;last_file_content=view->file_content_revision;old_context=view->save_panel;old_rail_focus=view->workspace_nav;
         gallery_painted_safe=gallery_safe;gallery_painted_zone=gallery_zone;gallery_painted_ready=gallery_ready;
@@ -19783,6 +19856,7 @@ static void gpu_frame(const UiView *view, bool redraw)
     draw_rest_controls_layer(renderer,view,start);
     draws += pour_overlay(view,renderer,start);
     np_draw_overlay(renderer,view,start);
+    music_pending_overlay(renderer,view,start);
     draws += draw_controller_pointer(renderer,view);
     unsigned tv_swap=0,pad_swap=0;
     if (pad_renderer) {
@@ -19813,6 +19887,7 @@ static void gpu_frame(const UiView *view, bool redraw)
         draws += pour_overlay(view,pad_renderer,start);
         draws += draw_gamepad_eyelids(pad_renderer,view,start);
         np_draw_overlay(pad_renderer,view,start);
+        music_pending_overlay(pad_renderer,view,start);
         draws += draw_controller_pointer(pad_renderer,view);
     }
     OSTime before_present = OSGetSystemTime();

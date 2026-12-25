@@ -157,7 +157,13 @@ source = source.replace("static void converted(",
     rewind(out);unsigned char *storage=NULL;
     MusicPicture pic=music_picture_file(out,&storage);
     assert(pic.size==sizeof(png_fixture) && !memcmp(pic.bytes,png_fixture,sizeof(png_fixture)));
-    free(storage);fclose(in);fclose(out);
+    free(storage);storage=NULL;
+    /* Temporary Rockola playback skips only redundant art serialization;
+       PCM stays byte-identical and the normal import remains authentic. */
+    FILE *preview=tmpfile();assert(preview&&music_convert_preview_output(in,preview,MUSIC_PICK_FLAC,&flag));
+    assert(music_convert_matches(in,preview,MUSIC_PICK_FLAC,&flag));
+    rewind(preview);pic=music_picture_file(preview,&storage);assert(!pic.bytes&&!pic.size);
+    free(storage);fclose(preview);fclose(in);fclose(out);
 }
 static void converted(""")
 source = source.replace('converted("test.flac",MUSIC_PICK_FLAC);','converted("test.flac",MUSIC_PICK_FLAC);flac_with_art();',1)

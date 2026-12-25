@@ -129,6 +129,7 @@ static void np_glass_tile_alpha(uint32_t *tile,int width,int height,int radius)
 static void np_art(Rect r,const uint32_t *art,unsigned w,unsigned h){
     pill(r,8,beige);
     if(!art||!w||!h){
+        if(audio_music_art_pending())return;
         const int x=r.x+r.w/2,y=r.y+r.h/2;
         pill((Rect){x-13,y+7,16,10},5,accent);pill((Rect){x-1,y-14,4,24},2,accent);pill((Rect){x-1,y-14,13,4},2,accent);return;
     }
@@ -190,6 +191,7 @@ static void np_draw_overlay(SDL_Renderer *out,const UiView *v,OSTime tick){
         }
         pill((Rect){x+11,rail_y,NP_W-22,3},1,beige);
         if(bar)pill((Rect){x+11,rail_y,(int)bar,3},1,accent);
+        music_art_overlay(NULL,v,(Rect){x+10,y+11,68,68},tick);
         np_painted=(NpPaintedToast){{x,y,NP_W,NP_H},v->now_music.revision,v->now_music.since,true};
         return;
     }
@@ -206,6 +208,7 @@ static void np_draw_overlay(SDL_Renderer *out,const UiView *v,OSTime tick){
     SDL_Rect rail={x+11,rail_y,NP_W-22,3};
     SDL_SetRenderDrawColor(out,beige>>24,beige>>16,beige>>8,255);SDL_RenderFillRect(out,&rail);
     rail.w=bar;SDL_SetRenderDrawColor(out,accent>>24,accent>>16,accent>>8,255);if(bar)SDL_RenderFillRect(out,&rail);
+    music_art_overlay(out,v,(Rect){x+10,y+11,68,68},tick);
 }
 static void np_restore_overlay_cpu(void){
     if(!np_cpu_dirty.w)return;

@@ -78,10 +78,11 @@ int main(void){
     NowPlayingState wait={0};bool wait_open=false;
     assert(!np_observe_art(&wait,&wait_open,1,true,true,false,1));
     assert(np_observe_art(&wait,&wait_open,2,true,true,true,10)&&!np_visible(&wait,10));
-    assert(!np_observe_art(&wait,&wait_open,2,true,true,true,1000));
-    assert(np_observe_art(&wait,&wait_open,2,true,true,false,1500)&&np_visible(&wait,1500));
+    assert(!np_observe_art(&wait,&wait_open,2,true,true,true,10+NP_ART_WAIT_MS-1));
+    assert(np_observe_art(&wait,&wait_open,2,true,true,false,10+NP_ART_WAIT_MS)&&np_visible(&wait,10+NP_ART_WAIT_MS));
     assert(np_observe_art(&wait,&wait_open,3,true,true,true,2000)&&!np_visible(&wait,2000));
-    assert(np_observe_art(&wait,&wait_open,3,true,true,true,4000)&&np_visible(&wait,4000));
+    assert(!np_observe_art(&wait,&wait_open,3,true,true,true,2000+NP_ART_WAIT_MS-1));
+    assert(np_observe_art(&wait,&wait_open,3,true,true,true,2000+NP_ART_WAIT_MS)&&np_visible(&wait,2000+NP_ART_WAIT_MS));
     assert(np_observe_art(&wait,&wait_open,4,true,true,true,5000)&&!np_visible(&wait,5000));
     np_open(&wait,5100,true);wait_open=true;
     assert(!np_observe_art(&wait,&wait_open,4,true,true,false,5200)&&wait_open&&!np_visible(&wait,5200));

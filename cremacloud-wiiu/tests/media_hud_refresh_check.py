@@ -26,10 +26,10 @@ lcd_render=span("static void draw_rest_lcd_control(", "static void rest_hint_but
 assert "y=r.y+REST_LCD_EYE_H+3" in lcd_render
 assert "legend_w=left+right+8" in lcd_render and "x=r.x+(r.w-legend_w)/2" in lcd_render
 assert "if(!rest_eye_visible(view))return;" in lcd_render
-assert "if(rest_eye_visible(view)) {\n        unsigned cover=rest_lid_coverage(view,now);" in source
+assert "if(rest_eye_visible(view)&&!ui_rockola_transition_active()) {\n        unsigned cover=rest_lid_coverage(view,now);" in source
 assert "(rest_eye_visible(view) &&" in source
 contains=span("static bool contains(Rect rect, int x, int y)", "\n}\n")+"\n}\n"
-assert "if(rest_eye_visible(view)&&contains(rest_lcd_button,x,y))return UI_REST_SLEEP;" in source
+assert "if(rest_eye_visible(view)&&!ui_rockola_transition_active()&&contains(rest_lcd_button,x,y))return UI_REST_SLEEP;" in source
 assert "TTF_" not in notice and "fit_label" not in notice
 assert "ui_video_needs_redraw(&view)" in main
 clip=span("static bool clip_controls_visible(", "\n}\n")+"\n}\n"+span("bool ui_video_needs_redraw(", "\n}\n")+"\n}\n"

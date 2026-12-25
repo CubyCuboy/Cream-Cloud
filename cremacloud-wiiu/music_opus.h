@@ -138,7 +138,7 @@ static int music_convert_stream(const AVFormatContext *input,MusicConvertFormat 
 }
 /* Local-only demux/decode to a temporary PCM WAV. The caller closes and
  * renames only on success, keeps the original input, and may cancel at any time. */
-static bool music_convert_run(FILE *source,FILE *out,FILE *compare,long compare_end,MusicPickerKind kind,const atomic_bool *cancel)
+static bool music_convert_run(FILE *source,FILE *out,FILE *compare,long compare_end,MusicPickerKind kind,const atomic_bool *cancel,bool include_art)
 {
     if(fseek(source,0,SEEK_END))return false;
     const long length=ftell(source);
@@ -226,7 +226,7 @@ static bool music_convert_run(FILE *source,FILE *out,FILE *compare,long compare_
             if(!resampler || !music_convert_write(out,compare,compare_end,resampler,NULL,pcm,&frames) ||
                !frames || atomic_load(cancel))goto cleanup;
             if(compare){good=ftell(compare)==compare_end;break;}
-            if(!out||!music_convert_art(source,out,&art_bytes))goto cleanup;
+            if(!out||(include_art&&!music_convert_art(source,out,&art_bytes)))goto cleanup;
             const uint32_t bytes=frames*4;
             music_convert_le32(wave+4,36+bytes+art_bytes);
             music_convert_le32(wave+40,bytes);
@@ -248,7 +248,10 @@ cleanup:
 }
 static bool music_convert_output(FILE *source,FILE *out,MusicPickerKind kind,const atomic_bool *cancel)
 {
-    return out&&music_convert_run(source,out,NULL,0,kind,cancel);
+    return out&&music_convert_run(source,out,NULL,0,kind,cancel,true);
+}
+static bool music_convert_preview_output(FILE *source,FILE *out,MusicPickerKind kind,const atomic_bool *cancel){
+    return out&&music_convert_run(source,out,NULL,0,kind,cancel,false);
 }
 /* Strict full-stream comparison against an existing local converted WAV:
  * the identical decoder/resampler/byte order, no player and no output file.
@@ -258,7 +261,7 @@ static bool music_convert_matches(FILE *source,FILE *existing,MusicPickerKind ki
     MusicWav wav;
     if(!music_wav_open(existing,&wav)||wav.rate!=MUSIC_CONVERT_RATE||wav.channels!=2||
        wav.end<=wav.start||fseek(existing,wav.start,SEEK_SET))return false;
-    return music_convert_run(source,NULL,existing,wav.end,kind,cancel);
+    return music_convert_run(source,NULL,existing,wav.end,kind,cancel,false);
 }
 #endif
 #endif

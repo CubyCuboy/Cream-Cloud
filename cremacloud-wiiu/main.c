@@ -7808,7 +7808,13 @@ concentration_dispatch:
         const bool audio_clip=clip&&!strncmp(media_mime(clip->name),"audio/",6);
         audio_update_preview_art_revision(audio_clip?clip->path:NULL,audio_clip?clip->bytes:0,audio_clip?clip->date:0);
         if(audio_music_tick())dirty=true;
-        if(audio_cover_tick()){view.now_music.art_revision++;dirty=true;}
+        const bool artwork_was_pending=audio_music_art_pending();
+        if(audio_cover_tick()){
+            view.now_music.art_revision++;
+            if(artwork_was_pending&&!audio_music_art_pending()&&audio_music_art_available())
+                view.now_music.art_ready_since=OSTicksToMilliseconds(OSGetSystemTime());
+            dirty=true;
+        }
         {
             uint64_t np_now=OSTicksToMilliseconds(OSGetSystemTime());
             const bool eligible=ui_now_playing_allowed(&view)&&!watching_video;

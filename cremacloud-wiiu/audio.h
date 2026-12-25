@@ -96,6 +96,7 @@ MusicOrder audio_music_order(void);
 bool audio_cycle_music_order(int direction);
 bool audio_set_music_order(MusicOrder order);
 bool audio_music_tick(void);
+bool audio_next_music_waiting(void);
 bool audio_music_silenced(void);
 void audio_toggle_music_loop(void);
 void audio_toggle_music_silence(void);
