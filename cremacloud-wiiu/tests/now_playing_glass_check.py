@@ -45,7 +45,12 @@ static void album_blit(Rect r,const uint32_t *p,unsigned w,unsigned h){
 static const char *cc_text(int i){(void)i;return "Ahora suena";}
 static void fit_label(int x,int y,int w,int font,uint32_t color,const char *text){(void)text;(void)font;horizontal(x,y,w,color);}
 static uint32_t art[68*68];
-static const uint32_t *audio_music_art_toast(unsigned *w,unsigned *h){*w=*h=68;return art;}
+static bool art_pending,art_missing;
+static bool audio_music_art_pending(void){return art_pending;}
+static const uint32_t *audio_music_art_toast(unsigned *w,unsigned *h){
+ if(art_pending||art_missing){*w=*h=0;return NULL;}
+ *w=*h=68;return art;
+}
 static const char *audio_music_title(void){return "Track";}
 static const char *audio_music_artist(void){return "Artist";}
 """+part(ui,"static unsigned pill_coverage(","static void pill_span_except(")+part(ui,"static int material_radius(Rect r,unsigned material,bool control)\n{","static int rounded_opaque_inset(")+part(ui,"static uint32_t icon_mix(uint32_t from, uint32_t to, unsigned amount)\n{","static uint32_t theme_fill(")+part(ui,"static uint32_t over_text(","static void font_display_text(")+part(np,"static uint32_t np_pixel(","static void np_draw_overlay(")+r"""
@@ -77,6 +82,22 @@ int main(void){
    // Tile building must not modify the caller's original backdrop.
    assert(canvas[0]==(mode?0x324052ff:0x9dc6deff));
  }
+ // A legitimate asynchronous art request reserves the normal cover slot,
+ // but the cached base must not bake the no-art icon under the live dots.
+ const unsigned old_generation=np_tile_generation;
+ art_pending=true;++v.now_music.art_revision;np_cache_toast(&v);
+ assert(np_tile_generation!=old_generation);
+ assert(np_tile[45*NP_W+44]==beige);
+ for(int y=11;y<79;++y)for(int x=10;x<78;++x)assert(np_tile[y*NP_W+x]==beige);
+ const unsigned pending_generation=np_tile_generation;
+ np_cache_toast(&v);assert(np_tile_generation==pending_generation);
+ // Completed request with no cover must replace the empty pending base,
+ // even though the cover pointer is NULL in both states.
+ art_pending=false;art_missing=true;++v.now_music.art_revision;np_cache_toast(&v);
+ assert(np_tile_generation!=pending_generation&&np_tile[45*NP_W+44]==accent);
+ // Authentic artwork wins over the fallback once available.
+ art_missing=false;++v.now_music.art_revision;np_cache_toast(&v);
+ assert(np_tile[45*NP_W+44]==0xd53f74ff);
  // Non-Aero uses the existing material card path, without the glass mask.
  solid_style=MATERIAL_SOLID;++appearance_rev;np_cache_toast(&v);
  assert(cards==1&&np_tile[0]==cream);
@@ -90,4 +111,4 @@ with tempfile.TemporaryDirectory() as tmp:
  subprocess.run(cmd,cwd=p,check=True);subprocess.run([str(exe)],cwd=p,check=True)
  for name in ["day.ppm","night.ppm"]:
   data=(p/name).read_bytes();assert data.startswith(b"P6\n356 96\n255\n") and len(data)==len(b"P6\n356 96\n255\n")+356*96*3
-print("Aero detached tile raster + actual compositor: day/night rounded transparent corners, preserved RGB/cover, smooth edges, no black shadow; solid path unchanged.")
+print("Aero detached tile raster + actual compositor: day/night rounded transparent corners, preserved RGB/cover, smooth edges, no black shadow; solid path unchanged; genuine pending/absent/real cover cache transitions.")
