@@ -1,4 +1,8 @@
-# Actualizaciones de CreamCloud en Android y Windows
+# Actualizaciones de CreamCloud (Wii U, Android y Windows)
+
+Desde 1.1.0, los tres clientes consultan el [catálogo firmado público](https://cubycuboy.github.io/Cream-Cloud/updates.json), sin tokens ni consultas periódicas a la API REST. El contrato y el procedimiento de publicación se documentan en [Catálogo común firmado](actualizaciones-catalogo-firmado.md). Los metadatos deben validarse antes de usar cualquier URL, y el paquete se comprueba por tamaño, SHA-256 y las garantías de instalación existentes. Las versiones anteriores de Android/Windows siguen usando el canal legado, documentado aquí para su migración; los clientes 1.1 no utilizan ese canal como alternativa sin firma.
+
+## Canal legado (hasta 1.0.8)
 
 En Ajustes > Actualizaciones, ambas aplicaciones consultan sin credenciales el archivo
 creamcloud-updates.properties de la Release con etiqueta creamcloud-preview en CubyCuboy/Cream-Cloud.
