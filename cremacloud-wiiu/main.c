@@ -4880,6 +4880,9 @@ concentration_dispatch:
             hit = UI_NONE;
         }
         if(view.resting && !view.queue_open && !view.offer_open) {
+            /* During the drawer slide only the explicit physical back may
+               reverse it; do not activate a row that hasn't arrived yet. */
+            if(ui_rockola_transition_active()){buttons&=VPAD_BUTTON_B;hit=UI_NONE;}
             const bool action=buttons!=0 || hit!=UI_NONE;
             const uint64_t rest_now=OSTicksToMilliseconds(OSGetSystemTime());
             if(view.rest_volume_tap && rest_now-view.rest_volume_tap>370) {

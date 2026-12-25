@@ -268,6 +268,7 @@ bool ui_scroll_lock_pointer(int,int *,int *);
 void ui_draw_scroll(const UiView *);
 size_t ui_scroll_dock_base(size_t);
 int ui_touch(int x, int y, const UiView *view);
+bool ui_rockola_transition_active(void);
 bool ui_now_playing_toast_at(const UiView *view,int x,int y);
 bool ui_now_playing_allowed(const UiView *view);
 int ui_audio_slider_hit(const UiView *v,int x,int y,int *left,int *right);

@@ -947,6 +947,7 @@ static Motion motion[16];
 static Rect cloud_skeletons[CLOUD_SKELETON_LIMIT];
 static unsigned cloud_skeleton_count;
 static bool cloud_entry_pending, workspace_entry_pending;
+static bool rockola_entry_pending,rockola_painted_valid,rockola_painted_open;
 static bool gallery_slide_pending,gallery_snapshot_valid,gallery_painted_safe,gallery_painted_ready;
 static bool context_painted_ready,context_pending;static unsigned context_painted_layer;
 static size_t context_painted_game;static WsRect context_painted_zone;
@@ -967,7 +968,7 @@ static unsigned settings_axis_painted;
 static size_t motion_count;
 static OnlineExportVisual online_visual;
 static CloudTrashVisual cloud_trash_visual;
-enum { CLOUD_TRASH_SCENE=58 };
+enum { CLOUD_TRASH_SCENE=58,ROCKOLA_TRANSITION=18 };
 static bool add_motion(Rect area, uint32_t color, MotionKind kind);
 static bool tv_initialized[2];
 static bool have_frame, transition_cards, transition_panel;
@@ -4010,6 +4011,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
         return UI_NONE;
     }
     if(view->resting && !view->queue_open) {
+        if(ui_rockola_transition_active())return UI_NONE;
         if(view->rest_order_phase){
             /* The same visible switch toggles both ways. The underlay never
              * receives a tap while the selector is animating or open. */
@@ -13390,7 +13392,7 @@ static void draw_rest_controls_layer(SDL_Renderer *out,const UiView *view,OSTime
             SDL_Rect r={rest_hold_button.x,rest_hold_button.y,rest_hold_button.w,rest_hold_button.h};SDL_RenderFillRect(out,&r);}
         else dim_zone(rest_hold_button,background,142);
     }
-    if(rest_eye_visible(view)) {
+    if(rest_eye_visible(view)&&!ui_rockola_transition_active()) {
         unsigned cover=rest_lid_coverage(view,now);
         rest_gpu_lid=cover;
         if(out)
@@ -16280,6 +16282,13 @@ static bool exit_map_animation;static int exit_clip_bottom;
 static int gpu_notch_goal,gpu_notch_from,gpu_notch_back_extent;
 static bool gpu_notch_pending_redraw;
 static unsigned transition_local;
+bool ui_rockola_transition_active(void){
+#ifndef CREAM_PERF_BASELINE
+    return renderer&&transition_start&&transition_local==ROCKOLA_TRANSITION;
+#else
+    return false;
+#endif
+}
 static bool workspace_body_hit_blocked(int x,int y)
 {
 #ifndef CREAM_PERF_BASELINE
@@ -18491,7 +18500,7 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
     }
     unsigned elapsed = (unsigned)OSTicksToMilliseconds(now - transition_start);
     unsigned duration = transition_local==CLOUD_ENTRANCE_TRANSITION?CLOUD_ENTRANCE_MS:
-        transition_local==3 || transition_local==4 || transition_local==15 ? WS_SLIDE_MS :
+        transition_local==3 || transition_local==4 || transition_local==15 || transition_local==ROCKOLA_TRANSITION ? WS_SLIDE_MS :
         (transition_local==6||transition_local==2) ? GS_SLIDE_MS : (transition_local==12||transition_local==14||transition_local==17) ? GS_REVEAL_MS :
         transition_local==10 || transition_local==11 ? 180u : transition_cards || transition_panel ? 165u : 240u;
     if (elapsed >= duration) {
@@ -18501,7 +18510,7 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
     }
     float t = (float)(duration - elapsed) / duration;
     int shift = (int)((transition_cards ? 86 : 34) * t * t * t);
-    if (!shift && transition_local!=2 && transition_local!=3 && transition_local!=4 && transition_local!=10 && transition_local!=5 && transition_local!=6 && transition_local!=7 && transition_local!=8 && transition_local!=9 && transition_local!=11 && transition_local!=12 && transition_local!=14 && transition_local!=15 && transition_local!=17 && transition_local!=CLOUD_ENTRANCE_TRANSITION) { music_scene_copy(renderer, texture, NULL, NULL); return 1; }
+    if (!shift && transition_local!=2 && transition_local!=3 && transition_local!=4 && transition_local!=10 && transition_local!=5 && transition_local!=6 && transition_local!=7 && transition_local!=8 && transition_local!=9 && transition_local!=11 && transition_local!=12 && transition_local!=14 && transition_local!=15 && transition_local!=17 && transition_local!=ROCKOLA_TRANSITION && transition_local!=CLOUD_ENTRANCE_TRANSITION) { music_scene_copy(renderer, texture, NULL, NULL); return 1; }
     SDL_Rect zone = {transition_cards ? 94 : 0, transition_cards ? CAROUSEL_Y : transition_panel ? 115 : 84,
                      transition_cards ? 664 : WIDTH, transition_cards ? CAROUSEL_H : transition_panel ? 283 : HEIGHT - 84};
     if(transition_local==10)zone=(SDL_Rect){0,70,WIDTH,HEIGHT-70};
@@ -18516,6 +18525,21 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
     else if(transition_local==11){Rect r=pane_rect(compact_drawer,(Rect){168,139,670,285});zone=(SDL_Rect){r.x,r.y,r.w,r.h};}
     if(compact_drawer && transition_local!=10 && (transition_local==1||transition_local==3||transition_local==5||transition_local==8||transition_local==9)){
         int end=zone.x+zone.w;zone.x=34;zone.w=end-34;
+    }
+    if(transition_local==ROCKOLA_TRANSITION){
+        /* Slide only the native body below the notch. Both snapshots are
+         * opaque Rest frames; no stretched text or per-frame raster. */
+        WsSlideFrame f=ws_slide_frame(workspace_transition_zone,transition_direction,elapsed);
+        music_scene_copy(renderer,previous_texture,NULL,NULL);
+        if(f.old_dst.h>0){
+            SDL_Rect src={f.old_src.x,f.old_src.y,f.old_src.w,f.old_src.h},dst={f.old_dst.x,f.old_dst.y,f.old_dst.w,f.old_dst.h};
+            music_scene_copy(renderer,previous_texture,&src,&dst);
+        }
+        if(f.new_dst.h>0){
+            SDL_Rect src={f.new_src.x,f.new_src.y,f.new_src.w,f.new_src.h},dst={f.new_dst.x,f.new_dst.y,f.new_dst.w,f.new_dst.h};
+            music_scene_copy(renderer,texture,&src,&dst);
+        }
+        return 1+(f.old_dst.h>0)+(f.new_dst.h>0);
     }
     if(transition_local==3 || transition_local==4 || transition_local==15 || transition_local==CLOUD_ENTRANCE_TRANSITION){
         /* One disjoint pair, fixed at the geometry of both retained
@@ -19268,7 +19292,7 @@ static void gpu_frame(const UiView *view, bool redraw)
     if(view->alerts_motion_since || view->now_playing || view->concentration.target.kind || view->setup.active || view->update_layer || ui_update_sheet(view) || update_view()->phase==UPDATE_READY){
         workspace_painted_ready=workspace_snapshot_valid=false;
         gallery_painted_safe=gallery_snapshot_valid=gallery_slide_pending=false;context_painted_ready=context_pending=false;
-        workspace_entry_pending=cloud_entry_pending=false;transition_start=0;
+        workspace_entry_pending=cloud_entry_pending=false;rockola_entry_pending=rockola_painted_valid=false;transition_start=0;
         /* Concentration keeps a single immutable backdrop and bounded atlas.
            No full CPU card/blur raster or texture upload during motion. */
         bool focus_accel=false;
@@ -19544,6 +19568,18 @@ static void gpu_frame(const UiView *view, bool redraw)
         transition_start=0;workspace_snapshot_valid=false;
         redraw=true; /* finish the exact native endpoint, then release updates */
     }
+    const WsRect rockola_zone={0,DOCK_TOP,WIDTH,HEIGHT-DOCK_TOP};
+    const bool rockola_safe=view->resting&&have_frame&&previous_texture&&!view->queue_open&&!view->offer_open&&
+        !view->alerts_modal&&!view->rest_controller_menu&&!view->rest_sleep_prompt&&!view->rest_order_phase&&
+        !warning_open&&!notch_changed&&!gpu_notch_started&&!gpu_dock_tab_started&&!gpu_dock_exit_started&&
+        !layout_change&&!reset_output&&!(notch_options&NOTCH_REDUCE_MOTION);
+    const bool rockola_changed=rockola_safe&&rockola_painted_valid&&rockola_painted_open!=view->rest_rockola;
+    const bool rockola_inflight=transition_start&&transition_local==ROCKOLA_TRANSITION;
+    const bool rockola_interrupt=rockola_inflight&&rockola_changed;
+    const bool rockola_settled=rockola_inflight&&!rockola_interrupt&&(!rockola_safe||visual_elapsed>=WS_SLIDE_MS);
+    redraw=ws_repaint(rockola_inflight,rockola_safe&&!rockola_changed,rockola_safe,visual_elapsed,WS_SLIDE_MS,redraw,&rockola_entry_pending);
+    if(rockola_settled){transition_start=0;workspace_snapshot_valid=false;redraw=true;}
+    if(rockola_changed)redraw=true;
     if(redraw && view) {
         if(!sc_frame_only || warning_open || transfer_exit){sc_plane.valid=false;sc_card_clear(false);}
         dock_panel_valid=false;
@@ -19582,12 +19618,15 @@ static void gpu_frame(const UiView *view, bool redraw)
         const bool can_transition=!warning_open && !view->alerts_modal && !gpu_notch_started && !gpu_dock_tab_started &&
             !gpu_dock_exit_started && !notch && have_frame && previous_texture && !context_edge &&
             !(notch_options&NOTCH_REDUCE_MOTION) && !layout_change && !workspace_settled;
-        bool wanted=can_transition && (context_move||filter_slide||regular_slide||cards||folder||film_move||film_reveal||film_chrome||player_chrome_change||saved_preview_change||media_page_move||saved_grid_move||credit_move);
+        bool wanted=can_transition && (rockola_changed||context_move||filter_slide||regular_slide||cards||folder||film_move||film_reveal||film_chrome||player_chrome_change||saved_preview_change||media_page_move||saved_grid_move||credit_move);
         /* Section change outranks any local page/focus rule. */
-        unsigned kind=cloud_entry?CLOUD_ENTRANCE_TRANSITION:section_changed&&regular_slide?3:credit_sections||credit_move?11:saved_preview_change?7:media_page_move?9:saved_grid_move?8:player_chrome_change?17:film_chrome?14:film_move?6:film_reveal?12:filter_slide?15:context_move?2:settings_slide?4:folder?15:cards&&page==3?5:regular_slide?3:0;
+        unsigned kind=rockola_changed?ROCKOLA_TRANSITION:cloud_entry?CLOUD_ENTRANCE_TRANSITION:section_changed&&regular_slide?3:credit_sections||credit_move?11:saved_preview_change?7:media_page_move?9:saved_grid_move?8:player_chrome_change?17:film_chrome?14:film_move?6:film_reveal?12:filter_slide?15:context_move?2:settings_slide?4:folder?15:cards&&page==3?5:regular_slide?3:0;
         const bool body_motion=kind==3||kind==4||kind==15||kind==CLOUD_ENTRANCE_TRANSITION;
         if((body_motion&&(!workspace_safe||!workspace_same))||(interrupt&&!body_motion))wanted=false;
         if(wanted&&body_motion&&!workspace_transition_source(zone,interrupt))wanted=false;
+        const bool rockola_motion=kind==ROCKOLA_TRANSITION;
+        if(wanted&&rockola_motion&&!workspace_transition_source(rockola_zone,rockola_interrupt))wanted=false;
+        if(!wanted&&rockola_inflight){transition_start=0;workspace_snapshot_valid=false;}
         const bool gallery_motion=kind==6||kind==12||kind==14||kind==17||kind==2;
         if(wanted&&kind==17&&!player_chrome_source(player_chrome_inflight))wanted=false;
         if(wanted&&gallery_motion&&kind!=17&&!gallery_transition_source(kind==2?context_zone:kind==14?(WsRect){0,DOCK_TOP,WIDTH,HEIGHT-DOCK_TOP}:gallery_zone,
@@ -19599,10 +19638,10 @@ static void gpu_frame(const UiView *view, bool redraw)
             swap_scene_buffers();transition_start=start;
             transition_cards=cards;transition_panel=folder;
             transition_local=kind;
-            if(!body_motion)workspace_snapshot_valid=false;
+            if(!body_motion&&!rockola_motion)workspace_snapshot_valid=false;
             if(!gallery_motion)gallery_snapshot_valid=false;
-            cloud_entry_started=kind==CLOUD_ENTRANCE_TRANSITION;workspace_entry_started=transition_local==3||transition_local==4||transition_local==15||gallery_motion;
-            const bool forward=body_motion?(folder||ws_direction(workspace_painted_route,route,last_page,page)>0):
+            cloud_entry_started=kind==CLOUD_ENTRANCE_TRANSITION;workspace_entry_started=transition_local==3||transition_local==4||transition_local==15||gallery_motion||rockola_motion;
+            const bool forward=rockola_motion?view->rest_rockola:body_motion?(folder||ws_direction(workspace_painted_route,route,last_page,page)>0):
                 context_move?(context_painted_game!=view->game_selected?view->game_selected>context_painted_game:
                   !view->save_panel_backward):
                 (cards||media_page_move||saved_grid_move||film_move||saved_preview_change||credit_move?focus>last_focus:page>last_page);
@@ -19623,6 +19662,8 @@ static void gpu_frame(const UiView *view, bool redraw)
         workspace_painted_ready=eligible>=0&&route>=0&&!notch&&!view->alerts_modal&&!warning_open&&!view->offer_open&&
             !view->delete_dialog&&!view->gallery_full&&!view->save_panel&&!view->cloud_account_open&&
             !(view->gallery&&view->media_detail&&gallery_video())&&!clip_now;
+        rockola_painted_valid=view->resting&&!view->queue_open&&!view->offer_open&&!view->alerts_modal&&!view->rest_controller_menu&&!view->rest_sleep_prompt;
+        rockola_painted_open=view->rest_rockola;
         last_page=page;last_focus=focus;last_file_content=view->file_content_revision;old_context=view->save_panel;old_rail_focus=view->workspace_nav;
         gallery_painted_safe=gallery_safe;gallery_painted_zone=gallery_zone;gallery_painted_ready=gallery_ready;
         gallery_painted_mode=view->gallery_pair_mode;
@@ -19674,7 +19715,7 @@ static void gpu_frame(const UiView *view, bool redraw)
     const bool cloud_dissolving=transition_start&&transition_local==CLOUD_ENTRANCE_TRANSITION;
     const bool body_sliding=transition_start&&(transition_local==3||transition_local==4||transition_local==15);
     const bool gallery_moving=transition_start&&(transition_local==6||transition_local==12||transition_local==14||transition_local==17||transition_local==2);
-    const bool body_moving=cloud_dissolving||body_sliding||gallery_moving;
+    const bool body_moving=cloud_dissolving||body_sliding||gallery_moving||ui_rockola_transition_active();
     if(gallery_moving)gallery_presented_elapsed=(unsigned)OSTicksToMilliseconds(scene_now>=transition_start?scene_now-transition_start:0);
     if(body_moving)workspace_presented_elapsed=(unsigned)OSTicksToMilliseconds(scene_now>=transition_start?scene_now-transition_start:0);
     unsigned draws=music_scene_or_default(renderer,texture,previous_texture,view,scene_now,notch_present,start);
@@ -19885,7 +19926,7 @@ static int sc_scope(const UiView *v){
   return tab==DOCK_LINKS?SC_DOCK_PEER:SC_DOCK_TX;
  }
  if(v->rest_controller_menu||v->online_plan_stage)return SC_NONE;
- if(v->resting)return v->rest_rockola&&!v->rest_controller_menu&&!v->rest_order_phase?SC_ROCKOLA:SC_NONE;
+ if(v->resting)return v->rest_rockola&&!v->rest_controller_menu&&!v->rest_order_phase&&!ui_rockola_transition_active()?SC_ROCKOLA:SC_NONE;
  if(v->settings_open){
   if(v->cache_page)return v->cache_page==1?SC_CACHE_SETTINGS:SC_NONE;
    if(v->music_remove||v->update_confirm)return SC_NONE;
