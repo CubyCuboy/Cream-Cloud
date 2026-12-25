@@ -9,10 +9,8 @@
 enum { SYSTEM_READ_BUDGET=600 };
 typedef struct {
     SystemPane pane;
-    bool sd, title_root, core;
+    bool sd;
     int group;  /* -1 denotes SD root. */
-    unsigned depth;
-    char part[SYS_TITLE_DEPTH][16];
 } Request;
 typedef struct {FSClient client;FSCmdBlock command;unsigned reads;FSStatus terminal;} InventoryFs;
 static SystemInventory visible,pending;
@@ -27,14 +25,10 @@ const SystemInventory *system_inventory_view(void){return &visible;}
 bool system_inventory_folder(const SystemInventoryEntry *entry)
 {
     if(!entry)return false;
-    return entry->kind==SYS_BACKUP_FOLDER||entry->kind==SYS_APP_FOLDER||
-        entry->kind==SYS_NAND_USER_ROOT||entry->kind==SYS_NAND_CORE_ROOT||entry->kind==SYS_NAND_FOLDER;
+    return entry->kind==SYS_BACKUP_FOLDER||entry->kind==SYS_APP_FOLDER;
 }
 static bool request_path(const Request *r,char out[SYS_PATH_CAP])
 {
-    if(r->pane==SYS_PANE_NAND)
-        return r->title_root?sys_title_path(out,r->core,r->depth,r->part):
-            snprintf(out,SYS_PATH_CAP,"/vol/storage_mlc01")>0;
     if(r->pane!=SYS_PANE_BACKUPS || !r->sd || r->group< -1 || r->group>=SYS_BACKUP_GROUP_COUNT)return false;
     const int n=snprintf(out,SYS_PATH_CAP,SYS_SD_VOLUME "%s",r->group<0?"":sys_backup_groups[r->group].path);
     return n>0&&n<SYS_PATH_CAP;
@@ -61,7 +55,7 @@ static SystemReadState open_scope(InventoryFs *fs,const char *path,FSDirectoryHa
 {
     char checked[SYS_PATH_CAP];
     const int n=snprintf(checked,sizeof(checked),"%s",path);
-    if(n<0||n>=(int)sizeof(checked)||strncmp(checked,"/vol/",5))return SYS_FAILED;
+    if(n<0||n>=(int)sizeof(checked)||!sys_sd_path(checked))return SYS_FAILED;
     for(char *p=checked+5;;++p){
         if(*p && *p!='/')continue;
         const char separator=*p;*p=0;
@@ -149,47 +143,6 @@ static void scan_backups(InventoryFs *fs,const char *path)
     }
     pending.partial|=!complete;
 }
-static void scan_titles(InventoryFs *fs,const char *path)
-{
-    if(!job.title_root){
-        SystemReadState user=SYS_MISSING,core=SYS_MISSING;
-        FSDirectoryHandle dir;
-        if(!read_canceled() && (user=open_scope(fs,SYS_USER_TITLES,&dir))==SYS_READY){
-            FSCloseDir(&fs->client,&fs->command,dir,FS_ERROR_FLAG_ALL);
-            add_entry("",SYS_USER_TITLES,SYS_NAND_USER_ROOT,false,0,0);
-        }
-        if(!read_canceled() && (core=open_scope(fs,SYS_CORE_TITLES,&dir))==SYS_READY){
-            FSCloseDir(&fs->client,&fs->command,dir,FS_ERROR_FLAG_ALL);
-            add_entry("",SYS_CORE_TITLES,SYS_NAND_CORE_ROOT,false,0,0);
-        }
-        pending.state=pending.count?SYS_READY:user==SYS_DENIED||core==SYS_DENIED?SYS_DENIED:
-            user==SYS_FAILED||core==SYS_FAILED?SYS_FAILED:SYS_MISSING;
-        pending.partial=pending.count==1;
-        return;
-    }
-    FSDirectoryHandle dir;
-    pending.state=open_scope(fs,path,&dir);
-    if(pending.state!=SYS_READY)return;
-    FSDirectoryEntry entry;
-    bool complete=true;
-    fs->terminal=FS_STATUS_OK;
-    while(read_next(fs,dir,&entry,&complete)){
-        if(!usable(&entry))continue;
-        const bool folder=(entry.info.flags&FS_STAT_DIRECTORY)!=0;
-        if(job.depth<SYS_TITLE_DEPTH){
-            if(!folder||!sys_title_component(job.depth,entry.name))continue;
-        }else if(folder||!(entry.info.flags&FS_STAT_FILE)||!sys_title_metadata_file(entry.name))continue;
-        char full[SYS_PATH_CAP];
-        if(!sys_path_join(full,path,entry.name)){complete=false;continue;}
-        if(!add_entry(entry.name,full,folder?SYS_NAND_FOLDER:SYS_NAND_FILE,!folder,
-                      folder?0:entry.info.size,0)){complete=false;break;}
-    }
-    FSCloseDir(&fs->client,&fs->command,dir,FS_ERROR_FLAG_ALL);
-    if(!pending.count && fs->terminal!=FS_STATUS_OK && fs->terminal!=FS_STATUS_END)
-        pending.state=response(fs->terminal);
-    pending.partial|=!complete;
-}
-
 static unsigned entry_rank(const SystemInventoryEntry *entry)
 {
     const bool app=entry->kind==SYS_APP_ARCHIVE||entry->kind==SYS_APP_FOLDER;
@@ -217,13 +170,12 @@ static void *scan(void *unused)
         FSInit();
         if(FSAddClient(&fs->client,FS_ERROR_FLAG_ALL)>=FS_STATUS_OK){
             FSInitCmdBlock(&fs->command);
-            if(job.pane==SYS_PANE_BACKUPS)scan_backups(fs,path);
-            else scan_titles(fs,path);
+            scan_backups(fs,path);
             FSDelClient(&fs->client,FS_ERROR_FLAG_ALL);
         }
     }
     free(fs);
-    if(!read_canceled()&&pending.count>1&&!(job.pane==SYS_PANE_NAND&&!job.title_root))
+    if(!read_canceled()&&pending.count>1)
         qsort(pending.entries,pending.count,sizeof(pending.entries[0]),order_entries);
     atomic_store_explicit(&done,true,memory_order_release);
     return NULL;
@@ -255,16 +207,19 @@ static void schedule(Request target)
 }
 void system_inventory_open(SystemPane pane,const char *sd_mount)
 {
-    if(pane==SYS_PANE_BACKUPS)last_sd_stats=false;
-    if(pane==SYS_PANE_BACKUPS||pane==SYS_PANE_NAND)
-        schedule((Request){.pane=pane,.sd=sys_sd_mounted(sd_mount),.group=-1});
+    /* The former NAND pane id (2) and unexpected callers close the view.
+       Do not leave any queued request or previously visible entries active. */
+    if(pane!=SYS_PANE_BACKUPS){system_inventory_close();return;}
+    last_sd_stats=false;
+    schedule((Request){.pane=SYS_PANE_BACKUPS,.sd=sys_sd_mounted(sd_mount),.group=-1});
 }
 void system_inventory_close(void)
 {
     if(active)atomic_store(&cancel,true);
     restart=false;
-    visible.pane=SYS_PANE_CLOSED;
-    current.pane=SYS_PANE_CLOSED;
+    memset(&visible,0,sizeof(visible));
+    current=(Request){0};
+    queued=(Request){0};
 }
 void system_inventory_shutdown(void)
 {
@@ -294,18 +249,12 @@ bool system_inventory_tick(void)
 }
 bool system_inventory_enter(unsigned index)
 {
-    if(visible.state!=SYS_READY||index>=visible.count)return false;
+    if(visible.pane!=SYS_PANE_BACKUPS||visible.state!=SYS_READY||index>=visible.count)return false;
     const SystemInventoryEntry *e=&visible.entries[index];
     Request target=current;
     if((e->kind==SYS_BACKUP_FOLDER||e->kind==SYS_APP_FOLDER)&&current.pane==SYS_PANE_BACKUPS&&
        current.group<0&&e->selector<SYS_BACKUP_GROUP_COUNT)target.group=(int)e->selector;
-    else if((e->kind==SYS_NAND_USER_ROOT||e->kind==SYS_NAND_CORE_ROOT)&&current.pane==SYS_PANE_NAND&&
-            !current.title_root){target.title_root=true;target.core=e->kind==SYS_NAND_CORE_ROOT;target.depth=0;}
-    else if(e->kind==SYS_NAND_FOLDER&&current.pane==SYS_PANE_NAND&&current.title_root&&
-            target.depth<SYS_TITLE_DEPTH&&sys_title_component(target.depth,e->name)){
-        const size_t n=strlen(e->name);
-        memcpy(target.part[target.depth],e->name,n+1);++target.depth;
-    }else return false;
+    else return false;
     schedule(target);
     return true;
 }
@@ -313,16 +262,13 @@ bool system_inventory_up(void)
 {
     Request target=current;
     if(target.pane==SYS_PANE_BACKUPS&&target.group>=0)target.group=-1;
-    else if(target.pane==SYS_PANE_NAND&&target.title_root){
-        if(target.depth)--target.depth;
-        else target.title_root=false;
-    }else return false;
+    else return false;
     schedule(target);
     return true;
 }
 bool system_inventory_reload(void)
 {
-    if(active||visible.pane==SYS_PANE_CLOSED)return false;
+    if(active||visible.pane!=SYS_PANE_BACKUPS||current.pane!=SYS_PANE_BACKUPS)return false;
     launch(current);
     return true;
 }

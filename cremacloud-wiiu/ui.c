@@ -341,8 +341,7 @@ static const Rect sd_details_button = {416,149,380,31};
 static const Rect sd_proto_gallery={669,86,168,34},sd_proto_files={630,442,209,32};
 static const Rect sd_proto_cache={418,86,242,34};
 static const Rect sd_proto_back={168,442,104,32},sd_proto_meter={167,133,673,103};
-static const Rect sd_proto_scan={397,442,219,32};
-static const Rect sd_proto_nand={248,442,138,32};
+static const Rect sd_proto_scan={260,442,356,32};
 static const Rect system_prev={248,442,50,32},system_next={303,442,50,32};
 static const Rect system_app={383,442,270,32},system_reload={662,442,177,32};
 static Rect system_inventory_row(unsigned row){
@@ -4220,7 +4219,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
         const BrowserView *files = file_browser_view();
         if(view->file_storage) {
             const SystemInventory *sys=system_inventory_view();
-            if(sys->pane!=SYS_PANE_CLOSED){
+            if(sys->pane==SYS_PANE_BACKUPS){
                 Rect back=pane_rect(compact_drawer,sd_proto_back);back.w=70;
                 if(contains(back,x,y))return UI_BACK;
                 if(sys->pane==SYS_PANE_BACKUPS&&contains(pane_rect(compact_drawer,system_app),x,y))return UI_STORAGE_APP_UPDATES;
@@ -4236,7 +4235,6 @@ static int ui_touch_at(int x,int y,const UiView *view)
                 return UI_NONE;
             }
             if(contains(sd_proto_row(7),x,y))return UI_STORAGE_BACKUPS;
-            if(contains(pane_rect(compact_drawer,sd_proto_nand),x,y))return UI_STORAGE_NAND;
             if(contains(pane_rect(compact_drawer,sd_proto_gallery),x,y))return UI_GALLERY;
             if(contains(pane_rect(compact_drawer,sd_proto_cache),x,y))return UI_STORAGE_CACHE;
             if(contains(pane_rect(compact_drawer,sd_proto_scan),x,y))return UI_FILES_REFRESH;
@@ -13744,10 +13742,9 @@ static void draw_system_inventory(const UiView *view,const SystemInventory *sys)
     draw_proto_shell(view,4);
     draw_notch(view);
     const int x=pane_x(compact_drawer,168),w=840-x;
-    const bool backups=sys->pane==SYS_PANE_BACKUPS;
-    fit_label(x,80,w,1,muted,cc_text(backups?CC_TX_SD_CARD_1009:CC_TX_SYSTEM_NAND_TITLE));
-    fit_label(x,98,w,3,ink,cc_text(backups?CC_TX_SYSTEM_BACKUPS:CC_TX_SYSTEM_NAND));
-    fit_label(x,131,w,1,muted,cc_text(backups?CC_TX_SYSTEM_SD_SCOPE:CC_TX_SYSTEM_NAND_SCOPE));
+    fit_label(x,80,w,1,muted,cc_text(CC_TX_SD_CARD_1009));
+    fit_label(x,98,w,3,ink,cc_text(CC_TX_SYSTEM_BACKUPS));
+    fit_label(x,131,w,1,muted,cc_text(CC_TX_SYSTEM_SD_SCOPE));
     card((Rect){x,151,w,28},border,cream);
     fit_label(x+10,158,w-20,1,ink,sys->path[0]?sys->path:cc_text(CC_TX_SYMBOL_1252));
     const unsigned count=sys->count;
@@ -13762,9 +13759,7 @@ static void draw_system_inventory(const UiView *view,const SystemInventory *sys)
             card(r,focus?accent:border,focus?beige:cream);
             action_icon(r.x+10,r.y+11,2,folder?ICON_FOLDER:ICON_FILE,app?muted:accent);
             const char *name=e->name;
-            if(e->kind==SYS_NAND_USER_ROOT)name=cc_text(CC_TX_SYSTEM_USER_TITLES);
-            else if(e->kind==SYS_NAND_CORE_ROOT)name=cc_text(CC_TX_SYSTEM_CORE_TITLES);
-            else if(e->kind==SYS_APP_FOLDER)name=cc_text(CC_TX_SYSTEM_APP_GROUP);
+            if(e->kind==SYS_APP_FOLDER)name=cc_text(CC_TX_SYSTEM_APP_GROUP);
             fit_label(r.x+39,r.y+4,r.w-165,2,ink,name);
             fit_label(r.x+39,r.y+22,r.w-165,1,muted,e->path);
             char size[40];
@@ -13778,14 +13773,14 @@ static void draw_system_inventory(const UiView *view,const SystemInventory *sys)
     }else{
         card((Rect){x,185,w,167},border,cream);
         const CcTextId state=sys->state==SYS_LOADING?CC_TX_SYSTEM_READ_WAIT:
-            sys->state==SYS_DENIED?(backups?CC_TX_SYSTEM_SD_NO_PERM:CC_TX_SYSTEM_NO_NAND):
-            sys->state==SYS_MISSING?(backups?CC_TX_SYSTEM_NO_SD:CC_TX_SYSTEM_NO_NAND):
-            sys->state==SYS_FAILED?CC_TX_SYSTEM_FAILED:backups?CC_TX_SYSTEM_EMPTY_BACKUPS:CC_TX_SYSTEM_EMPTY_NAND;
+            sys->state==SYS_DENIED?CC_TX_SYSTEM_SD_NO_PERM:
+            sys->state==SYS_MISSING?CC_TX_SYSTEM_NO_SD:
+            sys->state==SYS_FAILED?CC_TX_SYSTEM_FAILED:CC_TX_SYSTEM_EMPTY_BACKUPS;
         fit_label(x+20,220,w-40,2,ink,cc_text(state));
         if(sys->state==SYS_LOADING && !(notch_options&NOTCH_REDUCE_MOTION))activity_line(x+20,268,w-40);
     }
     if(sys->partial)fit_label(x,411,w,1,muted,cc_text(CC_TX_SYSTEM_PARTIAL));
-    else if(backups&&!count&&sys->state!=SYS_LOADING)
+    else if(!count&&sys->state!=SYS_LOADING)
         fit_label(x,411,w,1,muted,cc_text(CC_TX_SYSTEM_APP_HELP));
     Rect back=pane_rect(compact_drawer,sd_proto_back);back.w=70;
     shortcut_id(back,CC_TX_B_BACK_0208);
@@ -13796,14 +13791,14 @@ static void draw_system_inventory(const UiView *view,const SystemInventory *sys)
         snprintf(page,sizeof(page),cc_text(CC_TX_U_OF_U_0024),first/SYS_LIST_ROWS+1,(count+SYS_LIST_ROWS-1)/SYS_LIST_ROWS);
         fit_label(pane_x(compact_drawer,355),425,99,1,muted,page);
     }
-    if(backups)shortcut_id(pane_rect(compact_drawer,system_app),CC_TX_SYSTEM_APP_UPDATES);
+    shortcut_id(pane_rect(compact_drawer,system_app),CC_TX_SYSTEM_APP_UPDATES);
     if(sys->state!=SYS_LOADING)shortcut_id(pane_rect(compact_drawer,system_reload),CC_TX_SYSTEM_RELOAD);
 }
 
 static void draw_sd_overview(const UiView *view,const BrowserView *files)
 {
     const SystemInventory *sys=system_inventory_view();
-    if(sys->pane!=SYS_PANE_CLOSED){draw_system_inventory(view,sys);return;}
+    if(sys->pane==SYS_PANE_BACKUPS){draw_system_inventory(view,sys);return;}
     draw_proto_shell(view,4);
     draw_notch(view);
     label(pane_x(compact_drawer,169),83,580,1,muted,cc_text(CC_TX_SD_CARD_1009));
@@ -13894,7 +13889,6 @@ static void draw_sd_overview(const UiView *view,const BrowserView *files)
         snprintf(line,sizeof(line),cc_text(CC_TX_SYSTEM_BYTES_FOUND),size);
     }else snprintf(line,sizeof(line),"%s",cc_text(CC_TX_SYSTEM_ON_SD));
     fit_label(backup_row.x+32,backup_row.y+17,backup_row.w-44,1,muted,line);
-    shortcut_state_id(pane_rect(compact_drawer,sd_proto_nand),CC_TX_SYSTEM_NAND,!view->workspace_nav&&view->storage_action==6);
     shortcut_state_id(pane_rect(compact_drawer,sd_proto_back),CC_TX_B_BACK_0208,!view->workspace_nav&&view->storage_action==1);
     shortcut_state_id(pane_rect(compact_drawer,sd_proto_files),CC_TX_R_FILES_0826,!view->workspace_nav&&view->storage_action==3);
     const char *scan_action=files->scan_cancelling?cc_text(CC_TX_CANCELING_0253):

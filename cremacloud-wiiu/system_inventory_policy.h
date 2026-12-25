@@ -6,13 +6,10 @@
 #include <stdio.h>
 #include <string.h>
 
-/* This is intentionally not a general NAND file browser. Only these titles
- * roots (+ exact, validated entries beneath them) and known SD backup paths
- * can be enumerated. Caller still must honor the OS filesystem permissions. */
+/* Inventory of known SD backup names and sizes only: never enumerate live
+ * console storage, read backup contents or mount another filesystem. */
 #define SYS_SD_VOLUME "/vol/external01"
-#define SYS_USER_TITLES "/vol/storage_mlc01/usr/title"
-#define SYS_CORE_TITLES "/vol/storage_mlc01/sys/title"
-enum { SYS_PATH_CAP=192, SYS_LABEL_CAP=80, SYS_TITLE_DEPTH=3, SYS_LIST_ROWS=5 };
+enum { SYS_PATH_CAP=192, SYS_LABEL_CAP=80, SYS_LIST_ROWS=5 };
 
 typedef struct {const char *path;bool app;} SystemBackupGroup;
 static const SystemBackupGroup sys_backup_groups[]={
@@ -72,34 +69,6 @@ static inline bool sys_app_archive_name(const char *name)
     if(!dot||dot<=name+9||dot>name+41||!sys_hex(name+9,(size_t)(dot-name-9)))return false;
     return sys_equal(dot,".bak")||sys_equal(dot,".wuhb");
 }
-static inline bool sys_title_component(unsigned depth,const char *name)
-{
-    if(!sys_component(name,16))return false;
-    if(depth<2)return strlen(name)==8 && sys_hex(name,8);
-    return depth==2 && (sys_equal(name,"content")||sys_equal(name,"meta"));
-}
-static inline bool sys_title_metadata_file(const char *name)
-{
-    if(!sys_component(name,SYS_LABEL_CAP))return false;
-    if(sys_equal(name,"meta.xml")||sys_equal(name,"iconTex.tga")||sys_equal(name,"bootTvTex.tga")||
-       sys_equal(name,"bootDrcTex.tga")||sys_equal(name,"bootLogoTex.tga"))return true;
-    const char *dot=strchr(name,'.');
-    return dot && (size_t)(dot-name)==8 && sys_hex(name,8) && (sys_equal(dot,".app")||sys_equal(dot,".h3"));
-}
-static inline bool sys_title_path(char out[SYS_PATH_CAP],bool core,unsigned depth,
-                                  const char components[SYS_TITLE_DEPTH][16])
-{
-    if(depth>SYS_TITLE_DEPTH)return false;
-    int used=snprintf(out,SYS_PATH_CAP,"%s",core?SYS_CORE_TITLES:SYS_USER_TITLES);
-    if(used<0||used>=SYS_PATH_CAP)return false;
-    for(unsigned i=0;i<depth;++i){
-        if(!sys_title_component(i,components[i]))return false;
-        const int wrote=snprintf(out+used,SYS_PATH_CAP-used,"/%s",components[i]);
-        if(wrote<0||wrote>=SYS_PATH_CAP-used)return false;
-        used+=wrote;
-    }
-    return true;
-}
 static inline bool sys_path_join(char out[SYS_PATH_CAP],const char *parent,const char *name)
 {
     if(!sys_component(name,SYS_LABEL_CAP))return false;
@@ -111,4 +80,30 @@ static inline bool sys_sd_mounted(const char *mount)
     if(!mount)return false;
     if(!strncmp(mount,"fs:",3))mount+=3;
     return !strcmp(mount,SYS_SD_VOLUME)||!strcmp(mount,SYS_SD_VOLUME "/");
+}
+
+/* Only canonical SD-local paths. A prefix comparison alone would accept
+ * /vol/external01/../storage_mlc01 or a stale device-qualified component. */
+static inline bool sys_sd_relative(const char *path)
+{
+    if(!path || *path!='/')return false;
+    if(!path[1])return true;
+    for(const char *part=path+1;*part;){
+        const char *end=part;
+        while(*end && *end!='/'){
+            if(*end==':' || *end=='\\')return false;
+            ++end;
+        }
+        const size_t n=(size_t)(end-part);
+        if(!n || (n==1&&part[0]=='.') || (n==2&&part[0]=='.'&&part[1]=='.'))return false;
+        if(!*end)return true;
+        if(!end[1])return false;
+        part=end+1;
+    }
+    return false;
+}
+static inline bool sys_sd_path(const char *path)
+{
+    const size_t n=sizeof(SYS_SD_VOLUME)-1;
+    return path && !strncmp(path,SYS_SD_VOLUME,n) && (!path[n] || sys_sd_relative(path+n));
 }

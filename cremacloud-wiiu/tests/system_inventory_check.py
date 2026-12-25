@@ -39,24 +39,12 @@ static const FakeEntry rows[]={
  {SYS_SD_VOLUME "/nandbackup","wiiu-nand.zip",FS_STAT_FILE,1},
  {SYS_SD_VOLUME CREAM_SD_DIR "/Recovery","Previous-1a3b.bak",FS_STAT_FILE,400},
  {SYS_SD_VOLUME CREAM_SD_DIR "/Recovery","Previous-1a3b.bak.receipt",FS_STAT_FILE,400},
- {SYS_USER_TITLES,"00050000",FS_STAT_DIRECTORY,0},
- {SYS_USER_TITLES,"00050001",FS_STAT_DIRECTORY|FS_STAT_LINK,0},
- {SYS_USER_TITLES,"../save",FS_STAT_DIRECTORY,0},
- {SYS_USER_TITLES "/00050000","12abcdef",FS_STAT_DIRECTORY,0},
- {SYS_USER_TITLES "/00050000/12abcdef","content",FS_STAT_DIRECTORY,0},
- {SYS_USER_TITLES "/00050000/12abcdef","meta",FS_STAT_DIRECTORY,0},
- {SYS_USER_TITLES "/00050000/12abcdef","save",FS_STAT_DIRECTORY,0},
- {SYS_USER_TITLES "/00050000/12abcdef/meta","meta.xml",FS_STAT_FILE,98},
- {SYS_USER_TITLES "/00050000/12abcdef/meta","title.key",FS_STAT_FILE,87},
- {SYS_USER_TITLES "/00050000/12abcdef/meta","iconTex.tga",FS_STAT_FILE|FS_STAT_LINK,50},
 };
 static const char *paths[]={
  SYS_SD_VOLUME,SYS_SD_VOLUME "/nandbackup",SYS_SD_VOLUME CREAM_SD_DIR,SYS_SD_VOLUME CREAM_SD_DIR "/Recovery",
- "/vol/storage_mlc01","/vol/storage_mlc01/usr",SYS_USER_TITLES,
- SYS_USER_TITLES "/00050000",SYS_USER_TITLES "/00050000/12abcdef",
- SYS_USER_TITLES "/00050000/12abcdef/content",SYS_USER_TITLES "/00050000/12abcdef/meta",NULL
+ NULL
 };
-static bool user_denied,read_denied,linked_group;
+static bool linked_group;
 static unsigned pos,opens;
 static void *(*jobfn)(void *);
 static OSThread *OSGetCurrentThread(void){static OSThread t;return &t;}
@@ -72,9 +60,7 @@ static void FSDelClient(FSClient *c,unsigned f){(void)c;(void)f;}
 static int FSGetStat(FSClient *c,FSCmdBlock *b,const char *p,FSStat *st,unsigned flags)
 {
     (void)c;(void)b;(void)flags;
-    assert(!strstr(p,"..") && (!strncmp(p,SYS_SD_VOLUME,strlen(SYS_SD_VOLUME))||
-           !strncmp(p,"/vol/storage_mlc01",strlen("/vol/storage_mlc01"))));
-    if(!strcmp(p,"/vol/storage_mlc01/sys") || (user_denied&&!strcmp(p,SYS_USER_TITLES)))return FS_STATUS_PERMISSION_ERROR;
+    assert(sys_sd_path(p));
     for(unsigned i=0;paths[i];++i)if(!strcmp(p,paths[i])){
         *st=(FSStat){FS_STAT_DIRECTORY|((linked_group&&!strcmp(p,SYS_SD_VOLUME "/nandbackup"))?FS_STAT_LINK:0),0};
         return FS_STATUS_OK;
@@ -92,7 +78,6 @@ static int FSOpenDir(FSClient *c,FSCmdBlock *b,const char *p,FSDirectoryHandle *
 static int FSReadDir(FSClient *c,FSCmdBlock *b,FSDirectoryHandle h,FSDirectoryEntry *e,unsigned f)
 {
     (void)c;(void)b;(void)f;
-    if(read_denied&&!strcmp(paths[h],SYS_USER_TITLES))return FS_STATUS_PERMISSION_ERROR;
     while(pos<sizeof(rows)/sizeof(rows[0])){
         const FakeEntry r=rows[pos++];
         if(strcmp(r.folder,paths[h]))continue;
@@ -128,13 +113,15 @@ int main(void)
     assert(!sys_backup_name("mlc.bin.part")&&!sys_backup_name("mlc.bin.part1.exe"));
     assert(!sys_backup_name("../slc.bin")&&!sys_backup_name("otp.bin")&&!sys_backup_name("seeprom.bin"));
     assert(sys_app_archive_name("Previous-1a.bak")&&!sys_app_archive_name("Previous-1a.bak.receipt"));
-    assert(!sys_title_component(0,"../save")&&!sys_title_component(2,"code")&&!sys_title_metadata_file("boot.key"));
-    char path[SYS_PATH_CAP];
-    char parts[SYS_TITLE_DEPTH][16]={"00050000","12abcdef","meta"};
-    assert(sys_title_path(path,false,3,parts)&&!strcmp(path,SYS_USER_TITLES "/00050000/12abcdef/meta"));
-    strcpy(parts[2],"../save");assert(!sys_title_path(path,false,3,parts));
     assert(sys_sd_mounted("fs:/vol/external01/")&&!sys_sd_mounted("/vol/storage_mlc01"));
-
+    assert(sys_sd_path("/vol/external01")&&sys_sd_path("/vol/external01/folder/backups"));
+    assert(!sys_sd_path("/vol/storage_mlc01/usr/title")&&!sys_sd_path("/vol/external010"));
+    assert(!sys_sd_path("/vol/external01/../storage_mlc01")&&!sys_sd_path("/vol/external01/folder/../../sys"));
+    assert(!sys_sd_relative("/folder//sys")&&!sys_sd_relative("/folder/./sys")&&!sys_sd_relative("/folder/fs:/vol"));
+    assert(!sys_sd_relative("/folder/..")&&!sys_sd_relative("fs:/vol/storage_mlc01"));
+    /* Even a stale NAND command id is denied at the actual open endpoint. */
+    system_inventory_open((SystemPane)2,NULL);
+    assert(system_inventory_view()->pane==SYS_PANE_CLOSED&&!opens&&!jobfn);
     system_inventory_open(SYS_PANE_BACKUPS,NULL);
     assert(system_inventory_view()->state==SYS_MISSING&&!opens&&!jobfn);
     system_inventory_open(SYS_PANE_BACKUPS,"fs:/vol/external01");
@@ -156,32 +143,22 @@ int main(void)
     assert(system_inventory_enter(index_of(SYS_APP_FOLDER,NULL)));v=finish();
     assert(v->count==1&&v->entries[0].kind==SYS_APP_ARCHIVE&&!system_inventory_enter(0));
 
-    system_inventory_open(SYS_PANE_NAND,NULL);v=finish();
-    assert(v->state==SYS_READY&&v->count==1&&v->partial&&v->entries[0].kind==SYS_NAND_USER_ROOT);
-    read_denied=true;
-    assert(system_inventory_enter(0));v=finish();
-    assert(v->state==SYS_DENIED&&!v->count);
-    read_denied=false;
-    assert(system_inventory_reload());v=finish();
-    assert(v->count==1&&!strcmp(v->entries[0].name,"00050000"));
-    assert(system_inventory_enter(0));v=finish();
-    assert(v->count==1&&!strcmp(v->entries[0].name,"12abcdef"));
-    assert(system_inventory_enter(0));v=finish();
-    assert(v->count==2);
-    assert(system_inventory_enter(index_of(SYS_NAND_FOLDER,"meta")));v=finish();
-    assert(v->count==1&&v->entries[0].kind==SYS_NAND_FILE&&v->entries[0].bytes==98);
-    assert(!system_inventory_enter(0));
-    assert(system_inventory_up());v=finish();
-    assert(v->count==2);
-    user_denied=true;
     const unsigned before=opens;
-    system_inventory_open(SYS_PANE_NAND,NULL);v=finish();
-    assert(v->state==SYS_DENIED&&!v->count&&opens==before);
+    system_inventory_open((SystemPane)2,"fs:/vol/external01");
+    assert(system_inventory_view()->pane==SYS_PANE_CLOSED&&!system_inventory_view()->count);
+    assert(!system_inventory_enter(0)&&!system_inventory_up()&&!system_inventory_reload());
+    char rejected[SYS_PATH_CAP];FSDirectoryHandle handle;InventoryFs fs={0};
+    assert(!request_path(&(Request){.pane=(SystemPane)2,.sd=true,.group=-1},rejected));
+    assert(open_scope(&fs,"/vol/storage_mlc01/usr/title",&handle)==SYS_FAILED);
+    assert(open_scope(&fs,"/vol/external01/../storage_mlc01",&handle)==SYS_FAILED);
     system_inventory_open(SYS_PANE_BACKUPS,"fs:/vol/external01");
-    system_inventory_close();
+    system_inventory_open((SystemPane)2,NULL); /* pending worker canceled */
     void *(*fn)(void *)=jobfn;jobfn=NULL;fn(NULL);
     assert(!system_inventory_tick()&&opens==before&&system_inventory_view()->pane==SYS_PANE_CLOSED);
-    puts("Backup recognition, read-only navigation, permissions, link rejection, metadata, and async cancellation passed.");
+    /* The valid SD inventory is still usable after rejecting legacy routes. */
+    system_inventory_open(SYS_PANE_BACKUPS,"fs:/vol/external01");v=finish();
+    assert(v->state==SYS_READY&&v->count&&opens>before);
+    puts("SD backup recognition, link rejection, metadata, NAND exclusion, stale commands and async cancellation passed.");
     return 0;
 }
 """
@@ -191,6 +168,11 @@ main=(root/"main.c").read_text(encoding="utf-8")
 assert 'if(contains(sd_proto_row(7),x,y))return UI_STORAGE_BACKUPS;' in ui
 assert 'if(contains(system_inventory_row(i),x,y))return UI_STORAGE_INVENTORY_ROW0-(int)i;' in ui
 assert 'if(activate&&system_inventory_enter(selected)){' in main
+for source in (ui,main,impl,(root/"ui.h").read_text("utf8")):
+    assert not re.search(r"\b(?:SYS_PANE_NAND|UI_STORAGE_NAND|SYS_NAND_[A-Z_]+|scan_titles|sd_proto_nand)\b",source)
+assert "system_inventory_open(SYS_PANE_BACKUPS," in main
+assert "if(view.storage_action>=6)view.storage_action=2;" in main
+assert "left[]={4,1,1,2,4,5},right[]={0,2,3,3,0,5}" in main
 assert 'view.settings_open=true;view.settings_page=UI_UPDATE_PAGE;view.cache_page=0;' in main
 with tempfile.TemporaryDirectory(prefix="cream-system-inventory-") as path:
     tmp=Path(path)

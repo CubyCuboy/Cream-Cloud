@@ -29,8 +29,9 @@ typedef struct {char name[256];uint64_t size;int64_t date;unsigned kind;bool fol
 typedef struct {size_t count;BrowserEntry *entries;} BrowserView;
 enum{FILE_ONLINE=4};
 static BrowserView view;
-static bool active,stale;
-static const char *media_mime(const char *n){
+static bool active,stale;static bool available=true;
+static bool listed_parent(void){return true;}
+const char *media_mime(const char *n){
     const char *dot=strrchr(n,'.');if(!dot)return "";
     if(!strcmp(dot,".mp3"))return "audio/mpeg";
     if(!strcmp(dot,".mp4"))return "video/mp4";
@@ -38,21 +39,22 @@ static const char *media_mime(const char *n){
     if(!strcmp(dot,".zip"))return "application/zip";
     return "";
 }
-static bool media_playable(const char *name){const char *m=media_mime(name);return !strncmp(m,"audio/",6)||!strncmp(m,"video/",6);}
-static bool file_browser_get_path(size_t i,char *path,size_t cap){
+bool media_playable(const char *name){const char *m=media_mime(name);return !strncmp(m,"audio/",6)||!strncmp(m,"video/",6);}
+static bool listed_path(size_t i,char *path,size_t cap){
     if(i==3)return false;int n=snprintf(path,cap,"sd:/folder/%s",view.entries[i].name);return n>=0&&(size_t)n<cap;
 }
+#ifdef _WIN32
+#define TEST_REG _S_IFREG
+#else
+#define TEST_REG 0100000
+#endif
 #ifndef S_ISREG
 #define S_ISREG(x) (((x)&_S_IFMT)==_S_IFREG)
 #endif
 static int read_stat(const char *path,struct stat *s){
     if(stale)return -1;
     memset(s,0,sizeof(*s));s->st_size=9876;s->st_mtime=77;
-#ifdef _WIN32
-    s->st_mode=_S_IFREG;
-#else
-    s->st_mode=S_IFREG;
-#endif
+    s->st_mode=TEST_REG;
     return 0;
 }
 static MediaItem *opened;static size_t opened_count,opened_selected;

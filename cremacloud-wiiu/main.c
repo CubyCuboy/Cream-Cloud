@@ -5574,12 +5574,12 @@ concentration_dispatch:
                 bool confirm = hit == UI_FILES_OPEN || (buttons & VPAD_BUTTON_A);
                 bool redraw_files = hit != UI_NONE || buttons;
                 const SystemInventory *sys=system_inventory_view();
-                if(view.file_storage && sys->pane!=SYS_PANE_CLOSED) {
+                if(view.file_storage && sys->pane==SYS_PANE_BACKUPS) {
                     unsigned selected=view.system_entry<sys->count?view.system_entry:sys->count?sys->count-1:0;
                     const bool tap_row=hit<=UI_STORAGE_INVENTORY_ROW0 && hit>UI_STORAGE_INVENTORY_ROW0-SYS_LIST_ROWS;
                     if(back){
                         if(!system_inventory_up()){
-                            view.storage_action=sys->pane==SYS_PANE_NAND?6:5;system_inventory_close();
+                            view.storage_action=5;system_inventory_close();
                         }
                         view.system_entry=0;audio_play(SOUND_BACK);
                     }else if(sys->pane==SYS_PANE_BACKUPS && (hit==UI_STORAGE_APP_UPDATES || (buttons&VPAD_BUTTON_Y))){
@@ -5610,21 +5610,21 @@ concentration_dispatch:
                 } else if (view.file_storage) {
                     /* Rows: header shortcuts, system copies, then footer. Every target
                        stays reachable with the D-pad even when touch is disabled. */
-                    static const unsigned left[]={4,1,6,2,4,5,1},right[]={0,6,3,3,0,5,2};
-                    static const unsigned up[]={0,5,5,5,4,4,5},down[]={5,1,2,3,5,3,6};
-                    if(view.storage_action>6)view.storage_action=2;
+                    static const unsigned left[]={4,1,1,2,4,5},right[]={0,2,3,3,0,5};
+                    static const unsigned up[]={0,5,5,5,4,4},down[]={5,1,2,3,5,3};
+                    if(view.storage_action>=6)view.storage_action=2;
                     if(buttons&VPAD_BUTTON_UP)view.storage_action=up[view.storage_action];
                     else if(buttons&VPAD_BUTTON_DOWN)view.storage_action=down[view.storage_action];
                     else if(buttons&VPAD_BUTTON_LEFT)view.storage_action=left[view.storage_action];
                     else if(buttons&VPAD_BUTTON_RIGHT)view.storage_action=right[view.storage_action];
                     const int actions[]={UI_GALLERY,UI_BACK,UI_FILES_REFRESH,UI_FILES_STORAGE,UI_STORAGE_CACHE,
-                        UI_STORAGE_BACKUPS,UI_STORAGE_NAND};
+                        UI_STORAGE_BACKUPS};
                     const int storage_hit=back?UI_BACK:(buttons&VPAD_BUTTON_Y)?UI_FILES_REFRESH:
                         (buttons&VPAD_BUTTON_R)?UI_FILES_STORAGE:(buttons&VPAD_BUTTON_X)?UI_STORAGE_CACHE:confirm?actions[view.storage_action]:hit;
                     if(storage_hit==UI_BACK)open_section(UI_HOME);
                     else if(storage_hit==UI_GALLERY)section=UI_GALLERY;
-                    else if(storage_hit==UI_STORAGE_BACKUPS || storage_hit==UI_STORAGE_NAND){
-                        system_inventory_open(storage_hit==UI_STORAGE_BACKUPS?SYS_PANE_BACKUPS:SYS_PANE_NAND,
+                    else if(storage_hit==UI_STORAGE_BACKUPS){
+                        system_inventory_open(SYS_PANE_BACKUPS,
                             WHBGetSdCardMountPath());
                         view.system_entry=0;audio_play(SOUND_OPEN);
                     } else if(storage_hit==UI_STORAGE_CACHE){
