@@ -341,7 +341,7 @@ static const Rect sd_details_button = {416,149,380,31};
 static const Rect sd_proto_gallery={669,86,168,34},sd_proto_files={630,442,209,32};
 static const Rect sd_proto_cache={418,86,242,34};
 static const Rect sd_proto_back={168,442,104,32},sd_proto_meter={167,133,673,103};
-static const Rect sd_proto_scan={260,442,356,32};
+static const Rect sd_proto_scan={286,442,330,32};
 static const Rect system_prev={248,442,50,32},system_next={303,442,50,32};
 static const Rect system_app={383,442,270,32},system_reload={662,442,177,32};
 static Rect system_inventory_row(unsigned row){
