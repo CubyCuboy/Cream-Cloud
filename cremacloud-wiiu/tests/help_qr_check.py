@@ -2,12 +2,19 @@
 from pathlib import Path
 import os,json,re,shutil,subprocess,tempfile
 root=Path(__file__).resolve().parents[1]
-doc=(root/'help_ui.inc').read_text('utf8'); catalog=(root/'localization_catalog.inc').read_text('utf8')
+doc=(root/'help_ui.inc').read_text('utf8'); ui=(root/'ui.c').read_text('utf8'); catalog=(root/'localization_catalog.inc').read_text('utf8')
 entries={}
 for row in catalog.splitlines()[1:]:
  m=re.fullmatch(r'CC_ITEM\((\w+), (\d+), (.*)\)',row);entries[m.group(1)]=json.loads('['+m.group(3)+']')
-assert 'Lee el prompt de este QR y guíame paso a paso' in entries['CC_TX_HELP_QR_HINT'][0]
-assert 'Read the prompt in this QR and guide me step by step' in entries['CC_TX_HELP_QR_HINT'][1]
+# The phone reader, not the AI, decodes the QR: only the extracted text is sent.
+es_hint,en_hint=entries['CC_TX_HELP_QR_HINT']
+assert 'Escanea el QR con una app lectora del teléfono.' in es_hint
+assert 'Copia el texto del prompt y envíalo a tu IA preferida.' in es_hint
+assert 'Scan the QR with a reader app on your phone.' in en_hint
+assert 'Copy the prompt text and send it to your chosen AI.' in en_hint
+assert 'foto' not in es_hint.lower() and 'photo' not in en_hint.lower()
+assert 'No incluye ni solicita credenciales' in entries['CC_TX_HELP_QR_PRIVATE'][0]
+assert 'No credentials included or requested' in entries['CC_TX_HELP_QR_PRIVATE'][1]
 for i in (0,1,15,16,17,18):
  for text in entries[f'CC_TX_HELP_QR_{i}']:
   assert 100<len(text.encode('utf8'))<=350 and not text.startswith(('http://','https://'))
@@ -49,6 +56,25 @@ static void pill(Rect b,int radius,uint32_t rgba){
  ++calls;
 }
 '''+doc[doc.index('static bool help_draw_prompt_qr('):doc.index('static void draw_help_prompt(')]+r'''
+/* Real wrapping with deliberately conservative body metrics at 480p.
+ * Verify all three instruction lines are displayed before the prompt card. */
+enum { border=1,cream=2,ink=3,muted=4 };
+typedef struct {CcHelpState help;} UiView;
+static const Rect help_back={36,438,141,36};
+static void card(Rect r,unsigned edge,unsigned fill){(void)edge;(void)fill;assert(r.x>=0&&r.y>=0&&r.x+r.w<=WIDTH&&r.y+r.h<=HEIGHT);}
+static void fit_label(int x,int y,int w,int size,unsigned color,const char *text){(void)size;(void)color;(void)text;assert(x>=0&&x+w<=WIDTH&&y>=0&&y<HEIGHT);}
+static void shortcut_id(Rect r,CcTextId id){(void)r;(void)id;}
+static int cloud_measure(const char *s,int size){(void)size;int w=0;for(;*s;++s)if(((unsigned char)*s&0xc0)!=0x80)w+=11;return w;}
+static int cloud_font_height(int size){(void)size;return 19;}
+static char visible_hint[512];static unsigned hint_lines;
+static void cloud_top_label(int x,int y,int w,int size,uint32_t color,const char *s){
+    (void)size;(void)color;
+    if(x!=36||y<138||y>=202)return;
+    assert(w==414&&cloud_measure(s,1)<=w&&y+cloud_font_height(1)<=202);
+    if(hint_lines++)strcat(visible_hint," ");
+    strcat(visible_hint,s);
+}
+''' + ui[ui.index('static size_t cloud_line(char line[192],const char *text,int width,int size)\n{'):ui.index('static int cloud_center_wrap(')] + doc[doc.index('static void draw_help_prompt('):doc.index('static void draw_help(const UiView')] + r'''
 int main(void){
  unsigned rendered=0;
  for(unsigned a=1;a<=CC_HELP_ARTICLES;a++){
@@ -70,6 +96,11 @@ int main(void){
         /* Cache retesting the same locale is deterministic. */
         uint8_t before[sizeof image];memcpy(before,image,sizeof image);calls=0;memset(image,42,sizeof image);
         assert(help_draw_prompt_qr(a)&&!memcmp(image,before,sizeof image));
+        UiView view={0};view.help.article=a;
+        calls=0;hint_lines=0;visible_hint[0]=0;
+        draw_help_prompt(&view);
+        assert(calls>100&&hint_lines>=1&&hint_lines<=3);
+        assert(!strcmp(visible_hint,cc_text(CC_TX_HELP_QR_HINT)));
         ++rendered;
     }
  }
