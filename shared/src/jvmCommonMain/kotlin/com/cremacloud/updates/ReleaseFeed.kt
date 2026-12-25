@@ -39,7 +39,7 @@ internal object ReleaseFeed {
         val builder = Request.Builder().url(STATIC_UPDATE_FEED)
             .header("Accept", "application/json")
         if (etag != null) builder.header("If-None-Match", etag)
-        // This fixed Pages URL has no redirect fallback and no GitHub API
+        // This fixed Firebase Hosting URL has no redirect fallback and no GitHub API
         // token. The asset client below separately handles normal CDN redirects.
         return client.newCall(builder.build()).execute().use { response ->
             val envelope = if (response.code == 200) {
