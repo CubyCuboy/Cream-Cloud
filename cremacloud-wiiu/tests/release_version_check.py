@@ -15,7 +15,7 @@ assert 'set(CC_LAUNCHER_NAME "Cream Cloud")' in cmake
 assert 'Cream Cloud Interna' not in cmake
 assert re.search(r'^\s*NAME "\$\{CC_LAUNCHER_NAME\}"\s*$', cmake, re.M)
 assert re.search(r'^\s*SHORTNAME "\$\{CC_LAUNCHER_NAME\}"\s*$', cmake, re.M)
-assert '#define CREAM_UPDATE_VERSION "1.1.0"' in update and 'CREAM_INTERNAL_BUILD' not in update
-assert '#define CREAM_CLOUD_VERSION "1.1.0"' in about and 'CREAM_INTERNAL_BUILD' not in about
+assert '#define CREAM_UPDATE_VERSION "1.2.0"' in update and 'CREAM_INTERNAL_BUILD' not in update
+assert '#define CREAM_CLOUD_VERSION "1.2.0"' in about and 'CREAM_INTERNAL_BUILD' not in about
 assert 'set(CREAM_LOCAL_WII_POINTER "" CACHE FILEPATH' in cmake
 print("Update version, About, stable launcher name and opt-in owner art verified.")
