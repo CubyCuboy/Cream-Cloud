@@ -15,7 +15,7 @@ source=r"""
 #include <stddef.h>
 #include <string.h>
 #include <stdio.h>
-enum {UI_KEY_LAYER=24,UI_KEY_SHIFT=25,UI_KEY_ERASE=26,UI_KEY_SPACE=27,UI_KEY_SUBMIT=28,NOTCH_REDUCE_MOTION=1};
+enum {UI_KEY_LAYER=26,UI_KEY_SHIFT,UI_KEY_ERASE,UI_KEY_SPACE,UI_KEY_SUBMIT,UI_KEY_CLOSE,UI_KEY_CLEAR,UI_KEY_COUNT,NOTCH_REDUCE_MOTION=1};
 enum {UI_HELP_PAGE=24};
 typedef uint64_t OSTime;
 typedef struct {
@@ -46,7 +46,8 @@ int main(void){
  now=300;assert(keyboard_edit(&v,2)&&!strcmp(v.query,"abc")&&!keyboard_motion_due(&v,300));
  notch_options=0;v.save_search=false;v.settings_open=true;v.settings_page=UI_HELP_PAGE;v.help.keyboard=true;
  now=301;assert(keyboard_edit(&v,0)&&!strcmp(v.help.draft,"a")&&!strcmp(v.query,"abc")&&keyboard_motion_due(&v,301));
- v.help.keyboard=false;assert(!keyboard_motion_due(&v,301));
+ now=302;assert(keyboard_edit(&v,UI_KEY_CLEAR)&&!v.help.draft[0]&&v.key_pulse_key==UI_KEY_CLEAR&&keyboard_motion_due(&v,302));
+ v.help.keyboard=false;assert(!keyboard_motion_due(&v,302));
  puts("Immediate typing, space, erase, latest-key pulse and reduced-motion bypass passed.");
 }
 """
