@@ -8,7 +8,7 @@
 enum { CC_HELP_CATEGORIES=9, CC_HELP_ARTICLES=20, CC_HELP_MAX_STEPS=10, CC_HELP_ROWS=4, CC_HELP_QUERY=64 };
 typedef struct {
     unsigned category,page,focus,article,step_page; /* article is one-based; zero is the catalogue */
-    bool keyboard;
+    bool keyboard,title_only,qr;
     char query[CC_HELP_QUERY],draft[CC_HELP_QUERY];
 } CcHelpState;
 static const CcTextId cc_help_categories[]={CC_TX_HELP_ALL,CC_TX_CLOUD_0713,CC_TX_SAVED_GAMES_0481,
@@ -61,42 +61,118 @@ static void cc_help_fold(const char *s,char *out,size_t cap){
     while(*p&&n+1<cap){unsigned char c=cc_help_char(&p);out[n++]=(c>='a'&&c<='z')||(c>='0'&&c<='9')?(char)c:' ';}
     out[n]=0;
 }
-static bool cc_help_has_word(const char *text,const char *word){
-    char folded[512];cc_help_fold(text,folded,sizeof folded);return strstr(folded,word)!=NULL;
-}
-static bool cc_help_word(unsigned a,const char *word){
-    const CcHelpArticle *entry=&cc_help_articles[a];
-    if(cc_help_has_word(entry->keywords,word))return true;
-    const CcLanguageMode locale[]={CC_LANG_SPANISH,CC_LANG_ENGLISH};
-    for(unsigned l=0;l<2;l++){
-        if(cc_help_has_word(cc_text_in(entry->title,locale[l]),word)||
-           cc_help_has_word(cc_text_in(cc_help_categories[entry->category],locale[l]),word))return true;
-        for(unsigned s=0;s<entry->step_count;s++)if(cc_help_has_word(cc_text_in(entry->steps[s],locale[l]),word))return true;
+enum { CC_HELP_RELATED=1, CC_HELP_PARTIAL, CC_HELP_CLOSE, CC_HELP_EXACT };
+typedef struct {
+    unsigned article,matched,total,exact,occurrences,title_hits,quality;
+    bool title_phrase,english;
+} CcHelpMatch;
+typedef struct {char tokens[CC_HELP_QUERY/2+1][CC_HELP_QUERY];unsigned count;} CcHelpTerms;
+typedef struct {uint64_t exact,found;unsigned occurrences;} CcHelpWords;
+static CcHelpTerms cc_help_terms(const char *text){
+    CcHelpTerms q={0};char folded[CC_HELP_QUERY];cc_help_fold(text,folded,sizeof folded);
+    for(char *p=folded;*p;){
+        while(*p==' ')++p;if(!*p)break;
+        char *word=p;while(*p&&*p!=' ')++p;char end=*p;*p=0;
+        bool exists=false;for(unsigned i=0;i<q.count;i++)if(!strcmp(q.tokens[i],word)){exists=true;break;}
+        if(!exists&&q.count<sizeof(q.tokens)/sizeof(q.tokens[0]))strcpy(q.tokens[q.count++],word);
+        *p=end;
     }
-    return false;
+    return q;
+}
+static unsigned cc_help_bits(uint64_t bits){unsigned n=0;while(bits){bits&=bits-1;++n;}return n;}
+static bool cc_help_number(const char *s){for(;*s;s++)if(*s<'0'||*s>'9')return false;return true;}
+/* Count each real matched word occurrence once per field; duplicate query
+ * terms don't inflate it. Whole words are exact; prefixes of three or
+ * more letters are nearby. Never present manually curated tags as mentions. */
+static CcHelpWords cc_help_words(const char *text,const CcHelpTerms *q){
+    CcHelpWords r={0};char folded[512];cc_help_fold(text,folded,sizeof folded);
+    for(char *p=folded;*p;){
+        while(*p==' ')++p;if(!*p)break;
+        char *word=p;while(*p&&*p!=' ')++p;char end=*p;*p=0;
+        bool hit=false;
+        for(unsigned i=0;i<q->count;i++){
+            const char *t=q->tokens[i];const size_t len=strlen(t);const uint64_t bit=UINT64_C(1)<<i;
+            if(!strcmp(word,t)){r.exact|=bit;r.found|=bit;hit=true;}
+            else if(len>=3&&!cc_help_number(t)&&!strncmp(word,t,len)){r.found|=bit;hit=true;}
+        }
+        if(hit)++r.occurrences;*p=end;
+    }
+    return r;
+}
+static bool cc_help_title_phrase(const char *title,const CcHelpTerms *q){
+    char folded[512];cc_help_fold(title,folded,sizeof folded);const char *p=folded;
+    for(unsigned i=0;i<q->count;i++){
+        while(*p==' ')++p;const size_t n=strlen(q->tokens[i]);
+        if(strncmp(p,q->tokens[i],n)||(p[n]&&p[n]!=' '))return false;p+=n;
+    }
+    while(*p==' ')++p;return !*p;
+}
+static CcHelpMatch cc_help_in_language(unsigned a,const CcHelpTerms *q,bool title_only,bool english){
+    const CcHelpArticle *entry=&cc_help_articles[a];const CcLanguageMode l=english?CC_LANG_ENGLISH:CC_LANG_SPANISH;
+    const char *title=cc_text_in(entry->title,l);CcHelpWords full=cc_help_words(title,q);
+    const unsigned title_hits=full.occurrences;
+    if(!title_only)for(unsigned i=0;i<entry->step_count;i++){
+        const CcHelpWords step=cc_help_words(cc_text_in(entry->steps[i],l),q);
+        full.exact|=step.exact;full.found|=step.found;full.occurrences+=step.occurrences;
+    }
+    const unsigned matched=cc_help_bits(full.found),exact=cc_help_bits(full.exact);
+    return (CcHelpMatch){a,matched,q->count,exact,full.occurrences,title_hits,
+        !matched?0:exact==q->count?CC_HELP_EXACT:matched==q->count?CC_HELP_CLOSE:CC_HELP_PARTIAL,
+        cc_help_title_phrase(title,q),english};
+}
+static bool cc_help_better(const CcHelpMatch *a,const CcHelpMatch *b){
+    if(a->title_phrase!=b->title_phrase)return a->title_phrase;
+    if(a->quality!=b->quality)return a->quality>b->quality;
+    if(a->matched!=b->matched)return a->matched>b->matched;
+    if(a->exact!=b->exact)return a->exact>b->exact;
+    if(a->title_hits!=b->title_hits)return a->title_hits>b->title_hits;
+    return a->occurrences>b->occurrences;
+}
+static CcHelpMatch cc_help_match(unsigned a,const CcHelpTerms *q,bool title_only,bool preferred_english){
+    CcHelpMatch best=cc_help_in_language(a,q,title_only,preferred_english),other=cc_help_in_language(a,q,title_only,!preferred_english);
+    /* Count one actual localized document, not duplicate translated words.
+     * If the other language matches more closely, identify that language. */
+    if(cc_help_better(&other,&best))best=other;
+    if(!best.quality&&!title_only){
+        const CcHelpWords tag=cc_help_words(cc_help_articles[a].keywords,q);
+        if(tag.found){best.matched=cc_help_bits(tag.found);best.exact=cc_help_bits(tag.exact);best.quality=CC_HELP_RELATED;}
+    }
+    return best;
+}
+typedef struct {bool ready,title_only,english;unsigned category,count;char query[CC_HELP_QUERY];CcHelpMatch rows[CC_HELP_ARTICLES];} CcHelpResultCache;
+static const CcHelpResultCache *cc_help_lookup(const CcHelpState *state){
+    /* Search only when text, category, scope or language changes, never on
+     * every pointer hit or animation frame. Stable sort preserves guide order
+     * for equal relevance and unfiltered catalogues. */
+    static CcHelpResultCache cache;const bool english=cc_language_english();
+    if(cache.ready&&cache.category==state->category&&cache.title_only==state->title_only&&cache.english==english&&!strcmp(cache.query,state->query))return &cache;
+    const CcHelpTerms q=cc_help_terms(state->query);unsigned count=0;
+    for(unsigned order=0;order<CC_HELP_ARTICLES;order++){
+        const unsigned a=cc_help_order[order];if(state->category&&state->category!=cc_help_articles[a].category)continue;
+        CcHelpMatch m=q.count?cc_help_match(a,&q,state->title_only,english):(CcHelpMatch){.article=a,.english=english};
+        if(q.count&&!m.quality)continue;
+        unsigned pos=count++;
+        while(pos>0&&cc_help_better(&m,&cache.rows[pos-1])){cache.rows[pos]=cache.rows[pos-1];--pos;}
+        cache.rows[pos]=m;
+    }
+    cache.ready=true;cache.category=state->category;cache.title_only=state->title_only;cache.english=english;
+    cache.count=count;memcpy(cache.query,state->query,sizeof cache.query);return &cache;
 }
 static unsigned cc_help_results(const CcHelpState *state,unsigned out[CC_HELP_ARTICLES]){
-    /* Bilingual contents are immutable. Reuse the last query for touch/IR
-     * hit testing, avoiding repeated full text scans while a pointer hovers. */
-    static struct {bool ready;unsigned category,count;char query[CC_HELP_QUERY];unsigned ids[CC_HELP_ARTICLES];} cache;
-    if(cache.ready&&cache.category==state->category&&!strcmp(cache.query,state->query)){
-        memcpy(out,cache.ids,cache.count*sizeof(*out));return cache.count;
-    }
-    char normalized[CC_HELP_QUERY];cc_help_fold(state->query,normalized,sizeof normalized);unsigned count=0;
-    for(unsigned order=0;order<CC_HELP_ARTICLES;order++){
-        const unsigned i=cc_help_order[order];
-        if(state->category&&state->category!=cc_help_articles[i].category)continue;
-        bool matches=true;
-        for(char *p=normalized;*p&&matches;){
-            while(*p==' ')p++;
-            if(!*p)break;
-            char *start=p;while(*p&&*p!=' ')p++;
-            char end=*p;*p=0;matches=cc_help_word(i,start);*p=end;
-        }
-        if(matches)out[count++]=i;
-    }
-    cache.ready=true;cache.category=state->category;cache.count=count;memcpy(cache.query,state->query,sizeof cache.query);
-    memcpy(cache.ids,out,count*sizeof(*out));return count;
+    const CcHelpResultCache *r=cc_help_lookup(state);
+    for(unsigned i=0;i<r->count;i++)out[i]=r->rows[i].article;return r->count;
+}
+/* Scene keys reserve all guide pages, not just two steps; focus changes
+ * inside a catalogue row must not animate the whole document. */
+static size_t cc_help_scene_focus(const CcHelpState *s,int page){
+    if(page==163||page==165)return s->article*(CC_HELP_MAX_STEPS+1)+s->step_page;
+    if(page==162)return (((s->title_only?CC_HELP_CATEGORIES:0)+s->category)*(CC_HELP_ARTICLES+1)+s->page)*8+s->focus;
+    return 0;
+}
+static bool cc_help_scene_changed(int page,int previous,size_t focus,size_t old_focus){
+    const bool now=page==162||page==163||page==165,was=previous==162||previous==163||previous==165;
+    return (now||page==67)&&(was||previous==67)&&(now||was)&&
+        (page!=previous||(page==162?focus/8!=old_focus/8:page==163&&focus!=old_focus));
 }
 static unsigned cc_help_pages(unsigned n){return n?(n+CC_HELP_ROWS-1)/CC_HELP_ROWS:1;}
 static unsigned cc_help_step_count(unsigned article){return article&&article<=CC_HELP_ARTICLES?cc_help_articles[article-1].step_count:0;}
@@ -107,16 +183,16 @@ static unsigned cc_help_page_rows(unsigned count,unsigned page){
 }
 static void cc_help_clamp(CcHelpState *s,unsigned n){
     if(s->page>=cc_help_pages(n))s->page=cc_help_pages(n)-1;
-    unsigned last=1+cc_help_page_rows(n,s->page);if(s->focus>last)s->focus=last;
+    unsigned last=2+cc_help_page_rows(n,s->page);if(s->focus>last)s->focus=last;
 }
 static void cc_help_category(CcHelpState *s,int direction){
     s->category=(s->category+CC_HELP_CATEGORIES+(direction<0?-1:1))%CC_HELP_CATEGORIES;
-    s->page=0;s->focus=1;
+    s->page=0;s->focus=2;
 }
 static void cc_help_query_begin(CcHelpState *s){memcpy(s->draft,s->query,sizeof s->draft);s->keyboard=true;}
 static bool cc_help_query_clear(CcHelpState *s){
     if(cc_search_blank(s->query))return false;
-    s->query[0]=s->draft[0]=0;s->category=s->page=s->focus=0;
+    s->query[0]=s->draft[0]=0;s->category=s->page=s->focus=0;s->title_only=false;
     return true;
 }
 static CcSearchEdit cc_help_query_end(CcHelpState *s,bool submit){

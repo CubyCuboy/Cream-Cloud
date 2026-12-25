@@ -59,7 +59,7 @@ source=r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "help_catalog.h"
+#include "help_qr.h"
 #include "third_party/qrcodegen.h"
 static const char * const esp[CC_TX_COUNT]={
 #define CC_ITEM(id,n,es,en) [id]=es,
@@ -72,13 +72,14 @@ static const char * const eng[CC_TX_COUNT]={
 #undef CC_ITEM
 };
 const char *cc_text_in(CcTextId id,CcLanguageMode mode){return mode==CC_LANG_ENGLISH?eng[id]:esp[id];}
+static bool english;bool cc_language_english(void){return english;}
 typedef struct{int x,y,w,h;}Rect;
 static bool contains(Rect r,int x,int y){return x>=r.x&&x<r.x+r.w&&y>=r.y&&y<r.y+r.h;}
 enum{WIDTH=854,HEIGHT=480};
 static const Rect saved_button={36,408,177,44};
 enum{UI_KEY_LAYER=26,UI_KEY_SHIFT,UI_KEY_ERASE,UI_KEY_SPACE,UI_KEY_SUBMIT,UI_KEY_CLOSE,UI_KEY_CLEAR,UI_KEY_COUNT};
 enum{UI_SUPPORT_PAGE=23,UI_HELP_PAGE=24,UI_HELP_SETTINGS_TILE=13,UI_NONE=-4,UI_BACK=-8,UI_SUPPORT_OPEN=-580,UI_HELP_OPEN=-581,
- UI_HELP_SEARCH=-582,UI_HELP_CAT_PREV=-583,UI_HELP_CAT_NEXT=-584,UI_HELP_PREV=-585,UI_HELP_NEXT=-586,UI_HELP_ROW0=-590};
+ UI_HELP_SEARCH=-582,UI_HELP_CAT_PREV=-583,UI_HELP_CAT_NEXT=-584,UI_HELP_PREV=-585,UI_HELP_NEXT=-586,UI_HELP_QR=-587,UI_HELP_SCOPE=-588,UI_HELP_ROW0=-590};
 enum{VPAD_BUTTON_UP=1,VPAD_BUTTON_DOWN=2,VPAD_BUTTON_LEFT=4,VPAD_BUTTON_RIGHT=8,VPAD_BUTTON_A=16,
  VPAD_BUTTON_B=32,VPAD_BUTTON_X=64,VPAD_BUTTON_Y=128,VPAD_BUTTON_PLUS=256,VPAD_BUTTON_STICK_R=512};
 enum{SOUND_OPEN,SOUND_BACK,SOUND_KEY,SOUND_SEARCH,SOUND_ERASE,SOUND_SPACE};
@@ -93,6 +94,7 @@ typedef struct {
 static uint64_t OSGetSystemTime(void){return 1000;}
 static uint64_t OSMillisecondsToTicks(unsigned ms){return ms;}
 static unsigned sounds;static void audio_play(unsigned cue){(void)cue;++sounds;}
+static bool help_moving;static bool ui_help_transition_active(void){return help_moving;}
 '''+cut(u,'static bool key_visible(const UiView *view, size_t key)','static Rect queue_row(')+r'''
 static bool keyboard_edit(UiView *v,size_t key){return ui_edit_query(v,key);}
 static unsigned keyboard_cue(size_t key){(void)key;return SOUND_KEY;}
@@ -124,6 +126,24 @@ int main(void){
  strcpy(s.query,"invalid grant 403");assert(found(&s,17));
  strcpy(s.query,"revocar acceso");assert(found(&s,18));
  strcpy(s.query,"copiar entre cuentas");assert(found(&s,19));
+ CcHelpTerms terms=cc_help_terms("árbol ARBOL");assert(terms.count==1);
+ CcHelpWords words=cc_help_words("Árbol, árboles y arbolito; árbol.",&terms);
+ assert(words.occurrences==4&&cc_help_bits(words.exact)==1&&cc_help_bits(words.found)==1);
+ terms=cc_help_terms("403");words=cc_help_words("403 4031 403.",&terms);assert(words.occurrences==2);
+ s=(CcHelpState){.title_only=true};strcpy(s.query,"json JSON");
+ const CcHelpResultCache *r=cc_help_lookup(&s);assert(r->count&&r->rows[0].article==16&&r->rows[0].quality==CC_HELP_EXACT&&r->rows[0].occurrences==1&&r->rows[0].total==1);
+ s.title_only=false;r=cc_help_lookup(&s);assert(r->count);unsigned json_count=0;
+ for(unsigned i=0;i<r->count;i++)if(r->rows[i].article==16)json_count=r->rows[i].occurrences;
+ assert(json_count>1);
+ strcpy(s.query,"client_secret");s.title_only=true;assert(!found(&s,16));s.title_only=false;assert(found(&s,16));
+ strcpy(s.query,"papelera 403");r=cc_help_lookup(&s);assert(r->count&&r->rows[0].article==1&&r->rows[0].quality==CC_HELP_EXACT);
+ strcpy(s.query,"credentials");r=cc_help_lookup(&s);assert(r->count&&r->rows[0].english);
+ strcpy(s.query,"configur");r=cc_help_lookup(&s);assert(r->count);bool close=false;for(unsigned i=0;i<r->count;i++)close|=r->rows[i].quality==CC_HELP_CLOSE;assert(close);
+ strcpy(s.query,"rollback");r=cc_help_lookup(&s);assert(r->count);for(unsigned i=0;i<r->count;i++)if(r->rows[i].article==12)assert(r->rows[i].quality==CC_HELP_RELATED&&r->rows[i].occurrences==0);
+ strcpy(s.query,"json noexistxyz");r=cc_help_lookup(&s);assert(r->count&&r->rows[0].quality==CC_HELP_PARTIAL);
+ s=(CcHelpState){.title_only=true};strcpy(s.query,"Google");assert(cc_help_lookup(&s)->english==false);
+ english=true;assert(cc_help_lookup(&s)->english==true);english=false;
+ s=(CcHelpState){0};
  for(unsigned i=1;i<=CC_HELP_ARTICLES;i++){
     s.article=i;s.step_page=0;
     unsigned n=cc_help_step_count(i);assert(n>=7&&n<=CC_HELP_MAX_STEPS);
@@ -133,7 +153,7 @@ int main(void){
     assert(!cc_help_turn(&s,0,-1));
  }
  s.article=0;
- strcpy(s.query,"unknown-xyz-987");assert(!cc_help_results(&s,ids));
+ strcpy(s.query,"xyzzy-qqqq-987654321");assert(!cc_help_results(&s,ids));
  s=(CcHelpState){.category=6};assert(cc_help_results(&s,ids)==1&&ids[0]==10);
  strcpy(s.query,"google");assert(!cc_help_results(&s,ids));
  cc_help_query_begin(&s);strcpy(s.draft,"launch");cc_help_query_end(&s,false);assert(!strcmp(s.query,"google")&&s.category==6);
@@ -148,15 +168,22 @@ int main(void){
  assert(dispatch(VPAD_BUTTON_A,UI_NONE)&&view.settings_page==UI_HELP_PAGE);
  assert(view.help.focus==0&&view.help.page==0);
  assert(dispatch(VPAD_BUTTON_DOWN,UI_NONE)&&view.help.focus==1);
- assert(dispatch(VPAD_BUTTON_RIGHT,UI_NONE)&&view.help.category==1);
+ assert(dispatch(VPAD_BUTTON_A,UI_NONE)&&view.help.title_only);
+ assert(click(help_scope)&&!view.help.title_only&&view.help.focus==1);
  assert(dispatch(VPAD_BUTTON_DOWN,UI_NONE)&&view.help.focus==2);
+ assert(dispatch(VPAD_BUTTON_RIGHT,UI_NONE)&&view.help.category==1);
+ assert(dispatch(VPAD_BUTTON_DOWN,UI_NONE)&&view.help.focus==3);
  assert(dispatch(VPAD_BUTTON_A,UI_NONE)&&view.help.article==16);
  assert(help_touch(&view,help_page_prev.x+10,help_page_prev.y+10)==UI_NONE);
  assert(click(help_page_next)&&view.help.step_page==1);
+ assert(click(help_qr_open)&&view.help.qr&&view.help.step_page==1);
+ assert(help_touch(&view,550,120)==UI_NONE&&help_touch(&view,help_page_next.x+10,help_page_next.y+10)==UI_NONE);
+ help_moving=true;assert(!dispatch(VPAD_BUTTON_B,UI_NONE)&&view.help.qr);help_moving=false;
+ assert(dispatch(VPAD_BUTTON_B,UI_NONE)&&!view.help.qr&&view.help.article==16&&view.help.step_page==1);
  assert(click(help_page_next)&&view.help.step_page==2);
  assert(click(help_page_next)&&view.help.step_page==3);
  assert(help_touch(&view,help_page_next.x+10,help_page_next.y+10)==UI_NONE);
- assert(dispatch(VPAD_BUTTON_B,UI_NONE)&&!view.help.article&&view.help.focus==2&&view.help.category==1);
+ assert(dispatch(VPAD_BUTTON_B,UI_NONE)&&!view.help.article&&view.help.focus==3&&view.help.category==1);
  assert(click(help_search)&&view.help.keyboard);
  strcpy(view.query,"game-search-untouched");strcpy(view.rename,"rename-untouched");
  /* Type q, r through actual native keyboard hit rectangles. */
@@ -173,21 +200,24 @@ int main(void){
  assert(click(help_search)&&view.help.keyboard);
  assert(click(key_rect_for(&view,0)));assert(click(key_rect_for(&view,3)));
  assert(click(key_rect_for(&view,UI_KEY_SUBMIT))&&!strcmp(view.help.query,"qr"));
+ assert(click(help_scope)&&view.help.title_only);
  assert(click(help_search)&&click(key_rect_for(&view,UI_KEY_CLEAR))&&!view.help.draft[0]);
- assert(click(key_rect_for(&view,UI_KEY_CLOSE))&&!view.help.query[0]);
+ assert(click(key_rect_for(&view,UI_KEY_CLOSE))&&!view.help.query[0]&&!view.help.title_only);
  assert(click(help_search)&&click(key_rect_for(&view,0)));
  assert(click(key_rect_for(&view,UI_KEY_SUBMIT))&&view.help.query[0]);
- assert(dispatch(VPAD_BUTTON_B,UI_NONE)&&!view.help.query[0]&&view.settings_page==UI_HELP_PAGE);
+ assert(click(help_scope)&&view.help.title_only);
+ assert(dispatch(VPAD_BUTTON_B,UI_NONE)&&!view.help.query[0]&&!view.help.title_only&&view.settings_page==UI_HELP_PAGE);
  assert(cc_help_results(&view.help,ids)==CC_HELP_ARTICLES);
  assert(click(help_page_next)&&view.help.page==1);assert(click(help_page_next)&&view.help.page==2);assert(click(help_page_next)&&view.help.page==3);assert(click(help_page_next)&&view.help.page==4);
  assert(help_touch(&view,help_page_next.x+10,help_page_next.y+10)==UI_NONE);
  assert(click(help_row(3))&&view.help.article==15);assert(dispatch(VPAD_BUTTON_B,UI_NONE)&&view.help.page==4);
  /* Category Cloud has five guides, so last page has only one actual hit. */
- view.help.category=1;view.help.page=0;view.help.focus=1;assert(click(help_page_next));
+ view.help.category=1;view.help.page=0;view.help.focus=2;assert(click(help_page_next));
  assert(help_touch(&view,help_row(1).x+10,help_row(1).y+10)==UI_NONE);
  assert(dispatch(VPAD_BUTTON_B,UI_NONE)&&view.settings_page==0&&view.settings_selected==UI_HELP_SETTINGS_TILE);
  assert(dispatch(0,UI_HELP_SETTINGS_TILE)&&view.settings_page==UI_HELP_PAGE);
- puts("Help: 20 bilingual guides, 147 detailed steps, OAuth-specific search, caching, variable paging, independent keyboard, Settings/Back and valid QR.");
+ help_moving=true;assert(!dispatch(VPAD_BUTTON_DOWN,UI_NONE)&&view.help.focus==0);help_moving=false;
+ puts("Help: 20 bilingual guides, ranked actual mentions, title/content scope, variable paging, independent keyboard, QR/Back and transition input ownership.");
 }
 '''
 with tempfile.TemporaryDirectory() as td:

@@ -1,6 +1,7 @@
 /* Settings opens the standalone FAQ; About opens only the support page. FAQ consumes its own actions
  * before generic settings can interpret search keys as preference changes. */
-if(view.settings_open&&!view.cache_page&&!view.queue_open&&!view.offer_open&&!view.delete_dialog&&
+if(ui_help_transition_active()&&view.settings_open&&!view.queue_open&&!view.alerts_modal){buttons=0;hit=UI_NONE;}
+else if(view.settings_open&&!view.cache_page&&!view.queue_open&&!view.offer_open&&!view.delete_dialog&&
    !view.alerts_modal&&!view.workspace_nav&&!view.setup.active&&(buttons||hit!=UI_NONE)){
     const bool faq=!view.settings_page&&(hit==UI_HELP_SETTINGS_TILE||
         ((buttons&VPAD_BUTTON_A)&&hit==UI_NONE&&view.settings_selected==UI_HELP_SETTINGS_TILE));
@@ -40,21 +41,24 @@ if(view.settings_open&&!view.cache_page&&!view.queue_open&&!view.offer_open&&!vi
                 if((buttons&VPAD_BUTTON_STICK_R)&&keyboard_edit(&view,UI_KEY_LAYER)){audio_play(SOUND_KEY);dirty=true;}
             }
         }else if(back){
-            if(help->article){help->article=0;help->step_page=0;}
+            if(help->qr)help->qr=false;
+            else if(help->article){help->article=0;help->step_page=0;}
             else if(cc_help_query_clear(help))++view.search_revision;
             else {view.settings_page=0;view.settings_selected=UI_HELP_SETTINGS_TILE;}
             audio_play(SOUND_BACK);dirty=true;
-        }else{
+        }else if(!help->qr){
             unsigned matches[CC_HELP_ARTICLES];unsigned count=cc_help_results(help,matches);
             cc_help_clamp(help,count);
             if(help->article){
-                if(hit==UI_HELP_PREV||hit==UI_HELP_NEXT||dx||dy){
+                if(cc_help_qr_available(help->article)&&(hit==UI_HELP_QR||accept)){
+                    help->qr=true;audio_play(SOUND_OPEN);dirty=true;
+                }else if(hit==UI_HELP_PREV||hit==UI_HELP_NEXT||dx||dy){
                     const int direction=hit==UI_HELP_PREV?-1:hit==UI_HELP_NEXT?1:dx?dx:dy;
                     if(cc_help_turn(help,count,direction)){audio_play(SOUND_KEY);dirty=true;}
                 }
             }else{
                 if(dy){
-                    unsigned limit=1+cc_help_page_rows(count,help->page),old=help->focus;
+                    unsigned limit=2+cc_help_page_rows(count,help->page),old=help->focus;
                     if(dy<0&&help->focus)--help->focus;
                     else if(dy>0&&help->focus<limit)++help->focus;
                     if(old!=help->focus){audio_play(SOUND_KEY);dirty=true;}
@@ -62,17 +66,20 @@ if(view.settings_open&&!view.cache_page&&!view.queue_open&&!view.offer_open&&!vi
                 if(hit==UI_HELP_SEARCH||(accept&&help->focus==0)||(buttons&VPAD_BUTTON_X)){
                     cc_help_query_begin(help);view.numeric_keys=false;view.shift_mode=0;view.key_selected=0;
                     view.key_pulse_at=0;audio_play(SOUND_OPEN);dirty=true;
-                }else if(hit==UI_HELP_CAT_PREV||hit==UI_HELP_CAT_NEXT||(help->focus==1&&(dx||accept))){
+                }else if(hit==UI_HELP_SCOPE||(help->focus==1&&(dx||accept))){
+                    help->title_only=!help->title_only;help->page=0;help->focus=1;
+                    cc_help_clamp(help,cc_help_results(help,matches));audio_play(SOUND_KEY);dirty=true;
+                }else if(hit==UI_HELP_CAT_PREV||hit==UI_HELP_CAT_NEXT||(help->focus==2&&(dx||accept))){
                     cc_help_category(help,hit==UI_HELP_CAT_PREV||dx<0?-1:1);
                     cc_help_clamp(help,cc_help_results(help,matches));audio_play(SOUND_KEY);dirty=true;
                 }else if(hit==UI_HELP_PREV||hit==UI_HELP_NEXT||dx){
                     if(cc_help_turn(help,count,hit==UI_HELP_PREV||dx<0?-1:1)){audio_play(SOUND_KEY);dirty=true;}
                 }else{
                     int row=hit<=UI_HELP_ROW0&&hit>UI_HELP_ROW0-CC_HELP_ROWS?UI_HELP_ROW0-hit:
-                        accept&&help->focus>=2?(int)help->focus-2:-1;
+                        accept&&help->focus>=3?(int)help->focus-3:-1;
                     if(row>=0&&(unsigned)row<cc_help_page_rows(count,help->page)){
-                        help->focus=(unsigned)row+2;help->article=matches[help->page*CC_HELP_ROWS+(unsigned)row]+1;
-                        help->step_page=0;audio_play(SOUND_OPEN);dirty=true;
+                        help->focus=(unsigned)row+3;help->article=matches[help->page*CC_HELP_ROWS+(unsigned)row]+1;
+                        help->step_page=0;help->qr=false;audio_play(SOUND_OPEN);dirty=true;
                     }
                 }
             }

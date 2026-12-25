@@ -8,6 +8,7 @@
 #include "lan.h"
 #include "speedtest.h"
 #include "ui.h"
+#include "help_qr.h"
 #include "wiimote_drawer.h"
 #include "lan_screen_input.h"
 #include "navigation_repeat.h"

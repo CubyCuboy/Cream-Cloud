@@ -271,6 +271,7 @@ void ui_draw_scroll(const UiView *);
 size_t ui_scroll_dock_base(size_t);
 int ui_touch(int x, int y, const UiView *view);
 bool ui_rockola_transition_active(void);
+bool ui_help_transition_active(void);
 bool ui_now_playing_toast_at(const UiView *view,int x,int y);
 bool ui_now_playing_allowed(const UiView *view);
 int ui_audio_slider_hit(const UiView *v,int x,int y,int *left,int *right);
@@ -378,7 +379,7 @@ bool ui_gallery_dual_outputs(void);
 enum { UI_LANGUAGE_PAGE=18, UI_MOVEMENT_PAGE=20, UI_MOVEMENT_TILE=10, UI_EFFECTS_PAGE=21,UI_MUSIC_CUSTOM_PAGE=22 };
 enum { UI_SUPPORT_PAGE=23, UI_HELP_PAGE=24, UI_HELP_SETTINGS_TILE=13 };
 enum { UI_SUPPORT_OPEN=-580, UI_HELP_OPEN=-581, UI_HELP_SEARCH=-582, UI_HELP_CAT_PREV=-583,
-    UI_HELP_CAT_NEXT=-584, UI_HELP_PREV=-585, UI_HELP_NEXT=-586, UI_HELP_ROW0=-590 };
+    UI_HELP_CAT_NEXT=-584, UI_HELP_PREV=-585, UI_HELP_NEXT=-586, UI_HELP_QR=-587, UI_HELP_SCOPE=-588, UI_HELP_ROW0=-590 };
 bool ui_music_custom_open(UiView *v);
 void ui_music_custom_cancel(void);
 bool ui_music_custom_input(UiView *v,const char *mount,int hit,unsigned buttons);

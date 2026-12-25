@@ -948,6 +948,7 @@ static Rect cloud_skeletons[CLOUD_SKELETON_LIMIT];
 static unsigned cloud_skeleton_count;
 static bool cloud_entry_pending, workspace_entry_pending;
 static bool rockola_entry_pending,rockola_painted_valid,rockola_painted_open;
+static bool help_entry_pending;
 static bool gallery_slide_pending,gallery_snapshot_valid,gallery_painted_safe,gallery_painted_ready;
 static bool context_painted_ready,context_pending;static unsigned context_painted_layer;
 static size_t context_painted_game;static WsRect context_painted_zone;
@@ -968,7 +969,7 @@ static unsigned settings_axis_painted;
 static size_t motion_count;
 static OnlineExportVisual online_visual;
 static CloudTrashVisual cloud_trash_visual;
-enum { CLOUD_TRASH_SCENE=58,ROCKOLA_TRANSITION=18,SEARCH_RESULTS_TRANSITION=19,SEARCH_RESULTS_MS=180 };
+enum { CLOUD_TRASH_SCENE=58,ROCKOLA_TRANSITION=18,SEARCH_RESULTS_TRANSITION=19,SEARCH_RESULTS_MS=180,HELP_PAGE_TRANSITION=20,HELP_PAGE_MS=180 };
 static bool add_motion(Rect area, uint32_t color, MotionKind kind);
 static bool tv_initialized[2];
 static bool have_frame, transition_cards, transition_panel;
@@ -16405,10 +16406,21 @@ bool ui_rockola_transition_active(void){
     return false;
 #endif
 }
+bool ui_help_transition_active(void){
+#ifndef CREAM_PERF_BASELINE
+    return renderer&&transition_start&&transition_local==HELP_PAGE_TRANSITION;
+#else
+    return false;
+#endif
+}
 static bool workspace_body_hit_blocked(int x,int y)
 {
 #ifndef CREAM_PERF_BASELINE
     if(!renderer||!transition_start)return false;
+    if(transition_local==HELP_PAGE_TRANSITION)return y>=DOCK_TOP;
+    if(transition_local==SEARCH_RESULTS_TRANSITION)
+        return x>=search_transition_zone.x&&x<search_transition_zone.x+search_transition_zone.w&&
+            y>=search_transition_zone.y&&y<search_transition_zone.y+search_transition_zone.h;
     /* Keep the contextual Previous/Next and layer switches responsive;
        individual animated action rows do not accept stale hit tests. */
     if(transition_local==2){
@@ -17550,7 +17562,7 @@ static int page_id(const UiView *view)
 {
     if(view->resting)return 80;
     if(view->settings_open&&view->settings_page==UI_SUPPORT_PAGE)return 161;
-    if(view->settings_open&&view->settings_page==UI_HELP_PAGE)return view->help.keyboard?164:view->help.article?163:162;
+    if(view->settings_open&&view->settings_page==UI_HELP_PAGE)return view->help.keyboard?164:view->help.qr?165:view->help.article?163:162;
     if (view->settings_open) return view->cache_page?79:
         view->settings_page>=13?68+(int)view->settings_page:67+(int)view->settings_page;
     if (view->home) return 50;
@@ -17610,8 +17622,7 @@ bool ui_cloud_entrance_active(const UiView *view)
 static size_t page_focus(const UiView *view, int page)
 {
     if(page==164)return view->key_selected;
-    if(page==163)return view->help.article*2+view->help.step_page;
-    if(page==162)return view->help.page*8+view->help.focus;
+    if(page==162||page==163||page==165)return cc_help_scene_focus(&view->help,page);
     if(view->update_layer)return 13000u+4*view->update_layer+view->update_choice;
     /* The rail cursor is not document focus and cannot page its content. */
     if(view->settings_open && view->settings_page==UI_UPDATE_PAGE && !view->cache_page)
@@ -18664,7 +18675,7 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
         return 1;
     }
     unsigned elapsed = (unsigned)OSTicksToMilliseconds(now - transition_start);
-    unsigned duration = transition_local==CLOUD_ENTRANCE_TRANSITION?CLOUD_ENTRANCE_MS:
+    unsigned duration = transition_local==HELP_PAGE_TRANSITION?HELP_PAGE_MS:transition_local==CLOUD_ENTRANCE_TRANSITION?CLOUD_ENTRANCE_MS:
         transition_local==3 || transition_local==4 || transition_local==15 || transition_local==ROCKOLA_TRANSITION ? WS_SLIDE_MS :
         (transition_local==6||transition_local==2) ? GS_SLIDE_MS : (transition_local==12||transition_local==14||transition_local==17) ? GS_REVEAL_MS :
         transition_local==SEARCH_RESULTS_TRANSITION?SEARCH_RESULTS_MS:
@@ -18676,10 +18687,11 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
     }
     float t = (float)(duration - elapsed) / duration;
     int shift = (int)((transition_cards ? 86 : 34) * t * t * t);
-    if (!shift && transition_local!=2 && transition_local!=3 && transition_local!=4 && transition_local!=10 && transition_local!=5 && transition_local!=6 && transition_local!=7 && transition_local!=8 && transition_local!=9 && transition_local!=11 && transition_local!=12 && transition_local!=14 && transition_local!=15 && transition_local!=17 && transition_local!=ROCKOLA_TRANSITION && transition_local!=CLOUD_ENTRANCE_TRANSITION && transition_local!=SEARCH_RESULTS_TRANSITION) { music_scene_copy(renderer, texture, NULL, NULL); return 1; }
+    if (!shift && transition_local!=2 && transition_local!=3 && transition_local!=4 && transition_local!=10 && transition_local!=5 && transition_local!=6 && transition_local!=7 && transition_local!=8 && transition_local!=9 && transition_local!=11 && transition_local!=12 && transition_local!=14 && transition_local!=15 && transition_local!=17 && transition_local!=HELP_PAGE_TRANSITION && transition_local!=ROCKOLA_TRANSITION && transition_local!=CLOUD_ENTRANCE_TRANSITION && transition_local!=SEARCH_RESULTS_TRANSITION) { music_scene_copy(renderer, texture, NULL, NULL); return 1; }
     SDL_Rect zone = {transition_cards ? 94 : 0, transition_cards ? CAROUSEL_Y : transition_panel ? 115 : 84,
                      transition_cards ? 664 : WIDTH, transition_cards ? CAROUSEL_H : transition_panel ? 283 : HEIGHT - 84};
-    if(transition_local==SEARCH_RESULTS_TRANSITION)zone=(SDL_Rect){search_transition_zone.x,search_transition_zone.y,search_transition_zone.w,search_transition_zone.h};
+    if(transition_local==HELP_PAGE_TRANSITION)zone=(SDL_Rect){0,DOCK_TOP,WIDTH,HEIGHT-DOCK_TOP};
+    else if(transition_local==SEARCH_RESULTS_TRANSITION)zone=(SDL_Rect){search_transition_zone.x,search_transition_zone.y,search_transition_zone.w,search_transition_zone.h};
     else if(transition_local==10)zone=(SDL_Rect){0,70,WIDTH,HEIGHT-70};
     else if(transition_local==1)zone=(SDL_Rect){167,162,673,266};
     else if(transition_local==2){Rect f=pane_rect(compact_drawer,proto_save_feature);zone=(SDL_Rect){f.x,f.y,f.w,f.h};}
@@ -18808,7 +18820,7 @@ static unsigned copy_scene(SDL_Renderer *renderer, SDL_Texture *texture, SDL_Tex
     }
     if(transition_local==2 || transition_local==4 || transition_local==5 ||
        transition_local==7 || transition_local==8 || transition_local==10 || transition_local==11 ||
-       transition_local==SEARCH_RESULTS_TRANSITION) {
+       transition_local==SEARCH_RESULTS_TRANSITION || transition_local==HELP_PAGE_TRANSITION) {
         /* Keep the panels and text at native size throughout these transitions. */
         music_scene_copy(renderer,texture,NULL,NULL);
         SDL_BlendMode blend=SDL_BLENDMODE_NONE;
@@ -19458,7 +19470,7 @@ static void gpu_frame(const UiView *view, bool redraw)
     if(view->alerts_motion_since || view->now_playing || view->concentration.target.kind || view->setup.active || view->update_layer || ui_update_sheet(view) || update_view()->phase==UPDATE_READY){
         workspace_painted_ready=workspace_snapshot_valid=false;
         gallery_painted_safe=gallery_snapshot_valid=gallery_slide_pending=false;context_painted_ready=context_pending=false;
-        workspace_entry_pending=cloud_entry_pending=false;rockola_entry_pending=rockola_painted_valid=false;transition_start=0;
+        workspace_entry_pending=cloud_entry_pending=false;help_entry_pending=false;rockola_entry_pending=rockola_painted_valid=false;transition_start=0;
         /* Concentration keeps a single immutable backdrop and bounded atlas.
            No full CPU card/blur raster or texture upload during motion. */
         bool focus_accel=false;
@@ -19764,6 +19776,13 @@ static void gpu_frame(const UiView *view, bool redraw)
     redraw=ws_repaint(rockola_inflight,rockola_safe&&!rockola_changed,rockola_safe,visual_elapsed,WS_SLIDE_MS,redraw,&rockola_entry_pending);
     if(rockola_settled){transition_start=0;workspace_snapshot_valid=false;redraw=true;}
     if(rockola_changed)redraw=true;
+    const bool help_inflight=transition_start&&transition_local==HELP_PAGE_TRANSITION;
+    const bool help_safe=have_frame&&previous_texture&&!notch&&!warning_open&&!view->alerts_modal&&!view->offer_open&&!view->delete_dialog&&
+        !gpu_notch_started&&!gpu_dock_tab_started&&!gpu_dock_exit_started&&!layout_change&&!reset_output&&!(notch_options&NOTCH_REDUCE_MOTION);
+    /* No retargeting while FAQ controls are hidden. Retain both painted
+       endpoints and release only a coalesced update at the native endpoint. */
+    redraw=ws_repaint(help_inflight,help_safe&&same_route,help_safe,visual_elapsed,HELP_PAGE_MS,redraw,&help_entry_pending);
+    if(help_inflight&&(!help_safe||!same_route||visual_elapsed>=HELP_PAGE_MS)){transition_start=0;redraw=true;}
     if(redraw && view) {
         if(!sc_frame_only || warning_open || transfer_exit){sc_plane.valid=false;sc_card_clear(false);}
         dock_panel_valid=false;
@@ -19779,6 +19798,9 @@ static void gpu_frame(const UiView *view, bool redraw)
         const bool saved_preview_change=page==68+UI_SAVE_LAYOUT_PAGE && page==last_page &&
             rail_stable && focus/UI_SAVE_LAYOUT_EXAMPLES!=last_focus/UI_SAVE_LAYOUT_EXAMPLES && !view->queue_open;
         const bool credit_sections=page>=74&&page<=77&&last_page>=74&&last_page<=77&&page!=last_page&&!view->queue_open;
+        /* Keyboard and query commits use their own controlled transition; do
+           not animate focus moves or ordinary keystrokes. */
+        const bool help_move=cc_help_scene_changed(page,last_page,focus,last_focus);
         const bool credit_move=page==75 && page==last_page && !view->workspace_nav && !old_rail_focus &&
             !rail_motion.px && focus!=last_focus && !view->queue_open;
         const bool filter_slide=media_grid_page_id(page) && media_grid_page_id(last_page) && page!=last_page;
@@ -19802,10 +19824,11 @@ static void gpu_frame(const UiView *view, bool redraw)
         const bool can_transition=!warning_open && !view->alerts_modal && !gpu_notch_started && !gpu_dock_tab_started &&
             !gpu_dock_exit_started && !notch && have_frame && previous_texture && !context_edge &&
             !(notch_options&NOTCH_REDUCE_MOTION) && !layout_change && !workspace_settled;
-        bool wanted=can_transition && (search_changed||rockola_changed||context_move||filter_slide||regular_slide||cards||folder||film_move||film_reveal||film_chrome||player_chrome_change||saved_preview_change||media_page_move||saved_grid_move||credit_move);
-        /* Section change outranks any local page/focus rule. */
-        unsigned kind=search_changed?SEARCH_RESULTS_TRANSITION:rockola_changed?ROCKOLA_TRANSITION:cloud_entry?CLOUD_ENTRANCE_TRANSITION:section_changed&&regular_slide?3:credit_sections||credit_move?11:saved_preview_change?7:media_page_move?9:saved_grid_move?8:player_chrome_change?17:film_chrome?14:film_move?6:film_reveal?12:filter_slide?15:context_move?2:settings_slide?4:folder?15:cards&&page==3?5:regular_slide?3:0;
+        bool wanted=can_transition && (search_changed||rockola_changed||context_move||filter_slide||regular_slide||cards||folder||film_move||film_reveal||film_chrome||player_chrome_change||saved_preview_change||media_page_move||saved_grid_move||credit_move||help_move);
+        /* Explicit query resets/commits outrank FAQ category/page transitions. */
+        unsigned kind=search_changed?SEARCH_RESULTS_TRANSITION:rockola_changed?ROCKOLA_TRANSITION:cloud_entry?CLOUD_ENTRANCE_TRANSITION:help_move?HELP_PAGE_TRANSITION:section_changed&&regular_slide?3:credit_sections||credit_move?11:saved_preview_change?7:media_page_move?9:saved_grid_move?8:player_chrome_change?17:film_chrome?14:film_move?6:film_reveal?12:filter_slide?15:context_move?2:settings_slide?4:folder?15:cards&&page==3?5:regular_slide?3:0;
         const bool body_motion=kind==3||kind==4||kind==15||kind==CLOUD_ENTRANCE_TRANSITION;
+        if(kind==HELP_PAGE_TRANSITION&&!help_safe)wanted=false;
         if((body_motion&&(!workspace_safe||!workspace_same))||(interrupt&&!body_motion))wanted=false;
         if(wanted&&body_motion&&!workspace_transition_source(zone,interrupt))wanted=false;
         const bool rockola_motion=kind==ROCKOLA_TRANSITION;
@@ -19830,7 +19853,7 @@ static void gpu_frame(const UiView *view, bool redraw)
             }
             if(!body_motion&&!rockola_motion)workspace_snapshot_valid=false;
             if(!gallery_motion)gallery_snapshot_valid=false;
-            cloud_entry_started=kind==CLOUD_ENTRANCE_TRANSITION;workspace_entry_started=transition_local==3||transition_local==4||transition_local==15||gallery_motion||rockola_motion||kind==SEARCH_RESULTS_TRANSITION;
+            cloud_entry_started=kind==CLOUD_ENTRANCE_TRANSITION;workspace_entry_started=transition_local==3||transition_local==4||transition_local==15||gallery_motion||rockola_motion||kind==SEARCH_RESULTS_TRANSITION||kind==HELP_PAGE_TRANSITION;
             const bool forward=rockola_motion?view->rest_rockola:body_motion?(folder||ws_direction(workspace_painted_route,route,last_page,page)>0):
                 context_move?(context_painted_game!=view->game_selected?view->game_selected>context_painted_game:
                   !view->save_panel_backward):
@@ -19904,7 +19927,7 @@ static void gpu_frame(const UiView *view, bool redraw)
     const bool cloud_dissolving=transition_start&&transition_local==CLOUD_ENTRANCE_TRANSITION;
     const bool body_sliding=transition_start&&(transition_local==3||transition_local==4||transition_local==15);
     const bool gallery_moving=transition_start&&(transition_local==6||transition_local==12||transition_local==14||transition_local==17||transition_local==2);
-    const bool body_moving=cloud_dissolving||body_sliding||gallery_moving||ui_rockola_transition_active()||
+    const bool body_moving=cloud_dissolving||body_sliding||gallery_moving||ui_rockola_transition_active()||ui_help_transition_active()||
         (transition_start&&transition_local==SEARCH_RESULTS_TRANSITION);
     if(gallery_moving)gallery_presented_elapsed=(unsigned)OSTicksToMilliseconds(scene_now>=transition_start?scene_now-transition_start:0);
     if(body_moving)workspace_presented_elapsed=(unsigned)OSTicksToMilliseconds(scene_now>=transition_start?scene_now-transition_start:0);
