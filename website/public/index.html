@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CreamCloud · Tus partidas, donde las necesites.</title>
+  <meta name="description" content="Respalda partidas de Wii U, transfiérelas por red local a Android y Windows o guárdalas en tu Google Drive. Descargas oficiales y ayuda.">
+  <meta name="theme-color" content="#fbf6ed">
+  <link rel="canonical" href="https://creamcloud-516301.web.app/">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="https://creamcloud-516301.web.app/creamcloud.png">
+  <meta property="og:title" content="CreamCloud · Tus partidas, donde las necesites.">
+  <meta property="og:description" content="Tus guardados de Wii U en Android, Windows y Google Drive.">
+  <meta property="og:url" content="https://creamcloud-516301.web.app/">
+  <link rel="icon" type="image/png" href="/creamcloud.png">
+  <link rel="stylesheet" href="/site.css?v=3">
+  <meta name="google-site-verification" content="ngOo5GdHoc4MZz1rGb8ydfO0IOuwAksWVyPUdDzumis">
+  <script type="module" src="/site.mjs"></script>
+</head>
+<body class="home">
+<a class="skip" href="#contenido">Saltar al contenido</a>
+<header class="top"><div class="shell top-inner">
+  <a class="brand" href="/" aria-label="CreamCloud, inicio"><img src="/creamcloud.png" width="38" height="38" alt="">CreamCloud</a>
+  <nav aria-label="Navegación principal">
+    <a href="#funciones">Funciones</a>
+    <a href="#primeros-pasos">Primeros pasos</a>
+    <a href="#ayuda">Ayuda</a>
+    <a class="nav-link" href="#descargas">Descargas</a>
+  </nav>
+</div></header>
+<main id="contenido" class="shell">
+  <section class="hero" aria-labelledby="titulo">
+    <div class="hero-copy">
+      <p class="eyebrow">Wii U / Android / Windows</p>
+      <h1 id="titulo">Tus partidas,<br><em>donde las necesites.</em></h1>
+      <p class="hero-description">Respalda los guardados de tu Wii U, compártelos por red local y guárdalos en tu Google Drive cuando quieras.</p>
+      <div class="hero-actions">
+        <a class="button button-primary" href="#descargas">Ver descargas <span aria-hidden="true">↓</span></a>
+        <a class="button button-secondary" href="#primeros-pasos">Cómo empezar</a>
+      </div>
+      <p class="hero-caption">Homebrew independiente · Tus archivos, tus dispositivos.</p>
+    </div>
+    <div class="hero-visual" role="img" aria-label="Diagrama de las partidas de Wii U que se pueden guardar en Android, Windows o Google Drive.">
+      <div class="halo"></div>
+      <div class="illustration">
+        <div class="board-top"><img src="/creamcloud.png" width="40" height="40" alt=""><div><strong>Guardados</strong><small>Wii U</small></div></div>
+        <div class="route route-main"><span class="tile tile-save"><span class="glyph glyph-folder"></span></span><div><strong>Partidas y perfiles</strong><small>Archivos organizados por juego</small></div></div>
+        <div class="branches"><div><span class="tile tile-lan"><span class="glyph glyph-lan"></span></span><strong>Red local</strong><small>Android y Windows</small></div><div><span class="tile tile-cloud"><span class="glyph glyph-cloud"></span></span><strong>Google Drive</strong><small>Copia en tu cuenta</small></div></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="descargas" class="section" aria-labelledby="descargas-titulo">
+    <div class="section-heading"><div><p class="eyebrow">Descargas oficiales</p><h2 id="descargas-titulo">Elige tu dispositivo.</h2></div><a href="#historial" class="text-link">Historial de versiones ↓</a></div>
+    <p class="section-intro">Cada enlace de esta página procede del catálogo oficial firmado de CreamCloud. La versión disponible se comprueba por separado en cada plataforma.</p>
+    <div class="catalog-banner" data-state="loading" id="catalog-banner">
+      <span class="catalog-dot" aria-hidden="true"></span>
+      <p id="catalog-status" role="status" aria-live="polite">Comprobando el catálogo oficial…</p>
+      <button id="catalog-retry" class="button button-secondary" type="button" hidden>Volver a comprobar</button>
+    </div>
+    <div class="download-grid" id="download-cards" aria-label="Última versión por plataforma" aria-busy="true">
+      <article class="download-card"><div class="platform-head"><span class="platform-symbol wiiu-symbol" aria-hidden="true"><span></span></span><div><h3>Wii U</h3><p>Aroma · WUHB</p></div></div><p class="download-wait">Verificando versión…</p></article>
+      <article class="download-card"><div class="platform-head"><span class="platform-symbol android-symbol" aria-hidden="true"><span></span></span><div><h3>Android</h3><p>Android 8.0 o posterior · APK</p></div></div><p class="download-wait">Verificando versión…</p></article>
+      <article class="download-card"><div class="platform-head"><span class="platform-symbol windows-symbol" aria-hidden="true"><span></span></span><div><h3>Windows</h3><p>Escritorio · MSI</p></div></div><p class="download-wait">Verificando versión…</p></article>
+    </div>
+    <noscript><p class="catalog-failure">Activa JavaScript en un navegador compatible con Web Crypto para verificar el catálogo y habilitar las descargas.</p></noscript>
+    <p class="release-note">También puedes consultar el <a href="https://github.com/CubyCuboy/Cream-Cloud/releases">repositorio de publicaciones en GitHub</a>. Verifica siempre el archivo y su SHA-256 antes de instalarlo.</p>
+  </section>
+
+  <section id="funciones" class="section" aria-labelledby="funciones-titulo">
+    <p class="eyebrow">Funciones</p><h2 id="funciones-titulo">Tus guardados, a tu manera.</h2>
+    <div class="features">
+      <article class="feature"><span class="tile tile-save" aria-hidden="true"><span class="glyph glyph-folder"></span></span><h3>Respalda por perfil</h3><p>Elige qué juego y cuenta quieres respaldar. Revisa el origen, destino e historial específico de la partida antes de restaurarla en Wii U.</p></article>
+      <article class="feature"><span class="tile tile-lan" aria-hidden="true"><span class="glyph glyph-lan"></span></span><h3>Comparte por LAN</h3><p>Envía guardados, capturas y archivos directamente entre los dispositivos de tu red. Elige el destino y los perfiles de cada transferencia.</p></article>
+      <article class="feature"><span class="tile tile-cloud" aria-hidden="true"><span class="glyph glyph-cloud"></span></span><h3>Guarda una copia en Drive</h3><p>Vincula tu cuenta de Google opcionalmente y organiza respaldos y multimedia en tus propias carpetas de CreamCloud.</p></article>
+      <article class="feature"><span class="tile tile-save" aria-hidden="true"><span class="glyph glyph-folder"></span></span><h3>Revisa tus respaldos</h3><p>Consulta versiones, revisa el juego y la ubicación de guardado, y confirma el destino antes de sustituir una partida.</p></article>
+      <article class="feature"><span class="tile tile-lan" aria-hidden="true"><span class="glyph glyph-lan"></span></span><h3>Multimedia y archivos</h3><p>Organiza los archivos recibidos, las imágenes, las capturas y el contenido multimedia compatible desde tus dispositivos.</p></article>
+      <article class="feature"><span class="tile tile-cloud" aria-hidden="true"><span class="glyph glyph-cloud"></span></span><h3>A tu estilo</h3><p>Personaliza los colores y la apariencia. La versión Wii U incluye controles para GamePad y Wiimote, además de sus propios ajustes de interfaz.</p></article>
+    </div>
+  </section>
+
+  <section id="primeros-pasos" class="section start" aria-labelledby="pasos-titulo">
+    <div><p class="eyebrow">Primeros pasos</p><h2 id="pasos-titulo">De la consola a tu copia.</h2><p>Para transferir por LAN, conecta tus equipos a la misma red y abre CreamCloud en ambos. No necesitas vincular Google Drive para realizar una copia local.</p></div>
+    <ol><li><strong>Instala CreamCloud</strong><span>Usa el paquete de tu plataforma y sigue las indicaciones de instalación de abajo.</span></li><li><strong>Elige el guardado</strong><span>En Wii U, abre Guardados y selecciona el juego, almacenamiento y perfiles correspondientes.</span></li><li><strong>Elige el destino</strong><span>Haz una copia en la SD, selecciona un dispositivo por LAN o vincula Google Drive si quieres subir una copia.</span></li><li><strong>Revisa la recepción</strong><span>Abre el respaldo en el destino. Comprueba el juego, cuenta y ubicación antes de confirmar una restauración.</span></li></ol>
+  </section>
+
+  <section id="compatibilidad" class="section platforms" aria-labelledby="plataformas-titulo">
+    <p class="eyebrow">Compatibilidad e instalación</p><h2 id="plataformas-titulo">Tres plataformas, un mismo flujo.</h2>
+    <div class="features">
+      <article class="feature platform"><h3>Wii U</h3><p>Requiere el entorno homebrew Aroma. Copia el WUHB a <code>SD:/wiiu/apps/Cream_Cloud/Cream_Cloud.wuhb</code>. Si actualizas, conserva una copia de seguridad y sustituye el archivo instalado, sin crear un segundo acceso.</p></article>
+      <article class="feature platform"><h3>Android</h3><p>Android 8.0 o posterior. Abre el APK y confirma la instalación en los ajustes del sistema. Para actualizar sin desinstalar, el paquete debe tener la misma firma que la instalación existente.</p></article>
+      <article class="feature platform"><h3>Windows</h3><p>Abre el instalador MSI y sigue el asistente. Comprueba su SHA-256; el sistema puede mostrar una advertencia de editor no reconocido. No desactives las protecciones del equipo.</p></article>
+    </div>
+  </section>
+
+  <section id="ayuda" class="section" aria-labelledby="ayuda-titulo">
+    <p class="eyebrow">Ayuda y preguntas frecuentes</p><h2 id="ayuda-titulo">Antes de dar el siguiente paso.</h2>
+    <div class="faq">
+      <details><summary>¿Necesito una cuenta de Google?</summary><p>No. Las copias SD y las transferencias LAN son independientes. Google Drive es opcional y requiere autorización con tu propia cuenta.</p></details>
+      <details><summary>¿Por qué no aparece mi dispositivo por LAN?</summary><p>Comprueba que ambos dispositivos estén en la misma red, que CreamCloud esté abierto en ambos y que el servidor esté iniciado. Evita redes de invitados que aíslen los equipos. Revisa los permisos del cortafuegos sin desactivarlo.</p></details>
+      <details><summary>¿Puedo enviar partidas entre cuentas distintas?</summary><p>Revisa y selecciona de forma explícita la cuenta de origen y la de destino. La plataforma y el juego deben ser compatibles. No asumas que dos cuentas con el mismo identificador sean la misma persona. Conserva siempre una copia previa.</p></details>
+      <details><summary>¿Qué hago si una restauración o transferencia falla?</summary><p>No repitas una restauración encima del guardado original sin revisar el error. Conserva las copias, verifica el juego, la cuenta y el almacenamiento. Si necesitas ayuda, indica la plataforma, la versión, el mensaje de error y el paso en que ocurrió. No compartas claves, tokens ni datos de cuenta.</p></details>
+      <details><summary>¿Cómo sé cuál es la versión más reciente?</summary><p>Las descargas y el historial se obtienen del catálogo firmado. La web comprueba la identidad de la clave pública, la firma y el orden real de las versiones. Si esa validación falla, oculta los enlaces de paquetes para evitar mostrar una descarga no verificada. Las nuevas versiones solo aparecen cuando se publica su catálogo firmado.</p></details>
+      <details><summary>¿Qué datos se guardan en Google Drive?</summary><p>Tú eliges qué contenido envías. Consulta las condiciones y la <a href="/privacidad.html">política de privacidad</a> para conocer el acceso a Google Drive y cómo desvincularlo. Nunca compartas archivos privados de una cuenta con personas desconocidas.</p></details>
+      <details><summary>¿Cómo puedo solicitar ayuda o reportar un error?</summary><p>Consulta <a href="https://github.com/CubyCuboy/Cream-Cloud/issues">los problemas del proyecto en GitHub</a> o contacta por <a href="mailto:guillermo.242gfz@gmail.com">correo electrónico</a>. Añade una descripción y los pasos; omite información privada y credenciales.</p></details>
+    </div>
+  </section>
+  <section id="historial" class="section" aria-labelledby="historial-titulo">
+    <div class="section-heading"><div><p class="eyebrow">Registro de cambios</p><h2 id="historial-titulo">La evolución de CreamCloud.</h2></div><label class="history-filter">Plataforma <select id="history-filter" disabled><option value="all">Todas</option><option value="wiiu">Wii U</option><option value="android">Android</option><option value="windows">Windows</option></select></label></div>
+    <p class="section-intro" id="history-status" role="status">Las versiones y sus notas se mostrarán al verificar el catálogo.</p>
+    <div id="release-history" class="history-grid" aria-busy="true"></div>
+  </section>
+  <section class="section support" aria-labelledby="apoyo-titulo">
+    <div class="support-panel"><img src="/creamcloud.png" width="76" height="76" alt=""><div><p class="eyebrow">Un café para el proyecto</p><h2 id="apoyo-titulo">CreamCloud sigue creciendo.</h2><p>Si te resulta útil y quieres apoyar su desarrollo, puedes invitarle un café a su creador.</p></div><a class="button button-primary" href="https://ko-fi.com/cuby_cuboy_dev">Apoyar en Ko-fi <span aria-hidden="true">↗</span></a></div>
+  </section>
+</main>
+<footer class="footer"><div class="shell footer-inner">
+  <a class="brand" href="/"><img src="/creamcloud.png" width="32" height="32" alt="">CreamCloud</a>
+  <nav aria-label="Información y soporte"><a href="/privacidad.html">Privacidad</a><a href="/terminos.html">Términos</a><a href="https://github.com/CubyCuboy/Cream-Cloud">GitHub</a><a href="mailto:guillermo.242gfz@gmail.com">Contacto</a></nav>
+</div><div class="shell footer-note">Proyecto homebrew independiente. No afiliado a Nintendo, Google o Microsoft.</div></footer>
+</body>
+</html>

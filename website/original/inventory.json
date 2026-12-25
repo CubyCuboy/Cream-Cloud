@@ -1,0 +1,40 @@
+{
+  "index.html": {
+    "url": "https://creamcloud-516301.web.app/",
+    "bytes": 6297,
+    "sha256": "3868d512ba5ca59074ea2f155d467cdca147acd0e4d538d5296ceaf349891026",
+    "type": "text/html; charset=utf-8"
+  },
+  "privacidad.html": {
+    "url": "https://creamcloud-516301.web.app/privacidad.html",
+    "bytes": 4297,
+    "sha256": "c1c288734975acf78308d9cf45c0f316b28116f7d8408fd40e8693c144ab63b8",
+    "type": "text/html; charset=utf-8"
+  },
+  "terminos.html": {
+    "url": "https://creamcloud-516301.web.app/terminos.html",
+    "bytes": 2723,
+    "sha256": "3b32931f925a0909a225abb6f7065edd6b825174270457d0305ecd92f4abcbbd",
+    "type": "text/html; charset=utf-8"
+  },
+  "site.css": {
+    "url": "https://creamcloud-516301.web.app/site.css",
+    "bytes": 8298,
+    "sha256": "3d4d0c6a3ee01cef6f207ed3a40294bdb80d44239d117fefa018ae8daec45ee6",
+    "type": "text/css; charset=utf-8"
+  },
+  "creamcloud.png": {
+    "url": "https://creamcloud-516301.web.app/creamcloud.png",
+    "bytes": 71415,
+    "sha256": "c0fdb4e0540952526edbfeae96a030e74d6f1f930c31a57b04b89758f9fea05c",
+    "type": "image/png"
+  },
+  "robots.txt": {
+    "url": "https://creamcloud-516301.web.app/robots.txt",
+    "unavailable": "HTTP Error 404: Not Found"
+  },
+  "sitemap.xml": {
+    "url": "https://creamcloud-516301.web.app/sitemap.xml",
+    "unavailable": "HTTP Error 404: Not Found"
+  }
+}
