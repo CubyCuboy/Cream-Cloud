@@ -1117,6 +1117,11 @@ static void shelf_reset(bool destroy)
 }
 static bool upload_scene_part(const SDL_Rect *area,const uint32_t *start)
 {
+    /* Out-of-band writes (modal backdrops, transition endpoints and retained
+       rows) replace real GPU pixels without updating the shelf's CPU mirror.
+       Invalidate before upload: TV may succeed even when DRC reports failure. */
+    for(unsigned i=0;i<2;++i)if(shelf_scene[i].tv==texture ||
+        (pad_texture&&shelf_scene[i].pad==pad_texture))shelf_scene[i].valid=false;
     return music_scene_upload_part(area,start);
 }
 static void update_scene_saved(bool saved)
@@ -1124,7 +1129,6 @@ static void update_scene_saved(bool saved)
     int slot=-1;
     for(unsigned i=0;i<2;++i)if(shelf_scene[i].tv==texture && shelf_scene[i].pad==pad_texture){slot=(int)i;break;}
     if(!saved){
-        if(slot>=0)shelf_scene[slot].valid=false;
         (void)upload_scene_part(NULL,canvas);return;
     }
     if(slot<0){
@@ -1155,13 +1159,13 @@ static void update_scene_saved(bool saved)
             for(unsigned i=0;i<n && ok;++i){
                 SDL_Rect r={0,(int)bands[i].first,WIDTH,(int)bands[i].count};
                 const size_t offset=(size_t)r.y*WIDTH;
-                ok=upload_scene_part(&r,canvas+offset);
+                ok=music_scene_upload_part(&r,canvas+offset);
                 if(ok)memcpy(prev+offset,canvas+offset,(size_t)r.h*WIDTH*sizeof(uint32_t));
             }
             if(ok)return;
         }
     }
-    ok=upload_scene_part(NULL,canvas);shelf_scene[slot].valid=ok;
+    ok=music_scene_upload_part(NULL,canvas);shelf_scene[slot].valid=ok;
     if(ok)memcpy(prev,canvas,sizeof(canvas));
 }
 static void update_scene(void){update_scene_saved(false);}
@@ -8350,10 +8354,7 @@ static bool update_motion_partial(const UiView *v){
             if(!upload_scene_part(&band,canvas+(size_t)r.y*WIDTH+r.x))full_upload=true;
         }
     }
-    if(renderer){
-        if(full_upload)update_scene();
-        for(unsigned i=0;i<2;++i)if(shelf_scene[i].tv==texture)shelf_scene[i].valid=false;
-    }
+    if(renderer&&full_upload)update_scene();
     return true;
 }
 static void update_motion_presented(const UiView *v){
@@ -17996,6 +17997,18 @@ static bool present_online_modal(const UiView *view,bool redraw)
     have_frame=true;last_present=last_tv_present=OSGetSystemTime();return true;
 }
 
+/* A finished focus flight is not a reusable page-transition endpoint. Mark
+   the first post-modal frame as a fresh scene, even on an animation-only
+   tick. Do not reset navigation/scroll position, or the flight while open. */
+static bool discard_closed_focus_frame(const UiView *view)
+{
+    if(focus_blur_owner!=1||view->concentration.target.kind)return false;
+    ui_modal_cached_blur(0);
+    have_frame=false;
+    sc_frame_only=false;
+    return true;
+}
+
 static void draw_frame(const UiView *view, bool redraw)
 {
     OSTime start = OSGetSystemTime();
@@ -18011,6 +18024,7 @@ static void draw_frame(const UiView *view, bool redraw)
         have_frame = false;
         redraw = true;
     }
+    if(discard_closed_focus_frame(view))redraw=true;
     if(present_online_modal(view,redraw))return;
     if(view->alerts_motion_since || view->now_playing || view->concentration.target.kind || view->setup.active || view->update_layer || ui_update_sheet(view) || update_view()->phase==UPDATE_READY){
         transition_start=0;
@@ -18822,7 +18836,6 @@ static bool workspace_transition_source(WsRect zone,bool interrupted)
         /* Source includes fixed chrome too; a rapid reversal must retain the
            exact scan-out rather than the latest logical endpoint's strip. */
         bool ok=upload_scene_part(NULL,workspace_previous);
-        for(unsigned i=0;i<2;++i)if(shelf_scene[i].tv==texture)shelf_scene[i].valid=false;
         if(!ok){workspace_snapshot_valid=false;return false;}
     }else memcpy(workspace_previous,canvas,sizeof(canvas));
     workspace_transition_zone=zone;workspace_snapshot_valid=true;
@@ -18838,7 +18851,6 @@ static bool player_chrome_source(bool interrupted)
         for(unsigned i=0;i<sizeof(player_chrome_bands)/sizeof(player_chrome_bands[0]);++i)
             ws_freeze_dissolve(workspace_previous,canvas,WIDTH,player_chrome_bands[i],gs_reveal_alpha(gallery_presented_elapsed));
         bool ok=upload_scene_part(NULL,workspace_previous);
-        for(unsigned i=0;i<2;++i)if(shelf_scene[i].tv==texture)shelf_scene[i].valid=false;
         if(!ok)return false;
     }else memcpy(workspace_previous,canvas,sizeof(canvas));
     workspace_snapshot_valid=false;gallery_snapshot_valid=true;
@@ -18865,7 +18877,6 @@ static bool gallery_transition_source(WsRect zone,bool interrupted)
             else {memcpy(dst,src,(size_t)from.x*4u);memcpy(dst+from.x+from.w,src+from.x+from.w,(size_t)(WIDTH-from.x-from.w)*4u);}
         }
         bool ok=upload_scene_part(NULL,workspace_previous);
-        for(unsigned i=0;i<2;++i)if(shelf_scene[i].tv==texture)shelf_scene[i].valid=false;
         if(!ok){gallery_snapshot_valid=false;return false;}
     }else memcpy(workspace_previous,canvas,sizeof(canvas));
     workspace_snapshot_valid=false;
@@ -19404,6 +19415,7 @@ static void gpu_frame(const UiView *view, bool redraw)
         redraw=true;
     }
     last_layout=(int)compact_drawer;last_sim=view->notch_demo;
+    if(discard_closed_focus_frame(view))redraw=true;
     if(present_online_modal(view,redraw))return;
     if(view->alerts_motion_since || view->now_playing || view->concentration.target.kind || view->setup.active || view->update_layer || ui_update_sheet(view) || update_view()->phase==UPDATE_READY){
         workspace_painted_ready=workspace_snapshot_valid=false;
@@ -19808,7 +19820,6 @@ static void gpu_frame(const UiView *view, bool redraw)
                no full-canvas diff, no stale shelf mirror after a partial update. */
             Rect r=scroll_tile.r;SDL_Rect band={0,r.y,WIDTH,r.h};
             if(!upload_scene_part(&band,canvas+(size_t)r.y*WIDTH))(void)upload_scene_part(NULL,canvas);
-            for(unsigned i=0;i<2;++i)if(shelf_scene[i].tv==texture)shelf_scene[i].valid=false;
         }else update_scene_saved(!workspace_entry_started&&(page==3 || page==4 || page==11 || page==12 || sc_frame_only));
         music_scene_changed();
         scroll_upload_us=(unsigned)OSTicksToMicroseconds(OSGetSystemTime()-upload_begin);
