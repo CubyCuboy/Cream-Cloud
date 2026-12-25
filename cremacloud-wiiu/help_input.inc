@@ -1,17 +1,18 @@
-/* About opens explicitly read-only destinations. FAQ consumes its own actions
+/* Settings opens the standalone FAQ; About opens only the support page. FAQ consumes its own actions
  * before generic settings can interpret search keys as preference changes. */
 if(view.settings_open&&!view.cache_page&&!view.queue_open&&!view.offer_open&&!view.delete_dialog&&
    !view.alerts_modal&&!view.workspace_nav&&!view.setup.active&&(buttons||hit!=UI_NONE)){
-    if(view.settings_page==7&&(hit==UI_HELP_OPEN||hit==UI_SUPPORT_OPEN||
-        ((buttons&VPAD_BUTTON_A)&&hit==UI_NONE))){
-        const bool support=hit==UI_SUPPORT_OPEN||(hit!=UI_HELP_OPEN&&view.settings_selected==1);
+    const bool faq=!view.settings_page&&(hit==UI_HELP_SETTINGS_TILE||
+        ((buttons&VPAD_BUTTON_A)&&hit==UI_NONE&&view.settings_selected==UI_HELP_SETTINGS_TILE));
+    const bool support=view.settings_page==7&&(hit==UI_SUPPORT_OPEN||((buttons&VPAD_BUTTON_A)&&hit==UI_NONE));
+    if(faq||support){
         view.settings_page=support?UI_SUPPORT_PAGE:UI_HELP_PAGE;
         view.help=(CcHelpState){0};view.workspace_nav=false;
         view.settings_notice[0]=0;audio_play(SOUND_OPEN);dirty=true;
         buttons=0;hit=UI_NONE;
     }else if(view.settings_page==UI_SUPPORT_PAGE){
         if(hit==UI_BACK||(buttons&VPAD_BUTTON_B)){
-            view.settings_page=7;view.settings_selected=1;audio_play(SOUND_BACK);dirty=true;
+            view.settings_page=7;view.settings_selected=0;audio_play(SOUND_BACK);dirty=true;
         }
         buttons=0;hit=UI_NONE;
     }else if(view.settings_page==UI_HELP_PAGE){
@@ -37,7 +38,7 @@ if(view.settings_open&&!view.cache_page&&!view.queue_open&&!view.offer_open&&!vi
             }
         }else if(back){
             if(help->article){help->article=0;help->step_page=0;}
-            else {view.settings_page=7;view.settings_selected=0;}
+            else {view.settings_page=0;view.settings_selected=UI_HELP_SETTINGS_TILE;}
             audio_play(SOUND_BACK);dirty=true;
         }else{
             unsigned matches[CC_HELP_ARTICLES];unsigned count=cc_help_results(help,matches);

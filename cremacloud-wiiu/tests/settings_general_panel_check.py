@@ -45,8 +45,8 @@ const UpdateView *update_view(void){return &u;}
 const char *update_legacy_backup_name(void){return legacy?"Cream_Cloud.old":"";}
 bool update_recovery_available(void){return recover;}
 """
-helpers='\n'.join([line(header,'enum { UI_INPUT_SETTINGS_PAGE'),line(header,'enum { UI_LANGUAGE_PAGE'),'enum {UI_DEBUG_SETTINGS_TILE=11,UI_SETUP_SETTINGS_TILE=12};',line(header,'enum { UI_UPDATE_PAGE'),
-    line(ui,'static Rect settings_document_row'),block('enum { SETTINGS_DOC_TOP=','int ui_update_primary('),
+helpers='\n'.join([line(header,'enum { UI_INPUT_SETTINGS_PAGE'),line(header,'enum { UI_LANGUAGE_PAGE'),line(header,'enum { UI_SUPPORT_PAGE'),'enum {UI_DEBUG_SETTINGS_TILE=11,UI_SETUP_SETTINGS_TILE=12};',line(header,'enum { UI_UPDATE_PAGE'),
+    line(ui,'static const Rect settings_help'),line(ui,'static Rect settings_document_row'),block('enum { SETTINGS_DOC_TOP=','int ui_update_primary('),
     block('static const unsigned proto_settings_order','static Rect controller_tile'),
     block('static Rect up_action_rect(', 'static const Rect drop_no_box=')])
 test=r"""
@@ -76,7 +76,13 @@ int main(void){
     }
     assert(found==((1u<<13)-1u)-(1u<<10)); /* movements not a root tile */
     for(unsigned action=0;action<13;++action)assert(ui_settings_root_action(action)==(action!=10));
-    assert(!ui_settings_root_action(13)&&ui_settings_root_action(UI_SETUP_SETTINGS_TILE));
+    assert(ui_settings_root_action(UI_HELP_SETTINGS_TILE)&&!ui_settings_root_action(14)&&ui_settings_root_action(UI_SETUP_SETTINGS_TILE));
+    assert(!overlap(settings_help,p)&&settings_help.x>=p.x&&settings_help.x+settings_help.w<=p.x+p.w);
+    UiView faq={.settings_selected=UI_HELP_SETTINGS_TILE,.settings_top=23};
+    assert(settings_top(&faq)==23);settings_visible_focus(&faq,90);
+    assert(faq.settings_selected==UI_HELP_SETTINGS_TILE&&faq.settings_top==90);
+    for(unsigned scroll=0;scroll<=SETTINGS_DOC_RANGE;scroll++)
+        assert(settings_root_hit(settings_help.x+5,settings_help.y+5,scroll)==UI_HELP_SETTINGS_TILE);
     /* ID 12 must be accepted even with exactly 12 root tiles, rather than
        keeping the previously focused Debug action (ID 11). */
     UiView entry={.settings_selected=UI_DEBUG_SETTINGS_TILE};
@@ -125,4 +131,4 @@ with tempfile.TemporaryDirectory() as d:
     exe='check.exe' if os.name=='nt' else 'check'
     cmd=['cl','/nologo','/utf-8','/std:c11','/I'+str(root),'check.c'] if shutil.which('cl') else ['cc','-std=c11','-I',str(root),'check.c','-o',exe]
     subprocess.run(cmd,cwd=p,check=True);subprocess.run([str(p/exe)],cwd=p,check=True)
-print('General settings: 12 real actions, 3 sections, every pixel scroll position and focus/hit target in both navigation widths; diagnostics and sealed recovery confirmation passed.')
+print('General settings: 12 scroll actions plus the fixed FAQ entry, 3 sections, every pixel scroll position and focus/hit target in both navigation widths; diagnostics and sealed recovery confirmation passed.')

@@ -5,8 +5,12 @@ root=Path(__file__).resolve().parents[1]
 u=(root/'ui.c').read_text('utf8'); main=(root/'main.c').read_text('utf8'); doc=(root/'help_ui.inc').read_text('utf8')
 input_code=(root/'help_input.inc').read_text('utf8')
 assert '#include "help_ui.inc"' in u and '#include "help_input.inc"' in main
-assert 'draw_source_qr(563,139,229,CC_HELP_URL)' in doc
-assert 'fit_label(70,379,711,2,ink,CC_HELP_URL)' in doc
+assert 'draw_source_qr(548,163,229,CC_HELP_URL)' in doc
+assert 'fit_label(235,445,566,2,ink,CC_HELP_URL)' in doc
+assert 'brand_cup_cpu(cup,' in doc and 'CC_TX_HELP_SUPPORT_FREE' in doc
+assert 'if(!page)help_button(settings_help,CC_TX_HELP_TITLE' in u and 'if(contains(settings_help,x,y))return UI_HELP_SETTINGS_TILE;' in u
+assert 'about_help' not in u and 'UI_HELP_OPEN' not in input_code
+assert 'if(page==0&&current==UI_HELP_SETTINGS_TILE)' in u
 assert 'UI_SUPPORT_PAGE||view->settings_page==UI_HELP_PAGE))return -1;' in u
 assert 'if(!view->cache_page&&(view->settings_page==UI_SUPPORT_PAGE||view->settings_page==UI_HELP_PAGE))return help_touch' in u
 assert 'view.settings_page!=UI_HELP_PAGE && view.settings_page!=UI_SUPPORT_PAGE' in main
@@ -14,24 +18,35 @@ assert '(view.settings_page==UI_HELP_PAGE&&view.help.keyboard)' in main
 assert 'draw_help(view);return;' in u
 assert 'if(s->keyboard){draw_search(v);return;}' in doc
 assert 'faq?view->help.draft:' in u and 'faq ? sizeof(view->help.draft)' in u
-# Every localized guide has nonempty title and four instructions, no
-# format-bearing step strings. The font at 16 pt has abundant width over
-# two 128-pixel panels; test conservative per-line width and height.
+# All 147 instructions stay readable. Conservatively model 11 pixels per
+# character at 16 pt and break long URLs at the same width as cloud_line.
 entries={}
 for line in (root/'localization_catalog.inc').read_text('utf8').splitlines()[1:]:
     m=re.fullmatch(r'CC_ITEM\((\w+), (\d+), (.*)\)',line)
     entries[m.group(1)]=json.loads('['+m.group(3)+']')
-for i in range(15):
-    for j in range(4):
+steps={i:len([k for k in entries if k.startswith(f'CC_TX_HELP_A{i}_STEP')]) for i in range(20)}
+assert sum(steps.values())==147 and min(steps.values())>=7 and max(steps.values())==10
+for i,n in steps.items():
+    for j in range(n):
         for s in entries[f'CC_TX_HELP_A{i}_STEP{j}']:
-            assert 24<=len(s)<=230 and '%' not in s
-            # Treat every non-space character as 11px, more than average at 16pt.
+            assert 24<=len(s)<=300 and '%' not in s
+            # Split on word boundaries, breaking an unusually long URL if needed.
             lines=1;width=0
             for word in s.split():
                 n=len(word)*11
                 if width+n+(11 if width else 0)>690:lines+=1;width=0
+                while n>690:lines+=1;n-=690
                 width+=n+(11 if width else 0)
-            assert lines<=4,(i,j,lines,s)
+            assert lines<=5,(i,j,lines,s)
+# Docs match actual local parser/device authorization, not a desktop/Web flow.
+drive=(root/'drive.c').read_text('utf8'); paths=(root/'cream_paths.h').read_text('utf8'); readme=(root/'README.md').read_text('utf8')
+assert '"/creamcloud-wiiu-oauth.json"' in drive and 'CREAM_CONFIG_DIR' in drive
+assert '#define CREAM_APP_DIR "/wiiu/apps/Cream_Cloud"' in paths and '#define CREAM_CONFIG_DIR CREAM_APP_DIR "/confi"' in paths
+assert '"installed"' in drive and '"client_id"' in drive and '"client_secret"' in drive
+assert 'https://oauth2.googleapis.com/device/code' in drive and 'googleapis.com%%2Fauth%%2Fdrive.file' in drive
+assert 'SD:/wiiu/apps/Cream_Cloud/confi/creamcloud-wiiu-oauth.json' in readme and 'limited-input-device' in readme
+assert 'TVs and Limited Input devices' in readme and 'myaccount.google.com/connections' in readme
+
 
 def cut(s,a,b):
     i=s.index(a);return s[i:s.index(b,i+len(a))]
@@ -62,7 +77,7 @@ static bool contains(Rect r,int x,int y){return x>=r.x&&x<r.x+r.w&&y>=r.y&&y<r.y
 enum{WIDTH=854,HEIGHT=480};
 static const Rect saved_button={36,408,177,44};
 enum{UI_KEY_LAYER=26,UI_KEY_SHIFT,UI_KEY_ERASE,UI_KEY_SPACE,UI_KEY_SUBMIT,UI_KEY_CLOSE,UI_KEY_COUNT};
-enum{UI_SUPPORT_PAGE=23,UI_HELP_PAGE=24,UI_NONE=-4,UI_BACK=-8,UI_SUPPORT_OPEN=-580,UI_HELP_OPEN=-581,
+enum{UI_SUPPORT_PAGE=23,UI_HELP_PAGE=24,UI_HELP_SETTINGS_TILE=13,UI_NONE=-4,UI_BACK=-8,UI_SUPPORT_OPEN=-580,UI_HELP_OPEN=-581,
  UI_HELP_SEARCH=-582,UI_HELP_CAT_PREV=-583,UI_HELP_CAT_NEXT=-584,UI_HELP_PREV=-585,UI_HELP_NEXT=-586,UI_HELP_ROW0=-590};
 enum{VPAD_BUTTON_UP=1,VPAD_BUTTON_DOWN=2,VPAD_BUTTON_LEFT=4,VPAD_BUTTON_RIGHT=8,VPAD_BUTTON_A=16,
  VPAD_BUTTON_B=32,VPAD_BUTTON_X=64,VPAD_BUTTON_Y=128,VPAD_BUTTON_PLUS=256,VPAD_BUTTON_STICK_R=512};
@@ -94,14 +109,30 @@ int main(void){
  uint8_t data[qrcodegen_BUFFER_LEN_MAX],scratch[qrcodegen_BUFFER_LEN_MAX];
  assert(qrcodegen_encodeText(CC_HELP_URL,scratch,data,qrcodegen_Ecc_MEDIUM,qrcodegen_VERSION_MIN,qrcodegen_VERSION_MAX,qrcodegen_Mask_AUTO,true));
  int size=qrcodegen_getSize(data),scale=229/(size+8),width=(size+8)*scale;
- assert(scale>=4&&563+width<=802&&139+width<369&&width<=229);
+ assert(scale>=4&&548+width<=802&&163+width<397&&width<=229);
  CcHelpState s={0};unsigned ids[CC_HELP_ARTICLES];assert(cc_help_results(&s,ids)==CC_HELP_ARTICLES);
- for(unsigned i=0;i<CC_HELP_ARTICLES;i++)assert(ids[i]==i);
+ for(unsigned i=0;i<CC_HELP_ARTICLES;i++)assert(ids[i]==cc_help_order[i]);
+ unsigned cached[CC_HELP_ARTICLES];assert(cc_help_results(&s,cached)==CC_HELP_ARTICLES&&!memcmp(cached,ids,sizeof(ids)));
+ assert(ids[0]==15&&ids[1]==16&&ids[2]==0);
  strcpy(s.query,"conexion LAN");assert(found(&s,6));
  strcpy(s.query,"papelera 403");assert(found(&s,1)&&!found(&s,0));
  strcpy(s.query,"PERFIL RESTAURACION");assert(found(&s,4));
  strcpy(s.query,"vinculár google");assert(found(&s,0));
  strcpy(s.query,"rollback");assert(found(&s,12));
+ strcpy(s.query,"google auth test users");assert(found(&s,15));
+ strcpy(s.query,"json confi sd");assert(found(&s,16));
+ strcpy(s.query,"invalid grant 403");assert(found(&s,17));
+ strcpy(s.query,"revocar acceso");assert(found(&s,18));
+ strcpy(s.query,"copiar entre cuentas");assert(found(&s,19));
+ for(unsigned i=1;i<=CC_HELP_ARTICLES;i++){
+    s.article=i;s.step_page=0;
+    unsigned n=cc_help_step_count(i);assert(n>=7&&n<=CC_HELP_MAX_STEPS);
+    const unsigned pages=cc_help_step_pages(i);assert(pages==(n+1)/2);
+    for(unsigned j=1;j<pages;j++)assert(cc_help_turn(&s,0,1)&&s.step_page==j);
+    assert(!cc_help_turn(&s,0,1));while(s.step_page)assert(cc_help_turn(&s,0,-1));
+    assert(!cc_help_turn(&s,0,-1));
+ }
+ s.article=0;
  strcpy(s.query,"unknown-xyz-987");assert(!cc_help_results(&s,ids));
  s=(CcHelpState){.category=6};assert(cc_help_results(&s,ids)==1&&ids[0]==10);
  strcpy(s.query,"google");assert(!cc_help_results(&s,ids));
@@ -111,15 +142,19 @@ int main(void){
  view.settings_open=true;view.settings_page=7;
  assert(dispatch(0,UI_SUPPORT_OPEN)&&view.settings_page==UI_SUPPORT_PAGE);
  assert(help_touch(&view,610,200)==UI_NONE);assert(help_touch(&view,450,389)==UI_NONE);
- assert(click(help_back)&&view.settings_page==7&&view.settings_selected==1);
- assert(dispatch(0,UI_HELP_OPEN)&&view.settings_page==UI_HELP_PAGE);
+ assert(click(help_back)&&view.settings_page==7&&view.settings_selected==0);
+ assert(!dispatch(0,UI_HELP_OPEN)); /* no FAQ in About */
+ view.settings_page=0;view.settings_selected=UI_HELP_SETTINGS_TILE;
+ assert(dispatch(VPAD_BUTTON_A,UI_NONE)&&view.settings_page==UI_HELP_PAGE);
  assert(view.help.focus==0&&view.help.page==0);
  assert(dispatch(VPAD_BUTTON_DOWN,UI_NONE)&&view.help.focus==1);
  assert(dispatch(VPAD_BUTTON_RIGHT,UI_NONE)&&view.help.category==1);
  assert(dispatch(VPAD_BUTTON_DOWN,UI_NONE)&&view.help.focus==2);
- assert(dispatch(VPAD_BUTTON_A,UI_NONE)&&view.help.article==1);
+ assert(dispatch(VPAD_BUTTON_A,UI_NONE)&&view.help.article==16);
  assert(help_touch(&view,help_page_prev.x+10,help_page_prev.y+10)==UI_NONE);
  assert(click(help_page_next)&&view.help.step_page==1);
+ assert(click(help_page_next)&&view.help.step_page==2);
+ assert(click(help_page_next)&&view.help.step_page==3);
  assert(help_touch(&view,help_page_next.x+10,help_page_next.y+10)==UI_NONE);
  assert(dispatch(VPAD_BUTTON_B,UI_NONE)&&!view.help.article&&view.help.focus==2&&view.help.category==1);
  assert(click(help_search)&&view.help.keyboard);
@@ -133,12 +168,15 @@ int main(void){
  /* Reset search by selecting real keyboard erases and accepting blank. */
  assert(click(help_search));assert(dispatch(VPAD_BUTTON_B,UI_NONE));assert(dispatch(VPAD_BUTTON_B,UI_NONE));
  assert(dispatch(VPAD_BUTTON_PLUS,UI_NONE)&&!view.help.query[0]);
- assert(click(help_page_next)&&view.help.page==1);assert(click(help_page_next)&&view.help.page==2);assert(click(help_page_next)&&view.help.page==3);
+ assert(click(help_page_next)&&view.help.page==1);assert(click(help_page_next)&&view.help.page==2);assert(click(help_page_next)&&view.help.page==3);assert(click(help_page_next)&&view.help.page==4);
  assert(help_touch(&view,help_page_next.x+10,help_page_next.y+10)==UI_NONE);
- assert(help_touch(&view,help_row(3).x+10,help_row(3).y+10)==UI_NONE); /* only last three rows */
- assert(click(help_row(2))&&view.help.article==15);assert(dispatch(VPAD_BUTTON_B,UI_NONE)&&view.help.page==3);
- assert(dispatch(VPAD_BUTTON_B,UI_NONE)&&view.settings_page==7);
- puts("Help: 15 bilingual guides, accent/token search, real keyboard, page/row limits, About/Back and valid QR.");
+ assert(click(help_row(3))&&view.help.article==15);assert(dispatch(VPAD_BUTTON_B,UI_NONE)&&view.help.page==4);
+ /* Category Cloud has five guides, so last page has only one actual hit. */
+ view.help.category=1;view.help.page=0;view.help.focus=1;assert(click(help_page_next));
+ assert(help_touch(&view,help_row(1).x+10,help_row(1).y+10)==UI_NONE);
+ assert(dispatch(VPAD_BUTTON_B,UI_NONE)&&view.settings_page==0&&view.settings_selected==UI_HELP_SETTINGS_TILE);
+ assert(dispatch(0,UI_HELP_SETTINGS_TILE)&&view.settings_page==UI_HELP_PAGE);
+ puts("Help: 20 bilingual guides, 147 detailed steps, OAuth-specific search, caching, variable paging, independent keyboard, Settings/Back and valid QR.");
 }
 '''
 with tempfile.TemporaryDirectory() as td:

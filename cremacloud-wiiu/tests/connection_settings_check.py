@@ -45,7 +45,7 @@ const SpeedView *speed_view(void){return &speed;}
 static bool disjoint(Rect a,Rect b){return a.x+a.w<=b.x||b.x+b.w<=a.x||a.y+a.h<=b.y||b.y+b.h<=a.y;}
 static void view_area(Rect a){assert(a.x>=166&&a.y>=136&&a.x+a.w<=854&&a.y+a.h<=480);}
 """ + "\n".join(
-    [line(header,"enum { UI_INPUT_SETTINGS_PAGE"),line(header,"enum { UI_LANGUAGE_PAGE"), "enum {UI_DEBUG_SETTINGS_TILE=11,UI_SETUP_SETTINGS_TILE=12};",line(header,"enum { UI_UPDATE_PAGE"),line(header,"enum { UI_NOTCH_PREVIEW_PAGE"),
+    [line(header,"enum { UI_INPUT_SETTINGS_PAGE"),line(header,"enum { UI_LANGUAGE_PAGE"),line(header,"enum { UI_SUPPORT_PAGE"), "enum {UI_DEBUG_SETTINGS_TILE=11,UI_SETUP_SETTINGS_TILE=12};",line(header,"enum { UI_UPDATE_PAGE"),line(header,"enum { UI_NOTCH_PREVIEW_PAGE"),
      line(ui,"static const Rect proto_settings_back"),line(ui,"static const unsigned proto_settings_order"),
      cut(ui,"enum { CACHE_DOC_H=", "static const Rect cache_detail_action"),layout,function(ui,"static size_t visible_start"),function(ui,"static size_t privacy_first"),
      function(ui,"static size_t privacy_count"),function(ui,"static int connection_settings_touch"),function(ui,"size_t ui_settings_move")]

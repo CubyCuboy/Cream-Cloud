@@ -2398,7 +2398,8 @@ static const Rect proto_settings_back={168,442,101,32};
 #include "online_export_layout.h"
 static const Rect about_back={168,442,101,32},about_next={533,442,305,32};
 static const Rect about_qr={683,187,143,143},about_link={182,370,486,40};
-static const Rect about_help={280,442,176,32},about_support={466,442,172,32},about_advance={648,442,190,32};
+static const Rect about_support={282,442,235,32};
+static const Rect settings_help={558,84,280,46};
 static const Rect credit_prev={182,342,156,38},credit_next={348,342,156,38},credit_qr={685,174,138,138};
 
 #include "setup_layout.h"
@@ -2557,6 +2558,7 @@ static const Rect demo_tab_prev={292,439,145,34},demo_tab_next={444,439,145,34},
 static const unsigned proto_settings_order[]={0,6,2,UI_INPUT_SETTINGS_TILE,3,1,4,UI_UPDATE_SETTINGS_TILE,UI_LANGUAGE_SETTINGS_TILE,5,UI_DEBUG_SETTINGS_TILE,UI_SETUP_SETTINGS_TILE};
 enum { SETTINGS_TILES=sizeof(proto_settings_order)/sizeof(*proto_settings_order) };
 bool ui_settings_root_action(size_t id){
+    if(id==UI_HELP_SETTINGS_TILE)return true;
     for(unsigned i=0;i<SETTINGS_TILES;++i)if(proto_settings_order[i]==id)return true;
     return false;
 }
@@ -2573,8 +2575,9 @@ static bool settings_tile_visible(unsigned slot,unsigned pos){
 }
 static unsigned settings_top(const UiView *v)
 {
-    const Rect r=proto_settings_tile(settings_slot(v->settings_selected));
     unsigned pos=settings_limit(v->settings_top);
+    if(v->settings_selected==UI_HELP_SETTINGS_TILE)return pos; /* fixed header, not a scroll row */
+    const Rect r=proto_settings_tile(settings_slot(v->settings_selected));
     if(r.y<SETTINGS_DOC_TOP+(int)pos)return settings_limit((unsigned)(r.y-SETTINGS_DOC_TOP));
     if(r.y+r.h>SETTINGS_DOC_TOP+(int)pos+SETTINGS_DOC_H)return settings_limit((unsigned)(r.y+r.h-SETTINGS_DOC_TOP-SETTINGS_DOC_H));
     return pos;
@@ -2582,6 +2585,7 @@ static unsigned settings_top(const UiView *v)
 static void settings_visible_focus(UiView *v,unsigned pos)
 {
     pos=settings_limit(pos);v->settings_top=pos;
+    if(v->settings_selected==UI_HELP_SETTINGS_TILE)return;
     const unsigned slot=settings_slot(v->settings_selected);
     if(settings_tile_visible(slot,pos))return;
     unsigned best=SETTINGS_TILES;
@@ -2604,6 +2608,7 @@ void ui_settings_scroll(UiView *v,int direction)
 void ui_settings_reveal(UiView *v){v->settings_top=settings_top(v);}
 static int settings_root_hit(int x,int y,unsigned pos)
 {
+    if(contains(settings_help,x,y))return UI_HELP_SETTINGS_TILE;
     if(!contains(settings_root_viewport(),x,y))return UI_NONE;
     for(unsigned i=0;i<SETTINGS_TILES;i++){
         Rect r=settings_document_row(proto_settings_tile(i),(int)pos);
@@ -2649,6 +2654,8 @@ static size_t controls_move(size_t current,int dx,int dy){
 }
 size_t ui_settings_move(unsigned page,size_t current,int dx,int dy)
 {
+    if(page==0&&current==UI_HELP_SETTINGS_TILE)return dy>0?proto_settings_order[0]:current;
+    if(page==0&&dy<0&&(current==proto_settings_order[0]||current==proto_settings_order[1]))return UI_HELP_SETTINGS_TILE;
     if(page==0 || page==11) {
         const size_t count=page==0?sizeof(proto_settings_order)/sizeof(proto_settings_order[0]):8;
         size_t slot=0;
@@ -4331,11 +4338,8 @@ static int ui_touch_at(int x,int y,const UiView *view)
             return settings_root_hit(x,y,sc_owner==SC_SETTINGS?(unsigned)sc_output_px:settings_top(view));
         if(!view->cache_page && view->settings_page>=7 && view->settings_page<=10){
             if(contains(about_back,x,y))return UI_BACK;
-            if(view->settings_page==7){
-                if(contains(about_help,x,y))return UI_HELP_OPEN;
-                if(contains(about_support,x,y))return UI_SUPPORT_OPEN;
-                if(contains(about_advance,x,y))return UI_CREDIT_SECTION_NEXT;
-            }else if(contains(about_next,x,y))return UI_CREDIT_SECTION_NEXT;
+            if(view->settings_page==7&&contains(about_support,x,y))return UI_SUPPORT_OPEN;
+            if(contains(about_next,x,y))return UI_CREDIT_SECTION_NEXT;
             if(view->settings_page==8){
                 if(view->settings_selected && contains(credit_prev,x,y))return UI_CREDIT_PREVIOUS;
                 if(view->settings_selected+1<CC_CREDITS_COUNT && contains(credit_next,x,y))return UI_CREDIT_NEXT;
@@ -7104,10 +7108,10 @@ size_t ui_settings_count(const UiView *v)
     if (v->settings_page == 3) return audio_picker_count();
     /* Acerca de / Créditos / Licencia / Términos: solo lectura. */
     if (v->settings_page == 8) return CC_CREDITS_COUNT;
-    if(v->settings_page==7)return 2; /* FAQ and support are explicit focusable entries. */
+    if(v->settings_page==7)return 1; /* About owns only the support entry. */
     if(v->settings_page==UI_SUPPORT_PAGE||v->settings_page==UI_HELP_PAGE)return 0;
     if (v->settings_page == 9 || v->settings_page == 10) return 1;
-    return sizeof(proto_settings_order)/sizeof(proto_settings_order[0]);
+    return sizeof(proto_settings_order)/sizeof(proto_settings_order[0])+(v->settings_page==0?1:0);
 }
 
 /* Enlace del proyecto y QR dibujado con qrcodegen. */
@@ -8754,8 +8758,9 @@ static void draw_settings(const UiView *view)
         draw_proto_shell(view,7);
         draw_notch(view);
         const int title_x=!page&&compact_drawer?48:169;
-        crisp_settings_heading((Rect){title_x,73,624,23},false,muted,!page?cc_text(CC_TX_CREAMCLOUD_WII_U_1238):cc_text(CC_TX_SETTINGS_EXPERIENCE_0107));
-        crisp_settings_heading((Rect){title_x,94,625,32},true,ink,!page?cc_text(CC_TX_SETTINGS_0154):page==1?cc_text(CC_TX_APPEARANCE_0170):cc_text(CC_TX_NOTCH_1221));
+        crisp_settings_heading((Rect){title_x,73,!page?490-title_x:624,23},false,muted,!page?cc_text(CC_TX_CREAMCLOUD_WII_U_1238):cc_text(CC_TX_SETTINGS_EXPERIENCE_0107));
+        crisp_settings_heading((Rect){title_x,94,!page?490-title_x:625,32},true,ink,!page?cc_text(CC_TX_SETTINGS_0154):page==1?cc_text(CC_TX_APPEARANCE_0170):cc_text(CC_TX_NOTCH_1221));
+        if(!page)help_button(settings_help,CC_TX_HELP_TITLE,ICON_INFO,view->settings_selected==UI_HELP_SETTINGS_TILE&&!view->workspace_nav);
         }
         if(!page) {
             const char *titles[]={cc_text(CC_TX_APPEARANCE_0170),cc_text(CC_TX_CACHE_AND_STORAGE_0241),cc_text(CC_TX_SOUND_AND_VIBRATION_0992),cc_text(CC_TX_CONNECTION_SETTINGS_0302),
@@ -9000,18 +9005,12 @@ static void draw_settings(const UiView *view)
         const CcTextId next[]={CC_TX_ACKNOWLEDGEMENTS_0148,CC_TX_LICENSE_0573,CC_TX_TERMS_OF_USE_1037,CC_TX_ABOUT_CREAM_CLOUD_0133};
         shortcut_id(about_back,CC_TX_B_BACK_0208);
         if(page==7){
-            const bool help=view->settings_selected==0;
-            card(about_help,help?accent:border,help?beige:cream);if(help)focus_line(about_help);
-            fit_label(about_help.x+8,about_help.y+7,about_help.w-16,1,ink,cc_text(CC_TX_HELP_TITLE));
-            card(about_support,!help?accent:border,!help?beige:cream);if(!help)focus_line(about_support);
-            fit_label(about_support.x+8,about_support.y+7,about_support.w-16,1,ink,cc_text(CC_TX_HELP_SUPPORT));
-            card(about_advance,border,beige);action_icon(about_advance.x+8,about_advance.y+8,2,ICON_PLAY,accent);
-            fit_label(about_advance.x+34,about_advance.y+7,about_advance.w-41,1,ink,cc_text(next[0]));
-        }else{
-            draw_direction_caption(282,453,240,PAD_LEFT,PAD_RIGHT,cc_text(CC_TX_CREDIT_PAGES),muted);
-            card(about_next,border,beige);action_icon(about_next.x+9,about_next.y+8,2,ICON_PLAY,accent);
-            fit_label(about_next.x+37,about_next.y+8,about_next.w-49,1,ink,cc_text(next[page-7]));
-        }
+            card(about_support,accent,beige);focus_line(about_support);
+            action_icon(about_support.x+8,about_support.y+8,2,ICON_STAR,accent);
+            fit_label(about_support.x+36,about_support.y+7,about_support.w-44,1,ink,cc_text(CC_TX_HELP_SUPPORT));
+        }else draw_direction_caption(282,453,240,PAD_LEFT,PAD_RIGHT,cc_text(CC_TX_CREDIT_PAGES),muted);
+        card(about_next,border,beige);action_icon(about_next.x+9,about_next.y+8,2,ICON_PLAY,accent);
+        fit_label(about_next.x+37,about_next.y+8,about_next.w-49,1,ink,cc_text(next[page-7]));
         return;
     }
     label(36,85,782,3,ink,titles[page]);

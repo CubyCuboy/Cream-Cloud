@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #define CC_HELP_URL "https://ko-fi.com/cuby_cuboy_dev"
-enum { CC_HELP_CATEGORIES=9, CC_HELP_ARTICLES=15, CC_HELP_STEPS=4, CC_HELP_ROWS=4, CC_HELP_QUERY=64 };
+enum { CC_HELP_CATEGORIES=9, CC_HELP_ARTICLES=20, CC_HELP_MAX_STEPS=10, CC_HELP_ROWS=4, CC_HELP_QUERY=64 };
 typedef struct {
     unsigned category,page,focus,article,step_page; /* article is one-based; zero is the catalogue */
     bool keyboard;
@@ -12,26 +12,31 @@ typedef struct {
 } CcHelpState;
 static const CcTextId cc_help_categories[]={CC_TX_HELP_ALL,CC_TX_CLOUD_0713,CC_TX_SAVED_GAMES_0481,
     CC_TX_LAN_CONNECTION_0298,CC_TX_STORAGE_0157,CC_TX_SETTINGS_0154,CC_TX_GALLERY_0471,CC_TX_HELP_ONLINE_CAT,CC_TX_HELP_ERROR_CAT};
-typedef struct {unsigned category;CcTextId title;CcTextId steps[CC_HELP_STEPS];const char *keywords;} CcHelpArticle;
-#define CC_HELP_GUIDE(i,c,tags) {c,CC_TX_HELP_A##i##_TITLE,{CC_TX_HELP_A##i##_STEP0,CC_TX_HELP_A##i##_STEP1,CC_TX_HELP_A##i##_STEP2,CC_TX_HELP_A##i##_STEP3},tags}
+typedef struct {unsigned category,step_count;CcTextId title;CcTextId steps[CC_HELP_MAX_STEPS];const char *keywords;} CcHelpArticle;
 static const CcHelpArticle cc_help_articles[]={
- CC_HELP_GUIDE(0,1,"google drive oauth qr token vincular cuenta link authorize setup"),
- CC_HELP_GUIDE(1,1,"cloud nube drive delete remove 403 papelera trash permisos permission owner"),
- CC_HELP_GUIDE(2,2,"backup respaldar copia sd zip partida save perfil profile usb"),
- CC_HELP_GUIDE(3,2,"send enviar transfer subir upload lan nube cloud slot ranura"),
- CC_HELP_GUIDE(4,2,"restore restaurar recuperar partida save usb mapeo destination destino"),
- CC_HELP_GUIDE(5,2,"account cuenta mii favorito favorite profile perfil mods online"),
- CC_HELP_GUIDE(6,3,"lan conexion conectar network discover buscar ip server servidor ping"),
- CC_HELP_GUIDE(7,3,"actividad activity history historial registros transferencia operations receipt"),
- CC_HELP_GUIDE(8,4,"storage espacio cache almacenamiento sd files archivos nand memoria"),
- CC_HELP_GUIDE(9,5,"control controller input wiimote nunchuk stylus puntero pointer dpad movimiento"),
- CC_HELP_GUIDE(10,6,"gallery galeria audio media mp3 wav video imagen foto carousel carrusel"),
- CC_HELP_GUIDE(11,5,"appearance apariencia theme tema palette retro aero grafito musica wallpaper fondos"),
- CC_HELP_GUIDE(12,8,"update actualizar actualizacion version fix instalador installer recovery rollback"),
- CC_HELP_GUIDE(13,8,"error debug report incidencia crash restauracion soporte problema"),
- CC_HELP_GUIDE(14,7,"privacy privacidad online dumpling otp seeprom cuenta files files keys datos"),
+ {1,7,CC_TX_HELP_A0_TITLE,{CC_TX_HELP_A0_STEP0,CC_TX_HELP_A0_STEP1,CC_TX_HELP_A0_STEP2,CC_TX_HELP_A0_STEP3,CC_TX_HELP_A0_STEP4,CC_TX_HELP_A0_STEP5,CC_TX_HELP_A0_STEP6},"google drive oauth qr token vincular cuenta link authorize setup"},
+ {1,8,CC_TX_HELP_A1_TITLE,{CC_TX_HELP_A1_STEP0,CC_TX_HELP_A1_STEP1,CC_TX_HELP_A1_STEP2,CC_TX_HELP_A1_STEP3,CC_TX_HELP_A1_STEP4,CC_TX_HELP_A1_STEP5,CC_TX_HELP_A1_STEP6,CC_TX_HELP_A1_STEP7},"cloud nube drive delete remove 403 papelera trash permisos permission owner"},
+ {2,7,CC_TX_HELP_A2_TITLE,{CC_TX_HELP_A2_STEP0,CC_TX_HELP_A2_STEP1,CC_TX_HELP_A2_STEP2,CC_TX_HELP_A2_STEP3,CC_TX_HELP_A2_STEP4,CC_TX_HELP_A2_STEP5,CC_TX_HELP_A2_STEP6},"backup respaldar copia sd zip partida save perfil profile usb"},
+ {2,7,CC_TX_HELP_A3_TITLE,{CC_TX_HELP_A3_STEP0,CC_TX_HELP_A3_STEP1,CC_TX_HELP_A3_STEP2,CC_TX_HELP_A3_STEP3,CC_TX_HELP_A3_STEP4,CC_TX_HELP_A3_STEP5,CC_TX_HELP_A3_STEP6},"send enviar transfer subir upload lan nube cloud slot ranura"},
+ {2,7,CC_TX_HELP_A4_TITLE,{CC_TX_HELP_A4_STEP0,CC_TX_HELP_A4_STEP1,CC_TX_HELP_A4_STEP2,CC_TX_HELP_A4_STEP3,CC_TX_HELP_A4_STEP4,CC_TX_HELP_A4_STEP5,CC_TX_HELP_A4_STEP6},"restore restaurar recuperar partida save usb mapeo destination destino"},
+ {2,7,CC_TX_HELP_A5_TITLE,{CC_TX_HELP_A5_STEP0,CC_TX_HELP_A5_STEP1,CC_TX_HELP_A5_STEP2,CC_TX_HELP_A5_STEP3,CC_TX_HELP_A5_STEP4,CC_TX_HELP_A5_STEP5,CC_TX_HELP_A5_STEP6},"account cuenta mii favorito favorite profile perfil mods online"},
+ {3,7,CC_TX_HELP_A6_TITLE,{CC_TX_HELP_A6_STEP0,CC_TX_HELP_A6_STEP1,CC_TX_HELP_A6_STEP2,CC_TX_HELP_A6_STEP3,CC_TX_HELP_A6_STEP4,CC_TX_HELP_A6_STEP5,CC_TX_HELP_A6_STEP6},"lan conexion conectar network discover buscar ip server servidor ping"},
+ {3,7,CC_TX_HELP_A7_TITLE,{CC_TX_HELP_A7_STEP0,CC_TX_HELP_A7_STEP1,CC_TX_HELP_A7_STEP2,CC_TX_HELP_A7_STEP3,CC_TX_HELP_A7_STEP4,CC_TX_HELP_A7_STEP5,CC_TX_HELP_A7_STEP6},"actividad activity history historial registros transferencia operations receipt"},
+ {4,7,CC_TX_HELP_A8_TITLE,{CC_TX_HELP_A8_STEP0,CC_TX_HELP_A8_STEP1,CC_TX_HELP_A8_STEP2,CC_TX_HELP_A8_STEP3,CC_TX_HELP_A8_STEP4,CC_TX_HELP_A8_STEP5,CC_TX_HELP_A8_STEP6},"storage espacio cache almacenamiento sd files archivos nand memoria"},
+ {5,7,CC_TX_HELP_A9_TITLE,{CC_TX_HELP_A9_STEP0,CC_TX_HELP_A9_STEP1,CC_TX_HELP_A9_STEP2,CC_TX_HELP_A9_STEP3,CC_TX_HELP_A9_STEP4,CC_TX_HELP_A9_STEP5,CC_TX_HELP_A9_STEP6},"control controller input wiimote nunchuk stylus puntero pointer dpad movimiento"},
+ {6,7,CC_TX_HELP_A10_TITLE,{CC_TX_HELP_A10_STEP0,CC_TX_HELP_A10_STEP1,CC_TX_HELP_A10_STEP2,CC_TX_HELP_A10_STEP3,CC_TX_HELP_A10_STEP4,CC_TX_HELP_A10_STEP5,CC_TX_HELP_A10_STEP6},"gallery galeria audio media mp3 wav video imagen foto carousel carrusel"},
+ {5,7,CC_TX_HELP_A11_TITLE,{CC_TX_HELP_A11_STEP0,CC_TX_HELP_A11_STEP1,CC_TX_HELP_A11_STEP2,CC_TX_HELP_A11_STEP3,CC_TX_HELP_A11_STEP4,CC_TX_HELP_A11_STEP5,CC_TX_HELP_A11_STEP6},"appearance apariencia theme tema palette retro aero grafito musica wallpaper fondos"},
+ {8,7,CC_TX_HELP_A12_TITLE,{CC_TX_HELP_A12_STEP0,CC_TX_HELP_A12_STEP1,CC_TX_HELP_A12_STEP2,CC_TX_HELP_A12_STEP3,CC_TX_HELP_A12_STEP4,CC_TX_HELP_A12_STEP5,CC_TX_HELP_A12_STEP6},"update actualizar actualizacion version fix instalador installer recovery rollback"},
+ {8,7,CC_TX_HELP_A13_TITLE,{CC_TX_HELP_A13_STEP0,CC_TX_HELP_A13_STEP1,CC_TX_HELP_A13_STEP2,CC_TX_HELP_A13_STEP3,CC_TX_HELP_A13_STEP4,CC_TX_HELP_A13_STEP5,CC_TX_HELP_A13_STEP6},"error debug report incidencia crash restauracion soporte problema"},
+ {7,7,CC_TX_HELP_A14_TITLE,{CC_TX_HELP_A14_STEP0,CC_TX_HELP_A14_STEP1,CC_TX_HELP_A14_STEP2,CC_TX_HELP_A14_STEP3,CC_TX_HELP_A14_STEP4,CC_TX_HELP_A14_STEP5,CC_TX_HELP_A14_STEP6},"privacy privacidad online dumpling otp seeprom cuenta files files keys datos"},
+ {1,8,CC_TX_HELP_A15_TITLE,{CC_TX_HELP_A15_STEP0,CC_TX_HELP_A15_STEP1,CC_TX_HELP_A15_STEP2,CC_TX_HELP_A15_STEP3,CC_TX_HELP_A15_STEP4,CC_TX_HELP_A15_STEP5,CC_TX_HELP_A15_STEP6,CC_TX_HELP_A15_STEP7},"google cloud console proyecto API biblioteca Drive OAuth consentimiento audience branding test users publico acceso datos scope"},
+ {1,10,CC_TX_HELP_A16_TITLE,{CC_TX_HELP_A16_STEP0,CC_TX_HELP_A16_STEP1,CC_TX_HELP_A16_STEP2,CC_TX_HELP_A16_STEP3,CC_TX_HELP_A16_STEP4,CC_TX_HELP_A16_STEP5,CC_TX_HELP_A16_STEP6,CC_TX_HELP_A16_STEP7,CC_TX_HELP_A16_STEP8,CC_TX_HELP_A16_STEP9},"google json OAuth instalar SD ruta credenciales download descargar client_id client_secret TV dispositivos entrada limitada"},
+ {1,9,CC_TX_HELP_A17_TITLE,{CC_TX_HELP_A17_STEP0,CC_TX_HELP_A17_STEP1,CC_TX_HELP_A17_STEP2,CC_TX_HELP_A17_STEP3,CC_TX_HELP_A17_STEP4,CC_TX_HELP_A17_STEP5,CC_TX_HELP_A17_STEP6,CC_TX_HELP_A17_STEP7,CC_TX_HELP_A17_STEP8},"error oauth invalid_client unauthorized_client invalid_grant access_denied org_internal 403 401 expired token API habilitar"},
+ {7,7,CC_TX_HELP_A18_TITLE,{CC_TX_HELP_A18_STEP0,CC_TX_HELP_A18_STEP1,CC_TX_HELP_A18_STEP2,CC_TX_HELP_A18_STEP3,CC_TX_HELP_A18_STEP4,CC_TX_HELP_A18_STEP5,CC_TX_HELP_A18_STEP6},"privacidad seguridad credencial json token revocar revoke unlink desenlazar desvincular secreto secret"},
+ {2,7,CC_TX_HELP_A19_TITLE,{CC_TX_HELP_A19_STEP0,CC_TX_HELP_A19_STEP1,CC_TX_HELP_A19_STEP2,CC_TX_HELP_A19_STEP3,CC_TX_HELP_A19_STEP4,CC_TX_HELP_A19_STEP5,CC_TX_HELP_A19_STEP6},"backup restaurar recuperar recovery historial version cuenta perfil entre cuentas copia local usb sd"},
 };
-#undef CC_HELP_GUIDE
+/* Start with the complete first-time Drive walkthrough, then other topics. IDs remain stable. */
+static const unsigned cc_help_order[CC_HELP_ARTICLES]={15,16,0,17,18,1,2,3,4,19,5,6,7,8,9,10,11,12,13,14};
 /* The native keyboard is ASCII. Fold Spanish diacritics and case for matching
  * bilingual records without allocating or depending on the console locale. */
 static unsigned char cc_help_char(const unsigned char **p) {
@@ -65,13 +70,20 @@ static bool cc_help_word(unsigned a,const char *word){
     for(unsigned l=0;l<2;l++){
         if(cc_help_has_word(cc_text_in(entry->title,locale[l]),word)||
            cc_help_has_word(cc_text_in(cc_help_categories[entry->category],locale[l]),word))return true;
-        for(unsigned s=0;s<CC_HELP_STEPS;s++)if(cc_help_has_word(cc_text_in(entry->steps[s],locale[l]),word))return true;
+        for(unsigned s=0;s<entry->step_count;s++)if(cc_help_has_word(cc_text_in(entry->steps[s],locale[l]),word))return true;
     }
     return false;
 }
 static unsigned cc_help_results(const CcHelpState *state,unsigned out[CC_HELP_ARTICLES]){
+    /* Bilingual contents are immutable. Reuse the last query for touch/IR
+     * hit testing, avoiding repeated full text scans while a pointer hovers. */
+    static struct {bool ready;unsigned category,count;char query[CC_HELP_QUERY];unsigned ids[CC_HELP_ARTICLES];} cache;
+    if(cache.ready&&cache.category==state->category&&!strcmp(cache.query,state->query)){
+        memcpy(out,cache.ids,cache.count*sizeof(*out));return cache.count;
+    }
     char normalized[CC_HELP_QUERY];cc_help_fold(state->query,normalized,sizeof normalized);unsigned count=0;
-    for(unsigned i=0;i<CC_HELP_ARTICLES;i++){
+    for(unsigned order=0;order<CC_HELP_ARTICLES;order++){
+        const unsigned i=cc_help_order[order];
         if(state->category&&state->category!=cc_help_articles[i].category)continue;
         bool matches=true;
         for(char *p=normalized;*p&&matches;){
@@ -82,9 +94,12 @@ static unsigned cc_help_results(const CcHelpState *state,unsigned out[CC_HELP_AR
         }
         if(matches)out[count++]=i;
     }
-    return count;
+    cache.ready=true;cache.category=state->category;cache.count=count;memcpy(cache.query,state->query,sizeof cache.query);
+    memcpy(cache.ids,out,count*sizeof(*out));return count;
 }
 static unsigned cc_help_pages(unsigned n){return n?(n+CC_HELP_ROWS-1)/CC_HELP_ROWS:1;}
+static unsigned cc_help_step_count(unsigned article){return article&&article<=CC_HELP_ARTICLES?cc_help_articles[article-1].step_count:0;}
+static unsigned cc_help_step_pages(unsigned article){const unsigned n=cc_help_step_count(article);return n?(n+1)/2:1;}
 static unsigned cc_help_page_rows(unsigned count,unsigned page){
     const unsigned first=page*CC_HELP_ROWS;
     return first>=count?0:count-first>CC_HELP_ROWS?CC_HELP_ROWS:count-first;
@@ -104,7 +119,7 @@ static void cc_help_query_end(CcHelpState *s,bool submit){
 }
 static bool cc_help_turn(CcHelpState *s,unsigned n,int dir){
     unsigned *p=s->article?&s->step_page:&s->page;
-    const unsigned total=s->article?CC_HELP_STEPS/2:cc_help_pages(n);
+    const unsigned total=s->article?cc_help_step_pages(s->article):cc_help_pages(n);
     const unsigned old=*p;
     if(dir<0&&*p>0)--*p;else if(dir>0&&*p+1<total)++*p;
     if(!s->article)cc_help_clamp(s,n);

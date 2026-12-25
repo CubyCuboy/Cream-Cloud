@@ -22,8 +22,8 @@ static bool compact_drawer=false;
 enum { UI_NONE=-1 };
 static bool contains(Rect r,int x,int y){return x>=r.x&&y>=r.y&&x<r.x+r.w&&y<r.y+r.h;}
 '''
-source+='\n'.join((line(header,'enum { UI_INPUT_SETTINGS_PAGE'),line(header,'enum { UI_LANGUAGE_PAGE'), 'enum {UI_DEBUG_SETTINGS_TILE=11,UI_SETUP_SETTINGS_TILE=12};',line(header,'enum { UI_UPDATE_PAGE'),
-                    line(ui,'static Rect settings_document_row'),segment(ui,'enum { SETTINGS_DOC_TOP=','int ui_update_primary('),
+source+='\n'.join((line(header,'enum { UI_INPUT_SETTINGS_PAGE'),line(header,'enum { UI_LANGUAGE_PAGE'),line(header,'enum { UI_SUPPORT_PAGE'), 'enum {UI_DEBUG_SETTINGS_TILE=11,UI_SETUP_SETTINGS_TILE=12};',line(header,'enum { UI_UPDATE_PAGE'),
+                    line(ui,'static const Rect settings_help'),line(ui,'static Rect settings_document_row'),segment(ui,'enum { SETTINGS_DOC_TOP=','int ui_update_primary('),
                     segment(ui,'static const unsigned proto_settings_order','static Rect controller_tile')))
 source+=r'''
 static void run(CcCacheSweep *s,int group){

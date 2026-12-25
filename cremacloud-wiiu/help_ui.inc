@@ -13,7 +13,7 @@ static int help_touch(const UiView *v,int x,int y){
     }
     if(contains(help_back,x,y))return UI_BACK;
     unsigned result[CC_HELP_ARTICLES],count=cc_help_results(s,result);
-    const unsigned page=s->article?s->step_page:s->page,total=s->article?CC_HELP_STEPS/2:cc_help_pages(count);
+    const unsigned page=s->article?s->step_page:s->page,total=s->article?cc_help_step_pages(s->article):cc_help_pages(count);
     if(page>0&&contains(help_page_prev,x,y))return UI_HELP_PREV;
     if(page+1<total&&contains(help_page_next,x,y))return UI_HELP_NEXT;
     if(s->article)return UI_NONE;
@@ -32,40 +32,61 @@ static void help_arrow(Rect r,bool left,bool enabled){
     if(!enabled)return;
     direction_button(r,!left);
 }
+/* Existing brand atlas art (same cup as Welcome and Descanso). */
+static void brand_cup_pixels(uint32_t *pixels,unsigned progress,uint32_t base,uint32_t liquid);
+static void brand_cup_cpu(const uint32_t *pixels,Rect dest);
 static void draw_help(const UiView *v){
     draw_notch(v);
     const CcHelpState *s=&v->help;
     if(v->settings_page==UI_SUPPORT_PAGE){
-        fit_label(36,76,782,3,ink,cc_text(CC_TX_HELP_SUPPORT));
-        card((Rect){36,124,782,297},border,cream);
-        action_icon(57,145,4,ICON_STAR,accent);
-        fit_label(108,148,459,2,ink,cc_text(CC_TX_HELP_SUPPORT_HEAD));
-        cloud_wrap(57,194,477,2,ink,cc_text(CC_TX_HELP_SUPPORT_BODY),5);
-        cloud_wrap(57,293,477,1,muted,cc_text(CC_TX_HELP_SUPPORT_SCAN),4);
-        /* Exact QR payload matches the complete readable URL. Noninteractive,
-         * independent of palette (opaque white quiet zone, black modules). */
-        draw_source_qr(563,139,229,CC_HELP_URL);
-        card((Rect){52,369,750,39},border,beige);
-        fit_label(70,379,711,2,ink,CC_HELP_URL);
+        fit_label(36,70,782,1,muted,cc_text(CC_TX_HELP_SUPPORT_VOLUNTARY));
+        fit_label(36,90,782,3,ink,cc_text(CC_TX_HELP_SUPPORT));
+        /* An editorial invitation, not a checkout: the brand illustration
+         * and theme surfaces lead into the explicitly readable QR. */
+        card((Rect){36,124,450,296},border,cream);
+        pill((Rect){54,142,115,86},16,icon_mix(cream,accent,52));
+        if(rest_art){
+            static uint32_t cup[BRAND_CUP_W*BRAND_CUP_H];
+            brand_cup_pixels(cup,100,ink,accent);
+            brand_cup_cpu(cup,(Rect){68,160,BRAND_CUP_W,BRAND_CUP_H});
+        }else action_icon(90,164,4,ICON_STAR,accent);
+        cloud_wrap(184,148,285,3,ink,cc_text(CC_TX_HELP_SUPPORT_HEAD),3);
+        cloud_wrap(54,243,414,2,ink,cc_text(CC_TX_HELP_SUPPORT_BODY),4);
+        horizontal(54,335,414,border);
+        action_icon(56,350,2,ICON_CHECK,accent);
+        cloud_wrap(90,350,375,2,muted,cc_text(CC_TX_HELP_SUPPORT_FREE),3);
+        card((Rect){500,124,318,296},border,cream);
+        fit_label(518,137,282,2,ink,"Ko-fi");
+        /* Opaque white four-module quiet zone and black QR modules; never
+         * recolor them with a theme or route this element through input. */
+        draw_source_qr(548,163,229,CC_HELP_URL);
+        fit_label(518,397,286,1,muted,cc_text(CC_TX_HELP_SUPPORT_SCAN_SHORT));
         shortcut_id(help_back,CC_TX_B_BACK_0208);
+        card((Rect){192,438,626,36},border,beige);
+        action_icon(204,446,2,ICON_NETWORK,accent);
+        fit_label(235,445,566,2,ink,CC_HELP_URL);
         return;
     }
     if(s->keyboard){draw_search(v);return;}
     unsigned result[CC_HELP_ARTICLES],count=cc_help_results(s,result);
     const bool article=s->article&&s->article<=CC_HELP_ARTICLES;
-    const unsigned page=article?s->step_page:s->page,total=article?CC_HELP_STEPS/2:cc_help_pages(count);
+    const unsigned page=article?s->step_page:s->page,total=article?cc_help_step_pages(s->article):cc_help_pages(count);
     char footer[96];
     if(article){
         const CcHelpArticle *entry=&cc_help_articles[s->article-1];
         fit_label(36,72,782,1,muted,cc_text(cc_help_categories[entry->category]));
         fit_label(36,96,782,3,ink,cc_text(entry->title));
-        for(unsigned i=0;i<2;i++){
-            Rect box={36,141+(int)i*139,782,128};card(box,border,cream);
-            const unsigned n=page*2+i;char number[8];snprintf(number,sizeof number,"%u",n+1);
-            pill((Rect){52,box.y+17,40,40},18,beige);fit_label(65,box.y+26,22,2,accent,number);
-            cloud_wrap(106,box.y+18,690,2,ink,cc_text(entry->steps[n]),4);
+        const unsigned first=page*2,last=first+2>entry->step_count?entry->step_count:first+2;
+        for(unsigned n=first;n<last;n++){
+            const bool single=first+1==last;
+            Rect box={36,141+(int)(n-first)*139,782,single?267:128};card(box,border,cream);
+            char number[8];snprintf(number,sizeof number,"%u",n+1);
+            /* Two-digit steps receive the same centered badge and text gutter. */
+            pill((Rect){52,box.y+17,40,40},18,beige);
+            const int number_w=cloud_measure(number,2);fit_label(72-number_w/2,box.y+26,number_w+2,2,accent,number);
+            cloud_wrap(106,box.y+18,690,2,ink,cc_text(entry->steps[n]),single?10:5);
         }
-        snprintf(footer,sizeof footer,cc_text(CC_TX_HELP_STEPS),page*2+1,page*2+2,CC_HELP_STEPS);
+        snprintf(footer,sizeof footer,cc_text(CC_TX_HELP_STEPS),first+1,last,entry->step_count);
         fit_label(190,448,396,1,muted,cc_text(CC_TX_HELP_NAV));
     }else{
         fit_label(36,69,782,1,muted,cc_text(CC_TX_HELP_SUBTITLE));

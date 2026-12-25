@@ -53,7 +53,7 @@ typedef struct {
     size_t key_selected;
     bool settings_open;unsigned settings_page;struct {bool keyboard;char draft[64];} help;
 } SearchView;
-enum {UI_HELP_PAGE=24};
+enum {UI_HELP_PAGE=24,UI_HELP_SETTINGS_TILE=13};
 static uint64_t OSGetSystemTime(void) { return 1000; }
 #define OSMillisecondsToTicks(ms) (ms)
 """ + "\n".join([
@@ -324,10 +324,12 @@ assert(input_remote_has_button(PAD_LEFT) && input_remote_has_button(PAD_Y) && !i
     const size_t root_order[]={0,6,2,UI_INPUT_SETTINGS_TILE,3,1,4,UI_UPDATE_SETTINGS_TILE,UI_LANGUAGE_SETTINGS_TILE,5,UI_DEBUG_SETTINGS_TILE,UI_SETUP_SETTINGS_TILE};
     for(size_t slot=0;slot<sizeof(root_order)/sizeof(root_order[0]);slot++){
         size_t id=root_order[slot],left=slot%2?root_order[slot-1]:id,right=slot%2?id:root_order[slot+1];
-        size_t up=slot>=2?root_order[slot-2]:id,down=slot+2<12?root_order[slot+2]:id;
+        size_t up=slot>=2?root_order[slot-2]:UI_HELP_SETTINGS_TILE,down=slot+2<12?root_order[slot+2]:id;
         assert(ui_settings_move(0,id,-1,0)==left&&ui_settings_move(0,id,1,0)==right);
         assert(ui_settings_move(0,id,0,-1)==up&&ui_settings_move(0,id,0,1)==down);
     }
+    assert(ui_settings_move(0,UI_HELP_SETTINGS_TILE,0,1)==root_order[0]);
+    assert(ui_settings_move(0,UI_HELP_SETTINGS_TILE,0,-1)==UI_HELP_SETTINGS_TILE);
     assert(ui_settings_move(5,0,1,0)==0 && ui_settings_move(5,2,-1,0)==2);
     assert(ui_settings_move(5,1,0,1)==2 && ui_settings_move(5,4,1,0)==4);
     assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_WIIU,1,0)==CONTROL_XBOX);
@@ -402,6 +404,7 @@ assert(disjoint(controller_option_rect(CONTROL_POWER_SETTINGS),controller_option
                     ui_settings_move(pages[p],k,0,-1),ui_settings_move(pages[p],k,0,1)};
                 for(unsigned d=0;d<4;++d){assert(dest[d]<128);seen[dest[d]]=true;}
             }
+        if(pages[p]==0)assert(seen[UI_HELP_SETTINGS_TILE]);
         for(unsigned k=0;k<counts[p];++k){
             if(pages[p]==0){assert(seen[proto_settings_order[k]]);continue;}
             if(pages[p]==1&&!appearance_choice_enabled(solid_style,k)){assert(!seen[k]);continue;}
