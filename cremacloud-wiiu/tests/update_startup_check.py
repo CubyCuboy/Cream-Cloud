@@ -102,7 +102,8 @@ int main(void){
  assert(view.phase==UPDATE_IDLE); /* no visible state overwritten for an idle probe */
  complete(UPDATE_AVAILABLE,"9.8.7",1100);
  assert(policy.notice_count==1&&!strcmp(policy.notices[0].version,"9.8.7")&&update_notice_visible(policy.notices));
- bool resumed=false;
+ bool resumed=false;char toast[32];
+ assert(!update_take_notice_toast(toast));
  assert(!update_take_prompt(false,&resumed));assert(update_take_prompt(true,&resumed)&&!resumed);
  assert(!update_take_prompt(true,&resumed));
  update_defer_prompt();assert(update_take_prompt(true,&resumed)&&resumed);
@@ -111,8 +112,8 @@ int main(void){
  update_startup_poll(true,true,31100);assert(launch_calls==2&&active);
  complete(UPDATE_AVAILABLE,"9.8.7",31200);assert(!update_take_prompt(true,&resumed)&&policy.notice_count==1);
  update_startup_poll(true,true,61200);assert(launch_calls==3);
- complete(UPDATE_AVAILABLE,"9.8.7-fix2",61300);assert(update_take_prompt(true,&resumed)&&!resumed&&policy.notice_count==2);
- assert(update_offer_action(UPDATE_OFFER_OPEN));
+ complete(UPDATE_AVAILABLE,"9.8.7-fix2",61300);assert(!update_take_prompt(true,&resumed)&&policy.notice_count==2);
+ assert(update_take_notice_toast(toast)&&!strcmp(toast,"9.8.7-fix2")&&!update_take_notice_toast(toast));
  update_startup_poll(true,true,91300);assert(launch_calls==4);
  complete(UPDATE_ERROR,"",91400);assert(view.phase==UPDATE_AVAILABLE&&!strcmp(view.version,"9.8.7-fix2"));
  update_startup_poll(true,true,151399);assert(launch_calls==4);
@@ -141,7 +142,29 @@ int main(void){
  assert(update_set_automatic(true)&&update_set_notification_popups(false));
  int prior=launch_calls;update_startup_poll(true,true,930100);assert(launch_calls==prior+1&&auto_job);
  complete(UPDATE_AVAILABLE,"9.8.9",930200);assert(policy.notice_count==4&&update_notice_visible(policy.notices+3)&&!update_take_prompt(true,&resumed));
+ assert(!update_take_notice_toast(toast));
  assert(update_set_automatic(false)&&update_set_notification_popups(true));
+ /* A record already persisted from an earlier run must still get the initial
+    offer on next launch. Opening, snoozing, disabling and dismissal stay exact. */
+ assert(update_notice_flag("9.8.9",CC_UPDATE_NOTICE_READ,true));
+ update_init("sd");assert(update_set_automatic(true));
+ update_startup_poll(true,true,950000);assert(active);complete(UPDATE_AVAILABLE,"9.8.9",950100);
+ assert(policy.notice_count==4&&update_take_prompt(true,&resumed)&&!resumed&&!update_take_notice_toast(toast));
+ assert(update_offer_action(UPDATE_OFFER_LATER));
+ update_init("sd");update_startup_poll(true,true,980100);assert(active);complete(UPDATE_AVAILABLE,"9.8.9",980200);
+ assert(!update_take_prompt(true,&resumed)&&!update_take_notice_toast(toast)&&policy.notice_count==4);
+ /* If the owner leaves Home before the first check finishes, only a center
+    record and its one transient notice appear. */
+ update_init("sd");update_startup_poll(true,true,1010200);assert(active);update_startup_abandon();
+ complete(UPDATE_AVAILABLE,"9.8.10",1010300);
+ assert(!update_take_prompt(true,&resumed)&&update_take_notice_toast(toast)&&!strcmp(toast,"9.8.10")&&policy.notice_count==5);
+ assert(!update_take_notice_toast(toast));
+ /* A successful startup with no update resolves the initial window too. */
+ update_init("sd");update_startup_poll(true,true,1040300);assert(active);complete(UPDATE_CURRENT,CREAM_UPDATE_VERSION,1040400);
+ assert(!update_take_prompt(true,&resumed)&&!update_take_notice_toast(toast));
+ update_startup_poll(true,true,1070400);assert(active);complete(UPDATE_AVAILABLE,"9.8.11",1070500);
+ assert(!update_take_prompt(true,&resumed)&&update_take_notice_toast(toast)&&!strcmp(toast,"9.8.11"));
+ assert(update_set_automatic(false));
  FILE *old=tmpfile();assert(old);fputs("CCUP1 5 1 100 0\n\n\n\nEND\n",old);rewind(old);CcUpdatePolicy migrated;
  assert(cc_policy_decode(old,&migrated)&&migrated.automatic&&migrated.popups&&!migrated.notice_count);fclose(old);
  /* Failed starts also back off; deadlines saturate safely and never wrap. */

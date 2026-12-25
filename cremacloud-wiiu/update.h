@@ -51,6 +51,10 @@ bool update_notice_select(const char *version);
 bool update_select_previous(void);
 bool update_metadata_active(void);
 void update_startup_poll(bool network,bool quiet,uint64_t now);
+/* Leaving initial Home or explicitly checking ends the startup offer window. */
+void update_startup_abandon(void);
+/* Only new in-session discoveries may produce a transient notification. */
+bool update_take_notice_toast(char version[32]);
 bool update_take_prompt(bool quiet,bool *resumed);
 void update_background_pause(bool blocked);
 bool update_promote_background(void);

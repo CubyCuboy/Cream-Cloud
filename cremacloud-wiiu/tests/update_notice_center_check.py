@@ -4,6 +4,12 @@ import tempfile,subprocess,shutil,os
 root=Path(__file__).resolve().parents[1]
 m=(root/'main.c').read_text('utf8')
 a=m.index('static void transfer_toast(');b=m.index('static LanServer visible_target;',a);impl=m[a:b]
+n=(root/'notice_input.inc').read_text('utf8')
+start=n.index('    if(row.kind==NC_UPDATE){',n.index('static bool inbox_run('))
+action=n[start:n.index('    if(action==NA_OPEN)',start)]
+start=m.index('static bool update_return_to_notice(void)')
+helper=m[start:m.index('static bool update_staging',start)]
+
 code=r'''
 #include <assert.h>
 #include <stdio.h>
@@ -20,7 +26,15 @@ bool update_notice_visible(const CcUpdateNotice *n){return n&&!(n->flags&CC_UPDA
 bool update_notice_flag(const char *version,unsigned flag,bool enabled){int i=cc_policy_notice_index(&policy,version);if(i<0)return false;if(enabled)policy.notices[i].flags|=flag;else policy.notices[i].flags&=~flag;return true;}
 const char *cc_source(CcTextId i){assert(i==CC_TX_UP_NEW_TITLE);return "Nueva versión disponible";}
 void audio_notice(AudioNotice n){(void)n;audio_count++;}
-'''+impl+r'''
+static unsigned opens,later;
+static void open_section(int section){assert(section==UI_SETTINGS);opens++;view.home=false;view.saved=false;}
+bool update_notice_later(const char *version){(void)version;later++;return true;}
+'''+impl+helper+r'''
+static bool notice_action(unsigned action,const TransferIssue *e){
+    NoticeRow row={.kind=NC_UPDATE};
+'''+action+r'''
+    return false;
+}
 static unsigned update_rows(void){unsigned n=0;for(unsigned i=0;i<view.issue_count;i++)n+=view.issues[i].notice_kind==NC_UPDATE;return n;}
 int main(void){
  policy=cc_policy_defaults();policy.popups=false;
@@ -35,6 +49,16 @@ int main(void){
  for(unsigned i=0;i<view.issue_count;i++)if(view.issues[i].notice_kind==NC_UPDATE&&!strcmp(view.issues[i].update_version,"0.11.0-fix2")){assert(remove_transfer_issue(i));break;}
  assert(update_rows()==1&&!update_notice_sync()&&!cc_policy_notice_record(&policy,"0.11.0-fix2"));
  policy.popups=true;assert(add_transfer_issue(ISSUE_GENERAL,0,"visible",NULL,AUDIO_NOTICE_INFO)&&view.toast_started==100);
+ unsigned i=0;while(i<view.issue_count&&view.issues[i].notice_kind!=NC_UPDATE)i++;assert(i<view.issue_count);
+ view.alerts_modal=true;view.saved=true;view.settings_open=false;view.settings_selected=7;
+ strcpy(view.settings_notice,"original workspace");
+ assert(notice_action(NA_UPDATE_DETAILS,&view.issues[i])&&!view.alerts_modal&&view.saved&&!view.settings_open&&!opens);
+ assert(!strcmp(view.update_notice_request,"0.11.0-fix1")&&!strcmp(view.update_notice_return,"0.11.0-fix1")&&view.update_notice_notes);
+ assert(add_transfer_issue(ISSUE_GENERAL,0,"other recent notice","",AUDIO_NOTICE_INFO));
+ view.offer_pending=true;view.update_notes_full=true;assert(update_return_to_notice());
+ assert(view.alerts_modal&&view.saved&&!view.settings_open&&view.settings_selected==7&&!view.update_notice_return[0]&&!view.update_notes_full&&!opens);
+ assert(!strcmp(view.issues[view.alerts_cursor-1].update_version,"0.11.0-fix1")&&!strcmp(view.settings_notice,"original workspace"));
+ assert(notice_action(NA_UPDATE_OPEN,&view.issues[view.alerts_cursor-1])&&opens==1&&!view.alerts_modal&&view.settings_open&&view.settings_page==UI_UPDATE_PAGE&&!view.update_notice_return[0]&&!view.update_notice_notes);
  bool last=false,closing=false;uint64_t since=0;unsigned frame=0;
  assert(nc_motion_tick(true,false,false,100,&last,&since,&closing,&frame)&&since==100&&!closing&&nc_motion_alpha(since,closing,100)==0);
  assert(nc_motion_tick(true,false,false,190,&last,&since,&closing,&frame)&&nc_motion_alpha(since,closing,190)>100);

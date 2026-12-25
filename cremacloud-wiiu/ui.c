@@ -2437,11 +2437,11 @@ static const Rect update_ready_return={174,290,506,46},update_ready_restart={440
 static const Rect update_ready_menu_choice={174,290,250,46};
 static const Rect update_notes_open={24,326,UPDATE_NOTES_W,UPDATE_NOTES_H};
 static UpdateNotesMotion up_notes_motion; /* painted geometry also owns touch */
-static const Rect update_reader_installed={290,393,191,41},update_reader_new={491,393,230,41};
+static const Rect update_reader_installed={254,393,154,41},update_reader_new={418,393,174,41};
 static const Rect update_reader={63,32,728,416},update_reader_up={721,111,43,41},update_reader_down={721,305,43,41};
 static const Rect update_reader_body={92,116,597,230};
 static const Rect update_reader_range={477,367,284,20};
-static const Rect update_reader_back={89,393,183,41};
+static const Rect update_reader_back={89,393,155,41},update_reader_go={602,393,158,41};
 static const Rect update_card={24,155,806,161};
 static const Rect update_confirm_panel={74,61,706,360};
 static const Rect update_confirm_cancel={101,350,259,50},update_confirm_ok={374,350,379,50};
@@ -2510,8 +2510,11 @@ static int update_page_touch(const UiView *view,int x,int y)
         }
         return contains(update_ready_return,x,y)?UI_UPDATE_EXIT:UI_NONE;
     }
+    if(view->update_notice_return[0]&&!view->update_notes_full)
+        return contains(update_reader_back,x,y)?UI_BACK:UI_NONE;
     if(view->update_notes_full){
         if(contains(update_reader_back,x,y))return UI_BACK;
+        if(contains(update_reader_go,x,y))return UI_UPDATE_NOTES_GO;
         if(contains(update_reader_installed,x,y))return UI_UPDATE_NOTES_INSTALLED;
         if(update_has_selected_notes(update_view())&&contains(update_reader_new,x,y))return UI_UPDATE_NOTES_FULL;
         if(ui_update_full_limit(view)){
@@ -2544,6 +2547,7 @@ static int update_page_touch(const UiView *view,int x,int y)
 }
 
 unsigned ui_update_sheet(const UiView *v){
+    if(v->update_notice_return[0]&&!v->alerts_modal)return v->update_notes_full?1u:4u;
     return v->settings_open&&v->settings_page==UI_UPDATE_PAGE&&!v->cache_page?
         (v->update_notes_full?1u:v->update_confirm?2u:3u):0u;
 }
@@ -3786,10 +3790,13 @@ int ui_touch(int x, int y, const UiView *view)
     if(update_view()->phase==UPDATE_READY)return update_page_touch(view,x,y);
     if(view->update_layer)return up_layer_hit(view->update_layer,x,y);
     if(view->now_playing)return np_touch(view,x,y);
+    if(ui_update_sheet(view)){
+        if(ui_scroll_handle_at(view,x,y))return UI_NONE; /* the reader's own scrollbar owns its strip */
+        return update_page_touch(view,x,y); /* modal before workspace transition, drawer or underlying controls */
+    }
     if(ui_now_playing_toast_at(view,x,y))return UI_NOW_OPEN;
     if(workspace_body_hit_blocked(x,y))return UI_NONE; /* destination controls are not visible yet */
     if(ui_scroll_handle_at(view,x,y))return UI_NONE; /* the visible rail owns its complete hit strip */
-    if(ui_update_sheet(view))return update_page_touch(view,x,y); /* before drawer, notch, pan remap or another dialog */
     if(view->cloud && (drive_view()->restoring || drive_view()->restore_finished)){
         const DriveView *restore=drive_view();
         if(restore->restoring)return UI_NONE;
@@ -8511,6 +8518,18 @@ static void update_reader_tab(Rect r,CcTextId id,bool chosen,bool selected_relea
 static void draw_update_sheet(const UiView *view)
 {
     const UpdateView *update=update_view();const int step=update_notes_pitch();
+    if(view->update_notice_return[0]&&!view->update_notes_full){
+        card(update_reader,accent,cream);
+        pill((Rect){89,51,42,42},12,icon_mix(cream,accent,40));
+        action_icon(97,59,3,ICON_UPDATE,accent);
+        fit_label(146,52,589,3,ink,cc_text(CC_TX_UP_SELECTED_NOTES));
+        fit_label(147,83,584,1,muted,view->update_notice_return);
+        pill((Rect){89,103,671,2},1,border);
+        cloud_wrap(110,157,630,2,ink,view->settings_notice[0]?view->settings_notice:cc_text(CC_TX_NOTICE_VERSION_CHECK),5);
+        pill((Rect){89,358,671,2},1,border);
+        shortcut_id(update_reader_back,CC_TX_UP_BACK_NOTICES);
+        return;
+    }
     if(view->update_notes_full){
         card(update_reader,accent,cream);
         pill((Rect){89,51,42,42},12,icon_mix(cream,accent,40));
@@ -8535,7 +8554,8 @@ static void draw_update_sheet(const UiView *view)
             draw_pad_button(update_reader_down.x+10,update_reader_down.y+8,PAD_DOWN,pad_colors(false));
         }
         pill((Rect){89,358,671,2},1,border);
-        shortcut_id(update_reader_back,CC_TX_B_BACK_0206);
+        shortcut_id(update_reader_back,view->update_notice_return[0]?CC_TX_UP_BACK_NOTICES:CC_TX_B_BACK_0206);
+        shortcut_id(update_reader_go,CC_TX_UP_GO_UPDATES);
         update_reader_tab(update_reader_installed,CC_TX_UP_NOTE_CURRENT,view->update_notes_current,false);
         if(update_has_selected_notes(update))
             update_reader_tab(update_reader_new,CC_TX_UP_NOTE_SELECTED,!view->update_notes_current,true);
@@ -17357,6 +17377,7 @@ static void draw_screen_base(const UiView *view)
 #ifndef CREAM_PERF_BASELINE
         motion_count=0;
 #endif
+        if(view->update_notice_return[0]&&!view->update_notes_full){draw_update_sheet(view);return;}
         draw_update_settings(view);
         if(view->update_confirm||view->update_notes_full){
             dim_zone((Rect){0,0,WIDTH,HEIGHT},0x101318ff,150);

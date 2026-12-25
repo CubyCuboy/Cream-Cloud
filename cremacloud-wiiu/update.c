@@ -896,7 +896,7 @@ const CcUpdatePolicy *update_policy(void){return &policy;}
 bool update_notification_popups(void){return policy.popups;}
 bool update_set_notification_popups(bool enabled){
     CcUpdatePolicy next=policy;next.popups=enabled;if(!save_policy(&next))return false;
-    if(!enabled)cc_policy_clear_offer(&boot_session);return true;
+    if(!enabled){cc_policy_clear_offer(&boot_session);boot_session.toast_version[0]=0;}return true;
 }
 bool update_notice_visible(const CcUpdateNotice *notice){
     Version installed,parsed;return notice&&!(notice->flags&CC_UPDATE_NOTICE_DISMISSED)&&strcmp(policy.skipped,notice->version)&&
@@ -923,7 +923,7 @@ bool update_notice_select(const char *version){
     Version installed,parsed;if(active||recovery_ready||view.phase==UPDATE_READY||!parse_installed_version(&installed)||
         !parse_version(version,&parsed)||compare_version(parsed,installed)<=0)return false;
     const unsigned index=catalog_find(&release_catalog,version);if(index>=release_catalog.count||!select_catalog(&view,&offer,&release_catalog,index))return false;
-    cc_policy_observe(&boot_session,version);cc_policy_clear_offer(&boot_session);return true;
+    cc_policy_observe(&boot_session,version);cc_policy_clear_offer(&boot_session);boot_session.startup_resolved=true;return true;
 }
 bool update_metadata_active(void){return active&&!install_job&&!recovery_job;}
 bool update_select_previous(void){
@@ -937,7 +937,7 @@ bool update_set_automatic(bool enabled){
     CcUpdatePolicy next=policy;next.automatic=enabled;
     if(!save_policy(&next))return false;
     if(!enabled){
-        cc_policy_clear_offer(&boot_session);
+        cc_policy_clear_offer(&boot_session);boot_session.startup_resolved=true;boot_session.toast_version[0]=0;
         if(active&&auto_job)atomic_store(&canceled,true);
     }else if(!active)boot_session.next_check_ms=boot_session.server_until_ms;
     return true;
@@ -954,26 +954,38 @@ bool update_promote_background(void){
     if(!auto_job||atomic_load(&canceled))return false;
     /* Joining the existing HTTPS worker is an explicit foreground check,
        not a second request or consent to download. */
-    auto_job=false;cc_policy_clear_offer(&boot_session);
+    auto_job=false;cc_policy_clear_offer(&boot_session);boot_session.startup_resolved=true;
     view=(UpdateView){.phase=UPDATE_CHECKING};
     return true;
 }
 bool update_check(void){
     /* Manual search ignores skip/snooze, never triggers a second popup. */
     if(active)return update_promote_background();
-    cc_policy_clear_offer(&boot_session);boot_session.checking=true;auto_job=false;
+    cc_policy_clear_offer(&boot_session);boot_session.startup_resolved=true;boot_session.checking=true;auto_job=false;
     if(launch(false))return true;
     cc_policy_finished(&boot_session,update_ms(),CC_UPDATE_CHECK_FAILED,0);
     return false;
 }
 void update_startup_poll(bool network,bool quiet,uint64_t now){
-    if(active||view.phase==UPDATE_READY||recovery_ready||
+    if(active||view.phase==UPDATE_READY||recovery_ready||boot_session.offer_pending||boot_session.visible_version[0]||
        !cc_policy_start(&boot_session,&policy,network,quiet,now))return;
     auto_job=true;
     if(!launch(false)){
         auto_job=false;
         cc_policy_finished(&boot_session,now,CC_UPDATE_CHECK_FAILED,0);
     }
+}
+void update_startup_abandon(void){
+    /* Only initial Home may present a startup offer. A release discovered
+       after navigation is a normal notification, never a delayed modal. */
+    boot_session.startup_resolved=true;
+    if(boot_session.offer_pending||boot_session.visible_version[0])cc_policy_clear_offer(&boot_session);
+}
+bool update_take_notice_toast(char version[32]){
+    if(!version||!boot_session.toast_version[0])return false;
+    bool show=policy.popups&&cc_policy_offer(&policy,boot_session.toast_version,update_now());
+    if(show)snprintf(version,32,"%s",boot_session.toast_version);
+    boot_session.toast_version[0]=0;return show;
 }
 void update_background_pause(bool blocked){
     /* A real transfer, scan, restore or playback wins over a metadata
@@ -1086,13 +1098,18 @@ bool update_tick(void)
                 release_catalog.count=0;view.release_count=view.release_index=0;
             }
         }
+        bool startup_result=false;
         if(check){
             cc_policy_finished(&boot_session,update_ms(),was_cancelled?CC_UPDATE_CHECK_CANCELLED:
                 check_ok?CC_UPDATE_CHECK_OK:CC_UPDATE_CHECK_FAILED,worker_retry_ms);
             if(background&&check_ok){
-                if(policy.popups&&view.phase==UPDATE_AVAILABLE&&!view.downgrade)
+                /* The first successful automatic startup check answers the
+                   initial offer once, even when its center record already
+                   exists. Later probes can add records/toasts, never a modal. */
+                startup_result=!boot_session.startup_resolved;
+                boot_session.startup_resolved=true;
+                if(startup_result&&policy.popups&&view.phase==UPDATE_AVAILABLE&&!view.downgrade)
                     cc_policy_queue_offer(&boot_session,&policy,view.version,update_now());
-                else cc_policy_clear_offer(&boot_session);
             }else if(check_ok&&view.phase==UPDATE_AVAILABLE&&!view.downgrade)
                 cc_policy_observe(&boot_session,view.version);
         }
@@ -1101,6 +1118,8 @@ bool update_tick(void)
             CcUpdatePolicy next=policy;
             if(!install_job)next.checked=update_now();
             const bool notice_added=check_ok&&view.phase==UPDATE_AVAILABLE&&!view.downgrade&&cc_policy_notice_record(&next,view.version);
+            if(notice_added&&background&&!startup_result&&policy.popups&&cc_policy_offer(&policy,view.version,update_now()))
+                snprintf(boot_session.toast_version,sizeof(boot_session.toast_version),"%s",view.version);
             if(worker_view.phase==UPDATE_ERROR)snprintf(next.failure,sizeof(next.failure),"%s",worker_view.status);
             else if(check_ok)next.failure[0]=0;
             /* Repeated identical 304/current results still update the

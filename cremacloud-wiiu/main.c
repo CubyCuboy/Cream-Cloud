@@ -1389,7 +1389,7 @@ static bool update_notice_sync(void){
         snprintf(e->update_version,sizeof(e->update_version),"%s",n->version);
         snprintf(e->title,sizeof(e->title),"%s",cc_source(CC_TX_UP_NEW_TITLE));snprintf(e->message,sizeof(e->message),"%s",n->version);changed=true;
         /* A manual/background check records here regardless of popup preference.
-           Only the existing safe-home update offer may display a transient notice. */
+           The separate startup offer or new in-session toast owns transient presentation. */
     }return changed;
 }
 static LanServer visible_target;
@@ -2531,6 +2531,21 @@ unsigned inbox_row_capabilities(const UiView *m,NoticeRow row,unsigned index){
     const TransferIssue *e=nc_offer_id(row.id)||index<(unsigned)m->offer_pending?NULL:&m->issues[index-(unsigned)m->offer_pending];
     return inbox_capabilities(m->notch_demo,row,e,nearby,nearby_count);
 }
+/* Reader opened from a real update notification. Restore the original
+ * workspace and focus the same durable version, not a stale row number. */
+static bool update_return_to_notice(void)
+{
+    if(!view.update_notice_return[0])return false;
+    view.alerts_modal=true;view.alerts_cursor=0;view.inbox=(NoticeNav){.col=NC_MENU};
+    for(unsigned i=0;i<view.issue_count;++i)
+        if(view.issues[i].notice_kind==NC_UPDATE&&!strcmp(view.issues[i].update_version,view.update_notice_return)){
+            view.alerts_cursor=i+(view.offer_pending?1u:0u);break;
+        }
+    snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",view.update_notice_previous_message);
+    view.update_notice_return[0]=view.update_notice_previous_message[0]=view.update_notice_request[0]=0;
+    view.update_notice_notes=view.update_notice_started=view.update_notes_full=view.update_notes_current=view.update_notes_from_offer=view.update_confirm=false;
+    view.update_scroll=0;return true;
+}
 static bool update_staging(UpdatePhase phase)
 {
     return phase==UPDATE_DOWNLOADING || phase==UPDATE_VERIFYING || phase==UPDATE_INSTALLING;
@@ -2552,6 +2567,12 @@ static bool update_input(int hit,uint32_t buttons,bool *network,bool *ac,bool ot
     if(hit==UI_NONE && !buttons)return false; /* No note scans/font work while idle. */
     const bool waiting=phase==UPDATE_CHECKING || update_staging(phase);
     const bool safe_cancel=phase==UPDATE_CHECKING || phase==UPDATE_DOWNLOADING;
+    /* Unavailable metadata from a notification cannot expose an unrelated
+       cached offer or any install action. Only Back returns to the center. */
+    if(view.update_notice_return[0]&&!view.update_notes_full){
+        if(hit==UI_BACK||(buttons&VPAD_BUTTON_B)){update_return_to_notice();audio_play(SOUND_BACK);return true;}
+        return hit!=UI_NONE||buttons!=0;
+    }
     if(view.update_notes_full){
         if(hit==UI_UPDATE_NOTES_INSTALLED || (hit==UI_NONE&&(buttons&(VPAD_BUTTON_L|VPAD_BUTTON_LEFT)))){
             if(!view.update_notes_current){ui_update_notes_reset();view.update_notes_current=true;view.update_scroll=0;audio_play(SOUND_TAB);}return true;
@@ -2561,11 +2582,22 @@ static bool update_input(int hit,uint32_t buttons,bool *network,bool *ac,bool ot
         }
         if(hit==UI_BACK || (buttons&VPAD_BUTTON_B)){
             ui_update_notes_reset();view.update_notes_full=false;view.update_scroll=0;
-            if(view.update_notes_from_offer){
+            if(!update_return_to_notice()&&view.update_notes_from_offer){
                 view.update_notes_from_offer=false;view.home=true;view.settings_open=false;
                 view.update_layer=UPDATE_LAYER_OFFER;
             }
             audio_play(SOUND_BACK);
+        }else if(hit==UI_UPDATE_NOTES_GO||(hit==UI_NONE&&(buttons&VPAD_BUTTON_A))){
+            ui_update_notes_reset();view.update_notes_full=false;view.update_scroll=0;
+            if(view.update_notes_from_offer)(void)update_offer_action(UPDATE_OFFER_OPEN);
+            if(view.update_notice_return[0]){
+                view.update_notice_return[0]=view.update_notice_previous_message[0]=0;
+                open_section(UI_SETTINGS);
+            }
+            view.update_notes_from_offer=false;view.update_notice_notes=false;
+            view.home=false;view.settings_open=true;view.settings_page=UI_UPDATE_PAGE;
+            view.workspace_nav=false;view.queue_open=false;view.update_confirm=false;view.settings_selected=0;
+            view.settings_notice[0]=0;audio_play(SOUND_OPEN);
         }else if(hit==UI_UPDATE_NOTES_UP||(buttons&VPAD_BUTTON_UP))ui_update_notes_step(&view,-1);
         else if(hit==UI_UPDATE_NOTES_DOWN||(buttons&VPAD_BUTTON_DOWN))ui_update_notes_step(&view,1);
         return hit!=UI_NONE||buttons!=0;
@@ -2818,6 +2850,10 @@ int main(int argc, char **argv)
                         (unsigned)(queue_view.active || queue_view.pending) + (unsigned)drive_view()->busy + (unsigned)media_work_active(),
                         OSTicksToMilliseconds(OSGetSystemTime()));
         audio_paused = false;
+        /* Navigation happens after the input dispatcher. Close the startup
+           window before joining a just-finished worker on the next frame. */
+        if((!view.home||view.settings_open||view.update_notice_return[0])&&!view.update_notes_from_offer&&!view.update_layer)
+            update_startup_abandon();
         if(update_tick()) {
             const UpdatePhase phase=update_view()->phase;
             const bool watching=view.settings_open && view.settings_page==UI_UPDATE_PAGE;
@@ -2841,6 +2877,12 @@ int main(int argc, char **argv)
             update_previous=phase;
         }
         if(update_notice_sync())dirty=true;
+        char discovered_update[32];
+        if(update_take_notice_toast(discovered_update)){
+            transfer_toast(ISSUE_GENERAL,cc_source(CC_TX_UP_NEW_TITLE));
+            snprintf(view.toast_message,sizeof(view.toast_message),"%s",discovered_update);
+            audio_play(SOUND_RESULTS);dirty=true;
+        }
 #ifdef CREAM_PERF
         OSTime logic_begin = OSGetSystemTime();
 #endif
@@ -7917,7 +7959,7 @@ concentration_dispatch:
         static bool notices_last_open,notices_last_demo;static unsigned notices_motion_frame;
         const bool noticed_demo=view.settings_open&&view.settings_page==UI_NOTCH_PREVIEW_PAGE;
         const bool notices_immediate=view.offer_open||view.drop_plan||view.setup.active||view.update_layer||view.now_playing||
-            view.concentration.target.kind||view.update_notice_request[0]||view.update_previous_request||noticed_demo!=notices_last_demo;
+            view.concentration.target.kind||view.update_notice_return[0]||view.update_notice_request[0]||view.update_previous_request||noticed_demo!=notices_last_demo;
         notices_last_demo=noticed_demo;
         if(nc_motion_tick(view.alerts_modal,notices_immediate,ui_notice_reduced_motion(),OSTicksToMilliseconds(OSGetSystemTime()),
             &notices_last_open,&view.alerts_motion_since,&view.alerts_motion_closing,&notices_motion_frame))dirty=true;

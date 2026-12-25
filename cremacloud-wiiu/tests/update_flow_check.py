@@ -8,7 +8,7 @@ import tempfile
 
 base=Path(__file__).resolve().parents[1]
 s=(base/"main.c").read_text(encoding="utf-8")
-start=s.index("static bool update_staging(")
+start=s.index("static bool update_return_to_notice(")
 end=s.index("\n}",s.index("static bool update_input(",start))+2
 router=s[start:end]
 assert 'update_init(sd ? WHBGetSdCardMountPath() : NULL);' in s
@@ -24,21 +24,28 @@ fixture=r"""
 #include <stdio.h>
 #include <string.h>
 #include "update.h"
+#include "notice_center.h"
 enum { UI_NONE=-1, UI_BACK=-2, UI_UPDATE_CHECK=-203, UI_UPDATE_INSTALL,
-       UI_UPDATE_CANCEL, UI_UPDATE_EXIT, UI_UPDATE_NOTES_UP, UI_UPDATE_NOTES_DOWN,UI_UPDATE_NOTES_FULL,UI_UPDATE_NOTES_INSTALLED,UI_UPDATE_RESTART,UI_UPDATE_VERSION_PREV,UI_UPDATE_VERSION_NEXT };
+       UI_UPDATE_CANCEL, UI_UPDATE_EXIT, UI_UPDATE_NOTES_UP, UI_UPDATE_NOTES_DOWN,UI_UPDATE_NOTES_FULL,UI_UPDATE_NOTES_INSTALLED,UI_UPDATE_RESTART,UI_UPDATE_VERSION_PREV,UI_UPDATE_VERSION_NEXT,UI_UPDATE_NOTES_GO,UI_SETTINGS };
 enum { UI_UPDATE_SETTINGS_TILE=8, UI_UPDATE_PAGE=16,UPDATE_LAYER_OFFER=1 };
 enum { VPAD_BUTTON_A=1, VPAD_BUTTON_B=2,
        VPAD_BUTTON_LEFT=4, VPAD_BUTTON_RIGHT=8, VPAD_BUTTON_UP=16, VPAD_BUTTON_DOWN=32,VPAD_BUTTON_X=64,VPAD_BUTTON_L=128,VPAD_BUTTON_R=256 };
 enum { SOUND_BACK,SOUND_MOVE,SOUND_ERROR,SOUND_START,SOUND_OPEN,SOUND_ACCEPT,SOUND_TAB };
 static struct {
     bool update_confirm,update_notes_full,update_notes_current,update_notes_from_offer,home,settings_open;
+    bool alerts_modal,offer_pending,workspace_nav,queue_open,update_notice_notes,update_notice_started;
+    char update_notice_return[32],update_notice_previous_message[120],update_notice_request[32];
+    unsigned issue_count,alerts_cursor;NoticeNav inbox;
+    struct{unsigned notice_kind;char update_version[32];}issues[4];
     size_t settings_selected,update_scroll;
     unsigned settings_page,update_layer;
     char settings_notice[160];
 } view={.settings_page=UI_UPDATE_PAGE};
 static UpdateView fake;
 static bool system_exit,update_exit_requested,update_restart_requested,link_success=true,restart_supported;
-static int checks,installs,cancels,protected_home,cue;
+static int checks,installs,cancels,protected_home,cue,open_count,offer_open_count;
+static void open_section(int section){assert(section==UI_SETTINGS);++open_count;}
+bool update_offer_action(UpdateOfferAction action){assert(action==UPDATE_OFFER_OPEN);++offer_open_count;return true;}
 static const UpdateView *mock_update_view(void){return &fake;}
 static bool mock_update_check(void){++checks;fake.phase=UPDATE_CHECKING;return true;}
 static bool mock_update_install(void){++installs;fake.phase=UPDATE_DOWNLOADING;return true;}
@@ -81,6 +88,14 @@ int main(void) {
     assert(update_input(UI_NONE,VPAD_BUTTON_R,&net,&ac,false)&&view.update_notes_full&&!view.update_notes_current);
     view.update_notes_from_offer=true;
     assert(update_input(UI_BACK,0,&net,&ac,false)&&view.update_layer==UPDATE_LAYER_OFFER&&view.home&&!view.settings_open);
+    view.update_layer=0;view.home=true;view.settings_open=false;view.update_notes_full=true;view.update_notice_notes=true;
+    strcpy(view.update_notice_return,"0.10.1");strcpy(view.update_notice_previous_message,"Original");
+    view.issue_count=2;view.issues[1].notice_kind=NC_UPDATE;strcpy(view.issues[1].update_version,"0.10.1");view.offer_pending=true;
+    assert(update_input(UI_BACK,0,&net,&ac,false)&&view.alerts_modal&&view.alerts_cursor==2&&view.inbox.col==NC_MENU&&view.home&&!view.settings_open&&!view.update_notice_return[0]&&!strcmp(view.settings_notice,"Original")&&!open_count);
+    view.alerts_modal=false;view.update_notes_full=true;strcpy(view.update_notice_return,"0.10.1");
+    assert(update_input(UI_UPDATE_NOTES_GO,0,&net,&ac,false)&&open_count==1&&view.settings_open&&!view.home&&!view.update_notes_full&&!view.update_notice_return[0]&&!installs);
+    view.update_notes_full=true;view.update_notes_from_offer=true;
+    assert(update_input(UI_NONE,VPAD_BUTTON_A,&net,&ac,false)&&offer_open_count==1&&!view.update_notes_full&&!view.update_notes_from_offer&&!installs);
     view.update_layer=0;view.home=false;view.settings_open=true;
     update_input(UI_NONE,VPAD_BUTTON_A,&net,&ac,false);
     assert(view.update_confirm && view.settings_selected==0 && installs==0);
@@ -120,6 +135,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (tmp/"check.c").write_text(spanish_c(fixture),encoding="utf8")
     shutil.copyfile(base/"update.h",tmp/"update.h")
     shutil.copyfile(base/"update_policy.h",tmp/"update_policy.h")
+    shutil.copyfile(base/"notice_center.h",tmp/"notice_center.h")
     exe="check.exe" if os.name=="nt" else "check"
     cmd=["cl","/nologo","/std:c11","/utf-8","check.c"] if shutil.which("cl") else ["cc","-std=c11","check.c","-o",exe]
     subprocess.run(cmd,cwd=tmp,check=True)

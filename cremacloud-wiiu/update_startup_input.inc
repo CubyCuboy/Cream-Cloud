@@ -11,10 +11,12 @@
         lan_transfer_active()||send_queue_busy()||media_work_active()||media_loading()||
         file_browser_view()->loading||file_browser_view()->scanning||saves_background_busy()||
         audio_picker_busy()||audio_picker_scanning()||discovery.started||link_job.active||online_job.active||
-        view.activity!=UI_IDLE||(speed_view()->stage>=SPEED_LATENCY&&speed_view()->stage<=SPEED_UPLOAD)||
+        view.activity!=UI_IDLE||view.update_notes_full||(speed_view()->stage>=SPEED_LATENCY&&speed_view()->stage<=SPEED_UPLOAD)||
         video_status()==VIDEO_PLAYING||video_status()==VIDEO_LOADING||
         view.resting||view.media_detail||view.file_preview||view.online_exporting||view.online_plan_stage||view.rest_controller_menu||view.rest_sleep_prompt||view.transfer.page==TRANSFER_LAN_REVIEW||drive_view()->slot_chooser||view.now_playing||view.concentration.target.kind;
     update_background_pause(update_work||!network);
+    if((!view.home||view.settings_open||view.update_notice_return[0])&&!view.update_notes_from_offer&&!view.update_layer)
+        update_startup_abandon();
     /* A notification opens its exact verified release, or checks metadata
        first. The recovery option is only a selector for the nearest earlier
        verified published release; neither path calls install. */
@@ -24,14 +26,17 @@
         if(graphics&&down&&!update_layer_touch&&ui_touch_enabled()){VPADTouchData pt={0};VPADGetTPCalibratedPointEx(VPAD_CHAN_0,VPAD_TP_854X480,&pt,&pad.tpNormal);pending_tap=ui_touch(pt.x,pt.y,&view);}
         if(pad_sample)update_layer_touch=down;
         const bool back=(pad_sample&&(pad.trigger&VPAD_BUTTON_B))||(external_buttons&VPAD_BUTTON_B)||pending_tap==UI_BACK||pending_tap==UI_UPDATE_CANCEL;
-        if(back||!view.settings_open||view.settings_page!=UI_UPDATE_PAGE){
+        if(back||(!view.update_notice_return[0]&&(!view.settings_open||view.settings_page!=UI_UPDATE_PAGE))){
             if(view.update_notice_started&&update_metadata_active())update_cancel();
-            view.update_notice_request[0]=0;view.update_previous_request=view.update_notice_started=false;dirty=true;goto update_input_finished;
+            view.update_notice_request[0]=0;view.update_previous_request=view.update_notice_started=false;
+            if(update_return_to_notice()){update_layer_drain=down||(ir.visible&&ir.held);touched=false;a_pending=false;}
+            dirty=true;goto update_input_finished;
         }
         bool selected=view.update_previous_request?update_select_previous():update_notice_select(view.update_notice_request);
         if(selected){
             view.update_notes_full=!view.update_previous_request&&view.update_notice_notes;
-            view.update_notes_current=view.update_confirm=false;view.update_notes_from_offer=false;view.update_scroll=view.settings_selected=0;
+            view.update_notes_current=view.update_confirm=false;view.update_notes_from_offer=false;view.update_scroll=0;
+            if(!view.update_notice_return[0])view.settings_selected=0;
             view.update_notice_request[0]=0;view.update_previous_request=view.update_notice_started=false;view.settings_notice[0]=0;
             dirty=true;goto update_input_finished;
         }
@@ -61,7 +66,7 @@
            offer only at a safe home frame, never on top of user work. */
         const bool quiet=!update_work&&!foreground_update&&!view.setup.active&&!view.queue_open&&!view.workspace_nav&&
             !view.alerts_modal&&!view.alerts_motion_closing&&!view.alerts_motion_drain&&!view.offer_open&&!view.offer_pending&&!view.drop_plan&&!view.delete_dialog&&
-            !view.target&&!view.toast_started&&view.transfer.page==TRANSFER_NONE&&!view.update_layer&&!view.lan_incoming&&
+            !view.target&&!view.update_notice_return[0]&&view.transfer.page==TRANSFER_NONE&&!view.update_layer&&!view.lan_incoming&&
             !down&&!touched&&!external_buttons&&!(ir.visible&&ir.held)&&!(pad_sample&&(pad.hold||pad.trigger));
         bool resumed=false;
         if(update_take_prompt(quiet&&view.home&&!view.settings_open&&!view.gallery&&!view.files_open,&resumed)){
@@ -70,7 +75,7 @@
             if(!resumed)audio_play(SOUND_RESULTS);
             dirty=true;goto update_input_finished;
         }
-        update_startup_poll(network,quiet,scroll_now);
+        update_startup_poll(network,quiet&&!view.toast_started,scroll_now);
     }
     if(view.update_layer==UPDATE_LAYER_OFFER&&(view.offer_pending||view.offer_open||view.lan_incoming||update_work)){
         update_defer_prompt();view.update_layer=0;dirty=true;
@@ -78,7 +83,7 @@
     uint32_t keys=(pad_sample?pad.trigger:0)|(ir.visible?(external_buttons&~VPAD_BUTTON_A):external_buttons);
     int tap=UI_NONE;
     const bool settings_update=view.settings_open && view.settings_page==UI_UPDATE_PAGE && !view.queue_open &&
-        !view.now_playing && !view.concentration.target.kind && !view.alerts_modal && !view.offer_open && !view.delete_dialog && !view.update_notes_full && !view.update_confirm;
+        !view.now_playing && !view.concentration.target.kind && !view.update_notice_return[0] && !view.alerts_modal && !view.offer_open && !view.delete_dialog && !view.update_notes_full && !view.update_confirm;
     if((view.update_layer||settings_update) && update_view()->phase!=UPDATE_READY){
         if(graphics&&ir.visible&&ir.clicked&&!ir.grab_block)tap=ui_touch(ir.x,ir.y,&view);
         if(graphics&&down&&!update_layer_touch&&ui_touch_enabled()){
@@ -125,7 +130,7 @@
                         view.settings_notice[0]=0;view.update_scroll=0;view.settings_selected=0;}
                     if(act!=4)ok=update_offer_action((UpdateOfferAction)act);
                     /* A removable SD failure must not trap the user in the offer. */
-                    if(ok||(keys&VPAD_BUTTON_B))view.update_layer=0;
+                    if(ok||(keys&VPAD_BUTTON_B)){if(!ok)update_startup_abandon();view.update_layer=0;}
                 }else if(view.update_layer==UPDATE_LAYER_RECOVERY){
                     if(act==3){
                         if(!network)network=start_network(&ac);

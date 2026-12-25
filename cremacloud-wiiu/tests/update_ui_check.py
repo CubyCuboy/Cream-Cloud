@@ -26,6 +26,7 @@ decl=r"""
 #include <stdio.h>
 #include <string.h>
 #include "update.h"
+#include "notice_center.h"
 #include "update_motion.h"
 static UpdateNotesMotion up_notes_motion;
 typedef struct { int x,y,w,h; } Rect;
@@ -34,10 +35,13 @@ static bool compact_drawer;
 typedef struct {
     bool update_confirm,update_notes_full,update_notes_current,update_notes_from_offer,home,settings_open;unsigned cache_page,update_layer;
     size_t settings_selected,update_scroll;
-    unsigned settings_page,rest_progress,rest_arc_progress;
+    unsigned settings_page,rest_progress,rest_arc_progress,issue_count,alerts_cursor;
+    bool alerts_modal,offer_pending,workspace_nav,queue_open,update_notice_notes,update_notice_started;
+    char update_notice_return[32],update_notice_previous_message[120],update_notice_request[32];
+    NoticeNav inbox;struct{unsigned notice_kind;char update_version[32];}issues[4];
     char settings_notice[120];
 } UiView;
-enum { UI_NONE=-1, UI_BACK=-2,UI_UP_DIAG=-3100,UI_UPDATE_NOTES_INSTALLED=-3110,UI_UPDATE_RESTART=-3111,UI_UPDATE_VERSION_PREV=-3112,UI_UPDATE_VERSION_NEXT=-3113,UPDATE_LAYER_OFFER=1, VPAD_BUTTON_B=1, VPAD_BUTTON_A=2,
+enum { UI_NONE=-1, UI_BACK=-2,UI_UP_DIAG=-3100,UI_UPDATE_NOTES_INSTALLED=-3110,UI_UPDATE_RESTART=-3111,UI_UPDATE_VERSION_PREV=-3112,UI_UPDATE_VERSION_NEXT=-3113,UI_UPDATE_NOTES_GO=-3114,UI_SETTINGS=-6,UPDATE_LAYER_OFFER=1, VPAD_BUTTON_B=1, VPAD_BUTTON_A=2,
        VPAD_BUTTON_LEFT=4, VPAD_BUTTON_RIGHT=8, VPAD_BUTTON_UP=16, VPAD_BUTTON_DOWN=32, VPAD_BUTTON_X=64,VPAD_BUTTON_Y=128,VPAD_BUTTON_L=256,VPAD_BUTTON_R=512 };
 enum { SOUND_BACK,SOUND_MOVE,SOUND_ERROR,SOUND_START,SOUND_OPEN,SOUND_ACCEPT,SOUND_TAB };
 static void audio_play(int sound) {(void)sound;}
@@ -48,6 +52,8 @@ static void rest_abort_hold(RestHold*h){h->settled=true;}
 static void audio_rest_fill(bool enabled){assert(!enabled);}
 static bool system_exit,update_exit_requested,update_restart_requested,restart_supported;
 static UiView view;
+static void open_section(int section){assert(section==UI_SETTINGS);}
+bool update_offer_action(UpdateOfferAction action){return action==UPDATE_OFFER_OPEN;}
 static UpdateView doc;
 static int checks,installs,cancels,older_installs,steps;
 static bool network_expected;static struct{bool busy,loading;}other;
@@ -99,7 +105,7 @@ helpers=cut(ui,"int ui_update_primary(const UiView *view)\n{","enum { NOTCH_DOC_
 measure=cut(ui,"static size_t cloud_line(char line[192],const char *text,int width,int size)\n{",
     "static int cloud_wrap(int x,int y,int width,int size,uint32_t color,const char *text,int max_lines)\n{")
 notes=cut(ui,"enum { UPDATE_NOTES_WIDTH","static const char *update_phase_title")
-input_start=main.index("static bool update_staging(UpdatePhase phase)")
+input_start=main.index("static bool update_return_to_notice(void)")
 input_end=main.index("\n}",main.index("static bool update_input(",input_start))+2
 input_impl=main[input_start:input_end]
 gate=cut(main,'        if(ui_update_sheet(&view)){','        if(view.rest_sleep_prompt){')
@@ -133,22 +139,26 @@ int main(void){
     assert(disjoint(update_reader_body,update_reader_back)&&disjoint(update_reader_body,update_reader_up)&&disjoint(update_reader_body,update_reader_down));
     assert(update_reader.x*2+update_reader.w==854 && update_confirm_panel.x*2+update_confirm_panel.w==854);
     assert(update_reader_body.w>=UPDATE_NOTES_WIDTH && update_reader_back.y>update_reader_body.y+update_reader_body.h);
-    Rect footer[]={update_reader_back,update_reader_installed,update_reader_new,update_reader_range};
-    for(unsigned i=0;i<4;++i){
+    Rect footer[]={update_reader_back,update_reader_installed,update_reader_new,update_reader_range,update_reader_go};
+    for(unsigned i=0;i<5;++i){
         assert(disjoint(footer[i],update_reader_body)&&disjoint(footer[i],update_reader_up)&&disjoint(footer[i],update_reader_down));
         assert(contains(update_reader,footer[i].x,footer[i].y)&&contains(update_reader,footer[i].x+footer[i].w-1,footer[i].y+footer[i].h-1));
-        for(unsigned j=i+1;j<4;++j)assert(disjoint(footer[i],footer[j]));
+        for(unsigned j=i+1;j<5;++j)assert(disjoint(footer[i],footer[j]));
     }
     assert(update_confirm_panel.w>=700&&update_confirm_cancel.h>=48&&update_confirm_ok.w>=340);
     assert(disjoint(update_ready_menu_choice,update_ready_restart));
     assert(disjoint(update_version_prev,update_back)&&disjoint(update_version_next,update_primary_button));
     assert(disjoint(update_version_prev,update_version_next));
     bool network=false,ac=false;
+    strcpy(view.update_notice_return,"9.8.7");
+    assert(ui_update_sheet(&view)==4&&tap(update_reader_go)==UI_NONE&&tap(update_reader_back)==UI_BACK);
+    view.update_notice_return[0]=0;
     view.settings_page=UI_UPDATE_PAGE;
     doc.phase=UPDATE_IDLE;
     assert(tap(update_primary_button)==UI_UPDATE_CHECK && tap(update_back)==UI_BACK);
     assert(tap(update_notes_open)==UI_UPDATE_NOTES_INSTALLED);
     assert(update_input(UI_NONE,VPAD_BUTTON_L,&network,&ac,false)&&view.update_notes_full&&view.update_notes_current);
+    assert(tap(update_reader_go)==UI_UPDATE_NOTES_GO);
     assert(update_input(UI_BACK,0,&network,&ac,false)&&!view.update_notes_full);
     assert(update_input(UI_NONE,VPAD_BUTTON_R,&network,&ac,false)&&!view.update_notes_full);
     assert(update_input(UI_NONE,VPAD_BUTTON_A,&network,&ac,false));

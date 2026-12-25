@@ -161,7 +161,15 @@ static bool inbox_run(bool sim,uint64_t id,unsigned action,OutboundLink *pool,co
         if((action!=NA_UPDATE_DETAILS&&action!=NA_UPDATE_OPEN)||view.resting)return false;
         char version[32];snprintf(version,sizeof(version),"%s",e->update_version);
         (void)update_notice_flag(version,CC_UPDATE_NOTICE_READ,true); /* reading notes remains available if SD is read-only */
-        open_section(UI_SETTINGS);view.settings_open=true;view.settings_page=UI_UPDATE_PAGE;view.settings_selected=0;
+        if(action==NA_UPDATE_DETAILS){
+            /* The note reader is an overlay, not a destructive navigation.
+               Keep the workspace and exact notice identity for B/Cancel. */
+            snprintf(view.update_notice_return,sizeof(view.update_notice_return),"%s",version);
+            snprintf(view.update_notice_previous_message,sizeof(view.update_notice_previous_message),"%s",view.settings_notice);
+        }else{
+            view.update_notice_return[0]=0;
+            open_section(UI_SETTINGS);view.settings_open=true;view.settings_page=UI_UPDATE_PAGE;view.settings_selected=0;
+        }
         view.alerts_modal=false;view.update_confirm=view.update_notes_full=view.update_notes_current=view.update_notes_from_offer=false;
         view.update_scroll=0;view.update_notice_notes=action==NA_UPDATE_DETAILS;view.update_notice_started=false;
         snprintf(view.update_notice_request,sizeof(view.update_notice_request),"%s",version);

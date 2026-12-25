@@ -23,8 +23,8 @@ typedef enum { CC_UPDATE_CHECK_OK, CC_UPDATE_CHECK_FAILED, CC_UPDATE_CHECK_CANCE
 typedef struct {
     uint64_t next_check_ms, server_until_ms;
     unsigned failures, seen_count;
-    bool checking,offer_pending,resume_offer;
-    char pending_version[32], visible_version[32], seen[CC_UPDATE_SEEN_MAX][32];
+    bool checking,offer_pending,resume_offer,startup_resolved;
+    char pending_version[32], visible_version[32], toast_version[32], seen[CC_UPDATE_SEEN_MAX][32];
 } CcUpdateSession;
 static inline uint64_t cc_update_deadline(uint64_t now,uint64_t delay){
     return UINT64_MAX-now<delay?UINT64_MAX:now+delay;
@@ -69,7 +69,7 @@ static inline bool cc_policy_offer(const CcUpdatePolicy *p,const char *v,int64_t
     return v && *v && p->automatic && strcmp(p->skipped,v)!=0 &&
         !(p->snooze_until>now && strcmp(p->snoozed,v)==0);
 }
-/* One fresh notice per exact verified version in this session. Later
+/* One startup offer per session. Later
  * suppresses only that version; a newly published Fix may still appear.
  * An interrupted, unanswered visible notice may resume without a new cue. */
 static inline void cc_policy_queue_offer(CcUpdateSession *s,const CcUpdatePolicy *p,const char *v,int64_t wall){

@@ -20,7 +20,7 @@ static struct{bool visible,held,clicked,grab_block;int x,y;} ir;
 static struct{
  bool home,settings_open,queue_open,workspace_nav,alerts_modal,offer_open,offer_pending,drop_plan,delete_dialog,resting,target,
  toast_started,gallery,media_detail,files_open,file_preview,online_exporting,lan_incoming,update_save_error,update_confirm,update_notes_full,update_notes_current,update_notes_from_offer,wiimote_control;
- bool rest_controller_menu,rest_sleep_prompt,now_playing,alerts_motion_closing,alerts_motion_drain,update_previous_request,update_notice_started,update_notice_notes;char update_notice_request[32];
+ bool rest_controller_menu,rest_sleep_prompt,now_playing,alerts_motion_closing,alerts_motion_drain,update_previous_request,update_notice_started,update_notice_notes;char update_notice_request[32],update_notice_return[32];
  unsigned online_plan_stage,activity;CcFocusModal concentration;
  struct{bool active;}setup;struct{unsigned page;}transfer;
  unsigned update_layer,update_choice,settings_page,update_scroll,settings_selected;char settings_notice[192];
@@ -48,6 +48,8 @@ static bool lan_transfer_active(void){return lan;}
 static bool send_queue_busy(void){return send;}
 static void update_startup_poll(bool n,bool quiet,uint64_t time){if(n&&quiet)checks++;}
 static bool update_take_prompt(bool quiet,bool *resumed){*resumed=false;if(!available||!quiet)return false;offers++;available=false;return true;}
+void update_startup_abandon(void){}
+static bool update_return_to_notice(void){if(!view.update_notice_return[0])return false;view.update_notice_return[0]=0;view.alerts_modal=true;return true;}
 static void update_background_pause(bool blocked){if(blocked)pauses++;}
 static bool update_promote_background(void){return false;}
 #define file_browser_view() (&files)
@@ -120,7 +122,8 @@ int main(void){
  drive.slot_chooser=true;step();assert(!offers);drive.slot_chooser=false;
  view.concentration.target.kind=CC_FOCUS_GAME;step();assert(!offers);view.concentration.target.kind=0;
  assert(pauses>=20);
- int g=globals;step();assert(offers==1&&view.update_layer==UPDATE_LAYER_OFFER&&view.update_choice==1&&globals==g);
+ view.toast_started=true; /* Initial dedicated offer wins over an unrelated toast. */
+ int g=globals;step();view.toast_started=false;assert(offers==1&&view.update_layer==UPDATE_LAYER_OFFER&&view.update_choice==1&&globals==g);
  doc.phase=UPDATE_AVAILABLE;strcpy(doc.version,"9.8.7");
  /* If a receive offer arrives while reading notes, release the modal. */
  view.offer_pending=true;step();assert(deferred==1&&!view.update_layer);view.offer_pending=false;step();assert(offers==2&&view.update_layer);
@@ -162,13 +165,17 @@ int main(void){
  int old_manual=manual;step();assert(view.update_notice_started&&lookup_active&&manual==old_manual+1);
  lookup_active=false;previous_available=true;step();assert(!view.update_previous_request&&!view.update_notice_started&&!installed&&!view.update_confirm);
  /* Exact notification version unavailable in memory: metadata then its own notes. */
- previous_available=false;lookup_available=false;strcpy(view.update_notice_request,"9.8.7");view.update_notice_notes=true;step();
- assert(view.update_notice_started&&lookup_active&&!view.update_notes_full&&!installed);
+ previous_available=false;lookup_available=false;strcpy(view.update_notice_request,"9.8.7");view.update_notice_notes=true;
+ strcpy(view.update_notice_return,"9.8.7");view.settings_open=false;view.settings_page=0;view.home=true;step();
+ assert(view.update_notice_started&&lookup_active&&!view.update_notes_full&&!installed&&!view.settings_open);
  lookup_active=false;lookup_available=true;step();assert(!view.update_notice_request[0]&&view.update_notes_full&&!view.update_notes_current&&!installed);
- view.update_notes_full=false;strcpy(view.update_notice_request,"9.8.6");view.update_notice_notes=false;lookup_available=false;step();
+ assert(!view.settings_open&&view.home&&view.update_notice_return[0]);
+ view.update_notes_full=false;view.update_notice_return[0]=0;view.settings_open=true;view.settings_page=UI_UPDATE_PAGE;
+ strcpy(view.update_notice_request,"9.8.6");view.update_notice_notes=false;lookup_available=false;step();
  assert(lookup_active&&view.update_notice_started);lookup_active=false;step();
  assert(!view.update_notice_request[0]&&!view.update_confirm&&!installed&&view.settings_notice[0]);
- strcpy(view.update_notice_request,"9.8.6");step();assert(lookup_active);pad.trigger=VPAD_BUTTON_B;step();assert(!lookup_active&&!view.update_notice_request[0]);
+ strcpy(view.update_notice_request,"9.8.6");strcpy(view.update_notice_return,"9.8.6");view.settings_open=false;view.settings_page=0;
+ step();assert(lookup_active);pad.trigger=VPAD_BUTTON_B;step();assert(!lookup_active&&!view.update_notice_request[0]&&view.alerts_modal&&!view.settings_open&&!view.update_notice_return[0]);
  assert(marked==1);return 0;
 }
 """
