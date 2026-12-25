@@ -9,9 +9,9 @@ root=Path(__file__).resolve().parents[1]
 s=(root/'update.c').read_text('utf8')
 def cut(a,b):
     i=s.index(a);return s[i:s.index(b,i+1)]
-assert 'update_connection(CC_MANIFEST_URL,false)' in s and 'api.github.com' not in s
-assert 'cc_manifest_open(input.data,input.length,&pinned,&manifest)' in s
-assert s.index('manifest_floor_accept(&manifest)')<s.index('const cJSON *doc=manifest.wiiu;')
+assert 'source==CC_FEED_PRIMARY?CC_MANIFEST_URL:CC_MANIFEST_MIRROR_URL' in s and 'update_connection(url,false)' in s and 'api.github.com' not in s
+assert 'cc_manifest_open(input.data,input.length,&pinned,&reply.manifest)' in s
+assert s.index('manifest_floor_accept(&reply.manifest)')<s.index('reply.ok=true;')<s.index('const cJSON *doc=chosen->manifest.wiiu;')
 key,der,key_id=new_test_key()
 good_raw=b' \r\n'+encode(payload(7,('9.8.7-fix10','9.8.7-fix2','9.8.7','0.9.7')))+b'\n'
 good=sign(key,key_id,good_raw)

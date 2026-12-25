@@ -44,6 +44,7 @@ typedef struct{unsigned tag;char version[32];} UpdateOffer;
 static CcUpdatePolicy policy;static CcUpdateSession boot_session;
 static bool active,install_job,boot_marked,auto_job,legacy_result,foreground_seen,recovery_job,recovery_ready,recovery_authorized;
 static struct {unsigned count;} release_catalog,worker_catalog;
+static struct {uint32_t sequence;} manifest_floor;static uint32_t release_catalog_sequence;
 static UpdateView worker_view;
 static UpdateOffer worker_offer;
 static bool worker_maintenance,retention_discover,launch_ok=true,canceled,finished;
@@ -164,6 +165,18 @@ int main(void){
  assert(!update_take_prompt(true,&resumed)&&!update_take_notice_toast(toast));
  update_startup_poll(true,true,1070400);assert(active);complete(UPDATE_AVAILABLE,"9.8.11",1070500);
  assert(!update_take_prompt(true,&resumed)&&update_take_notice_toast(toast)&&!strcmp(toast,"9.8.11"));
+ assert(update_set_automatic(false));
+ /* Foreground failure is a real error, retaining the last authenticated
+    catalog for an explicit exact-version request; never resurrect a catalog
+    whose durable sequence was advanced before a cancelled probe. */
+ update_init("sd");manifest_floor.sequence=3;assert(update_check());
+ complete(UPDATE_AVAILABLE,"9.8.11",1100000);assert(release_catalog.count==1&&release_catalog_sequence==3);
+ assert(update_check());complete(UPDATE_ERROR,"",1100100);
+ assert(view.phase==UPDATE_ERROR&&!view.release_count&&release_catalog.count==1&&release_catalog_sequence==3&&!offer.version[0]);
+ assert(update_check());complete(UPDATE_AVAILABLE,"9.8.11",1100200);
+ assert(update_set_automatic(true));update_startup_poll(true,true,1130200);assert(active&&auto_job);
+ manifest_floor.sequence=4;update_background_pause(true);complete(UPDATE_IDLE,"",1130300);
+ assert(view.phase==UPDATE_IDLE&&!release_catalog.count&&!release_catalog_sequence&&!offer.version[0]);
  assert(update_set_automatic(false));
  FILE *old=tmpfile();assert(old);fputs("CCUP1 5 1 100 0\n\n\n\nEND\n",old);rewind(old);CcUpdatePolicy migrated;
  assert(cc_policy_decode(old,&migrated)&&migrated.automatic&&migrated.popups&&!migrated.notice_count);fclose(old);

@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <string.h>
 
-/* Only the fixed public HTTPS signed-feed endpoint uses this cache.
+/* Each fixed public HTTPS signed-feed origin owns its own HTTP cache.
  * Parse a bounded allow-list of response headers; never copy arbitrary
  * header bytes back into a request. */
 enum { CC_UPDATE_ETAG_CAP=160 };

@@ -1,5 +1,6 @@
 #include "update.h"
 #include "update_http_policy.h"
+#include "update_feed_policy.h"
 #include "update_manifest.h"
 #include "update_manifest_key.h"
 #include "display_bytes.h"
@@ -56,6 +57,7 @@ typedef struct { FILE *file; uint64_t bytes,limit; bool failed; } Download;
 static UpdateView view,worker_view;
 static UpdateOffer offer,worker_offer,recovery_current;
 static UpdateCatalog release_catalog,worker_catalog;
+static uint32_t release_catalog_sequence;
 static bool recovery_job,recovery_authorized;
 static atomic_bool recovery_ready;
 static char recovery_candidate[768];
@@ -68,10 +70,15 @@ static bool auto_job,boot_marked,legacy_result,foreground_seen;
 static bool worker_maintenance,retention_discover;
 static uint64_t worker_retry_ms;
 static int64_t policy_last_flush;
-static Metadata metadata_cache;
-static char metadata_etag[CC_UPDATE_ETAG_CAP];
+typedef struct {Metadata body;char etag[CC_UPDATE_ETAG_CAP];CcFeedSchedule schedule;CcTextId last_error;} UpdateFeed;
+static UpdateFeed update_feeds[CC_FEED_COUNT];
+static uint64_t mirror_confirm_at;
+static void clear_feed_cache(UpdateFeed *feed){
+    free(feed->body.data);feed->body=(Metadata){0};feed->etag[0]=0;
+}
 static void clear_metadata_cache(void){
-    free(metadata_cache.data);metadata_cache=(Metadata){0};metadata_etag[0]=0;
+    for(unsigned i=0;i<CC_FEED_COUNT;i++)clear_feed_cache(&update_feeds[i]);
+    memset(update_feeds,0,sizeof(update_feeds));mirror_confirm_at=0;
 }
 static char legacy_name[72];
 static int policy_slot=-1;
@@ -498,27 +505,29 @@ static size_t update_header_cb(char *bytes,size_t size,size_t count,void *userda
     return n;
 }
 
-static void check_release(void)
+/* Every origin is untrusted until it passes the SAME pinned signature,
+ * signed catalog schema and shared durable replay floor. No REST/unsigned
+ * fallback, redirects, credentials or cross-origin ETag reuse. */
+typedef struct {CcManifest manifest;OfferResult result;CcTextId error;bool ok,checkpoint;} FeedReply;
+static FeedReply fetch_feed(unsigned source)
 {
-    /* Discovery is latency-sensitive. Archive migration can hash large
-       bundles, so it belongs only to explicit foreground checks. Exact
-       journal/sibling recovery remains available without migration. */
-    if(!recovery_job&&worker_maintenance)migrate_recovery(NULL);
-    if(atomic_load(&canceled))return;
+    UpdateFeed *feed=&update_feeds[source];
+    FeedReply reply={.error=feed->last_error?feed->last_error:CC_TX_MANIFEST_HTTPS};
+    uint64_t now=OSTicksToMilliseconds(OSGetSystemTime());
+    if(atomic_load(&canceled)||!cc_feed_due(&feed->schedule,now))return reply;
+    const char *url=source==CC_FEED_PRIMARY?CC_MANIFEST_URL:CC_MANIFEST_MIRROR_URL;
     Metadata input={0};
-    CURL *curl=update_connection(CC_MANIFEST_URL,false);
-    if(!curl){fail(cc_text(CC_TX_COULD_NOT_CONFIGURE_A_SECURE_CONNECTIO_0664));return;}
+    CURL *curl=update_connection(url,false);
+    if(!curl){reply.error=feed->last_error=CC_TX_COULD_NOT_CONFIGURE_A_SECURE_CONNECTIO_0664;cc_feed_finished(&feed->schedule,now,false,0);return reply;}
     struct curl_slist *headers=curl_slist_append(NULL,"Accept: application/json");
-    const bool conditional=!recovery_job&&metadata_cache.data&&metadata_cache.length&&
-        cc_update_etag_valid(metadata_etag,strlen(metadata_etag));
+    const bool conditional=!recovery_job&&feed->body.data&&feed->body.length&&
+        cc_update_etag_valid(feed->etag,strlen(feed->etag));
     if(headers&&conditional){
-        char match[CC_UPDATE_ETAG_CAP+20];snprintf(match,sizeof(match),"If-None-Match: %s",metadata_etag);
+        char match[CC_UPDATE_ETAG_CAP+20];snprintf(match,sizeof(match),"If-None-Match: %s",feed->etag);
         struct curl_slist *next=curl_slist_append(headers,match);
         if(!next){curl_slist_free_all(headers);headers=NULL;}else headers=next;
     }
-    CcUpdateHttp http={0};
-    CURLcode rc=CURLE_FAILED_INIT;
-    long response=0;
+    CcUpdateHttp http={0};CURLcode rc=CURLE_FAILED_INIT;long response=0;
     if(headers && curl_easy_setopt(curl,CURLOPT_HTTPHEADER,headers)==CURLE_OK &&
        curl_easy_setopt(curl,CURLOPT_WRITEFUNCTION,metadata_cb)==CURLE_OK &&
        curl_easy_setopt(curl,CURLOPT_WRITEDATA,&input)==CURLE_OK &&
@@ -528,92 +537,137 @@ static void check_release(void)
         curl_easy_getinfo(curl,CURLINFO_RESPONSE_CODE,&response);
     }
     curl_easy_cleanup(curl);curl_slist_free_all(headers);
-    worker_retry_ms=cc_update_http_delay(&http,response,(int64_t)time(NULL));
-    /* A 304 may reuse only the exact, previously signature-validated envelope
-       tied to If-None-Match. It is verified again below. Recovery requires a
-       fresh response and cannot reuse cached metadata. */
+    now=OSTicksToMilliseconds(OSGetSystemTime());
+    uint64_t retry=cc_update_http_delay(&http,response,(int64_t)time(NULL));
+    if(atomic_load(&canceled)){free(input.data);if(retry)cc_feed_finished(&feed->schedule,now,true,retry);return reply;}
+    /* A 304 is evidence only for this origin's exact validated envelope.
+       Recheck the pinned signature AND the shared floor (another origin may
+       have advanced it). Recovery uses a fresh 200, never an offline cache. */
     bool reused=rc==CURLE_OK&&response==304&&conditional;
-    if(reused){free(input.data);input=metadata_cache;}
-    if(rc!=CURLE_OK || (response!=200&&!reused) || !input.length || memchr(input.data,0,input.length)) {
-        if(!reused)free(input.data);else clear_metadata_cache();
-        fail(input.overflow?cc_text(CC_TX_MANIFEST_LIMIT):
-             (response==403 || response==429)?cc_text(CC_TX_MANIFEST_RATE_LIMIT):
-             cc_text(CC_TX_MANIFEST_HTTPS));
-        return;
+    if(reused){free(input.data);input=feed->body;}
+    if(rc!=CURLE_OK || (response!=200&&!reused) || !input.length || memchr(input.data,0,input.length)){
+        if(!reused)free(input.data);
+        if(reused||response==304||response==200)clear_feed_cache(feed);
+        reply.error=input.overflow?CC_TX_MANIFEST_LIMIT:
+            (response==403||response==429)?CC_TX_MANIFEST_RATE_LIMIT:CC_TX_MANIFEST_HTTPS;
+        feed->last_error=reply.error;cc_feed_finished(&feed->schedule,now,false,retry);return reply;
     }
-    /* Static Pages returns an untrusted envelope. Only a valid pinned
-       signature over the exact payload and a monotonic durable checkpoint
-       can expose its release catalog to any UI or recovery path. */
     const CcManifestKey pinned={cc_update_key_spki,sizeof(cc_update_key_spki),cc_update_key_id};
-    CcManifest manifest={0};
-    if(!cc_manifest_open(input.data,input.length,&pinned,&manifest)||!manifest_wiiu_catalog(manifest.wiiu)){
-        cc_manifest_close(&manifest);if(!reused)free(input.data);clear_metadata_cache();worker_catalog.count=0;
-        fail(cc_text(CC_TX_MANIFEST_INVALID));return;
+    if(!cc_manifest_open(input.data,input.length,&pinned,&reply.manifest)||!manifest_wiiu_catalog(reply.manifest.wiiu)){
+        reply.error=CC_TX_MANIFEST_INVALID;goto rejected;
     }
-    if(atomic_load(&canceled)){cc_manifest_close(&manifest);if(!reused)free(input.data);return;}
-    CcManifestFloorResult accepted=manifest_floor_accept(&manifest);
+    /* A malformed/unselectable catalog must not advance durable sequence.
+       Reading its candidate here is still private until the floor is accepted. */
+    UpdateOffer candidate;char ignored[1];
+    reply.result=read_offer(reply.manifest.wiiu,&candidate,ignored,sizeof(ignored));
+    if(reply.result==OFFER_BAD){reply.error=CC_TX_WII_U_RELEASE_LACKS_A_PACKAGE_WITH_PUB_0554;goto rejected;}
+    if(atomic_load(&canceled)){
+        cc_manifest_close(&reply.manifest);if(!reused)free(input.data);
+        if(retry)cc_feed_finished(&feed->schedule,now,true,retry);return reply;
+    }
+    CcManifestFloorResult accepted=manifest_floor_accept(&reply.manifest);
     if(accepted!=CC_MANIFEST_FLOOR_OK){
-        cc_manifest_close(&manifest);if(!reused)free(input.data);clear_metadata_cache();worker_catalog.count=0;
-        fail(cc_text(accepted==CC_MANIFEST_FLOOR_STALE?CC_TX_MANIFEST_STALE:CC_TX_MANIFEST_CHECKPOINT));return;
+        reply.checkpoint=accepted==CC_MANIFEST_FLOOR_UNAVAILABLE;
+        reply.error=reply.checkpoint?CC_TX_MANIFEST_CHECKPOINT:CC_TX_MANIFEST_STALE;goto rejected;
     }
-    const cJSON *doc=manifest.wiiu;
-    {
-        recovery_current=(UpdateOffer){0};
-        /* No guess based on filename or WUHB magic. Only exact public stable
-           releases in the signature-verified feed may identify either package. */
-        bool current_ok=false,previous_ok=false;
-        const cJSON *release;
-        if(cJSON_IsArray(doc))cJSON_ArrayForEach(release,doc){
-            const char *tag=json_text(release,"tag_name");
-            UpdateOffer candidate;
-            if(!unique_stable_tag(doc,tag)||!release_asset(release,&candidate))continue;
-            if(!strcmp(candidate.version,CREAM_UPDATE_VERSION)){
-                if(!recovery_job||apply_verify(running_app,&candidate)){recovery_current=candidate;current_ok=true;}
-            }else if(recovery_job&&!previous_ok && apply_verify(recovery_candidate,&candidate)){
-                worker_offer=candidate;previous_ok=true;
-                bounded_notes(worker_view.notes,sizeof(worker_view.notes),json_text(release,"body"));
-            }
-            if(atomic_load(&canceled)||(current_ok&&(!recovery_job||previous_ok)))break;
+    reply.ok=true;
+    if(!reused){
+        clear_feed_cache(feed);
+        if(http.etag[0]){feed->body=input;snprintf(feed->etag,sizeof(feed->etag),"%s",http.etag);}
+        else free(input.data);
+    }
+    feed->last_error=retry?CC_TX_MANIFEST_RATE_LIMIT:0;
+    cc_feed_finished(&feed->schedule,now,true,retry);return reply;
+rejected:
+    cc_manifest_close(&reply.manifest);if(!reused)free(input.data);
+    clear_feed_cache(feed);feed->last_error=reply.error;cc_feed_finished(&feed->schedule,now,false,retry);return reply;
+}
+
+/* Recovery remains exact local-byte verification against public descriptors;
+ * merely selecting a mirror cannot grant authority to apply a backup. */
+static bool feed_recovery_pair(const CcManifest *manifest)
+{
+    recovery_current=(UpdateOffer){0};
+    bool current_ok=false,previous_ok=false;const cJSON *release;
+    cJSON_ArrayForEach(release,manifest->wiiu){
+        const char *tag=json_text(release,"tag_name");UpdateOffer candidate;
+        if(!unique_stable_tag(manifest->wiiu,tag)||!release_asset(release,&candidate))continue;
+        if(!strcmp(candidate.version,CREAM_UPDATE_VERSION)){
+            if(apply_verify(running_app,&candidate)){recovery_current=candidate;current_ok=true;}
+        }else if(!previous_ok&&apply_verify(recovery_candidate,&candidate)){
+            worker_offer=candidate;previous_ok=true;
+            bounded_notes(worker_view.notes,sizeof(worker_view.notes),json_text(release,"body"));
         }
-        if(recovery_job){
-        cc_manifest_close(&manifest);free(input.data);
-        if(!current_ok||!previous_ok||atomic_load(&canceled)){
-            fail(cc_text(CC_TX_RECOVERY_NO_VERIFIED_PAIR));return;
-        }
+        if(atomic_load(&canceled)||(current_ok&&previous_ok))break;
+    }
+    return current_ok&&previous_ok&&!atomic_load(&canceled);
+}
+
+static void check_release(void)
+{
+    /* Discovery remains latency-sensitive; archive maintenance is foreground
+       only, and performed once for the finally chosen signed catalog. */
+    if(!recovery_job&&worker_maintenance)migrate_recovery(NULL);
+    if(atomic_load(&canceled))return;
+    FeedReply primary=fetch_feed(CC_FEED_PRIMARY),mirror={0};
+    bool pair=recovery_job&&primary.ok&&feed_recovery_pair(&primary.manifest);
+    uint64_t now=OSTicksToMilliseconds(OSGetSystemTime());
+    bool confirm=primary.ok&&!recovery_job&&primary.result==OFFER_CURRENT&&now>=mirror_confirm_at;
+    bool need_mirror=!primary.ok||(recovery_job&&!pair)||confirm;
+    if(need_mirror&&!primary.checkpoint&&!atomic_load(&canceled)&&cc_feed_due(&update_feeds[CC_FEED_MIRROR].schedule,now)){
+        mirror=fetch_feed(CC_FEED_MIRROR);
+        mirror_confirm_at=cc_update_deadline(OSTicksToMilliseconds(OSGetSystemTime()),CC_FEED_CONFIRM_MS);
+        if(recovery_job&&mirror.ok&&(!primary.ok||mirror.manifest.sequence>primary.manifest.sequence))
+            pair=feed_recovery_pair(&mirror.manifest);
+    }
+    /* Prefer Firebase when both signed payloads match or its healthy response
+       is newer. A mirror may replace it only with a newer accepted sequence;
+       stale/equivocating or unreachable mirrors never erase a healthy primary. */
+    FeedReply *chosen=mirror.ok&&(!primary.ok||mirror.manifest.sequence>primary.manifest.sequence)?&mirror:&primary;
+    if(atomic_load(&canceled))goto done;
+    if(!chosen->ok){
+        now=OSTicksToMilliseconds(OSGetSystemTime());
+        uint64_t a=cc_feed_wait(&update_feeds[CC_FEED_PRIMARY].schedule,now),b=cc_feed_wait(&update_feeds[CC_FEED_MIRROR].schedule,now);
+        worker_retry_ms=a<b?a:b; /* both unavailable: do not delay beyond the first eligible origin */
+        /* Report verification/checkpoint rejection ahead of a secondary
+           transport failure; neither response can masquerade as current. */
+        CcTextId error=primary.error;
+        if(mirror.checkpoint||primary.checkpoint)error=CC_TX_MANIFEST_CHECKPOINT;
+        else if(primary.error!=CC_TX_MANIFEST_STALE&&primary.error!=CC_TX_MANIFEST_INVALID&&mirror.error)error=mirror.error;
+        fail(cc_text(error));goto done;
+    }
+    const cJSON *doc=chosen->manifest.wiiu;
+    if(recovery_job){
+        if(!pair){fail(cc_text(CC_TX_RECOVERY_NO_VERIFIED_PAIR));goto done;}
         recovery_ready=true;
         snprintf(staged_app,sizeof(staged_app),"%s",recovery_candidate);
         worker_view.phase=UPDATE_READY;worker_view.progress=100;
         snprintf(worker_view.version,sizeof(worker_view.version),"%s",worker_offer.version);
         snprintf(worker_view.status,sizeof(worker_view.status),cc_text(CC_TX_RECOVERY_VERIFIED_READY),worker_offer.version,CREAM_UPDATE_VERSION);
-        return;
+        goto done;
+    }
+    recovery_current=(UpdateOffer){0};
+    const cJSON *release;
+    cJSON_ArrayForEach(release,doc){
+        UpdateOffer candidate;
+        if(unique_stable_tag(doc,json_text(release,"tag_name"))&&release_asset(release,&candidate)&&!strcmp(candidate.version,CREAM_UPDATE_VERSION)){
+            recovery_current=candidate;break;
         }
     }
     (void)read_installed_notes(doc,worker_installed_notes,sizeof(worker_installed_notes));
     OfferResult result=read_offer(doc,&worker_offer,worker_view.notes,sizeof(worker_view.notes));
     const bool catalog_ok=result!=OFFER_BAD&&read_catalog(doc,&worker_catalog);
     const unsigned selected=catalog_find(&worker_catalog,result==OFFER_CURRENT?CREAM_UPDATE_VERSION:worker_offer.version);
-    cc_manifest_close(&manifest);
-    const bool valid=catalog_ok&&select_catalog(&worker_view,&worker_offer,&worker_catalog,selected);
-    if(!valid){
-        if(!reused)free(input.data);
-        /* Force an unconditional retry if the validator's response was bad. */
-        clear_metadata_cache();worker_catalog.count=0;
-        fail(cc_text(CC_TX_WII_U_RELEASE_LACKS_A_PACKAGE_WITH_PUB_0554));
-        return;
-    }
-    if(!reused){
-        clear_metadata_cache();
-        if(http.etag[0]&&!atomic_load(&canceled)){
-            metadata_cache=input;snprintf(metadata_etag,sizeof(metadata_etag),"%s",http.etag);
-        }else free(input.data);
+    if(!catalog_ok||!select_catalog(&worker_view,&worker_offer,&worker_catalog,selected)){
+        worker_catalog.count=0;fail(cc_text(CC_TX_WII_U_RELEASE_LACKS_A_PACKAGE_WITH_PUB_0554));goto done;
     }
     if(!atomic_load(&canceled)&&worker_maintenance){
         migrate_recovery(&worker_catalog);
-        /* Never add archive hashing to the quiet periodic probe. */
         if(retention_anchor[0]||retention_discover)retain_recovery(&worker_catalog,retention_anchor[0]?retention_anchor:NULL,NULL,CREAM_UPDATE_VERSION);
     }
-    if(result==OFFER_CURRENT)
-        snprintf(worker_view.status,sizeof(worker_view.status),"%s",cc_text(CC_TX_NO_NEWER_STABLE_VERSION_0642));
+    if(result==OFFER_CURRENT)snprintf(worker_view.status,sizeof(worker_view.status),"%s",cc_text(CC_TX_NO_NEWER_STABLE_VERSION_0642));
+done:
+    cc_manifest_close(&primary.manifest);cc_manifest_close(&mirror.manifest);
 }
 
 /* The SD devoptab exports stat and has no FAT symlinks; lstat is not
@@ -853,7 +907,7 @@ static bool launch(bool installing)
     if(installing){worker_view=view;worker_offer=offer;}
     else{
         worker_view=(UpdateView){0};worker_offer=(UpdateOffer){0};worker_catalog.count=0;
-        if(!auto_job){view=(UpdateView){0};release_catalog.count=0;}
+        if(!auto_job){view=(UpdateView){0};} /* keep last verified catalog privately until a new result */
     }
     /* An invisible metadata probe must not erase an available package,
        browsed catalogue or its notes on a background network failure. */
@@ -1088,14 +1142,21 @@ bool update_tick(void)
         const bool check_ok=check&&!was_cancelled&&
             (worker_view.phase==UPDATE_AVAILABLE||worker_view.phase==UPDATE_CURRENT);
         active=false;
-        if(!background||check_ok){
+        /* A canceled/failed worker may nevertheless have advanced the shared
+           durable floor. Never retain an offer from a superseded catalog.
+           If both origins merely failed, keep the last verified catalog for
+           explicit exact-version notes, while the manual UI reports failure. */
+        const bool stale_catalog=release_catalog.count&&release_catalog_sequence!=manifest_floor.sequence;
+        if(stale_catalog){release_catalog.count=0;release_catalog_sequence=0;}
+        if(!background||check_ok||stale_catalog){
             view=worker_view;offer=worker_offer;
             if(!recovery_job)resolve_boot_backup();
             if(check_ok&&view.release_count==worker_catalog.count){
-                release_catalog=worker_catalog;
+                release_catalog=worker_catalog;release_catalog_sequence=manifest_floor.sequence;
                 snprintf(installed_notes,sizeof(installed_notes),"%s",worker_installed_notes);
             }else if(!install_job){
-                release_catalog.count=0;view.release_count=view.release_index=0;
+                offer=(UpdateOffer){0};view.release_count=view.release_index=0;
+                if(view.phase==UPDATE_READY&&recovery_ready)offer=worker_offer;
             }
         }
         bool startup_result=false;
@@ -1136,7 +1197,7 @@ bool update_tick(void)
             }else policy.checked=next.checked;
         }
         auto_job=false;
-        return !background||check_ok;
+        return !background||check_ok||stale_catalog;
     }
     if(auto_job)return false; /* Background metadata has no synthetic UI progress. */
     UpdatePhase phase=(UpdatePhase)atomic_load(&worker_phase);
@@ -1170,7 +1231,7 @@ void update_init(const char *mount)
     clear_metadata_cache();worker_maintenance=retention_discover=false;worker_retry_ms=0;policy_last_flush=0;
     installed_notes[0]=worker_installed_notes[0]=0;
     view=(UpdateView){0};offer=(UpdateOffer){0};mount_path[0]=0;running_app[0]=staged_app[0]=0;
-    release_catalog.count=worker_catalog.count=0;
+    release_catalog.count=worker_catalog.count=0;release_catalog_sequence=0;
     result_path[0]=0;
     if(mount && strlen(mount)<sizeof(mount_path))snprintf(mount_path,sizeof(mount_path),"%s",mount);
     manifest_floor_load(mount_path);
