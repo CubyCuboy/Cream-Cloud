@@ -41,14 +41,14 @@ decl=r"""
 #include <string.h>
 #include "appearance_theme.h"
 typedef struct { int x,y,w,h; } Rect;
-typedef struct { size_t game_selected; bool grid; } UiView;
+typedef struct { size_t game_selected; bool grid; char query[41]; } UiView;
 enum {WIDTH=854,HEIGHT=480};
 static void audio_scroll_step(bool horizontal,int direction){(void)horizontal;(void)direction;}
 #include "scroll_viewport.inc"
 #include "workspace_width.h"
 static int sc_scope(const UiView *v){(void)v;return SC_SAVES;}
 static int sc_context(const UiView *v){return v->grid?1:0;}
-enum { UI_NONE=-1,UI_FIND_GAME=-2,UI_SAVE_FAVORITES=-3,UI_PREVIOUS=-4,UI_NEXT=-5,UI_SAVE_ACCOUNTS_TAB=-6,UI_SAVE_LOCATION_FILTER=-7,UI_SAVE_DATE_FILTER=-8 };
+enum { UI_NONE=-1,UI_FIND_GAME=-2,UI_SAVE_FAVORITES=-3,UI_PREVIOUS=-4,UI_NEXT=-5,UI_SAVE_ACCOUNTS_TAB=-6,UI_SAVE_LOCATION_FILTER=-7,UI_SAVE_DATE_FILTER=-8,UI_BACK=-9 };
 static bool contains(Rect r,int x,int y){return x>=r.x&&y>=r.y&&x<r.x+r.w&&y<r.y+r.h;}
 static bool compact_drawer;
 static bool ui_saved_grid_active(const UiView *view){return view->grid;}
@@ -77,6 +77,11 @@ int main(void) {
         assert(actual.save_grid==desired.save_grid && actual.solid && actual.dark && actual.theme==2 && actual.notch==14);
     }
     assert(SAVE_GRID_SLOTS==12 && SAVE_GRID_COLUMNS==6 && SAVE_GRID_ROWS==2);
+    for(unsigned layout=0;layout<2;++layout){
+        compact_drawer=layout!=0;UiView filtered={.query="zelda"};
+        Rect clear_filter=saved_display(proto_search_clear_back);assert(tap(&filtered,29,clear_filter)==UI_BACK);
+        filtered.query[0]=0;assert(tap(&filtered,29,clear_filter)!=UI_BACK);
+    }
     for(unsigned layout=0;layout<2;++layout){
         compact_drawer=layout!=0;
         Rect count=saved_count_box(),loc=saved_display(proto_save_location),next=saved_display(proto_save_next);
