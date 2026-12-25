@@ -5,6 +5,7 @@ struct CcCacheSweep;
 #include <stddef.h>
 #include <stdint.h>
 #include "cloud_mii.h"
+#include "search_suggestions.h"
 
 enum { SAVE_GRID_COVER=58, SAVE_ICON = 96, SAVE_GAME_LIMIT = 8192, SAVE_PROFILE_LIMIT = 128 };
 typedef struct {
@@ -72,6 +73,8 @@ void saves_filter_account(uint32_t id, const char *query);
 void saves_prefetch_accounts(void);
 bool saves_filter_busy(void);
 bool saves_filter_step(void);
+/* Bounded incremental lookup of already loaded titles in the active save scope. */
+bool saves_search_suggestions(const char *draft,CcSearchSuggestions *out);
 
 typedef struct {
     uint64_t title_id;

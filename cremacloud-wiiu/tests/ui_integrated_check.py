@@ -29,6 +29,7 @@ source = """
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include "search_suggestions.h"
 typedef struct { int x, y, w, h; } Rect;
 enum { WIDTH = 854, HEIGHT=480, DOCK_TOP=49 };
 static unsigned solid_style;
@@ -47,7 +48,7 @@ static const DriveView *drive_view(void) { return &drive; }
 static size_t selected;
 typedef struct {
     uint64_t last_shift;
-    char query[41], rename[241], lan_ip[41];
+    char query[41], rename[241], lan_ip[41];CcSearchSuggestions search_suggestions;
     unsigned upload_prompt_step, shift_mode;
     bool lan_ip_open, drive_rename_open, numeric_keys, save_search;
     size_t key_selected;
@@ -76,6 +77,7 @@ static uint64_t OSGetSystemTime(void) { return 1000; }
     line(ui,'static const Rect proto_save_search'),
     line(ui,'static const Rect proto_save_accounts'),
     line(ui_header,'enum { UI_KEY_LAYER'),
+    function(ui,'static bool search_keyboard_context(').replace('UiView','SearchView'),
     function(ui,'static bool key_visible(').replace('UiView','SearchView'),
     line(ui,'static const Rect saved_button'),
     function(ui,'static Rect key_rect_for(').replace('UiView','SearchView'),

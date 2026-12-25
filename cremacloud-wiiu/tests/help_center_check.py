@@ -77,7 +77,7 @@ typedef struct{int x,y,w,h;}Rect;
 static bool contains(Rect r,int x,int y){return x>=r.x&&x<r.x+r.w&&y>=r.y&&y<r.y+r.h;}
 enum{WIDTH=854,HEIGHT=480};
 static const Rect saved_button={36,408,177,44};
-enum{UI_KEY_LAYER=26,UI_KEY_SHIFT,UI_KEY_ERASE,UI_KEY_SPACE,UI_KEY_SUBMIT,UI_KEY_CLOSE,UI_KEY_CLEAR,UI_KEY_COUNT};
+enum{UI_KEY_LAYER=26,UI_KEY_SHIFT,UI_KEY_ERASE,UI_KEY_SPACE,UI_KEY_SUBMIT,UI_KEY_CLOSE,UI_KEY_CLEAR,UI_KEY_SUGGEST0,UI_KEY_COUNT=UI_KEY_SUGGEST0+CC_SUGGEST_COUNT};
 enum{UI_SUPPORT_PAGE=23,UI_HELP_PAGE=24,UI_HELP_SETTINGS_TILE=13,UI_NONE=-4,UI_BACK=-8,UI_SUPPORT_OPEN=-580,UI_HELP_OPEN=-581,
  UI_HELP_SEARCH=-582,UI_HELP_CAT_PREV=-583,UI_HELP_CAT_NEXT=-584,UI_HELP_PREV=-585,UI_HELP_NEXT=-586,UI_HELP_QR=-587,UI_HELP_SCOPE=-588,UI_HELP_ROW0=-590};
 enum{VPAD_BUTTON_UP=1,VPAD_BUTTON_DOWN=2,VPAD_BUTTON_LEFT=4,VPAD_BUTTON_RIGHT=8,VPAD_BUTTON_A=16,
@@ -88,20 +88,23 @@ typedef struct {
  bool settings_open,queue_open,offer_open,delete_dialog,alerts_modal,workspace_nav,lan_ip_open,drive_rename_open,save_search,numeric_keys;
  unsigned cache_page,settings_page,settings_selected,shift_mode,upload_prompt_step,search_revision;
  size_t key_selected;uint64_t key_pulse_at,last_shift;
- char settings_notice[120],lan_ip[64],rename[241],query[41];
+ CcSearchSuggestions search_suggestions;
+ char settings_notice[120],lan_ip[64],rename[241],query[CC_SEARCH_TITLE_CAP];
  Setup setup;CcHelpState help;
 }UiView;
 static uint64_t OSGetSystemTime(void){return 1000;}
 static uint64_t OSMillisecondsToTicks(unsigned ms){return ms;}
 static unsigned sounds;static void audio_play(unsigned cue){(void)cue;++sounds;}
+static bool saves_search_suggestions(const char *draft,CcSearchSuggestions *out){(void)draft;(void)out;return false;}
 static bool help_moving;static bool ui_help_transition_active(void){return help_moving;}
-'''+cut(u,'static bool key_visible(const UiView *view, size_t key)','static Rect queue_row(')+r'''
+'''+cut(u,'static bool search_keyboard_context(','static Rect queue_row(')+r'''
 static bool keyboard_edit(UiView *v,size_t key){return ui_edit_query(v,key);}
 static unsigned keyboard_cue(size_t key){(void)key;return SOUND_KEY;}
 '''+cut(doc,'static const Rect help_back','static void help_button(')+r'''
 static UiView view;
 static bool dispatch(unsigned buttons,int hit){bool dirty=false;
 '''+input_code+r'''
+ if(ui_search_suggestions_tick(&view))dirty=true;
  return dirty;
 }
 static bool click(Rect r){return dispatch(0,help_touch(&view,r.x+r.w/2,r.y+r.h/2));}
@@ -113,6 +116,18 @@ int main(void){
  int size=qrcodegen_getSize(data),scale=229/(size+8),width=(size+8)*scale;
  assert(scale>=4&&548+width<=802&&163+width<397&&width<=229);
  CcHelpState s={0};unsigned ids[CC_HELP_ARTICLES];assert(cc_help_results(&s,ids)==CC_HELP_ARTICLES);
+ CcSearchSuggestions suggestions={0};
+ strcpy(s.draft,"json");assert(cc_help_suggestions(&s,&suggestions)&&suggestions.count);
+ assert(!cc_help_suggestions(&s,&suggestions)); /* unchanged draft: no repaint */
+ strcpy(s.draft,"invalid_cl");assert(cc_help_suggestions(&s,&suggestions)&&suggestions.count);
+ bool keyword=false;for(unsigned i=0;i<suggestions.count;i++)keyword|=!strcmp(suggestions.text[i],"invalid_client");
+ assert(keyword);
+ s.title_only=true;assert(cc_help_suggestions(&s,&suggestions)&&!suggestions.count);
+ s.title_only=false;strcpy(s.draft,"google");assert(cc_help_suggestions(&s,&suggestions)&&suggestions.count);
+ english=true;assert(cc_help_suggestions(&s,&suggestions)&&suggestions.count);
+ english=false;strcpy(s.draft,"totally-unrelated-private-query");assert(cc_help_suggestions(&s,&suggestions)&&!suggestions.count);
+ strcpy(s.draft,"   ");assert(!cc_help_suggestions(&s,&suggestions)&&!suggestions.count);
+ s.draft[0]=0;
  for(unsigned i=0;i<CC_HELP_ARTICLES;i++)assert(ids[i]==cc_help_order[i]);
  unsigned cached[CC_HELP_ARTICLES];assert(cc_help_results(&s,cached)==CC_HELP_ARTICLES&&!memcmp(cached,ids,sizeof(ids)));
  assert(ids[0]==15&&ids[1]==16&&ids[2]==0);
@@ -211,6 +226,19 @@ int main(void){
  assert(click(help_page_next)&&view.help.page==1);assert(click(help_page_next)&&view.help.page==2);assert(click(help_page_next)&&view.help.page==3);assert(click(help_page_next)&&view.help.page==4);
  assert(help_touch(&view,help_page_next.x+10,help_page_next.y+10)==UI_NONE);
  assert(click(help_row(3))&&view.help.article==15);assert(dispatch(VPAD_BUTTON_B,UI_NONE)&&view.help.page==4);
+ /* Select an actual Tutoriales chip, not a direct article bypass. */
+ assert(click(help_search));strcpy(view.help.draft,"json");assert(ui_search_suggestions_tick(&view));
+ assert(view.search_suggestions.count&&key_visible(&view,UI_KEY_SUGGEST0));
+ char picked[CC_HELP_QUERY];strcpy(picked,view.search_suggestions.text[0]);
+ assert(click(key_rect_for(&view,UI_KEY_SUGGEST0))&&!view.help.keyboard&&!strcmp(view.help.query,picked));
+ assert(cc_help_results(&view.help,ids)>0);
+ assert(dispatch(VPAD_BUTTON_B,UI_NONE)&&!view.help.query[0]);
+ assert(click(help_search));strcpy(view.help.draft,"tok");assert(ui_search_suggestions_tick(&view));
+ assert(view.search_suggestions.count);view.key_selected=4;
+ assert(dispatch(VPAD_BUTTON_UP,UI_NONE)&&view.key_selected>=UI_KEY_SUGGEST0);
+ strcpy(picked,view.search_suggestions.text[view.key_selected-UI_KEY_SUGGEST0]);
+ assert(dispatch(VPAD_BUTTON_A,UI_NONE)&&!view.help.keyboard&&!strcmp(view.help.query,picked));
+ assert(dispatch(VPAD_BUTTON_B,UI_NONE)&&!view.help.query[0]);
  /* Category Cloud has five guides, so last page has only one actual hit. */
  view.help.category=1;view.help.page=0;view.help.focus=2;assert(click(help_page_next));
  assert(help_touch(&view,help_row(1).x+10,help_row(1).y+10)==UI_NONE);

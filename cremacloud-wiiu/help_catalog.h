@@ -1,6 +1,7 @@
 #pragma once
 #include "localization.h"
 #include "search_edit_policy.h"
+#include "search_suggestions.h"
 #include <string.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -157,6 +158,36 @@ static const CcHelpResultCache *cc_help_lookup(const CcHelpState *state){
     }
     cache.ready=true;cache.category=state->category;cache.title_only=state->title_only;cache.english=english;
     cache.count=count;memcpy(cache.query,state->query,sizeof cache.query);return &cache;
+}
+/* This catalogue is immutable. Only regenerate the three selectable
+ * completions on a draft, language or title-scope change. Search submission
+ * already clears the category, so completion uses the same all-guide scope. */
+static bool cc_help_suggestions(const CcHelpState *s,CcSearchSuggestions *out)
+{
+    static struct {bool ready,title_only,english;char draft[CC_HELP_QUERY];CcSearchSuggestions items;} cache;
+    const bool english=cc_language_english();
+    if(!cache.ready||cache.title_only!=s->title_only||cache.english!=english||strcmp(cache.draft,s->draft)){
+        cache.ready=true;cache.title_only=s->title_only;cache.english=english;
+        strcpy(cache.draft,s->draft);cache.items=(CcSearchSuggestions){0};
+        char folded[CC_HELP_QUERY];
+        if(cc_suggest_fold(s->draft,folded,sizeof folded)){
+            for(unsigned lang=0;lang<2;++lang){
+                const CcLanguageMode l=(english^(lang!=0))?CC_LANG_ENGLISH:CC_LANG_SPANISH;
+                for(unsigned i=0;i<CC_HELP_ARTICLES;++i){
+                    const CcHelpArticle *a=&cc_help_articles[cc_help_order[i]];
+                    const char *title=cc_text_in(a->title,l);
+                    const unsigned score=cc_suggest_match(s->draft,title);
+                    if(score)cc_suggest_offer(&cache.items,title,2000+score+(lang?0:20),CC_HELP_QUERY);
+                    if(!s->title_only){
+                        if(!lang)cc_suggest_completions(&cache.items,s->draft,a->keywords,1300,CC_HELP_QUERY);
+                        for(unsigned step=0;step<a->step_count;++step)
+                            cc_suggest_completions(&cache.items,s->draft,cc_text_in(a->steps[step],l),900+(lang?0:20),CC_HELP_QUERY);
+                    }
+                }
+            }
+        }
+    }
+    return cc_suggest_publish(out,&cache.items);
 }
 static unsigned cc_help_results(const CcHelpState *state,unsigned out[CC_HELP_ARTICLES]){
     const CcHelpResultCache *r=cc_help_lookup(state);

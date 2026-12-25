@@ -93,6 +93,7 @@ typedef struct {
     const QueueView *queue;
     uint64_t key_pulse_at;size_t key_pulse_key;
     unsigned search_revision; /* committed result changes, not individual keystrokes */
+    CcSearchSuggestions search_suggestions; /* atomic keyboard chip set */
     size_t count, selected, game_selected, profile_selected, account_selected, key_selected, link_count, queue_selected, queue_cursor;
     unsigned account_network;
     bool account_games, account_panel, account_favorite_pending;
@@ -238,7 +239,7 @@ typedef struct {
     OnlineExportReceipt online_export_receipt;
     char online_export_message[256];
     uint8_t marked_games[SAVE_GAME_LIMIT], marked_profiles[SAVE_PROFILE_LIMIT];
-    char query[41], rename[241], settings_notice[120], queue_notice[100];
+    char query[CC_SEARCH_TITLE_CAP], rename[241], settings_notice[120], queue_notice[100];
     UiTransfer transfer;
     unsigned animation_ms;
     CcHelpState help;
@@ -291,8 +292,10 @@ enum { UI_ROCKOLA_ROWS=5, UI_SAVE_VERSION_HISTORY=-560,UI_SAVE_LOCATION_FILTER=-
 enum { UI_VIDEO_RESUME=-532,UI_VIDEO_RESTART=-533,UI_ISSUE_ACTIONS=-534,UI_ISSUE_EXECUTE=-535 };
 size_t ui_rockola_first(size_t cursor,size_t count);
 
-enum { UI_KEY_LAYER = 26, UI_KEY_SHIFT, UI_KEY_ERASE, UI_KEY_SPACE, UI_KEY_SUBMIT, UI_KEY_CLOSE, UI_KEY_CLEAR, UI_KEY_COUNT };
+enum { UI_KEY_LAYER = 26, UI_KEY_SHIFT, UI_KEY_ERASE, UI_KEY_SPACE, UI_KEY_SUBMIT, UI_KEY_CLOSE, UI_KEY_CLEAR, UI_KEY_SUGGEST0, UI_KEY_COUNT=UI_KEY_SUGGEST0+CC_SUGGEST_COUNT };
 size_t ui_move_key(const UiView *view, int dx, int dy);
+bool ui_search_suggestions_tick(UiView *view);
+bool ui_search_pick(UiView *view,size_t key);
 bool ui_edit_query(UiView *view, size_t key);
 size_t ui_queue_live_rows(const UiView *view);
 unsigned ui_dock_tabs(const UiView *view, unsigned tabs[3]);

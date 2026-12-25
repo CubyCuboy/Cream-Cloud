@@ -1283,7 +1283,7 @@ static void open_saved_search(void)
     view.numeric_keys=false;
     view.shift_mode=0;
     view.last_shift=0;
-    view.key_selected=0;view.key_pulse_at=0;
+    view.key_selected=0;view.key_pulse_at=0;view.search_suggestions.count=0;
     view.save_control=0;
     audio_play(SOUND_OPEN);
 }
@@ -7155,9 +7155,11 @@ concentration_dispatch:
             hit = UI_NONE;
         }
         if (!view.saved) saved_search_feedback_after=0;
-        if (view.saved && !view.save_detail && !view.save_search) {
-            if (saves_filter_step()) dirty=true;
-            if (saved_search_feedback_after && OSGetSystemTime()>=saved_search_feedback_after &&
+        if (view.saved && !view.save_detail) {
+            /* Finish the real metadata catalogue even while its search
+             * keyboard is open; this still uses only the committed filter. */
+            if (saves_filter_step()&&!view.save_search) dirty=true;
+            if (!view.save_search&&saved_search_feedback_after && OSGetSystemTime()>=saved_search_feedback_after &&
                 !saves_loading() && !saves_filter_busy()) {
                 saved_search_feedback_after=0;
                 audio_play(saves_game_count()?SOUND_RESULTS:SOUND_NO_RESULTS);
@@ -7202,7 +7204,8 @@ concentration_dispatch:
             if(!rename_slot){
                 if(hit==UI_BACK || (action&&view.key_selected==UI_KEY_CLOSE))
                     finish_saved_search(false);
-                else if((buttons&VPAD_BUTTON_PLUS)||(action&&view.key_selected==UI_KEY_SUBMIT))
+                else if((buttons&VPAD_BUTTON_PLUS)||(action&&(view.key_selected==UI_KEY_SUBMIT||
+                        ui_search_pick(&view,view.key_selected))))
                     finish_saved_search(true);
                 else{
                     if(action&&keyboard_edit(&view,view.key_selected))audio_play(keyboard_cue(view.key_selected));
@@ -7950,6 +7953,7 @@ concentration_dispatch:
             dirty = true;
         }
         if (saves_poll_icons() && save_catalog_visible && !saves_filter_busy()) dirty = true;
+        if(ui_search_suggestions_tick(&view))dirty=true;
 #ifdef CREAM_PERF
         perf_logic(logic_begin, (unsigned)discovery.started + link_job.active +
                    saves_loading() + saves_thumbnails_loading() + (queue_view.active != 0));

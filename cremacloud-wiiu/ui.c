@@ -3305,12 +3305,19 @@ static size_t first_save_card(size_t selected, size_t count)
     return selected - 1 < max ? selected - 1 : max;
 }
 
+static bool search_keyboard_context(const UiView *view)
+{
+    return !view->lan_ip_open&&!view->drive_rename_open&&!view->upload_prompt_step&&
+        (view->save_search||(view->settings_open&&view->settings_page==UI_HELP_PAGE&&view->help.keyboard));
+}
+
 static bool key_visible(const UiView *view, size_t key)
 {
     if(view->lan_ip_open)return key<=10 || key==UI_KEY_ERASE || key==UI_KEY_SPACE ||
         key==UI_KEY_SUBMIT || key==UI_KEY_CLOSE;
-    if(key==UI_KEY_CLEAR)return !view->drive_rename_open&&!view->upload_prompt_step&&
-        (view->save_search||(view->settings_open&&view->settings_page==UI_HELP_PAGE&&view->help.keyboard));
+    if(key==UI_KEY_CLEAR)return search_keyboard_context(view);
+    if(key>=UI_KEY_SUGGEST0)return search_keyboard_context(view)&&key<UI_KEY_COUNT&&
+        key-UI_KEY_SUGGEST0<view->search_suggestions.count;
     return key < UI_KEY_COUNT;
 }
 
@@ -3326,13 +3333,19 @@ static Rect key_rect_for(const UiView *view,size_t key)
     }
     static const Rect actions[] = {{36,350,105,45},{151,350,153,45},{314,350,130,45},
                                    {454,350,153,45},{617,350,201,45}};
+    const bool suggestions=search_keyboard_context(view);
+    if(key>=UI_KEY_SUGGEST0){
+        const int count=view->search_suggestions.count?(int)view->search_suggestions.count:CC_SUGGEST_COUNT;
+        const int item=(int)(key-UI_KEY_SUGGEST0),left=789*item/count,right=789*(item+1)/count;
+        return (Rect){36+left,165,right-left-7,44};
+    }
     if (key == UI_KEY_CLOSE) return saved_button;
     if (key == UI_KEY_CLEAR) return (Rect){620,408,198,44};
-    if (key >= UI_KEY_LAYER) return actions[key-UI_KEY_LAYER];
+    if (key >= UI_KEY_LAYER){Rect r=actions[key-UI_KEY_LAYER];if(suggestions){r.y=365;r.h=39;}return r;}
     size_t start = key < 10 ? 0 : key < 19 ? 10 : 19;
     int x = start == 0 ? 36 : start == 10 ? 75 : 154;
-    int y = start == 0 ? 174 : start == 10 ? 228 : 282;
-    return (Rect){x+(int)(key-start)*79,y,71,46};
+    int y = suggestions?(start==0?216:start==10?265:314):(start==0?174:start==10?228:282);
+    return (Rect){x+(int)(key-start)*79,y,71,suggestions?42:46};
 }
 
 size_t ui_move_key(const UiView *view, int dx, int dy)
@@ -3369,7 +3382,7 @@ bool ui_edit_query(UiView *view, size_t key)
 {
     const bool faq=view->settings_open&&view->settings_page==UI_HELP_PAGE&&view->help.keyboard;
     char *query = faq ? view->help.draft : view->lan_ip_open ? view->lan_ip : view->drive_rename_open ? view->rename : view->query;
-    if(!key_visible(view,key))return false;
+    if(!key_visible(view,key)||key>=UI_KEY_SUGGEST0)return false;
     if (key == UI_KEY_LAYER) { view->numeric_keys = !view->numeric_keys; view->key_selected = 0; return true; }
     if (key == UI_KEY_SHIFT) {
         uint64_t now = OSGetSystemTime();
@@ -3396,13 +3409,32 @@ bool ui_edit_query(UiView *view, size_t key)
         return true;
     }
     char c = key == UI_KEY_SPACE ? ' ' : key_char(view,key);
-    size_t limit = faq ? sizeof(view->help.draft) : view->lan_ip_open ? sizeof(view->lan_ip) : view->upload_prompt_step == 2 ? sizeof(view->rename) : sizeof(view->query);
+    /* A longer game-title query must not change cloud slot naming limits. */
+    size_t limit = faq ? sizeof(view->help.draft) : view->lan_ip_open ? sizeof(view->lan_ip) :
+        view->drive_rename_open ? (view->upload_prompt_step==2?sizeof(view->rename):41u) : sizeof(view->query);
     if(view->lan_ip_open && c!='.' && c!=' ' && (c<'0' || c>'9'))return false;
     if (!c || length + 1 >= limit) return false;
     query[length] = c;
     query[length + 1] = 0;
     if (view->shift_mode == 1 && c >= 'A' && c <= 'Z') view->shift_mode = 0;
     return true;
+}
+
+bool ui_search_pick(UiView *view,size_t key)
+{
+    if(key<UI_KEY_SUGGEST0||!key_visible(view,key))return false;
+    const bool faq=view->settings_open&&view->settings_page==UI_HELP_PAGE&&view->help.keyboard;
+    return cc_suggest_select(&view->search_suggestions,(unsigned)(key-UI_KEY_SUGGEST0),
+        faq?view->help.draft:view->query,faq?sizeof(view->help.draft):sizeof(view->query));
+}
+bool ui_search_suggestions_tick(UiView *view)
+{
+    if(!search_keyboard_context(view)){view->search_suggestions.count=0;return false;}
+    const bool faq=view->settings_open&&view->settings_page==UI_HELP_PAGE&&view->help.keyboard;
+    bool changed=faq?cc_help_suggestions(&view->help,&view->search_suggestions):
+        saves_search_suggestions(view->query,&view->search_suggestions);
+    if(!key_visible(view,view->key_selected)){view->key_selected=0;changed=true;}
+    return changed;
 }
 
 static Rect queue_row(size_t row) { return (Rect){36, 144 + (int)row * 52, 782, 48}; }
@@ -6862,6 +6894,36 @@ static bool keyboard_motion_due(const UiView *v,OSTime now){
     const bool active=now>=v->key_pulse_at&&OSTicksToMilliseconds(now-v->key_pulse_at)<KEY_PULSE_MS;
     return active||key_pulse_painted!=v->key_pulse_at||key_pulse_live;
 }
+static int cloud_measure(const char *text,int size);
+static int cloud_font_height(int size);
+static void cloud_top_label(int x,int top,int width,int size,uint32_t color,const char *text);
+static size_t cloud_line(char line[192],const char *text,int width,int size);
+static void draw_search_suggestion(Rect r,const char *text,bool selected)
+{
+    card(r,selected?accent:border,selected?beige:cream);if(selected)focus_line(r);
+    action_icon(r.x+9,r.y+13,2,ICON_SEARCH,accent);
+    const int w=r.w-48,height=cloud_font_height(1),step=height+2;
+    const int x=r.x+37;
+    char first[192],last[192];
+    const size_t take=cloud_line(first,text,w,1);
+    if(!take)return;
+    if(!text[take]){
+        cloud_top_label(x,r.y+(r.h-height)/2,w,1,ink,first);return;
+    }
+    /* Keep readable text, not a squeezed miniature font. The visible
+     * ellipsis signals a long original title; activation uses every byte. */
+    const char *remaining=text;
+    const bool two=2*step+2<=r.h;
+    int top=r.y+(r.h-(two?2*step-2:height))/2;
+    if(two){cloud_top_label(x,top,w,1,ink,first);top+=step;remaining+=take;}
+    size_t n=cloud_line(last,remaining,w,1);
+    if(remaining[n]){
+        const char ellipsis[]="...";
+        cloud_line(last,remaining,w-cloud_measure(ellipsis,1),1);
+        if(strlen(last)+sizeof ellipsis<=sizeof last)strcat(last,ellipsis);
+    }
+    cloud_top_label(x,top,w,1,ink,last);
+}
 static void draw_search(const UiView *view)
 {
     const uint64_t now=OSGetSystemTime();
@@ -6872,9 +6934,11 @@ static void draw_search(const UiView *view)
     const char *title = faq?cc_text(CC_TX_HELP_SEARCH):view->lan_ip_open ? cc_text(CC_TX_CONNECT_BY_IP_0295) : view->upload_prompt_step == 1 ? cc_text(CC_TX_SLOT_NAME_0705) :
         view->upload_prompt_step == 2 ? cc_text(CC_TX_GOOGLE_DRIVE_NOTE_0708) :
         view->drive_rename_open ? cc_text(CC_TX_RENAME_SLOT_0246) : cc_text(CC_TX_FIND_GAME_0233);
-    label(36,85,782,3,ink,title);
+    const bool suggestions=search_keyboard_context(view);
+    const int input_y=suggestions?107:117;
+    label(36,suggestions?74:85,782,3,ink,title);
     const char *query = faq?view->help.draft:view->lan_ip_open ? view->lan_ip : view->drive_rename_open ? view->rename : view->query;
-    card((Rect){36,117,782,44},accent,theme_fill(0xD7EBE3FF,green));
+    card((Rect){36,input_y,782,suggestions?40:44},accent,theme_fill(0xD7EBE3FF,green));
     const char *hint = faq?cc_text(CC_TX_HELP_SEARCH_HINT):view->lan_ip_open ? cc_text(CC_TX_DEVICE_IPV4_ADDRESS_0370) : view->upload_prompt_step == 1 ? cc_text(CC_TX_LEAVE_BLANK_TO_GENERATE_A_NAME_1042) :
         view->upload_prompt_step == 2 ? cc_text(CC_TX_SLOT_NOTE_OPTIONAL) :
         view->drive_rename_open ? cc_text(CC_TX_ENTER_THE_SLOT_NAME_0430) : cc_text(CC_TX_ENTER_THE_GAME_NAME_0429);
@@ -6887,10 +6951,17 @@ static void draw_search(const UiView *view)
             do { ++visible; } while (((unsigned char)*visible & 0xC0) == 0x80);
         }
     } else text_width = (int)strlen(visible)*12;
-    label(52,130,742,2,*query ? ink : muted,*query ? visible : cc_text(CC_TX_EMPTY));
+    label(52,input_y+11,742,2,*query ? ink : muted,*query ? visible : cc_text(CC_TX_EMPTY));
     int cursor = 52 + (text_width > 728 ? 728 : text_width);
-    pill((Rect){cursor,128,2,21},1,accent);
-    if (!*query) label(61,130,734,2,muted,hint);
+    pill((Rect){cursor,input_y+9,2,21},1,accent);
+    if (!*query) fit_label(61,input_y+11,734,2,muted,hint);
+    if(suggestions){
+        fit_label(36,149,782,1,accent,cc_text(CC_TX_SEARCH_SUGGESTIONS));
+        if(!view->search_suggestions.count){
+            card((Rect){36,165,782,44},border,cream);
+            fit_label(50,177,754,1,muted,cc_text(*query?CC_TX_SEARCH_SUGGEST_NONE:CC_TX_SEARCH_SUGGEST_IDLE));
+        }
+    }
     if(view->lan_ip_open && view->notice && *view->notice)fit_label(42,167,763,1,muted,cc_tr(view->notice));
     for (size_t key = 0; key < UI_KEY_COUNT; ++key) {
         if (!key_visible(view,key)) continue;
@@ -6899,7 +6970,9 @@ static void draw_search(const UiView *view)
         bool selected = key == view->key_selected||pressed;
         if(pressed){const int inset=1+(int)((KEY_PULSE_MS-pulse)*2/KEY_PULSE_MS);
             rect.x+=inset;rect.y+=inset;rect.w-=2*inset;rect.h-=2*inset;}
-        if (key == UI_KEY_CLOSE) {
+        if(key>=UI_KEY_SUGGEST0){
+            draw_search_suggestion(rect,view->search_suggestions.text[key-UI_KEY_SUGGEST0],selected);
+        } else if (key == UI_KEY_CLOSE) {
             shortcut_state_id(rect,CC_TX_CLOSE_KEYBOARD_0280,selected);
         } else if (key == UI_KEY_CLEAR) {
             shortcut_state_id(rect,CC_TX_SEARCH_CLEAR_ALL,selected);

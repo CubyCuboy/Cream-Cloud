@@ -85,6 +85,7 @@ static char preference_path[256], cache_path[256],favorite_account_path[256];
 static uint32_t favorite_account;
 static uint32_t catalog_key;
 static bool names_changed, saved_query_checked;
+static unsigned suggest_revision,suggest_names_revision;
 static pthread_mutex_t disk_cache_lock = PTHREAD_MUTEX_INITIALIZER;
 
 typedef struct {
@@ -239,8 +240,8 @@ static bool write_game_preferences(void)
 }
 
 static size_t matches[MAX_TITLES * 2], match_count, filter_cursor;
-static char filter[41], filter_words[41];
-static const char *terms[20];
+static char filter[CC_SEARCH_TITLE_CAP], filter_words[CC_SEARCH_TITLE_CAP];
+static const char *terms[CC_SEARCH_TITLE_CAP/2];
 static size_t term_count;
 static SaveItem profiles[MAX_SAVE_DIRS];
 static uint32_t profile_ids[MAX_SAVE_DIRS];
@@ -503,6 +504,7 @@ bool saves_poll_icons(void)
     }
     if (icon_job.name_only) {
         names_changed = true;
+        ++suggest_names_revision;
         for (size_t i = 0; i < icon_job.name_count; ++i) {
             SaveTitle *title = &titles[icon_job.index + i];
             if (!title->name[0]) memcpy(title->name, icon_job.names[i], sizeof(title->name));
@@ -511,8 +513,10 @@ bool saves_poll_icons(void)
         return true;
     }
     SaveTitle *title = &titles[icon_job.index];
-    if (icon_job.needs_name && !title->name[0])
+    if (icon_job.needs_name && !title->name[0]){
         memcpy(title->name, icon_job.name, sizeof(title->name));
+        ++suggest_names_revision;
+    }
     const size_t i=cc_cover_find(cover_keys,CACHE_SIZE,icon_job.id,(unsigned)icon_job.device);
     if(i<CACHE_SIZE){
         cache[i].icon_ready = true;
@@ -771,7 +775,7 @@ static void *load_catalog(void *unused)
     pthread_mutex_lock(&disk_cache_lock);
     restore_catalog_names();
     pthread_mutex_unlock(&disk_cache_lock);
-    catalog_key = 2;
+    catalog_key = 3; /* reject old 41-byte query cache records */
     for (size_t i = 0; i < title_count; ++i) {
         catalog_key = crc32(catalog_key,(const unsigned char *)&titles[i].id,sizeof(titles[i].id));
         catalog_key = crc32(catalog_key,(const unsigned char *)&titles[i].device,sizeof(titles[i].device));
@@ -802,6 +806,7 @@ bool saves_poll_loading(void)
     pthread_join(loader, NULL);
     if(loading_catalog) {
         opened=true;
+        ++suggest_revision;
         for(size_t i=0;i<title_count;++i)titles[i].pinned=false;
         for(size_t i=0;i<preference_count;++i)if(preferences[i].pinned)
             for(size_t j=0;j<title_count;++j)if(titles[j].id==preferences[i].id)titles[j].pinned=true;
@@ -812,6 +817,7 @@ bool saves_poll_loading(void)
 
 void saves_close(void)
 {
+    ++suggest_revision;
     if (account_scan_active) {
         pthread_join(account_scan_thread, NULL);
         account_scan_active = false;
@@ -842,7 +848,7 @@ void saves_close(void)
 
 static const char *title_name(SaveTitle *title)
 {
-    if (!title->name[0]) read_title_name(title->id, title->device, &metadata, title->name);
+    if (!title->name[0]) {read_title_name(title->id,title->device,&metadata,title->name);++suggest_names_revision;}
     return title->name;
 }
 
@@ -886,7 +892,7 @@ static bool close_word(const char *word, size_t size, const char *term, size_t l
     if (length < 3) return false;
     size_t limit = length >= 7 ? 2 : 1;
     if (size + limit < length || length + limit < size) return false;
-    unsigned rows[3][42];
+    unsigned rows[3][CC_SEARCH_TITLE_CAP];
     for (size_t j = 0; j <= length; ++j) rows[0][j] = (unsigned)j;
     for (size_t i = 1; i <= size; ++i) {
         unsigned *row = rows[i % 3], *prev = rows[(i - 1) % 3];
@@ -954,6 +960,7 @@ static int compare_matches(const void *left, const void *right)
 
 void saves_set_filter(const char *query)
 {
+    ++suggest_revision;
     search_text(query, filter, sizeof(filter));
     snprintf(filter_words, sizeof(filter_words), "%s", filter);
     term_count = match_count = filter_cursor = 0;
@@ -975,7 +982,7 @@ void saves_set_filter(const char *query)
 
 typedef struct {
     uint32_t catalogue, order, favorites, count, selection;
-    char query[41];
+    char query[CC_SEARCH_TITLE_CAP];
 } QueryCache;
 
 static QueryCache query_key(void)
@@ -1130,6 +1137,52 @@ static bool save_date_matches(size_t i,unsigned this_year){
     if(!year)return false;
     return filter_date==SAVE_DATE_THIS_YEAR?year==this_year:year<this_year;
 }
+/* At most 256 resident metadata records per tick; commit the complete top
+ * three together. No I/O, cover requests, ACT lookups, or filter mutations. */
+bool saves_search_suggestions(const char *draft,CcSearchSuggestions *out)
+{
+    static struct {
+        bool valid,complete;
+        unsigned revision,names_revision,year;
+        size_t cursor;
+        char query[CC_SEARCH_TITLE_CAP];
+        CcSearchSuggestions found;
+    } job;
+    const CcSearchSuggestions empty={0};
+    char query[CC_SEARCH_TITLE_CAP];
+    if(!cc_suggest_fold(draft,query,sizeof query)||loading_catalog||!opened||
+       (filter_account&&!account_scan_cached)||(filter_date&&!date_scan_cached)){
+        job.valid=false;return cc_suggest_publish(out,&empty);
+    }
+    bool changed=false;
+    const bool new_scope=!job.valid||job.revision!=suggest_revision||strcmp(job.query,query);
+    if(new_scope||(job.complete&&job.names_revision!=suggest_names_revision)){
+        job.valid=true;job.complete=false;job.revision=suggest_revision;job.names_revision=suggest_names_revision;job.cursor=0;
+        job.found=empty;strcpy(job.query,query);job.year=0;
+        if(filter_date){OSCalendarTime now;OSTicksToCalendarTime(OSGetTime(),&now);
+            if(now.tm_year>=2000&&now.tm_year<=9999)job.year=(unsigned)now.tm_year;}
+        /* Additional name jobs don't discard a valid suggestion set or
+         * perpetually restart a long catalogue scan. Recheck after the
+         * current bounded scan completes. */
+        if(new_scope)changed=cc_suggest_publish(out,&empty);
+    }
+    if(job.complete)return cc_suggest_publish(out,&job.found)||changed;
+    for(unsigned work=0;work<256&&job.cursor<title_count;++work){
+        const size_t i=job.cursor++;const SaveTitle *title=&titles[i];
+        if(filter_account&&!(account_matches[i]&filter_account))continue;
+        if(!save_location_matches(i)||!save_date_matches(i,job.year))continue;
+        if(favorites_only&&!filter_account){const GamePreference *p=game_preference(title->id,false);if(!p||!p->favorite)continue;}
+        char name[CC_SEARCH_TITLE_CAP],full[CC_SEARCH_TITLE_CAP];
+        unsigned short_score=cc_suggest_game_name(title->name,name)?cc_suggest_match(query,name):0;
+        unsigned full_score=cc_suggest_game_name(title->full_name,full)?cc_suggest_match(query,full):0;
+        /* Prefer the real short name when equally relevant, not two chips
+         * for the exact same game. Deduplicate the same title across drives. */
+        if(short_score>=full_score&&short_score)cc_suggest_offer(&job.found,name,short_score,sizeof job.query);
+        else if(full_score)cc_suggest_offer(&job.found,full,full_score,sizeof job.query);
+    }
+    if(job.cursor==title_count){job.complete=true;changed=cc_suggest_publish(out,&job.found)||changed;}
+    return changed;
+}
 bool saves_filter_busy(void) { return loading_catalog || filter_cursor < title_count ||
                                      ((filter_account||filter_date) && account_scan_active) ||
                                      (filter_date&&!date_scan_cached); }
@@ -1141,6 +1194,7 @@ bool saves_filter_step(void)
         pthread_join(account_scan_thread,NULL);
         account_scan_active = false;
         account_scan_cached = true;
+        ++suggest_revision;
         if(account_scan_dates)date_scan_cached=true;
     }
     if(filter_date&&!date_scan_cached&&!account_scan_active)saves_prefetch_accounts();

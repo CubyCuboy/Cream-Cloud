@@ -7,7 +7,7 @@ def fn(src,name):
     a=src.index(name);return src[a:src.index("\n}",a)+2]
 edit=fn(ui,"bool ui_edit_query(")
 wrapper=fn(main,"static bool keyboard_edit(")
-motion=ui[ui.index("enum { KEY_PULSE_MS="):ui.index("static void draw_search(")]
+motion=ui[ui.index("enum { KEY_PULSE_MS="):ui.index("static int cloud_measure(const char *text,int size);",ui.index("enum { KEY_PULSE_MS="))]
 source=r"""
 #include <assert.h>
 #include <stdbool.h>
@@ -15,7 +15,7 @@ source=r"""
 #include <stddef.h>
 #include <string.h>
 #include <stdio.h>
-enum {UI_KEY_LAYER=26,UI_KEY_SHIFT,UI_KEY_ERASE,UI_KEY_SPACE,UI_KEY_SUBMIT,UI_KEY_CLOSE,UI_KEY_CLEAR,UI_KEY_COUNT,NOTCH_REDUCE_MOTION=1};
+enum {UI_KEY_LAYER=26,UI_KEY_SHIFT,UI_KEY_ERASE,UI_KEY_SPACE,UI_KEY_SUBMIT,UI_KEY_CLOSE,UI_KEY_CLEAR,UI_KEY_SUGGEST0,UI_KEY_COUNT=UI_KEY_SUGGEST0+3,NOTCH_REDUCE_MOTION=1};
 enum {UI_HELP_PAGE=24};
 typedef uint64_t OSTime;
 typedef struct {
