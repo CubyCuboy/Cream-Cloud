@@ -19,7 +19,7 @@ assert '((level||remote_level||music_order||effect_page) && (buttons & (VPAD_BUT
 assert 'if(buttons&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT))audio_adjust_remote_speaker((buttons&VPAD_BUTTON_LEFT)?-1:1)' in m
 assert 'audio_set_remote_speaker_level(d->value,false)' in m
 assert 'view.settings_page==2?controller_preview_remote(controller_now):-1' in m
-route=m[m.index('static int controller_preview_remote('):m.index('static unsigned rest_probe_controllers(')]
+route=m[m.index('static int controller_preview_remote('):m.index('static void controller_support_enable(')]
 assert 'external_battery[active_controller_channel].kind==CC_PAD_REMOTE' in route and 'now-external_seen[i]<=750u' in route
 with tempfile.TemporaryDirectory() as td:
  t=Path(td);(t/'padscore').mkdir();(t/'padscore/wpad.h').write_text('/* fake SDK */')

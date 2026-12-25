@@ -6,7 +6,7 @@ ui=(root/'ui.c').read_text(encoding='utf-8')
 saves=(root/'saves.c').read_text(encoding='utf-8')
 header=(root/'saves.h').read_text(encoding='utf-8')
 filters=ui[ui.index('enum { ACT_ALL,'):ui.index('static bool history_ip_visible(')]
-locations=saves[saves.index('static bool save_location_matches('):saves.index('bool saves_filter_busy(')]
+locations=saves[saves.index('static bool save_location_matches('):saves.index('bool saves_search_suggestions(')]
 for prefix in ('enum { SAVE_LOCATION_ALL','enum { SAVE_DATE_ALL'):
     locations=next(x for x in header.splitlines() if x.startswith(prefix))+'\n'+locations
 code=r'''
