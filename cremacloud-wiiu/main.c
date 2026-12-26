@@ -6832,11 +6832,16 @@ concentration_dispatch:
                 audio_play(ui_dock_transfer_control(&view,hit)?SOUND_ACCEPT:SOUND_ERROR);
             if((hit==UI_DOCK_UPDATE_NOTES||hit==UI_DOCK_UPDATE_OPEN)&&(view.dock_transfer_key>>60)==6u&&
                (update_background_active()||update_ready_available())){
-                view.queue_open=false;open_section(UI_SETTINGS);view.settings_open=true;view.settings_page=UI_UPDATE_PAGE;
-                view.update_confirm=view.update_notes_current=view.update_notes_from_offer=false;
-                view.update_notes_full=hit==UI_DOCK_UPDATE_NOTES;view.update_scroll=0;view.settings_notice[0]=0;
-                if(hit==UI_DOCK_UPDATE_OPEN)update_open_ready();
-                audio_play(SOUND_OPEN);dirty=true;
+                view.queue_open=false;
+                if(ui_music_custom_is_dirty(&view)){
+                    dirty|=ui_music_custom_request_exit(&view,0);hit=UI_NONE;buttons=0;
+                }else{
+                    open_section(UI_SETTINGS);view.settings_open=true;view.settings_page=UI_UPDATE_PAGE;
+                    view.update_confirm=view.update_notes_current=view.update_notes_from_offer=false;
+                    view.update_notes_full=hit==UI_DOCK_UPDATE_NOTES;view.update_scroll=0;view.settings_notice[0]=0;
+                    if(hit==UI_DOCK_UPDATE_OPEN)update_open_ready();
+                    audio_play(SOUND_OPEN);dirty=true;
+                }
             }
             if(hit==UI_DOCK_PIN_ROW0)ui_toggle_transfer_pin(&view,(int)(view.dock_transfer<2?view.dock_transfer:1));
             if(hit==UI_BACK||(buttons&VPAD_BUTTON_B)){view.queue_open=false;view.dock_transfer_focus=-1;}
