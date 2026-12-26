@@ -22,7 +22,8 @@
                     }else if(i==CC_DIAG_VIBRATE){
                         const int channel=active_controller_channel;
                         const bool live=active_controller_kind==CC_PAD_GAMEPAD?
-                            cc_diag_fresh(gamepad_seen,controller_now,2500):channel>=0&&channel<4&&cc_diag_fresh(external_seen[channel],controller_now,2500);
+                            cc_diag_fresh(gamepad_seen,controller_now,2500)&&error!=VPAD_READ_INVALID_CONTROLLER&&!rest_lcd_owned:
+                            channel>=0&&channel<4&&active_controller_kind!=CC_PAD_UNKNOWN&&cc_diag_fresh(external_seen[channel],controller_now,2500)&&!pad_notices[channel].missing;
                         static const uint8_t pulse[]={0xff,0xf0};
                         if(live&&audio_level(2)>0){controller_rumble_pulse(pulse,12,(unsigned)audio_level(2));
                             snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(CC_TX_DIAG_VIB_SENT));}

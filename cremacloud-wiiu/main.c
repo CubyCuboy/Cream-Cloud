@@ -3744,7 +3744,7 @@ int main(int argc, char **argv)
             if(!clear&&d->capture){d->capture=false;d->escape_since=0;dirty=true;}
             if(page){
                 CcDiagPad pads[5]={0};
-                pads[0]=cc_diag_pad(gamepad_battery,gamepad_seen,scroll_now,gamepad_visual_held,false);
+                pads[0]=cc_diag_pad(gamepad_battery,error==VPAD_READ_INVALID_CONTROLLER?0:gamepad_seen,scroll_now,gamepad_visual_held|(pad_sample&&pad.tpNormal.touched?CC_PAD_BIT(PAD_STYLUS):0),false);
                 for(unsigned j=0;j<4;j++)pads[j+1]=cc_diag_pad(external_battery[j],external_seen[j],scroll_now,external_visual_held[j],nunchuk_present[j]);
                 for(unsigned j=0;j<5;j++){
                     CcDiagPad *p=&d->pads[j],q=pads[j];
