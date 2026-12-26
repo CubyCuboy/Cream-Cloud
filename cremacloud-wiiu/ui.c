@@ -534,7 +534,7 @@ static bool write_appearance(const char *mount)
 
 static CcMusicPrefs music_prefs,music_draft;
 static bool music_prefs_loaded,music_draft_open;
-static unsigned music_custom_tab,music_draft_theme;
+static unsigned music_custom_tab,music_draft_theme,music_baseline_theme;
 const CcMusicPrefs *cc_music_prefs(void){
     if(!music_prefs_loaded){music_prefs=cc_music_defaults();music_prefs_loaded=true;}
     return music_draft_open?&music_draft:&music_prefs;
@@ -555,11 +555,52 @@ static bool music_custom_write(const char *mount){
 }
 bool ui_music_custom_open(UiView *v){
     if(!v||!appearance_music(solid_style))return false;
-    music_draft=*cc_music_prefs();music_draft_theme=current_theme;music_draft_open=true;music_custom_tab=MUSIC_CUSTOM_VISUALIZER;
+    /* Committed settings are the baseline and remain untouched until Save. */
+    music_draft=*cc_music_prefs();music_draft_theme=music_baseline_theme=current_theme;music_draft_open=true;music_custom_tab=MUSIC_CUSTOM_VISUALIZER;
+    v->music_exit_prompt=false;v->music_exit_focus=2;v->music_exit_target=0;
     v->settings_page=UI_MUSIC_CUSTOM_PAGE;v->settings_selected=mc_first(music_custom_tab);v->settings_notice[0]=0;return true;
 }
 void ui_music_custom_cancel(void){music_draft_open=false;}
-static void music_custom_leave(UiView *v){ui_music_custom_cancel();v->settings_page=1;v->settings_selected=APPEARANCE_MUSIC_CUSTOM;}
+static void music_custom_leave(UiView *v){
+    ui_music_custom_cancel();v->music_exit_prompt=false;v->settings_page=1;v->settings_selected=APPEARANCE_MUSIC_CUSTOM;
+}
+static bool music_custom_dirty(void){
+    if(!music_draft_open)return false;
+    if(music_draft_theme!=music_baseline_theme||music_draft.rainbow!=music_prefs.rainbow)return true;
+    for(unsigned id=0;id<MC_PALETTE_FIRST;++id)
+        if(*mc_field(&music_draft,id)!=*mc_field(&music_prefs,id))return true;
+    return false;
+}
+bool ui_music_custom_is_dirty(const UiView *v){return v&&v->settings_open&&v->settings_page==UI_MUSIC_CUSTOM_PAGE&&music_custom_dirty();}
+bool ui_music_custom_request_exit(UiView *v,unsigned destination){
+    if(!v||v->settings_page!=UI_MUSIC_CUSTOM_PAGE||!music_draft_open)return false;
+    v->music_exit_target=destination;v->workspace_nav=false;
+    if(music_custom_dirty()){
+        v->music_exit_prompt=true;v->music_exit_focus=2;v->settings_notice[0]=0;audio_play(SOUND_KEY);
+    }else{
+        music_custom_leave(v);v->settings_notice[0]=0;audio_play(SOUND_BACK);
+    }
+    return true;
+}
+static bool music_custom_save(UiView *v,const char *mount){
+    const CcMusicPrefs old=music_prefs;
+    const unsigned old_theme=music_theme;
+    music_prefs=cc_music_clamp(music_draft);
+    music_theme=music_draft_theme+1;
+    const bool music_ok=music_custom_write(mount);
+    const bool ok=music_ok&&write_appearance(mount);
+    if(!ok){
+        music_prefs=old;music_theme=old_theme;
+        /* The first file may have committed; restore the prior values before
+         * retrying. Keep the user's draft and modal available. */
+        if(music_ok)music_custom_write(mount);
+        snprintf(v->settings_notice,sizeof(v->settings_notice),"%s",cc_text(CC_TX_MC_KEEP_SAVE_ERROR));
+        v->music_exit_focus=2;audio_play(SOUND_ERROR);return true;
+    }
+    apply_theme(preferred_theme);music_custom_leave(v);
+    snprintf(v->settings_notice,sizeof(v->settings_notice),"%s",cc_text(CC_TX_MC_SAVED));
+    audio_play(SOUND_ACCEPT);return true;
+}
 static bool music_custom_choose(unsigned id){
     if(id>=MC_PALETTE_FIRST&&id<MC_FIELDS){
         if(id==MC_PALETTE_RAINBOW)music_draft.rainbow=1;
@@ -569,21 +610,29 @@ static bool music_custom_choose(unsigned id){
     if(mc_switch(id)){unsigned *value=mc_field(&music_draft,id);*value=!*value;return true;}return false;
 }
 bool ui_music_custom_slider(UiView *v,unsigned kind,unsigned percent){
-    if(!v||v->settings_page!=UI_MUSIC_CUSTOM_PAGE||!music_draft_open||kind<MC_SLIDER_KIND)return false;
+    if(!v||v->music_exit_prompt||v->settings_page!=UI_MUSIC_CUSTOM_PAGE||!music_draft_open||kind<MC_SLIDER_KIND)return false;
     unsigned id=kind-MC_SLIDER_KIND;if(id<mc_first(music_custom_tab)||id>=mc_end(music_custom_tab)||!mc_slider(id))return false;
     v->settings_selected=id;return mc_set_percent(&music_draft,id,percent);
 }
 bool ui_music_custom_input(UiView *v,const char *mount,int hit,unsigned input){
     if(!v||v->settings_page!=UI_MUSIC_CUSTOM_PAGE||!music_draft_open)return false;
-    if(hit==UI_BACK||(input&UI_MC_B)){music_custom_leave(v);v->settings_notice[0]=0;audio_play(SOUND_BACK);return true;}
-    if(hit==MC_RESET_HIT||(input&UI_MC_RESET)){music_draft=cc_music_defaults();music_draft_theme=preferred_theme;audio_play(SOUND_ACCEPT);return true;}
-    if(hit==MC_SAVE_HIT||(input&UI_MC_SAVE)){
-        music_prefs=cc_music_clamp(music_draft);music_theme=music_draft_theme+1;apply_theme(preferred_theme);
-        bool ok=music_custom_write(mount);if(!write_appearance(mount))ok=false;
-        music_custom_leave(v);
-        snprintf(v->settings_notice,sizeof(v->settings_notice),"%s",cc_text(ok?CC_TX_MC_SAVED:CC_TX_MC_SAVE_ERROR));
-        audio_play(ok?SOUND_ACCEPT:SOUND_ERROR);return true;
+    if(v->music_exit_prompt){
+        unsigned action=3;
+        if(input&UI_MC_B)action=2;
+        else if(hit>=MC_EXIT_HIT&&hit<MC_EXIT_HIT+3)action=(unsigned)(hit-MC_EXIT_HIT);
+        else if(input&(UI_MC_LEFT|UI_MC_RIGHT|UI_MC_UP|UI_MC_DOWN)){
+            const bool prev=(input&(UI_MC_LEFT|UI_MC_UP))!=0;
+            v->music_exit_focus=(v->music_exit_focus+(prev?2u:1u))%3u;
+            audio_play(SOUND_KEY);return true;
+        }else if(input&UI_MC_A)action=v->music_exit_focus;
+        if(action==0)return music_custom_save(v,mount);
+        if(action==1){music_custom_leave(v);v->settings_notice[0]=0;audio_play(SOUND_BACK);return true;}
+        if(action==2){v->music_exit_prompt=false;v->music_exit_target=0;v->settings_notice[0]=0;audio_play(SOUND_BACK);return true;}
+        return false;
     }
+    if(hit==UI_BACK||(input&UI_MC_B))return ui_music_custom_request_exit(v,0);
+    if(hit==MC_RESET_HIT||(input&UI_MC_RESET)){music_draft=cc_music_defaults();music_draft_theme=preferred_theme;audio_play(SOUND_ACCEPT);return true;}
+    if(hit==MC_SAVE_HIT||(input&UI_MC_SAVE))return music_custom_save(v,mount);
     if((hit>=MC_TAB_HIT&&hit<MC_TAB_HIT+MUSIC_CUSTOM_TABS)||(input&(UI_MC_L|UI_MC_R))){
         music_custom_tab=hit>=MC_TAB_HIT&&hit<MC_TAB_HIT+MUSIC_CUSTOM_TABS?(unsigned)(hit-MC_TAB_HIT):(music_custom_tab+(input&UI_MC_L?MUSIC_CUSTOM_TABS-1:1))%MUSIC_CUSTOM_TABS;
         v->settings_selected=mc_first(music_custom_tab);audio_play(SOUND_KEY);return true;
@@ -3567,6 +3616,7 @@ int ui_workspace_section(const UiView *view)
 {
     if(view->settings_open&&(view->settings_page==UI_SUPPORT_PAGE||view->settings_page==UI_HELP_PAGE))return -1;
     if(ui_update_sheet(view)||view->online_exporting||view->online_plan_stage||view->rest_controller_menu)return -1;
+    if(view->music_exit_prompt)return -1;
     if(view->resting || (view->queue_open&&(!compact_drawer||view->queue_detail||view->dock_close_confirm||view->dock_stop_confirm)) ||
        view->offer_open || view->delete_dialog || view->target ||
        view->lan_ip_open || view->drive_rename_open || view->upload_prompt_step ||
@@ -3740,6 +3790,7 @@ static bool audio_slider_track(const UiView *v,unsigned kind,Rect *result){
     }
     if(!v->settings_open||v->cache_page)return false;
     if(v->settings_page==UI_MUSIC_CUSTOM_PAGE&&music_draft_open&&kind>=MC_SLIDER_KIND){
+        if(v->music_exit_prompt)return false;
         const unsigned id=kind-MC_SLIDER_KIND;if(id<mc_first(music_custom_tab)||id>=mc_end(music_custom_tab)||!mc_slider(id))return false;
         *result=pane_rect(legacy_pane(v),mc_track(id));return true;
     }
@@ -3770,6 +3821,11 @@ bool ui_audio_slider_valid(const UiView *v,unsigned kind){Rect track;return audi
 int ui_touch(int x, int y, const UiView *view)
 {
     if(view->alerts_motion_closing||view->alerts_motion_drain)return UI_NONE;
+    if(view->music_exit_prompt && view->settings_open && view->settings_page==UI_MUSIC_CUSTOM_PAGE &&
+       !view->queue_open&&!view->offer_open&&!view->alerts_modal&&!view->now_playing&&!view->update_layer&&!view->resting){
+        int action=mc_exit_hit(pane_unx(legacy_pane(view),x),y);
+        return action>=MC_EXIT_HIT?action:UI_NONE;
+    }
     if(view->alerts_motion_since&&view->alerts_modal)return contains(notch_bell,x,y)?UI_DOCK_ALERTS:UI_NONE;
     if(view->concentration.target.kind){
         const CcFocusModal *m=&view->concentration;const uint64_t now=OSTicksToMilliseconds(OSGetSystemTime());
@@ -4348,7 +4404,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
             }
             return UI_NONE;
         }
-        if(!view->cache_page && view->settings_page==UI_MUSIC_CUSTOM_PAGE){int id=mc_hit(music_custom_tab,x,y);return id==-1?UI_BACK:id<0?UI_NONE:id;}
+        if(!view->cache_page && view->settings_page==UI_MUSIC_CUSTOM_PAGE){int id=view->music_exit_prompt?mc_exit_hit(x,y):mc_hit(music_custom_tab,x,y);return id==-1?UI_BACK:id<0?UI_NONE:id;}
         if(!view->cache_page && view->settings_page==UI_DEBUG_PAGE)return debug_hit(view,x,y);
         if(!view->cache_page && view->settings_page==UI_LANGUAGE_PAGE)return language_touch(x,y);
         if(!view->cache_page && view->settings_page==UI_UPDATE_PAGE)return update_page_touch(view,x,y);

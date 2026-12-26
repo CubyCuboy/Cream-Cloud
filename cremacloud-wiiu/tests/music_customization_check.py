@@ -34,11 +34,11 @@ typedef struct{int x,y,w,h;}Rect;
 #include "material_clip.h"
 #define CREAM_CONFIG_DIR "/config"
 enum {UI_MUSIC_CUSTOM_PAGE=22,UI_NONE=-4,UI_BACK=-8,SOUND_BACK,SOUND_ACCEPT,SOUND_ERROR,SOUND_KEY};
-typedef struct{unsigned settings_page;size_t settings_selected;char settings_notice[256];}UiView;
+typedef struct{unsigned settings_page;size_t settings_selected;char settings_notice[256];bool settings_open,workspace_nav,music_exit_prompt;unsigned music_exit_focus,music_exit_target;}UiView;
 static unsigned current_theme,preferred_theme,music_theme,solid_style,appearance_rev,notch_options,clock_mode,current_wallpaper,current_pattern,current_wallpaper_intensity,current_pattern_intensity;
 static bool dark_mode,preferred_dark,save_grid_mode,compact_drawer,neutral_package_scroll;
 static void audio_play(int a){(void)a;}
-static const char *cc_text(CcTextId id){(void)id;return "result";}
+const char *cc_text(CcTextId id){(void)id;return "result";}
 static void apply_palette_colors(const Palette *p){(void)p;}
 ''' +input_enum+'\n'+apply+paths+write+prefs+r'''
 enum {WIDTH=854,HEIGHT=480,WALL_THUMB_W=152,WALL_THUMB_H=80,CAPTURE_STRIDE=WIDTH*3};
@@ -74,7 +74,7 @@ static void frost(void){
     }
 }
 int main(int argc,char**argv){
- assert(argc==2);const char *mount=argv[1];UiView v={0};
+ assert(argc==2);const char *mount=argv[1];UiView v={.settings_open=true};
  CcMusicPrefs p=cc_music_defaults();assert(p.bar_count==48&&p.microbars==10&&p.speed==CC_MUSIC_SPEED_MEDIUM&&!p.rainbow);
  p.bar_count=1000;p.bar_height=999;p.button_enabled=9;p.microbars=0;p.speed=9;
  FILE *f=tmpfile();assert(f&&cc_music_write(f,p));rewind(f);p=cc_music_read(f);fclose(f);
@@ -86,7 +86,14 @@ int main(int argc,char**argv){
  assert(ui_music_custom_slider(&v,MC_SLIDER_KIND+MC_BAR_HEIGHT,20)&&cc_music_prefs()->bar_height==20);
  assert(ui_music_custom_input(&v,mount,UI_NONE,UI_MC_DOWN)&&v.settings_selected==MC_BAR_COUNT);
  assert(ui_music_custom_input(&v,mount,UI_NONE,UI_MC_RIGHT)&&cc_music_prefs()->bar_count==52);
- assert(ui_music_custom_input(&v,mount,UI_NONE,UI_MC_B)&&v.settings_page==1&&cc_music_prefs()->bar_height==74);
+ assert(ui_music_custom_input(&v,mount,UI_NONE,UI_MC_B)&&v.music_exit_prompt&&v.music_exit_focus==2);
+ assert(v.settings_page==UI_MUSIC_CUSTOM_PAGE&&cc_music_prefs()->bar_height==20&&ui_music_custom_is_dirty(&v));
+ assert(!ui_music_custom_slider(&v,MC_SLIDER_KIND+MC_BAR_HEIGHT,62));
+ assert(ui_music_custom_input(&v,mount,UI_NONE,UI_MC_A)&&!v.music_exit_prompt&&v.settings_page==UI_MUSIC_CUSTOM_PAGE);
+ assert(cc_music_prefs()->bar_height==20&&cc_music_prefs()->bar_count==52);
+ assert(ui_music_custom_input(&v,mount,UI_BACK,0)&&v.music_exit_prompt);
+ assert(ui_music_custom_input(&v,mount,UI_NONE,UI_MC_LEFT)&&v.music_exit_focus==1);
+ assert(ui_music_custom_input(&v,mount,UI_NONE,UI_MC_A)&&v.settings_page==1&&cc_music_prefs()->bar_height==74);
  assert(ui_music_custom_open(&v));
  assert(ui_music_custom_input(&v,mount,MC_TAB_HIT+MUSIC_CUSTOM_CONTAINERS,0));
  assert(ui_music_custom_input(&v,mount,MC_REACTIVE_COLOR,0)&&!cc_music_prefs()->reactive_color);
@@ -104,7 +111,37 @@ int main(int argc,char**argv){
  music_custom_read(mount);p=*cc_music_prefs();
  assert(p.rainbow&&p.transparency==34&&!p.pointer_enabled&&p.pointer_intensity==92&&!p.reactive_color);
  assert(ui_music_custom_open(&v)&&ui_music_custom_input(&v,mount,MC_RESET_HIT,0)&&cc_music_prefs()->transparency==67&&!cc_music_prefs()->rainbow);
- assert(ui_music_custom_input(&v,mount,UI_NONE,UI_MC_B)&&cc_music_prefs()->rainbow&&cc_music_prefs()->transparency==34);
+ assert(ui_music_custom_input(&v,mount,UI_NONE,UI_MC_B)&&v.music_exit_prompt);
+ assert(ui_music_custom_input(&v,mount,MC_EXIT_HIT+1,0)&&v.settings_page==1&&cc_music_prefs()->rainbow&&cc_music_prefs()->transparency==34);
+ assert(current_theme==6&&music_theme==7);
+ /* Reopen and no-op B: no modal, no write; toggling back is also clean. */
+ assert(ui_music_custom_open(&v)&&ui_music_custom_input(&v,mount,UI_NONE,UI_MC_B)&&!v.music_exit_prompt&&v.settings_page==1);
+ assert(ui_music_custom_open(&v));assert(ui_music_custom_slider(&v,MC_SLIDER_KIND+MC_BAR_HEIGHT,20));
+ assert(ui_music_custom_slider(&v,MC_SLIDER_KIND+MC_BAR_HEIGHT,74));assert(!music_custom_dirty());
+ assert(ui_music_custom_input(&v,mount,UI_NONE,UI_MC_B)&&!v.music_exit_prompt&&v.settings_page==1);
+ /* Rail invokes same consent and preserves requested destination only on leaving. */
+ assert(ui_music_custom_open(&v));assert(ui_music_custom_slider(&v,MC_SLIDER_KIND+MC_BAR_HEIGHT,20));
+ v.workspace_nav=true;assert(ui_music_custom_request_exit(&v,3)&&v.music_exit_prompt&&!v.workspace_nav&&v.music_exit_target==3);
+ assert(ui_music_custom_input(&v,mount,MC_EXIT_HIT+2,0)&&!v.music_exit_prompt&&v.music_exit_target==0);
+ assert(ui_music_custom_request_exit(&v,3)&&v.music_exit_prompt);
+ assert(ui_music_custom_input(&v,NULL,MC_EXIT_HIT,0)&&v.settings_page==UI_MUSIC_CUSTOM_PAGE&&v.music_exit_prompt);
+ assert(cc_music_prefs()->bar_height==20&&music_prefs.bar_height==74&&v.music_exit_target==3);
+ assert(ui_music_custom_input(&v,mount,MC_EXIT_HIT,0)&&v.settings_page==1&&v.music_exit_target==3);
+ music_custom_read(mount);assert(cc_music_prefs()->bar_height==20&&cc_music_prefs()->rainbow);
+ /* Palette-only draft and physical B on prompt preserves editing. */
+ assert(ui_music_custom_open(&v));assert(ui_music_custom_input(&v,mount,MC_TAB_HIT+MUSIC_CUSTOM_PALETTES,0));
+ assert(ui_music_custom_input(&v,mount,MC_PALETTE_FIRST+3,0)&&music_custom_dirty());
+ assert(ui_music_custom_input(&v,mount,UI_NONE,UI_MC_B)&&v.music_exit_prompt);
+ assert(ui_music_custom_input(&v,mount,UI_NONE,UI_MC_B)&&!v.music_exit_prompt&&music_draft_theme==3);
+ assert(ui_music_custom_input(&v,mount,UI_NONE,UI_MC_B)&&v.music_exit_prompt);
+ assert(ui_music_custom_input(&v,mount,MC_EXIT_HIT+1,0)&&current_theme==6&&cc_music_prefs()->rainbow);
+ for(unsigned width=0;width<2;width++)for(unsigned i=0;i<3;i++){
+    Rect b=pane_rect(width,mc_exit_button(i)),panel=pane_rect(width,mc_exit_panel());
+    assert(b.x>=panel.x&&b.x+b.w<=panel.x+panel.w&&b.y>=panel.y&&b.y+b.h<=panel.y+panel.h);
+    assert(mc_exit_hit(pane_unx(width,b.x+b.w/2),b.y+b.h/2)==(int)(MC_EXIT_HIT+i));
+ }
+ assert(mc_exit_hit(10,10)==-2);
+
  solid_style=MATERIAL_SOLID;apply_theme(preferred_theme);assert(current_theme==2&&!dark_mode);
  /* Focus and hit boxes stay exactly in the right panel, absolute pane widths;
     no preview contact can activate a control. */
@@ -125,7 +162,7 @@ int main(int argc,char**argv){
     assert(mc_hit(tab,pane_unx(width,preview.x+preview.w/2),preview.y+preview.h/2)==-2);
  }
  frost();
- puts("Music customization: real input, active live draft, cancel/save/defaults, persisted independent palette, 4-tab exact IR/touch/DPAD geometry in both widths, and actual clipped frosted previews passed.");
+ puts("Music customization: real input, draft baseline, three-way consent, save/discard/continue, failed write retention, rail destination, persisted palette, exact IR/touch/DPAD geometry and clipped previews passed.");
  return 0;
 }
 '''

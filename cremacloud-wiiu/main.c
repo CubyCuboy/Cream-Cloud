@@ -2684,6 +2684,10 @@ static bool update_input(int hit,uint32_t buttons,bool *network,bool *ac,bool ot
             }
             audio_play(SOUND_BACK);
         }else if(hit==UI_UPDATE_NOTES_GO||(hit==UI_NONE&&(buttons&VPAD_BUTTON_A))){
+            if(ui_music_custom_is_dirty(&view)){
+                update_return_to_notice();view.alerts_modal=false;ui_update_notes_reset();
+                return ui_music_custom_request_exit(&view,0);
+            }
             ui_update_notes_reset();view.update_notes_full=false;view.update_scroll=0;
             if(view.update_notes_from_offer)(void)update_offer_action(UPDATE_OFFER_OPEN);
             if(view.update_notice_return[0]){
@@ -4694,7 +4698,7 @@ concentration_dispatch:
         if(graphics) {
             /* Do not take over + inside keyboards, destructive confirmations or overlays. */
             const bool media_foreground=view.gallery && view.media_detail && !view.settings_open;
-            const bool can_rest = !view.setup.active && !view.drop_plan && !view.alerts_modal && !(view.settings_open && view.settings_page==UI_NOTCH_PREVIEW_PAGE) && view.rest_display.phase==REST_DISPLAY_LIVE && !view.rest_pour_started && !view.queue_open && !view.rest_controller_menu && !view.rest_sleep_prompt && !view.rest_order_phase &&
+            const bool can_rest = !view.music_exit_prompt && !view.setup.active && !view.drop_plan && !view.alerts_modal && !(view.settings_open && view.settings_page==UI_NOTCH_PREVIEW_PAGE) && view.rest_display.phase==REST_DISPLAY_LIVE && !view.rest_pour_started && !view.queue_open && !view.rest_controller_menu && !view.rest_sleep_prompt && !view.rest_order_phase &&
                 !view.offer_open && !view.delete_dialog && (!view.target || media_foreground) && !view.lan_ip_open &&
                 (!view.saved || !view.save_search) && (!view.cloud || (!view.drive_rename_open && !view.upload_prompt_step)) &&
                 (!view.files_open || !view.file_delete) && (!view.settings_open || !view.music_remove) &&
@@ -5051,7 +5055,9 @@ concentration_dispatch:
             else if(buttons&VPAD_BUTTON_A)choose=(int)view.workspace_cursor;
             else if(buttons&VPAD_BUTTON_UP)view.workspace_cursor=(view.workspace_cursor+7)%8;
             else if(buttons&VPAD_BUTTON_DOWN)view.workspace_cursor=(view.workspace_cursor+1)%8;
-            if(choose>=0) {
+            if(choose>=0 && view.settings_open && view.settings_page==UI_MUSIC_CUSTOM_PAGE){
+                dirty|=ui_music_custom_request_exit(&view,(unsigned)choose+1u);
+            }else if(choose>=0) {
                 const int sections[]={UI_HOME,UI_LOCAL,UI_CLOUD,UI_SAVED,UI_FILES,UI_GALLERY,UI_HISTORY,UI_SETTINGS};
                 view.workspace_nav=ui_drawer_enabled();
                 if(view.queue_open){view.queue_open=false;view.dock_details=false;}
@@ -5070,19 +5076,23 @@ concentration_dispatch:
             hit=UI_NONE;buttons=0;
         }
 
-        if (!view.resting && !view.music_remove && !(view.settings_open && (view.settings_page==UI_UPDATE_PAGE||
+        if (!view.resting && !view.music_remove && !view.music_exit_prompt && !(view.settings_open && (view.settings_page==UI_UPDATE_PAGE||
             (view.settings_page==UI_HELP_PAGE&&view.help.keyboard))) &&
             !(view.cloud_workspace && drive_view()->linked) && (buttons & VPAD_BUTTON_PLUS) && !action_plus && !view.queue_open && !view.lan_ip_open && !(view.gallery&&view.media_detail) && !view.save_search && !view.drive_rename_open && !view.history) {
-            view.offer_open = view.queue_open = view.settings_open = false;
-            view.target = NULL;
-            view.connections_open = false;
-            view.transfer.page = TRANSFER_NONE;
-            open_section(UI_HOME);
+            if(view.settings_open && view.settings_page==UI_MUSIC_CUSTOM_PAGE){
+                ui_music_custom_request_exit(&view,1u);
+            }else{
+                view.offer_open = view.queue_open = view.settings_open = false;
+                view.target = NULL;
+                view.connections_open = false;
+                view.transfer.page = TRANSFER_NONE;
+                open_section(UI_HOME);
+            }
             dirty = true;
             hit = UI_NONE;
             buttons = 0;
         }
-        if ((buttons & VPAD_BUTTON_MINUS) && !view.offer_open && !view.update_confirm && !view.update_notes_full && !view.music_remove) {
+        if ((buttons & VPAD_BUTTON_MINUS) && !view.offer_open && !view.update_confirm && !view.update_notes_full && !view.music_remove&&!view.music_exit_prompt) {
             hit = UI_QUEUE;
             buttons &= ~VPAD_BUTTON_MINUS;
             if(external_nunchuk_notch)buttons=0;
@@ -6246,14 +6256,27 @@ concentration_dispatch:
             buttons=0;hit=UI_NONE;
         }
 #include "debug_input.inc"
-        if(view.settings_open&&view.settings_page==UI_MUSIC_CUSTOM_PAGE&&!view.cache_page&&!view.queue_open&&!view.offer_open&&!view.workspace_nav){
+        if(view.settings_open&&view.settings_page==UI_MUSIC_CUSTOM_PAGE&&!view.cache_page&&!view.queue_open&&!view.offer_open&&!view.alerts_modal&&!view.workspace_nav&&!view.resting){
             const unsigned custom=(buttons&VPAD_BUTTON_UP?UI_MC_UP:0)|(buttons&VPAD_BUTTON_DOWN?UI_MC_DOWN:0)|(buttons&VPAD_BUTTON_LEFT?UI_MC_LEFT:0)|(buttons&VPAD_BUTTON_RIGHT?UI_MC_RIGHT:0)|
                 (buttons&VPAD_BUTTON_A?UI_MC_A:0)|(buttons&VPAD_BUTTON_B?UI_MC_B:0)|(buttons&VPAD_BUTTON_L?UI_MC_L:0)|(buttons&VPAD_BUTTON_R?UI_MC_R:0)|
                 (buttons&VPAD_BUTTON_X?UI_MC_RESET:0)|(buttons&VPAD_BUTTON_Y?UI_MC_SAVE:0);
             dirty|=ui_music_custom_input(&view,sd?WHBGetSdCardMountPath():NULL,hit,custom);
             buttons=0;hit=UI_NONE;
         }
-        if(!view.settings_open||view.settings_page!=UI_MUSIC_CUSTOM_PAGE)ui_music_custom_cancel();
+        if(!view.settings_open||view.settings_page!=UI_MUSIC_CUSTOM_PAGE){
+            ui_music_custom_cancel();view.music_exit_prompt=false;
+            if(view.music_exit_target && view.settings_open && view.settings_page==1){
+                const unsigned choose=view.music_exit_target-1;
+                const int sections[]={UI_HOME,UI_LOCAL,UI_CLOUD,UI_SAVED,UI_FILES,UI_GALLERY,UI_HISTORY,UI_SETTINGS};
+                view.music_exit_target=0;view.workspace_nav=false;
+                if(choose<8){
+                    view.workspace_cursor=choose;
+                    if(choose==7){view.settings_page=view.cache_page=0;view.settings_selected=0;view.music_count=audio_list_tracks();}
+                    else {view.settings_open=false;open_section(sections[choose]);}
+                    audio_play(SOUND_TAB);dirty=true;buttons=0;hit=UI_NONE;
+                }
+            }else view.music_exit_target=0;
+        }
 #include "help_input.inc"
         if (view.settings_open && view.settings_page!=UI_DEBUG_PAGE && view.settings_page!=UI_SAVE_LAYOUT_PAGE && view.settings_page!=UI_UPDATE_PAGE &&
             view.settings_page!=UI_NOTCH_PREVIEW_PAGE && view.settings_page!=UI_MUSIC_CUSTOM_PAGE &&

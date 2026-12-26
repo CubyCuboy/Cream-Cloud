@@ -198,6 +198,7 @@ typedef struct {
     size_t connection_count, connection_selected;
     size_t settings_selected, music_count, marked, cache_count;
     unsigned cache_page, settings_page, delete_dialog;
+    bool music_exit_prompt; unsigned music_exit_focus,music_exit_target;
     bool movement_open,movement_detail,movement_confirm,movement_errors;size_t movement_page;unsigned movement_cursor,movement_filter;int movement_filter_focus;
     bool cloud_account_open,cloud_account_confirm;
     bool cloud_timezone_unsaved;
@@ -387,6 +388,8 @@ enum { UI_SUPPORT_OPEN=-580, UI_HELP_OPEN=-581, UI_HELP_SEARCH=-582, UI_HELP_CAT
     UI_HELP_CAT_NEXT=-584, UI_HELP_PREV=-585, UI_HELP_NEXT=-586, UI_HELP_QR=-587, UI_HELP_SCOPE=-588, UI_HELP_ROW0=-590 };
 bool ui_music_custom_open(UiView *v);
 void ui_music_custom_cancel(void);
+bool ui_music_custom_request_exit(UiView *v,unsigned destination);
+bool ui_music_custom_is_dirty(const UiView *v);
 bool ui_music_custom_input(UiView *v,const char *mount,int hit,unsigned buttons);
 bool ui_music_custom_slider(UiView *v,unsigned kind,unsigned percent);
 #define UI_MUSIC_SLIDER_FIRST 100u

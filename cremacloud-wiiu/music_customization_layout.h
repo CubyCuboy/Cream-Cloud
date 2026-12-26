@@ -9,7 +9,7 @@ enum{
  MC_TOUCH_ENABLED,MC_TOUCH_INTENSITY,MC_TRAIL_ENABLED,MC_TRAIL_INTENSITY,
  MC_PALETTE_FIRST,MC_PALETTE_RAINBOW=MC_PALETTE_FIRST+7,MC_FIELDS
 };
-enum{MC_TAB_HIT=100,MC_RESET_HIT=110,MC_SAVE_HIT=111,MC_SLIDER_KIND=100};
+enum{MC_TAB_HIT=100,MC_RESET_HIT=110,MC_SAVE_HIT=111,MC_EXIT_HIT=112,MC_SLIDER_KIND=100};
 static inline unsigned mc_first(unsigned tab){return tab==MUSIC_CUSTOM_VISUALIZER?MC_BAR_HEIGHT:tab==MUSIC_CUSTOM_CONTAINERS?MC_REACTIVE_COLOR:tab==MUSIC_CUSTOM_INTERACTION?MC_BUTTON_ENABLED:MC_PALETTE_FIRST;}
 static inline unsigned mc_end(unsigned tab){return tab==MUSIC_CUSTOM_VISUALIZER?MC_REACTIVE_COLOR:tab==MUSIC_CUSTOM_CONTAINERS?MC_BUTTON_ENABLED:tab==MUSIC_CUSTOM_INTERACTION?MC_PALETTE_FIRST:MC_FIELDS;}
 static inline bool mc_switch(unsigned id){return id==MC_REACTIVE_COLOR||(id>=MC_BUTTON_ENABLED&&id<=MC_TRAIL_ENABLED&&(id-MC_BUTTON_ENABLED)%2==0);}
@@ -21,6 +21,9 @@ static inline Rect mc_controls_panel(void){return (Rect){404,177,434,256};}
 static inline Rect mc_back(void){return (Rect){169,442,92,32};}
 static inline Rect mc_reset(void){return (Rect){605,442,124,32};}
 static inline Rect mc_save(void){return (Rect){737,442,101,32};}
+/* Shared pane geometry, used by touch/stylus/IR and renderer. */
+static inline Rect mc_exit_panel(void){return (Rect){203,179,599,183};}
+static inline Rect mc_exit_button(unsigned i){return (Rect){216+(int)i*193,294,184,48};}
 static inline Rect mc_row(unsigned id){
  if(id>=MC_PALETTE_FIRST){unsigned i=id-MC_PALETTE_FIRST;return (Rect){415+(int)(i%2)*208,222+(int)(i/2)*51,202,45};}
  if(id>=MC_BUTTON_ENABLED){unsigned i=id-MC_BUTTON_ENABLED;return (Rect){415,220+(int)(i/2)*51,412,49};}
@@ -30,6 +33,10 @@ static inline Rect mc_toggle(unsigned id){Rect r=mc_row(id);return (Rect){r.x+r.
 static inline Rect mc_track(unsigned id){Rect r=mc_row(id);if(id>=MC_BUTTON_ENABLED)return (Rect){r.x+198,r.y+33,r.w-252,7};return (Rect){r.x+6,r.y+27,r.w-16,7};}
 static inline Rect mc_slider_box(unsigned id){Rect r=mc_track(id);return (Rect){r.x-7,r.y-5,r.w+14,r.h+13};}
 static inline bool mc_contains(Rect r,int x,int y){return x>=r.x&&y>=r.y&&x<r.x+r.w&&y<r.y+r.h;}
+static inline int mc_exit_hit(int x,int y){
+ for(unsigned i=0;i<3;++i)if(mc_contains(mc_exit_button(i),x,y))return MC_EXIT_HIT+(int)i;
+ return -2;
+}
 static inline int mc_hit(unsigned tab,int x,int y){
  if(mc_contains(mc_back(),x,y))return -1; /* back */
  if(mc_contains(mc_reset(),x,y))return MC_RESET_HIT;

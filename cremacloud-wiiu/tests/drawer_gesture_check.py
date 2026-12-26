@@ -61,13 +61,14 @@ typedef struct {bool workspace_nav,queue_open,dock_details,update_notes_full,ale
 unsigned workspace_cursor,settings_page,cache_page,settings_selected,music_count;char settings_notice[32];} View;
 enum {UI_NAV0=-100,UI_DRAWER_TOGGLE=-150,UI_QUEUE=-151,UI_DOCK_ALERTS=-152,UI_NONE=-1,
  UI_HOME=0,UI_LOCAL=1,UI_CLOUD=2,UI_SAVED=3,UI_FILES=4,UI_GALLERY=5,UI_HISTORY=6,UI_SETTINGS=7,
- VPAD_BUTTON_MINUS=1,VPAD_BUTTON_ZL=2,VPAD_BUTTON_B=4,VPAD_BUTTON_A=8,VPAD_BUTTON_UP=16,VPAD_BUTTON_DOWN=32,SOUND_TAB=0};
-static View view;static int section;static bool hidden=true,sim_alerts,dirty;
+ UI_MUSIC_CUSTOM_PAGE=22,VPAD_BUTTON_MINUS=1,VPAD_BUTTON_ZL=2,VPAD_BUTTON_B=4,VPAD_BUTTON_A=8,VPAD_BUTTON_UP=16,VPAD_BUTTON_DOWN=32,SOUND_TAB=0};
+static View view;static unsigned requested_exit;static int section;static bool hidden=true,sim_alerts,dirty;
 static int ui_workspace_section(View *v){return section;}
 static bool ui_drawer_enabled(void){return hidden;}
 static int audio_list_tracks(void){return 0;}
 static void audio_play(int n){}
 static void open_section(int n){section=n;}
+static bool ui_music_custom_request_exit(View *v,unsigned destination){requested_exit=destination;v->workspace_nav=false;return true;}
 static void route(int hit,int buttons){
 """+dispatch+r"""}
 int main(void){
@@ -84,6 +85,8 @@ int main(void){
  route(UI_DRAWER_TOGGLE,0);assert(view.workspace_nav);
  route(UI_DRAWER_TOGGLE,0);assert(!view.workspace_nav);
  hidden=false;route(UI_NONE,VPAD_BUTTON_ZL);route(UI_NAV0-1,0);assert(section==1&&!view.workspace_nav);
+ view.settings_open=true;view.settings_page=UI_MUSIC_CUSTOM_PAGE;section=7;
+ route(UI_NAV0-3,0);assert(requested_exit==4&&section==7&&view.settings_page==UI_MUSIC_CUSTOM_PAGE&&!view.workspace_nav);
  return 0;
 }
 """

@@ -83,5 +83,19 @@ static void draw_music_custom_settings(const UiView *v){
     draw_pad_button(reset.x+6,reset.y+5,PAD_X,pad_colors(false));fit_label(reset.x+36,reset.y+8,reset.w-40,1,control->text,cc_text(CC_TX_MC_RESET));
     draw_pad_button(save.x+6,save.y+5,PAD_Y,pad_colors(false));fit_label(save.x+36,save.y+8,save.w-40,1,control->text,cc_text(CC_TX_MC_SAVE));
     Rect help=pane_rect(pane_wide,(Rect){270,442,328,32});
-    fit_label(help.x,help.y+7,help.w,1,control->secondary,cc_text(CC_TX_MC_CONTROLS));
+    fit_label(help.x,help.y+7,help.w,1,control->secondary,v->settings_notice[0]?v->settings_notice:cc_text(CC_TX_MC_CONTROLS));
+    if(v->music_exit_prompt){
+        const Rect box=pane_rect(pane_wide,mc_exit_panel());
+        /* Opaque themed surface keeps the underlying controls visibly inert. */
+        pill(box,16,control->surface);card(box,control->primary,control->surface);
+        fit_label(box.x+20,box.y+18,box.w-40,2,control->text,cc_text(CC_TX_MC_EXIT_TITLE));
+        cloud_wrap(box.x+20,box.y+50,box.w-40,1,control->secondary,
+            v->settings_notice[0]?v->settings_notice:cc_text(CC_TX_MC_EXIT_BODY),2);
+        const CcTextId choices[]={CC_TX_MC_SAVE,CC_TX_MC_EXIT_DISCARD,CC_TX_MC_EXIT_EDIT};
+        for(unsigned i=0;i<3;i++){
+            Rect r=pane_rect(pane_wide,mc_exit_button(i));const bool focus=i==v->music_exit_focus;
+            material_control(r,focus?control->primary:control->outline,control->surface,control->panel,MATERIAL_MUSICA,true,focus);
+            setup_copy((Rect){r.x+4,r.y+4,r.w-8,r.h-8},1,focus?control->primary:control->text,cc_text(choices[i]),true);
+        }
+    }
 }

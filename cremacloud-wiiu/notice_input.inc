@@ -159,6 +159,9 @@ static bool inbox_run(bool sim,uint64_t id,unsigned action,OutboundLink *pool,co
     if(row.kind==NC_UPDATE){
         if(action==NA_UPDATE_LATER)return update_notice_later(e->update_version);
         if((action!=NA_UPDATE_DETAILS&&action!=NA_UPDATE_OPEN)||view.resting)return false;
+        if(action==NA_UPDATE_OPEN&&ui_music_custom_is_dirty(&view)){
+            view.alerts_modal=false;return ui_music_custom_request_exit(&view,0);
+        }
         char version[32];snprintf(version,sizeof(version),"%s",e->update_version);
         (void)update_notice_flag(version,CC_UPDATE_NOTICE_READ,true); /* reading notes remains available if SD is read-only */
         if(action==NA_UPDATE_DETAILS){
@@ -175,7 +178,10 @@ static bool inbox_run(bool sim,uint64_t id,unsigned action,OutboundLink *pool,co
         snprintf(view.update_notice_request,sizeof(view.update_notice_request),"%s",version);
         view.settings_notice[0]=0;return true;
     }
-    if(action==NA_OPEN){view.issue_action=*e;bool ok=issue_execute();if(ok)view.alerts_modal=false;return ok;}
+    if(action==NA_OPEN){
+        if(ui_music_custom_is_dirty(&view)){view.alerts_modal=false;return ui_music_custom_request_exit(&view,0);}
+        view.issue_action=*e;bool ok=issue_execute();if(ok)view.alerts_modal=false;return ok;
+    }
     if(action==NA_RETRY){
         if(row.kind==NC_DRIVE)return drive_retry_snapshot(e->drive_ticket);
         return send_queue_retry_attempt(e->retry_batch,e->retry_target,e->queue_attempt);
