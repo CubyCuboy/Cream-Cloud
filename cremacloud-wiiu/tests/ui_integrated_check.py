@@ -33,6 +33,8 @@ source = """
 typedef struct { int x, y, w, h; } Rect;
 enum { WIDTH = 854, HEIGHT=480, DOCK_TOP=49 };
 static unsigned solid_style;
+#include "experimental_display.h"
+static CcExperimentalPrefs experimental_prefs;
 enum { DOCK_LINKS, DOCK_TRANSFERS, DOCK_DOWNLOADS, DOCK_ALERTS };
 typedef struct { bool downloading, transfer, linked, detail, pending, slot_source, restoring, upload_prompt; unsigned page; size_t count; char transfer_result[32]; } DriveView;
 enum { DRIVE_CLOUD=1, DRIVE_RECEIVED=2 };
@@ -98,7 +100,7 @@ static uint64_t OSGetSystemTime(void) { return 1000; }
     '#include "input_preferences.h"',
     line(ui_header,'enum { UI_INPUT_SETTINGS_PAGE'),
     line(ui_header,'enum { UI_LANGUAGE_PAGE'), 'enum {UI_DEBUG_SETTINGS_TILE=11};', '#include "setup_wizard.h"', '#include "setup_layout.h"', line(ui_header,'enum { UI_UPDATE_PAGE'),
-    line(ui_header,'enum { UI_NOTCH_PREVIEW_PAGE'),
+    line(ui_header,'enum { UI_NOTCH_PREVIEW_PAGE'),line(ui_header,'enum { UI_EXPERIMENTAL_PAGE'),line(ui_header,'enum { UI_DIAGNOSTICS_PAGE'),
     line(ui,'enum { CONNECTION_OPTIONS'),
     line(ui,'static const unsigned proto_settings_order'),
     line(ui,'static Rect controller_tile'),
@@ -116,7 +118,7 @@ static uint64_t OSGetSystemTime(void) { return 1000; }
     line(ui,'static const Rect sound_viewport'),
     ui[ui.index('static const Rect player_controls[]'):ui.index('static Rect theme_card(')],
 
-    function(ui,'size_t ui_settings_move('),
+    function(ui,'static bool asym_appearance_focusable('),function(ui,'size_t ui_settings_move('),
     line(ui,'static Rect proto_nav_row'),
     line(ui,'static const Rect proto_nav_toggle'),
     ui[ui.index('enum { NOTCH_DOC_TOP='):ui.index('static const Rect demo_prev')],
@@ -323,10 +325,10 @@ assert(input_remote_has_button(PAD_LEFT) && input_remote_has_button(PAD_Y) && !i
         if(i)assert(disjoint(proto_nav_row(i),proto_nav_row(i-1)));
     }
     /* Every directional transition follows the actual grouped 2-column document. */
-    const size_t root_order[]={0,6,2,UI_INPUT_SETTINGS_TILE,3,1,4,UI_UPDATE_SETTINGS_TILE,UI_LANGUAGE_SETTINGS_TILE,5,UI_DEBUG_SETTINGS_TILE,UI_SETUP_SETTINGS_TILE};
+    const size_t root_order[]={0,6,2,UI_INPUT_SETTINGS_TILE,3,1,4,UI_UPDATE_SETTINGS_TILE,UI_LANGUAGE_SETTINGS_TILE,5,UI_DEBUG_SETTINGS_TILE,UI_SETUP_SETTINGS_TILE,UI_EXPERIMENTAL_TILE,UI_DIAGNOSTICS_SETTINGS_TILE};
     for(size_t slot=0;slot<sizeof(root_order)/sizeof(root_order[0]);slot++){
         size_t id=root_order[slot],left=slot%2?root_order[slot-1]:id,right=slot%2?id:root_order[slot+1];
-        size_t up=slot>=2?root_order[slot-2]:UI_HELP_SETTINGS_TILE,down=slot+2<12?root_order[slot+2]:id;
+        size_t up=slot>=2?root_order[slot-2]:UI_HELP_SETTINGS_TILE,down=slot+2<sizeof(root_order)/sizeof(root_order[0])?root_order[slot+2]:id;
         assert(ui_settings_move(0,id,-1,0)==left&&ui_settings_move(0,id,1,0)==right);
         assert(ui_settings_move(0,id,0,-1)==up&&ui_settings_move(0,id,0,1)==down);
     }
@@ -401,7 +403,7 @@ assert(disjoint(controller_option_rect(CONTROL_POWER_SETTINGS),controller_option
     for(unsigned p=0;p<sizeof(pages)/sizeof(pages[0]);++p){
         bool seen[128]={true};assert(counts[p]<128);
         for(unsigned pass=0;pass<counts[p];++pass)
-            for(unsigned k=0;k<counts[p];++k)if(seen[k]){
+            for(unsigned k=0;k<(pages[p]==0?UI_DIAGNOSTICS_SETTINGS_TILE+1:counts[p]);++k)if(seen[k]){
                 size_t dest[]={ui_settings_move(pages[p],k,-1,0),ui_settings_move(pages[p],k,1,0),
                     ui_settings_move(pages[p],k,0,-1),ui_settings_move(pages[p],k,0,1)};
                 for(unsigned d=0;d<4;++d){assert(dest[d]<128);seen[dest[d]]=true;}

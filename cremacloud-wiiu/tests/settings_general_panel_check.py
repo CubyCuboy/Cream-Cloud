@@ -45,14 +45,14 @@ const UpdateView *update_view(void){return &u;}
 const char *update_legacy_backup_name(void){return legacy?"Cream_Cloud.old":"";}
 bool update_recovery_available(void){return recover;}
 """
-helpers='\n'.join([line(header,'enum { UI_INPUT_SETTINGS_PAGE'),line(header,'enum { UI_LANGUAGE_PAGE'),line(header,'enum { UI_SUPPORT_PAGE'),'enum {UI_DEBUG_SETTINGS_TILE=11,UI_SETUP_SETTINGS_TILE=12};',line(header,'enum { UI_UPDATE_PAGE'),line(header,'enum { UI_DIAGNOSTICS_PAGE'),
+helpers='\n'.join([line(header,'enum { UI_INPUT_SETTINGS_PAGE'),line(header,'enum { UI_LANGUAGE_PAGE'),line(header,'enum { UI_SUPPORT_PAGE'),'enum {UI_DEBUG_SETTINGS_TILE=11,UI_SETUP_SETTINGS_TILE=12};',line(header,'enum { UI_UPDATE_PAGE'),line(header,'enum { UI_DIAGNOSTICS_PAGE'),line(header,'enum { UI_EXPERIMENTAL_PAGE'),
     line(ui,'static const Rect settings_help'),line(ui,'static Rect settings_document_row'),block('enum { SETTINGS_DOC_TOP=','int ui_update_primary('),
     block('static const unsigned proto_settings_order','static Rect controller_tile'),
     block('static Rect up_action_rect(', 'static const Rect drop_no_box=')])
 test=r"""
 static bool overlap(Rect a,Rect b){return a.x<b.x+b.w&&b.x<a.x+a.w&&a.y<b.y+b.h&&b.y<a.y+a.h;}
 int main(void){
- const unsigned expected[]={0,6,2,UI_INPUT_SETTINGS_TILE,3,1,4,UI_UPDATE_SETTINGS_TILE,UI_LANGUAGE_SETTINGS_TILE,5,UI_DEBUG_SETTINGS_TILE,UI_SETUP_SETTINGS_TILE,UI_DIAGNOSTICS_SETTINGS_TILE};
+ const unsigned expected[]={0,6,2,UI_INPUT_SETTINGS_TILE,3,1,4,UI_UPDATE_SETTINGS_TILE,UI_LANGUAGE_SETTINGS_TILE,5,UI_DEBUG_SETTINGS_TILE,UI_SETUP_SETTINGS_TILE,UI_EXPERIMENTAL_TILE,UI_DIAGNOSTICS_SETTINGS_TILE};
  for(unsigned mode=0;mode<2;mode++){
     compact_drawer=mode;
     Rect p=settings_root_viewport();
@@ -74,9 +74,9 @@ int main(void){
         /* A hidden part cannot trigger even if an unscrolled row would land there. */
         assert(settings_root_hit(r.x+r.w/2,p.y+p.h,pos)==UI_NONE);
     }
-    assert(found==(((1u<<13)-1u)-(1u<<10)|(1u<<UI_DIAGNOSTICS_SETTINGS_TILE))); /* movements not a root tile */
+    assert(found==(((1u<<13)-1u)-(1u<<10)|(1u<<UI_EXPERIMENTAL_TILE)|(1u<<UI_DIAGNOSTICS_SETTINGS_TILE))); /* movements not a root tile */
     for(unsigned action=0;action<13;++action)assert(ui_settings_root_action(action)==(action!=10));
-    assert(ui_settings_root_action(UI_HELP_SETTINGS_TILE)&&ui_settings_root_action(UI_DIAGNOSTICS_SETTINGS_TILE)&&ui_settings_root_action(UI_SETUP_SETTINGS_TILE));
+    assert(ui_settings_root_action(UI_HELP_SETTINGS_TILE)&&ui_settings_root_action(UI_EXPERIMENTAL_TILE)&&ui_settings_root_action(UI_DIAGNOSTICS_SETTINGS_TILE)&&ui_settings_root_action(UI_SETUP_SETTINGS_TILE));
     assert(!overlap(settings_help,p)&&settings_help.x>=p.x&&settings_help.x+settings_help.w<=p.x+p.w);
     UiView faq={.settings_selected=UI_HELP_SETTINGS_TILE,.settings_top=23};
     assert(settings_top(&faq)==23);settings_visible_focus(&faq,90);
