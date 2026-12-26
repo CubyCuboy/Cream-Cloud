@@ -54,7 +54,8 @@ int main(void){
     gap(APP_DISPLAY_HEADING,appearance_resolution.y,appearance_resolution.y+appearance_resolution.h,APP_NAV_HEADING);
     gap(APP_NAV_HEADING,appearance_menu.y,appearance_package_scroll.y+appearance_package_scroll.h,APP_WALLPAPER_HEADING);
     gap(APP_WALLPAPER_HEADING,app_intensity_card(false).y,app_wallpaper_card(WALLPAPER_COUNT-1).y+APP_WALLPAPER_H,APP_PATTERN_HEADING);
-    gap(APP_PATTERN_HEADING,app_intensity_card(true).y,app_pattern_card(PANEL_PATTERN_COUNT-1).y+APP_PATTERN_H,APP_DOC_END);
+    gap(APP_PATTERN_HEADING,app_intensity_card(true).y,app_pattern_card(PANEL_PATTERN_COUNT-1).y+APP_PATTERN_H,APP_DECOR_END);
+    assert(app_profiles_card(MATERIAL_AERO).y+APP_PROFILES_H+SETTINGS_PAD==APP_DOC_END);
     for(unsigned wide=0;wide<2;wide++){
         compact_drawer=wide;
         Rect p=settings_root_viewport();

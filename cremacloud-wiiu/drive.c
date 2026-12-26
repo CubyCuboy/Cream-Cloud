@@ -2008,7 +2008,20 @@ static bool scan_history_directory(const char *dirpath,int location,bool nested)
             }
         }
         time_t date=st.st_mtime;struct tm local;char date_text[24]="Sin fecha";
-        if(date>0&&localtime_r(&date,&local))strftime(date_text,sizeof(date_text),"%d/%m/%Y %H:%M",&local);
+        if(date>0&&localtime_r(&date,&local)){
+            strftime(date_text,sizeof(date_text),"%d/%m/%Y %H:%M",&local);
+            strftime(v.day,sizeof(v.day),"%d/%m/%Y",&local);
+            strftime(v.time,sizeof(v.time),"%H:%M",&local);
+        }
+        /* Preserve genuine ZIP metadata separately for the visual timeline.
+         * The first account is an example when several are present, never
+         * used to pick the restore target. */
+        snprintf(v.title,sizeof(v.title),"%s",info.title);
+        v.profiles=(unsigned)info.count;
+        if(info.count){
+            v.account_id=info.profiles[0].id;
+            snprintf(v.account,sizeof(v.account),"%s",info.profiles[0].name);
+        }
         char size_text[25];file_browser_size(size_text,sizeof(size_text),v.bytes);
         snprintf(v.summary,sizeof(v.summary),"%s · %s · %.47s · %.30s%s",date_text,size_text,origin,
                  info.profiles[0].name,info.count>1 ? " + perfiles":"");
@@ -3080,6 +3093,12 @@ bool drive_tick(void)
                 snprintf(view.files[i],sizeof(view.files[i]),"%s",history_versions[i].name);
                 snprintf(view.details[i],sizeof(view.details[i]),"%s",history_versions[i].summary);
                 view.title_ids[i]=history_versions[i].game;view.history_origin[i]=(unsigned char)history_versions[i].origin;
+                snprintf(view.history_titles[i],sizeof(view.history_titles[i]),"%s",history_versions[i].title);
+                snprintf(view.history_days[i],sizeof(view.history_days[i]),"%s",history_versions[i].day);
+                snprintf(view.history_times[i],sizeof(view.history_times[i]),"%s",history_versions[i].time);
+                snprintf(view.history_accounts[i],sizeof(view.history_accounts[i]),"%s",history_versions[i].account);
+                view.history_profiles[i]=(unsigned char)history_versions[i].profiles;
+                view.history_account_ids[i]=history_versions[i].account_id;
                 file_browser_size(view.sizes[i],sizeof(view.sizes[i]),history_versions[i].bytes);
                 view.kinds[i]=DRIVE_ZIP;
             }

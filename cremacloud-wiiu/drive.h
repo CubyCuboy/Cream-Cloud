@@ -18,6 +18,10 @@ typedef struct {
     GameBackupScope history_scope;
     char history_game_name[160];
     unsigned char history_origin[DRIVE_ENTRIES];
+    /* Date is the real file mtime, not a claimed game-save timestamp. */
+    char history_titles[DRIVE_ENTRIES][160], history_days[DRIVE_ENTRIES][12], history_times[DRIVE_ENTRIES][8], history_accounts[DRIVE_ENTRIES][96];
+    unsigned char history_profiles[DRIVE_ENTRIES];
+    uint32_t history_account_ids[DRIVE_ENTRIES];
     bool history_recovery_ready,history_recovery_review;
     RestoreRecoveryReview history_recovery;
 

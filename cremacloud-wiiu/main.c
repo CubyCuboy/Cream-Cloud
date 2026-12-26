@@ -6465,8 +6465,16 @@ concentration_dispatch:
             }else view.music_exit_target=0;
         }
 #include "help_input.inc"
+        if(view.settings_open&&view.settings_page==UI_APPEARANCE_PROFILES_PAGE&&!view.cache_page&&!view.queue_open&&!view.offer_open&&!view.alerts_modal&&!view.workspace_nav&&!view.resting){
+            const unsigned profile_input=(buttons&VPAD_BUTTON_UP?UI_AP_PROFILE_UP:0)|(buttons&VPAD_BUTTON_DOWN?UI_AP_PROFILE_DOWN:0)|
+                (buttons&VPAD_BUTTON_LEFT?UI_AP_PROFILE_LEFT:0)|(buttons&VPAD_BUTTON_RIGHT?UI_AP_PROFILE_RIGHT:0)|
+                (buttons&VPAD_BUTTON_A?UI_AP_PROFILE_A:0)|(buttons&VPAD_BUTTON_B?UI_AP_PROFILE_B:0);
+            dirty|=ui_appearance_profiles_input(&view,profile_input,hit,sd?WHBGetSdCardMountPath():NULL);
+            buttons=0;hit=UI_NONE;
+        }
+        if(!view.settings_open||view.settings_page!=UI_APPEARANCE_PROFILES_PAGE)view.appearance_profile_confirm=false;
         if (view.settings_open && view.settings_page!=UI_DEBUG_PAGE && view.settings_page!=UI_SAVE_LAYOUT_PAGE && view.settings_page!=UI_UPDATE_PAGE &&
-            view.settings_page!=UI_NOTCH_PREVIEW_PAGE && view.settings_page!=UI_MUSIC_CUSTOM_PAGE &&
+            view.settings_page!=UI_NOTCH_PREVIEW_PAGE && view.settings_page!=UI_MUSIC_CUSTOM_PAGE && view.settings_page!=UI_APPEARANCE_PROFILES_PAGE &&
             view.settings_page!=4 && view.settings_page!=UI_HELP_PAGE && view.settings_page!=UI_SUPPORT_PAGE &&
             !view.queue_open && hit != UI_QUEUE && !(buttons & VPAD_BUTTON_ZR)) {
             if(!view.cache_page && !view.lan_private_ips &&
@@ -6732,6 +6740,8 @@ concentration_dispatch:
                     snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",ok?cc_text(CC_TX_PREFERENCE_SAVED_0775):cc_text(CC_TX_APPLIED_FOR_THIS_SESSION_ONLY_0171));
                     audio_play(ok?SOUND_ACCEPT:SOUND_KEY);
                     }
+                } else if(view.settings_page==1 && index==APPEARANCE_PROFILES){
+                    ui_appearance_profiles_open(&view,sd?WHBGetSdCardMountPath():NULL);audio_play(SOUND_OPEN);dirty=true;
                 } else if(view.settings_page==1 && index==APPEARANCE_MUSIC_CUSTOM){
                     if(ui_music_custom_open(&view)){audio_play(SOUND_OPEN);dirty=true;}
                 } else if(view.settings_page==1 && index==APPEARANCE_SAVE_GRID) {

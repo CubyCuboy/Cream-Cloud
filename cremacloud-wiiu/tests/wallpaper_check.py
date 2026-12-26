@@ -141,7 +141,7 @@ int main(void){
             size_t target=i+3<PANEL_PATTERN_COUNT?id+3:APPEARANCE_PATTERN_FIRST+PANEL_PATTERN_COUNT-1;
             assert(move(1,id,0,1)==target);
         }
-        else assert(move(1,id,0,1)==id);
+        else assert(move(1,id,0,1)==APPEARANCE_PROFILES);
         Rect r=app_pattern_card(i);int pos=app_reveal(0,r);
         assert(app_display(r,pos).y>=APP_DOC_TOP && app_display(r,pos).y+r.h<=APP_DOC_TOP+APP_DOC_HEIGHT);
         SetupWizard w={.step=SETUP_APPEARANCE,.focus=SETUP_PATTERN_FIRST+i};

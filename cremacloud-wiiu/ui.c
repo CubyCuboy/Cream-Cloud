@@ -7,6 +7,7 @@
 #include "gallery_slide.h"
 #include "gallery_focus.h"
 #include "appearance_theme.h"
+#include "appearance_profiles.h"
 #include "wallpaper_render.h"
 #include "panel_pattern_render.h"
 #include "status_hud.h"
@@ -530,6 +531,131 @@ static bool write_appearance(const char *mount)
     const bool ok=appearance_write(file,(AppearancePrefs){.theme=preferred_theme,.notch=notch_options,
         .solid=solid_style,.dark=preferred_dark,.save_grid=save_grid_mode,.clock=clock_mode,.drawer=compact_drawer,.wallpaper=current_wallpaper,.pattern=current_pattern,.wallpaper_intensity=current_wallpaper_intensity,.pattern_intensity=current_pattern_intensity,.music_theme=music_theme,.neutral_package_scroll=neutral_package_scroll});
     return commit_preferences(file,path,part,previous,ok);
+}
+
+/* Fixed local slots; preferences are never uploaded. Existing malformed
+ * slots count as occupied so the overwrite must still be explicitly chosen. */
+static AppearanceProfileSlot appearance_profiles[AP_PROFILE_COUNT];
+static bool appearance_profile_paths(const char *mount,unsigned slot,char path[320],char part[320],char previous[320]){
+    if(slot>=AP_PROFILE_COUNT)return false;
+    char name[40];snprintf(name,sizeof(name),"appearance-profile-%u.cfg",slot+1);
+    return preference_paths(mount,name,path,part,previous);
+}
+static AppearanceProfileSlot load_appearance_profile(const char *mount,unsigned slot){
+    AppearanceProfileSlot out={0};
+    char path[320],part[320],previous[320];
+    if(!appearance_profile_paths(mount,slot,path,part,previous))return out;
+    FILE *f=fopen(path,"r");const bool had_primary=f||errno!=ENOENT;
+    if(f){
+        const bool valid=appearance_profile_read(f,&out.prefs);
+        fclose(f);
+        if(valid){out.status=AP_PROFILE_READY;return out;}
+    }
+    f=fopen(previous,"r");const bool had_previous=f||errno!=ENOENT;
+    if(f){
+        const bool valid=appearance_profile_read(f,&out.prefs);
+        fclose(f);
+        if(valid){out.status=AP_PROFILE_READY;return out;}
+    }
+    out.status=had_primary||had_previous?AP_PROFILE_INVALID:AP_PROFILE_EMPTY;
+    return out;
+}
+static AppearanceProfile capture_appearance_profile(void){
+    AppearanceProfile p={.theme=preferred_theme,.material=solid_style,.dark=preferred_dark,
+        .wallpaper=current_wallpaper,.pattern=current_pattern,.wallpaper_intensity=current_wallpaper_intensity,
+        .pattern_intensity=current_pattern_intensity,.music_theme=music_theme,.neutral_scroll=neutral_package_scroll};
+#ifdef CC_APPEARANCE_HAS_LIQUID_GLASS
+    p.glass=current_glass_transparency;
+#endif
+    return p;
+}
+static bool save_appearance_profile(const char *mount,unsigned slot,bool confirmed_replace){
+    if(slot>=AP_PROFILE_COUNT)return false;
+    /* Re-read the slot before writing: an existing file cannot be
+     * overwritten by a stale empty-slot selection. */
+    AppearanceProfileSlot old=load_appearance_profile(mount,slot);
+    if(appearance_profile_needs_confirm(old.status)&&!confirmed_replace)return false;
+    char path[320],part[320],previous[320];
+    if(!appearance_profile_paths(mount,slot,path,part,previous))return false;
+    FILE *f=fopen(part,"w");if(!f)return false;
+    const AppearanceProfile p=capture_appearance_profile();
+    const bool ok=commit_preferences(f,path,part,previous,appearance_profile_write(f,p));
+    if(ok)appearance_profiles[slot]=(AppearanceProfileSlot){AP_PROFILE_READY,p};
+    return ok;
+}
+static bool apply_appearance_profile(const char *mount,AppearanceProfile p){
+    if(!appearance_profile_valid(p))return false;
+    solid_style=p.material;preferred_dark=p.dark;music_theme=p.music_theme;
+    current_wallpaper=p.wallpaper;current_pattern=p.pattern;
+    current_wallpaper_intensity=p.wallpaper_intensity;current_pattern_intensity=p.pattern_intensity;
+    neutral_package_scroll=p.neutral_scroll;
+#ifdef CC_APPEARANCE_HAS_LIQUID_GLASS
+    current_glass_transparency=p.glass;
+#endif
+    /* Recompute effective palette/dark state and invalidate cached surfaces. */
+    apply_theme(p.theme);
+    return write_appearance(mount);
+}
+void ui_appearance_profiles_open(UiView *v,const char *mount){
+    for(unsigned i=0;i<AP_PROFILE_COUNT;i++)appearance_profiles[i]=load_appearance_profile(mount,i);
+    v->settings_page=UI_APPEARANCE_PROFILES_PAGE;
+    v->settings_selected=appearance_profiles[0].status==AP_PROFILE_READY?0:1;
+    v->appearance_profile_confirm=false;v->appearance_profile_confirm_focus=0;
+    v->settings_notice[0]=0;
+}
+static void appearance_profile_notice(UiView *v,CcTextId id,bool success){
+    snprintf(v->settings_notice,sizeof(v->settings_notice),"%s",cc_text(id));
+    audio_play(success?SOUND_ACCEPT:SOUND_KEY);
+}
+bool ui_appearance_profiles_input(UiView *v,uint32_t input,int hit,const char *mount){
+    if(!v||v->settings_page!=UI_APPEARANCE_PROFILES_PAGE)return false;
+    const bool back=hit==UI_BACK||(input&UI_AP_PROFILE_B);
+    if(v->appearance_profile_confirm){
+        if(back){v->appearance_profile_confirm=false;audio_play(SOUND_BACK);return true;}
+        if(input&(UI_AP_PROFILE_LEFT|UI_AP_PROFILE_RIGHT)){
+            v->appearance_profile_confirm_focus=!!(input&UI_AP_PROFILE_RIGHT);audio_play(SOUND_MOVE);
+            return true;
+        }
+        if(hit>=0&&hit<2)v->appearance_profile_confirm_focus=(unsigned)hit;
+        if((hit>=0&&hit<2)||(input&UI_AP_PROFILE_A)){
+            v->appearance_profile_confirm=false;
+            if(v->appearance_profile_confirm_focus==1){
+                const bool ok=save_appearance_profile(mount,v->appearance_profile_slot,true);
+                appearance_profile_notice(v,ok?CC_TX_AP_PROFILE_SAVED:CC_TX_AP_PROFILE_SAVE_FAIL,ok);
+            }else audio_play(SOUND_BACK);
+            return true;
+        }
+        return false;
+    }
+    if(back){
+        v->settings_page=1;v->settings_selected=APPEARANCE_PROFILES;v->settings_notice[0]=0;
+        audio_play(SOUND_BACK);return true;
+    }
+    const int dy=!!(input&UI_AP_PROFILE_DOWN)-!!(input&UI_AP_PROFILE_UP);
+    const int dx=dy?0:!!(input&UI_AP_PROFILE_RIGHT)-!!(input&UI_AP_PROFILE_LEFT);
+    if(dx||dy){
+        v->settings_selected=appearance_profile_move((unsigned)v->settings_selected,dx,dy);
+        audio_play(SOUND_MOVE);return true;
+    }
+    if(hit>=0&&hit<2*AP_PROFILE_COUNT)v->settings_selected=(size_t)hit;
+    if((input&UI_AP_PROFILE_A)||(hit>=0&&hit<2*AP_PROFILE_COUNT)){
+        if(v->settings_selected>=2*AP_PROFILE_COUNT)return false;
+        const unsigned slot=(unsigned)v->settings_selected/2;
+        appearance_profiles[slot]=load_appearance_profile(mount,slot);
+        if(v->settings_selected&1u){
+            if(appearance_profile_needs_confirm(appearance_profiles[slot].status)){
+                v->appearance_profile_slot=slot;v->appearance_profile_confirm_focus=0;v->appearance_profile_confirm=true;
+                audio_play(SOUND_OPEN);return true;
+            }
+            const bool ok=save_appearance_profile(mount,slot,false);
+            appearance_profile_notice(v,ok?CC_TX_AP_PROFILE_SAVED:CC_TX_AP_PROFILE_SAVE_FAIL,ok);
+        }else if(appearance_profiles[slot].status==AP_PROFILE_READY){
+            const bool ok=apply_appearance_profile(mount,appearance_profiles[slot].prefs);
+            appearance_profile_notice(v,ok?CC_TX_AP_PROFILE_APPLIED:CC_TX_AP_PROFILE_SESSION,ok);
+        }else appearance_profile_notice(v,appearance_profiles[slot].status==AP_PROFILE_EMPTY?CC_TX_AP_PROFILE_EMPTY:CC_TX_AP_PROFILE_INVALID,false);
+        return true;
+    }
+    return false;
 }
 
 static CcMusicPrefs music_prefs,music_draft;
@@ -2476,10 +2602,26 @@ static Rect app_choice(size_t id){
     case APPEARANCE_PACKAGE_SCROLL:return appearance_package_scroll;case APPEARANCE_MUSIC_CUSTOM:return appearance_music_custom;
     case APPEARANCE_LIGHT:return appearance_light;case APPEARANCE_DARK:return appearance_dark;
     case APPEARANCE_SAVE_GRID:return appearance_save_grid;case APPEARANCE_CLOCK:return appearance_clock;
-    case APPEARANCE_DRAWER:return appearance_menu;default:return appearance_resolution;}
+    case APPEARANCE_DRAWER:return appearance_menu;case APPEARANCE_PROFILES:return app_profiles_card(solid_style);default:return appearance_resolution;}
 }
 unsigned ui_appearance_open(void){appearance_last=(size_t)-1;appearance_pos=0;return current_theme+1;}
 static const Rect proto_settings_back={168,442,101,32};
+static Rect appearance_profile_row(unsigned slot){return (Rect){180,158+(int)slot*83,648,75};}
+static Rect appearance_profile_button(unsigned id){
+    Rect r=appearance_profile_row(id/2);return (Rect){r.x+(id%2?490:376),r.y+42,id%2?144:106,29};
+}
+static const Rect appearance_profile_cancel={210,310,276,44},appearance_profile_replace={504,310,296,44};
+static int appearance_profiles_touch(const UiView *v,int x,int y){
+    if(v->appearance_profile_confirm){
+        if(contains(appearance_profile_cancel,x,y))return 0;
+        if(contains(appearance_profile_replace,x,y))return 1;
+        return UI_NONE;
+    }
+    if(contains(proto_settings_back,x,y))return UI_BACK;
+    for(unsigned i=0;i<2*AP_PROFILE_COUNT;i++)if(contains(appearance_profile_button(i),x,y))return (int)i;
+    return UI_NONE;
+}
+
 #include "online_export_layout.h"
 static const Rect about_back={168,442,101,32},about_next={533,442,305,32};
 static const Rect about_qr={683,187,143,143},about_link={182,370,486,40};
@@ -2842,12 +2984,15 @@ size_t ui_settings_move(unsigned page,size_t current,int dx,int dy)
             return APPEARANCE_PATTERN_INTENSITY;}
         if(dx<0 && i%3)return current-1;
         if(dx>0 && i%3!=2 && i+1<WALLPAPER_COUNT)return current+1;
+    }else if(current==APPEARANCE_PROFILES){
+        if(dy<0)return APPEARANCE_PATTERN_FIRST+PANEL_PATTERN_COUNT-1;
     }else if(current>=APPEARANCE_PATTERN_FIRST && current<APPEARANCE_WALLPAPER_INTENSITY){
         unsigned i=(unsigned)(current-APPEARANCE_PATTERN_FIRST);
         if(dy<0){if(i>=3)return current-3;return APPEARANCE_PATTERN_INTENSITY;}
         if(dy>0){
             if(i+3<PANEL_PATTERN_COUNT)return current+3;
             if(i/3<(PANEL_PATTERN_COUNT-1)/3)return APPEARANCE_PATTERN_FIRST+PANEL_PATTERN_COUNT-1;
+            return APPEARANCE_PROFILES;
         }
         if(dx<0 && i%3)return current-1;
         if(dx>0 && i%3!=2 && i+1<PANEL_PATTERN_COUNT)return current+1;
@@ -4453,6 +4598,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
         if(!view->cache_page && view->settings_page==UI_DEBUG_PAGE)return debug_hit(view,x,y);
         if(!view->cache_page && view->settings_page==UI_LANGUAGE_PAGE)return language_touch(x,y);
         if(!view->cache_page && view->settings_page==UI_UPDATE_PAGE)return update_page_touch(view,x,y);
+        if(!view->cache_page&&view->settings_page==UI_APPEARANCE_PROFILES_PAGE)return appearance_profiles_touch(view,x,y);
         if(!view->cache_page && view->settings_page==UI_SAVE_LAYOUT_PAGE)
             return saved_layout_hit(view->saved_preview_grid,view->saved_preview_cursor,x,y);
         if(!view->cache_page && view->settings_page==UI_INPUT_SETTINGS_PAGE) {
@@ -4522,6 +4668,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
         if (!view->cache_page && view->settings_page==1) {
             if(y<APP_DOC_TOP||y>=APP_DOC_TOP+APP_DOC_HEIGHT)return UI_NONE;
             y+=appearance_pos;
+            if(contains(app_profiles_card(solid_style),x,y))return APPEARANCE_PROFILES;
             for (unsigned i=0;i<THEME_COUNT;++i)
                 if (contains(theme_card(i),x,y)) return (int)i+1;
             if(contains(appearance_style,x,y))return APPEARANCE_SOLID;
@@ -7312,6 +7459,7 @@ size_t ui_settings_count(const UiView *v)
 {
     if(v->settings_page==UI_MUSIC_CUSTOM_PAGE)return MC_FIELDS;
     if (v->settings_page==1) return APPEARANCE_END;
+    if (v->settings_page==UI_APPEARANCE_PROFILES_PAGE)return 2*AP_PROFILE_COUNT;
     if (v->settings_page==UI_LANGUAGE_PAGE || v->settings_page==UI_MOVEMENT_PAGE) return 3;
     if (v->settings_page==UI_UPDATE_PAGE) return 1;
     if (v->settings_page==11) return UI_NOTCH_MUSIC_OPTION+1;
@@ -8970,6 +9118,66 @@ static void notch_option_panel_row(Rect logical,const Palette *p,bool focus,unsi
 #include "music_customization_ui.inc"
 #include "help_ui.inc"
 
+static void draw_appearance_profiles(const UiView *view)
+{
+#include "workspace_begin.inc"
+    draw_proto_shell(view,7);draw_notch(view);
+    fit_label(169,81,656,1,muted,cc_text(CC_TX_APPEARANCE_0170));
+    action_icon(170,103,3,ICON_PALETTE,accent);
+    fit_label(210,101,618,3,ink,cc_text(CC_TX_AP_PROFILES));
+    fit_label(180,137,648,1,muted,cc_text(CC_TX_AP_PROFILES_HINT));
+    const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
+    card((Rect){168,151,671,261},border,cream);
+    for(unsigned i=0;i<AP_PROFILE_COUNT;i++){
+        const Rect row=appearance_profile_row(i);
+        const AppearanceProfileSlot *slot=&appearance_profiles[i];
+        const bool valid=slot->status==AP_PROFILE_READY,selected=view->settings_selected/2==i;
+        card(row,selected?accent:border,selected?beige:cream);
+        char title[42];snprintf(title,sizeof(title),cc_text(CC_TX_AP_PROFILE_SLOT),i+1);
+        fit_label(row.x+70,row.y+7,350,2,ink,title);
+        if(valid){
+            const AppearanceProfile *q=&slot->prefs;
+            const Palette *sample=appearance_material_palette(appearance_effective_theme(q->material,q->theme,q->music_theme),
+                appearance_effective_dark(q->material,q->dark),q->material);
+            const Rect preview={row.x+9,row.y+9,51,57};
+            card(preview,sample->outline,sample->base);
+            pill((Rect){preview.x+7,preview.y+8,37,28},8,sample->surface);
+            pill((Rect){preview.x+7,preview.y+40,37,9},4,sample->primary);
+            char info[100];snprintf(info,sizeof(info),"%s · %s",cc_text(sample->name),cc_text(appearance_material_name(q->material)));
+            fit_label(row.x+70,row.y+29,558,1,muted,info);
+            snprintf(info,sizeof(info),"%s / %s",
+                appearance_wallpaper_locked(q->material)?cc_text(appearance_material_name(q->material)):cc_text(wallpaper_names[q->wallpaper]),
+                appearance_patterns_locked(q->material)?cc_text(appearance_material_name(q->material)):cc_text(pattern_names[q->pattern]));
+            fit_label(row.x+70,row.y+51,294,1,muted,info);
+        }else{
+            action_icon(row.x+19,row.y+18,3,ICON_PALETTE,muted);
+            fit_label(row.x+70,row.y+29,558,1,muted,cc_text(slot->status==AP_PROFILE_INVALID?CC_TX_AP_PROFILE_INVALID:CC_TX_AP_PROFILE_EMPTY));
+        }
+        for(unsigned b=0;b<2;b++){
+            Rect r=appearance_profile_button(i*2+b);
+            const bool focus=view->settings_selected==2*i+b;
+            settings_panel_choice(pane_rect(pane_wide,r),p,focus,false,b||valid);
+            fit_label(r.x+7,r.y+8,r.w-14,1,b||valid?ink:muted,cc_text(b?CC_TX_AP_PROFILE_SAVE:CC_TX_AP_PROFILE_APPLY));
+        }
+    }
+    shortcut_id(proto_settings_back,CC_TX_B_BACK_0208);
+    if(view->settings_notice[0])fit_label(284,451,544,1,muted,view->settings_notice);
+    else draw_direction_caption(288,451,538,PAD_UP,PAD_DOWN,cc_text(CC_TX_MOVE_APPLY_WITH_A_0613),muted);
+    if(view->appearance_profile_confirm){
+        const Rect modal={192,184,624,184};
+        /* This modal has its own two hit targets; the slot list is not clickable. */
+        card(modal,theme_warning(),cream);
+        char title[120];snprintf(title,sizeof(title),cc_text(CC_TX_AP_PROFILE_CONFIRM),view->appearance_profile_slot+1);
+        fit_label(modal.x+18,modal.y+20,modal.w-36,3,ink,title);
+        cloud_wrap(modal.x+18,modal.y+61,modal.w-36,2,muted,cc_text(CC_TX_AP_PROFILE_CONFIRM_HINT),2);
+        settings_panel_choice(pane_rect(pane_wide,appearance_profile_cancel),p,view->appearance_profile_confirm_focus==0,false,true);
+        settings_panel_choice(pane_rect(pane_wide,appearance_profile_replace),p,view->appearance_profile_confirm_focus==1,false,true);
+        fit_label(appearance_profile_cancel.x+12,appearance_profile_cancel.y+14,appearance_profile_cancel.w-24,2,ink,cc_text(CC_TX_CANCEL_0254));
+        fit_label(appearance_profile_replace.x+12,appearance_profile_replace.y+14,appearance_profile_replace.w-24,2,theme_warning(),cc_text(CC_TX_AP_PROFILE_REPLACE));
+    }
+#include "workspace_end.inc"
+}
+
 static void draw_settings(const UiView *view)
 {
 #include "workspace_begin.inc"
@@ -8986,6 +9194,7 @@ static void draw_settings(const UiView *view)
     if(page==UI_LANGUAGE_PAGE){draw_language_settings(view);return;}
     if(page==UI_INPUT_SETTINGS_PAGE){draw_controller_settings(view);return;}
     if(page==UI_SAVE_LAYOUT_PAGE){draw_saved_layout(view);return;}
+    if(page==UI_APPEARANCE_PROFILES_PAGE){draw_appearance_profiles(view);return;}
     if(page==2){draw_sound_settings(view);return;}
     if(page==UI_EFFECTS_PAGE){draw_effect_settings(view);return;}
     if(page==UI_MUSIC_CUSTOM_PAGE){draw_music_custom_settings(view);return;}
@@ -9155,6 +9364,9 @@ static void draw_settings(const UiView *view)
                     else shared_wallpaper_tile(drawn,wall_palette,solid_style,i,i==current_wallpaper,view->settings_selected==APPEARANCE_WALLPAPER_FIRST+i,cc_language_mode());
                 }
             }
+            const Rect profiles=app_display(app_profiles_card(solid_style),appearance_pos);
+            if(settings_document_visible(profiles,APP_DOC_TOP,APP_DOC_HEIGHT))
+                settings_panel_tile(pane_rect(pane_wide,profiles),wall_palette,view->settings_selected==APPEARANCE_PROFILES,ICON_PALETTE,cc_text(CC_TX_AP_PROFILES),cc_text(CC_TX_AP_PROFILES_HINT));
             material_content_end(panel_clip);
             sc_close();
             if(sc_partial_rows)return;
@@ -15720,6 +15932,7 @@ static void draw_page(const UiView *view)
                   d->page == DRIVE_CLOUD && d->linked ? (d->folder[0] ? d->folder : drive_cloud_library() == DRIVE_LIB_ACCOUNTS ? cc_text(CC_TX_ACCOUNTS_ON_DRIVE_0338) :
                       drive_cloud_media() ? cc_text(CC_TX_DRIVE_GALLERY_0472) : cc_text(CC_TX_CLOUD_SAVE_0480)) : pages[d->page]);
         }
+        if(d->page==DRIVE_HISTORY&&!d->detail)fit_label(603,150,190,1,muted,cc_text(CC_TX_HISTORY_MTIME));
         if (d->page == DRIVE_CLOUD && !d->detail && !d->slot_source && !d->folder[0])
             shortcut_id(drive_extra, CC_TX_SD_SAVES_0749);
         if (drive_can_browse_save()) shortcut_id(drive_contents, CC_TX_ZL_VIEW_FILES_1152);
@@ -15813,6 +16026,34 @@ static void draw_page(const UiView *view)
                 Rect entry = sc_box((Rect){54, DRIVE_LIST_TOP + (int)(i-first)*DRIVE_LIST_STEP, 742, DRIVE_LIST_HEIGHT});
                 card(entry, i == d->selected ? accent : border, i == d->selected ? beige : cream);
                 const SaveItem *game = (d->page == DRIVE_CLOUD || d->page==DRIVE_HISTORY) ? saves_game_by_title(d->title_ids[i]) : NULL;
+                if(d->page==DRIVE_HISTORY){
+                    /* Real chronological archive rows; row geometry and
+                     * selection remain the existing restore path. Midnight
+                     * and missing mtime are deliberately distinguished. */
+                    const bool selected=i==d->selected;
+                    const uint32_t tone=selected?accent:muted;
+                    pill((Rect){entry.x+12,entry.y+1,2,entry.h-2},1,selected?accent:border);
+                    pill((Rect){entry.x+8,entry.y+16,10,10},5,tone);
+                    fit_label(entry.x+25,entry.y+5,118,1,ink,d->history_days[i][0]?d->history_days[i]:cc_text(CC_TX_HISTORY_DATE_UNKNOWN));
+                    fit_label(entry.x+25,entry.y+23,118,1,muted,d->history_times[i][0]?d->history_times[i]:cc_text(CC_TX_UP_NO_DATA));
+                    small_picture(entry.x+148,entry.y+5,32,game&&game->has_icon?game->pixels:NULL,ICON_SAVE);
+                    char title[170],account[166];
+                    if(scoped)snprintf(title,sizeof(title),"%s",d->files[i]);
+                    else snprintf(title,sizeof(title),"%.70s · %.95s",d->files[i],game?game->name:d->history_titles[i][0]?d->history_titles[i]:cc_text(CC_TX_UP_NO_DATA));
+                    const char *name=d->history_accounts[i][0]?d->history_accounts[i]:cc_text(CC_TX_HISTORY_ACCOUNTS_UNKNOWN);
+                    if(d->history_profiles[i]>1)snprintf(account,sizeof(account),cc_text(CC_TX_HISTORY_ACCOUNTS_MORE),name,(unsigned)d->history_profiles[i]-1);
+                    else if(d->history_profiles[i]&&d->history_account_ids[i])snprintf(account,sizeof(account),"%s · %08X",name,(unsigned)d->history_account_ids[i]);
+                    else snprintf(account,sizeof(account),"%s",name);
+                    fit_label(entry.x+186,entry.y+5,380,2,ink,title);
+                    fit_label(entry.x+186,entry.y+23,380,1,muted,account);
+                    const unsigned origin=d->history_origin[i];
+                    const CcTextId source=origin==BACKUP_ORIGIN_SAFETY_USB?CC_TX_GAME_BACKUP_SAFETY_USB:
+                        origin==BACKUP_ORIGIN_SAFETY_MLC?CC_TX_GAME_BACKUP_SAFETY_MLC:
+                        origin==BACKUP_ORIGIN_RECEIVED?CC_TX_RECEIVED_0849:CC_TX_HISTORY_SOURCE_SD;
+                    fit_label(entry.x+576,entry.y+5,entry.w-586,2,ink,d->sizes[i]);
+                    fit_label(entry.x+576,entry.y+23,entry.w-586,1,tone,cc_text(source));
+                    continue;
+                }
                 bool folder=d->page==DRIVE_CLOUD && (d->kinds[i]==DRIVE_FOLDER || d->kinds[i]==DRIVE_SAVE_FOLDER);
                 if (d->page==DRIVE_INCIDENTS) {
                     action_icon(64,entry.y+8,3,ICON_BELL,accent);

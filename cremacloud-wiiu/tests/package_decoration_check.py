@@ -55,7 +55,8 @@ static void geometry(void){
         assert(app_wallpaper_card_material(0,m).y==wall.y+wall.h+SETTINGS_ROW_GAP);
         assert(app_pattern_card_material(0,m).y==pat.y+pat.h+SETTINGS_ROW_GAP);
         assert(app_pattern_heading_for_material(m)==app_wallpaper_card_material(WALLPAPER_COUNT-1,m).y+APP_WALLPAPER_H+SETTINGS_PAD);
-        assert(app_document_end(m)==app_pattern_card_material(PANEL_PATTERN_COUNT-1,m).y+APP_PATTERN_H+SETTINGS_PAD);
+        assert(app_profiles_card(m).y==app_pattern_card_material(PANEL_PATTERN_COUNT-1,m).y+APP_PATTERN_H+SETTINGS_PAD);
+        assert(app_document_end(m)==app_profiles_card(m).y+APP_PROFILES_H+SETTINGS_PAD);
         assert(appearance_choice_enabled(m,APPEARANCE_WALLPAPER_INTENSITY)==!wl);
         assert(appearance_choice_enabled(m,APPEARANCE_PATTERN_INTENSITY)==!pl);
         for(unsigned wide=0;wide<2;wide++){

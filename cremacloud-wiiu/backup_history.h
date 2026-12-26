@@ -8,6 +8,9 @@
  * Two unrelated profile backups can have the same visible filename. */
 typedef struct {
     char path[600], name[160], summary[160];
+    char title[160], day[12], time[8], account[96];
+    unsigned profiles;
+    uint32_t account_id;
     int64_t date;
     uint64_t game, bytes;
     unsigned origin;

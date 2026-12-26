@@ -199,6 +199,7 @@ typedef struct {
     size_t settings_selected, music_count, marked, cache_count;
     unsigned cache_page, settings_page, delete_dialog;
     bool music_exit_prompt; unsigned music_exit_focus,music_exit_target;
+    bool appearance_profile_confirm;unsigned appearance_profile_slot,appearance_profile_confirm_focus;
     bool movement_open,movement_detail,movement_confirm,movement_errors;size_t movement_page;unsigned movement_cursor,movement_filter;int movement_filter_focus;
     bool cloud_account_open,cloud_account_confirm;
     bool cloud_timezone_unsaved;
@@ -370,6 +371,8 @@ bool ui_saved_grid_preference(void);
 bool ui_apply_saved_grid(const char *mount,bool grid);
 size_t ui_saved_preview_move(bool grid,size_t cursor,int dx,int dy,int page);
 enum { UI_SAVE_LAYOUT_PAGE=15, UI_SAVE_LAYOUT_EXAMPLES=18 };
+enum { UI_APPEARANCE_PROFILES_PAGE=29 };
+enum { UI_AP_PROFILE_UP=1u,UI_AP_PROFILE_DOWN=2u,UI_AP_PROFILE_LEFT=4u,UI_AP_PROFILE_RIGHT=8u,UI_AP_PROFILE_A=16u,UI_AP_PROFILE_B=32u };
 enum { UI_SAVE_LAYOUT_CAROUSEL=-200, UI_SAVE_LAYOUT_GRID=-201, UI_SAVE_LAYOUT_APPLY=-202 };
 enum { SAVE_GRID_COLUMNS=6,SAVE_GRID_ROWS=2,SAVE_GRID_SLOTS=SAVE_GRID_COLUMNS*SAVE_GRID_ROWS };
 bool ui_scroll_saved_page(size_t *selected,size_t count,int dir);
@@ -411,6 +414,8 @@ enum { UI_STORAGE_BACKUPS=-610, /* -611 retired: direct NAND browsing */ UI_STOR
 enum { UI_UPDATE_CHECK=-203, UI_UPDATE_INSTALL=-204, UI_UPDATE_CANCEL=-205, UI_UPDATE_EXIT=-206,
        UI_UPDATE_NOTES_UP=-207, UI_UPDATE_NOTES_DOWN=-208, UI_UPDATE_NOTES_FULL=-495, UI_MODAL_ROW0=-740 };
 unsigned ui_appearance_open(void);
+void ui_appearance_profiles_open(UiView *v,const char *mount);
+bool ui_appearance_profiles_input(UiView *v,uint32_t buttons,int hit,const char *mount);
 bool ui_drawer_enabled(void);
 bool ui_drawer_frame(UiView *v,uint64_t ms);
 bool ui_drawer_at(const UiView *v,int x,int y);
