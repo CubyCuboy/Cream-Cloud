@@ -2,7 +2,11 @@
 
 /* Versión mostrada en Configuración → Acerca de. Mantener sincronizada con
  * CREAM_CLOUD_VERSION en shared/.../ui/SettingsScreen.kt (Android/PC). */
+#ifdef CREAM_INTERNAL_BUILD
+#define CREAM_CLOUD_VERSION "1.5.0 Interna 1"
+#else
 #define CREAM_CLOUD_VERSION "1.5.0"
+#endif
 
 #define CREAM_APP_DIR "/wiiu/apps/Cream_Cloud"
 #define CREAM_SD_DIR "/CreamCloud SD"

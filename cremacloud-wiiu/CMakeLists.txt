@@ -18,6 +18,11 @@ if(CREAM_CYGPATH)
 endif()
 
 target_include_directories(cremacloud_wiiu PRIVATE third_party/libmocha/include)
+# Private preview identity must not be accepted as an official catalog tag.
+option(CREAM_INTERNAL_BUILD "Build local internal preview rather than public stable release" OFF)
+if(CREAM_INTERNAL_BUILD)
+    target_compile_definitions(cremacloud_wiiu PRIVATE CREAM_INTERNAL_BUILD=1 CREAM_UPDATE_PUBLIC_BASE="1.4.0")
+endif()
 set_property(TARGET cremacloud_wiiu PROPERTY CXX_STANDARD 17)
 option(CREAM_PERF "Diagnóstico de rendimiento Wii U" OFF)
 option(CREAM_PERF_BASELINE "Cadencia de referencia anterior" OFF)
