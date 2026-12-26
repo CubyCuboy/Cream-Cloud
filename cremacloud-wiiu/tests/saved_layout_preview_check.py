@@ -19,7 +19,7 @@ declarations = "\n".join(
 )
 settings_entry = between(main,
     "                } else if(view.settings_page==1 && index==APPEARANCE_SAVE_GRID) {",
-    "                } else if (view.settings_page==1 && index) {").split("{", 1)[1]
+    "                } else if (view.settings_page==1 && ui_appearance_locked_hint(index)) {").split("{", 1)[1]
 settings_events = between(main,
     "        if(view.settings_open && view.settings_page==UI_SAVE_LAYOUT_PAGE && !view.cache_page &&",
     "        if(view.settings_open && view.settings_page==UI_UPDATE_PAGE && !view.queue_open &&")

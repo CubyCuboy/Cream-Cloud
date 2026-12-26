@@ -57,7 +57,12 @@ assert "start_multi((size_t)ir_hold_target)" in main
 assert 'physical==PAD_X?"1":"2"' in ui
 assert "view->wiimote_control?PAD_PLUS:PAD_ZL" in ui
 setup=(root/"setup_ui.inc").read_text("utf8")
-assert "w->step==SETUP_REVIEW?PAD_A:PAD_RIGHT" in setup and "prev?PAD_LEFT:PAD_B" in setup
+assert "w->step==SETUP_REVIEW?PAD_A:render_wiimote?PAD_PLUS:PAD_R" in setup
+assert "prev?(render_wiimote?PAD_MINUS:PAD_L):PAD_B" in setup
+assert "if(layout->setup.active)buttons|=setup_remote_page_keys(in);" in main
+assert "if (in & WPAD_BUTTON_LEFT) buttons |= VPAD_BUTTON_LEFT;" in main
+assert "if (in & WPAD_BUTTON_RIGHT) buttons |= VPAD_BUTTON_RIGHT;" in main
+assert "if(!layout->setup.active)switch(mapped)" in main
 assert "if(cup.minus_tap)buttons|=VPAD_BUTTON_MINUS" in main
 assert "SDL_RenderCopy(out,(*pose),NULL,&target)" in ui and "&grip_texture[slot]:&pointer_texture[slot]" in ui
 assert "hand_fill()" in ui and "cc_point_rgba" in ui

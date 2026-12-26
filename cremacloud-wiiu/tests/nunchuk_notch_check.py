@@ -7,6 +7,10 @@ ui=(root/"ui.c").read_text("utf8")
 def cut(start,end):
  a=main.index(start);return main[a:main.index(end,a)]
 mapping=cut("const CcNunchukAction mapped=","if(!cup.held&&!nunchuk.held")
+assert "if(!layout->setup.active)switch(mapped)" in mapping
+page_keys=cut("static uint32_t setup_remote_page_keys(","static uint32_t controller_buttons(")
+page_route="if(layout->setup.active)buttons|=setup_remote_page_keys(in);"
+assert page_route in main
 first=cut("if ((in & WPAD_BUTTON_1)||near_1)","const bool archive_key=")
 second=cut("if ((in & WPAD_BUTTON_2)||near_2)","/* Plus and minus were resolved")
 final="return external_nunchuk_notch?VPAD_BUTTON_MINUS:buttons;"
@@ -26,21 +30,22 @@ source=r"""
 enum{
  VPAD_BUTTON_MINUS=1,VPAD_BUTTON_PLUS=2,VPAD_BUTTON_X=4,VPAD_BUTTON_Y=8,
  VPAD_BUTTON_R=16,VPAD_BUTTON_L=32,VPAD_BUTTON_ZL=64,VPAD_BUTTON_ZR=128,
- WPAD_BUTTON_1=1,WPAD_BUTTON_2=2,UI_QUEUE=-22,UI_NONE=-1,UPDATE_LAYER_OFFER=2
+ WPAD_BUTTON_1=1,WPAD_BUTTON_2=2,WPAD_BUTTON_MINUS=0x1000,WPAD_BUTTON_PLUS=0x10,UI_QUEUE=-22,UI_NONE=-1,UPDATE_LAYER_OFFER=2
 };
 typedef struct {bool blocked;} Drawer;
-typedef struct {bool resting,now_playing,queue_open,lan_ip_open,update_notes_full,offer_open,update_confirm,music_remove;
- unsigned notch_preview_level,update_layer;} UiView;
+typedef struct {bool resting,now_playing,queue_open,lan_ip_open,update_notes_full,offer_open,update_confirm,music_remove,music_exit_prompt;
+ struct{bool active;}setup;unsigned notch_preview_level,update_layer;} UiView;
 static bool selected_notes=true;
 static int update_view(void){return 0;}
 static bool update_has_selected_notes(int ignored){(void)ignored;return selected_notes;}
+""" + page_keys + r"""
 static unsigned route(UiView *layout,WiiRestKeys cup,WiiRestKeys nunchuk,bool captured,
   unsigned in,bool account_keys,bool update_keys,bool gallery_keys,bool archive_key){
  WiiPointerTrack tracker={0},*track=&tracker;Drawer d={0},*drawer=&d;
  track->grab.blocked=captured;
  bool external_nunchuk_notch=false,near_1=false,near_2=false;
  unsigned buttons=0;bool short_plus=cup.plus_tap;
-"""+mapping+first+second+final+r"""
+"""+mapping+page_route+first+second+final+r"""
 }
 static int notch(UiView view,unsigned *keys,bool external_nunchuk_notch){
  unsigned buttons=*keys;int hit=UI_NONE;
@@ -48,6 +53,11 @@ static int notch(UiView view,unsigned *keys,bool external_nunchuk_notch){
  *keys=buttons;return hit;
 }
 int main(void){
+""" + (r"""
+ UiView exit_view={.music_exit_prompt=true};
+ unsigned blocked_minus=VPAD_BUTTON_MINUS;
+ assert(notch(exit_view,&blocked_minus,true)==UI_NONE&&blocked_minus==VPAD_BUTTON_MINUS);
+""" if "music_exit_prompt" in gate else "") + r"""
  WiiRestChord cup={0},ext={0};
  WiiRestKeys idle={0},minus_down=wii_rest_keys(&cup,false,true);
  assert(!minus_down.minus_tap);
@@ -64,6 +74,13 @@ int main(void){
   assert(keys==VPAD_BUTTON_MINUS);
   assert(notch(view,&keys,true)==UI_QUEUE&&!keys);
  }
+ /* The setup assistant owns these exact physical edges instead of
+    allowing a deferred Nunchuk minus or C release into notch/delete. */
+ view=(UiView){0};view.setup.active=true;
+ assert(route(&view,minus_up,c_up,false,0,false,false,false,false)==0);
+ assert(route(&view,minus_up,c_up,false,WPAD_BUTTON_MINUS,false,false,false,false)==VPAD_BUTTON_L);
+ assert(route(&view,idle,idle,false,WPAD_BUTTON_PLUS,false,false,false,false)==VPAD_BUTTON_R);
+ assert(route(&view,idle,idle,false,WPAD_BUTTON_MINUS|WPAD_BUTTON_PLUS,false,false,false,false)==(VPAD_BUTTON_L|VPAD_BUTTON_R));
  view=(UiView){0};
  assert(route(&view,idle,c_up,false,0,false,false,false,false)==VPAD_BUTTON_Y);
  assert(route(&view,idle,c_up,false,0,true,false,false,false)==VPAD_BUTTON_X);

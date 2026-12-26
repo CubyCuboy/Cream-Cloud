@@ -48,7 +48,7 @@ static unsigned external_plus_kind,external_plus_epoch;
 static int external_plus_channel=-1;
 static uint64_t external_plus_seen;
 static bool wiimote_plus_held,wiimote_plus_pressed,wiimote_plus_released;
-enum{TRANSFER_NONE=0};
+enum{TRANSFER_NONE=0,WPAD_BUTTON_PLUS=0x10,WPAD_BUTTON_MINUS=0x1000,VPAD_BUTTON_L=0x20,VPAD_BUTTON_R=0x40};
 typedef struct{
  bool rest_entry_enabled,queue_open,offer_open;
  unsigned rest_entry_keep;uint32_t rest_entry_keep_generation;
@@ -79,6 +79,12 @@ static void reset_episodes(unsigned mask,uint64_t now){
 }
 int main(int argc,char **argv){
  assert(argc==2);
+ /* The actual modal-only physical mapper still accepts just these two
+    edges after the neutral hotplug episode: no D-pad/rest/notch alias. */
+ assert(!setup_remote_page_keys(0)&&!setup_remote_page_keys(0x200));
+ assert(setup_remote_page_keys(WPAD_BUTTON_MINUS)==VPAD_BUTTON_L);
+ assert(setup_remote_page_keys(WPAD_BUTTON_PLUS)==VPAD_BUTTON_R);
+ assert(setup_remote_page_keys(WPAD_BUTTON_MINUS|WPAD_BUTTON_PLUS)==(VPAD_BUTTON_L|VPAD_BUTTON_R));
  bool enabled=true;unsigned keeper=0;
  rest_entry_preference(argv[1],&enabled,&keeper);
  assert(!enabled&&keeper==REST_KEEP_UNSELECTED);
