@@ -98,10 +98,10 @@ static void asym_dashboard(SDL_Renderer *out,const UiView *v,CcAsymMode route)
             snprintf(a,sizeof(a),cc_text(CC_TX_ASYM_SAVES),(unsigned)saves_game_count());
         }else if(v->gallery)snprintf(a,sizeof(a),cc_text(CC_TX_ASYM_MEDIA),(unsigned)media_count());
         else if(v->cloud)snprintf(a,sizeof(a),"%s",cc_text(drive_view()->linked?CC_TX_ASYM_DRIVE_LINK:CC_TX_ASYM_DRIVE_NOT_LINK));
-        else snprintf(a,sizeof(a),cc_text(CC_TX_ASYM_CONNECTIONS),(unsigned)v->connection_count);
+        else snprintf(a,sizeof(a),cc_text(CC_TX_ASYM_CONNECTIONS),(unsigned)v->link_count);
         asym_text(out,8,body_font,44,330,756,muted,a);
     }else{
-        snprintf(a,sizeof(a),cc_text(CC_TX_ASYM_CONNECTIONS),(unsigned)v->connection_count);
+        snprintf(a,sizeof(a),cc_text(CC_TX_ASYM_CONNECTIONS),(unsigned)v->link_count);
         snprintf(b,sizeof(b),cc_text(CC_TX_ASYM_TRANSFERS),active);
         snprintf(c,sizeof(c),cc_text(CC_TX_LAN_DETAIL_PENDING),pending);
         asym_text(out,9,title_font,44,181,756,ink,a);
