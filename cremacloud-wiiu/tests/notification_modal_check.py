@@ -16,6 +16,8 @@ code=r'''
 #include "ui.h"
 #include "drive.h"
 #include "localization.h"
+const char *cc_text_in(CcTextId id,CcLanguageMode locale){(void)id;(void)locale;return "";}
+bool cc_language_english(void){return false;}
 enum {VPAD_BUTTON_A=1,VPAD_BUTTON_B=2,VPAD_BUTTON_UP=4,VPAD_BUTTON_DOWN=8,VPAD_BUTTON_X=16,VPAD_BUTTON_Y=32,
 VPAD_BUTTON_LEFT=64,VPAD_BUTTON_RIGHT=128,VPAD_BUTTON_MINUS=256};
 static bool external_nunchuk_notch;enum {SOUND_OPEN,SOUND_BACK,SOUND_ACCEPT,SOUND_ERROR,SOUND_MARK,SOUND_UNMARK,SOUND_ERASE};
@@ -34,6 +36,8 @@ static bool same_device(const LanServer *a,const LanServer *b){return a->port==b
 static bool remove_transfer_issue(unsigned j){assert(j<view.issue_count);memmove(view.issues+j,view.issues+j+1,(--view.issue_count-j)*sizeof(*view.issues));return true;}
 #include "update.h"
 static unsigned update_reads,update_laters,updater_opens;
+static bool ui_music_custom_is_dirty(const UiView *v){(void)v;return false;}
+static bool ui_music_custom_request_exit(UiView *v,unsigned d){(void)v;(void)d;return false;}
 bool update_notice_flag(const char *version,unsigned flag,bool value){assert(!strcmp(version,"0.11.0-fix1"));if(flag==CC_UPDATE_NOTICE_READ&&value)++update_reads;return true;}
 bool update_notice_later(const char *version){assert(!strcmp(version,"0.11.0-fix1"));++update_laters;return true;}
 static void open_section(int section){assert(section==UI_SETTINGS);view.home=false;view.saved=false;++updater_opens;}
@@ -80,7 +84,7 @@ static unsigned appearance_rev, test_section, media_rev;
 static size_t media_total, media_cursor, activity_count;
 static bool media_busy;
 static DriveView test_drive;
-static int ui_workspace_section(const UiView *v){(void)v;return test_section;}
+int ui_workspace_section(const UiView *v){(void)v;return test_section;}
 const DriveView *drive_view(void){return &test_drive;}
 unsigned media_revision(void){return media_rev;}
 size_t media_count(void){return media_total;}
@@ -97,6 +101,7 @@ size_t ui_activity_count(const UiView *v){(void)v;return activity_count;}
 #define alerts_blur_level(shade) do{assert(shade<110);record('K');alerts_backdrop_ready=true;}while(0)
 #define draw_update_sheet(v) record((v)->update_notes_full?'T':'I')
 #define draw_detected_update(v) record('U')
+#define draw_up_layer(v) record('Q')
 #define sc_close() ((void)0)
 #define draw_drop(...) record('D')
 #define draw_alerts_modal(...) record('N')
@@ -249,7 +254,7 @@ int main(void){
 '''
 with tempfile.TemporaryDirectory() as d:
  p=Path(d);(p/'check.c').write_text(code,'utf8');exe='check.exe' if os.name=='nt' else 'check'
- subprocess.run(['cl','/nologo','/utf-8','/std:c11','/I'+str(root),'check.c'] if shutil.which('cl') else ['cc','-std=c11','-I'+str(root),'check.c','-o',exe],cwd=p,check=True)
+ subprocess.run(['cl','/nologo','/utf-8','/std:c11','/I'+str(root),'check.c'] if shutil.which('cl') else ['cc','-std=c11','-D_POSIX_C_SOURCE=200809L','-I'+str(root),'check.c','-o',exe],cwd=p,check=True)
  subprocess.run([str(p/exe)],cwd=p,check=True)
 assert 'sc_open(SC_ALERTS,alerts_clip' in ui and 'row.read?NV_OPEN:NV_CLOSED' in ui
 print('Notification actions: stable IDs, per-row/bulk read and select, confirmation, pending consent, stale retry and isolated simulation passed.')

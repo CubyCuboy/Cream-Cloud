@@ -26,7 +26,7 @@ fixture=r"""
 #include "update.h"
 #include "notice_center.h"
 enum { UI_NONE=-1, UI_BACK=-2, UI_UPDATE_CHECK=-203, UI_UPDATE_INSTALL,
-       UI_UPDATE_CANCEL, UI_UPDATE_EXIT, UI_UPDATE_NOTES_UP, UI_UPDATE_NOTES_DOWN,UI_UPDATE_NOTES_FULL,UI_UPDATE_NOTES_INSTALLED,UI_UPDATE_RESTART,UI_UPDATE_VERSION_PREV,UI_UPDATE_VERSION_NEXT,UI_UPDATE_NOTES_GO,UI_SETTINGS };
+       UI_UPDATE_CANCEL, UI_UPDATE_EXIT, UI_UPDATE_NOTES_UP, UI_UPDATE_NOTES_DOWN,UI_UPDATE_NOTES_FULL,UI_UPDATE_NOTES_INSTALLED,UI_UPDATE_RESTART,UI_UPDATE_VERSION_PREV,UI_UPDATE_VERSION_NEXT,UI_UPDATE_NOTES_GO,UI_UPDATE_DOWNLOAD_BG,UI_UPDATE_LATER,UI_SETTINGS };
 enum { UI_UPDATE_SETTINGS_TILE=8, UI_UPDATE_PAGE=16,UPDATE_LAYER_OFFER=1 };
 enum { VPAD_BUTTON_A=1, VPAD_BUTTON_B=2,
        VPAD_BUTTON_LEFT=4, VPAD_BUTTON_RIGHT=8, VPAD_BUTTON_UP=16, VPAD_BUTTON_DOWN=32,VPAD_BUTTON_X=64,VPAD_BUTTON_L=128,VPAD_BUTTON_R=256 };
@@ -42,6 +42,14 @@ static struct {
     char settings_notice[160];
 } view={.settings_page=UI_UPDATE_PAGE};
 static UpdateView fake;
+static bool parked;static unsigned background_installs,authorized;
+bool update_ready_fence(void){return fake.phase==UPDATE_READY&&!parked;}
+bool update_park_ready(void){if(fake.phase!=UPDATE_READY)return false;parked=true;return true;}
+bool update_background_active(void){return parked&&fake.phase==UPDATE_DOWNLOADING;}
+bool update_authorize_apply(void){++authorized;return fake.phase==UPDATE_READY;}
+bool update_install_background(void){++background_installs;fake.phase=UPDATE_DOWNLOADING;parked=true;return true;}
+static bool ui_music_custom_is_dirty(const void *v){(void)v;return false;}
+static bool ui_music_custom_request_exit(void *v,unsigned d){(void)v;(void)d;return false;}
 static bool system_exit,update_exit_requested,update_restart_requested,link_success=true,restart_supported;
 static int checks,installs,cancels,protected_home,cue,open_count,offer_open_count;
 static void open_section(int section){assert(section==UI_SETTINGS);++open_count;}
@@ -79,6 +87,12 @@ int main(void) {
     assert(net && checks==1 && fake.phase==UPDATE_CHECKING);
     assert(update_input(UI_BACK,0,&net,&ac,false) && cancels==1 && fake.phase==UPDATE_IDLE);
     fake.phase=UPDATE_AVAILABLE;strcpy(fake.version,"0.10.1");strcpy(fake.notes,"new");
+    assert(update_input(UI_UPDATE_DOWNLOAD_BG,0,&net,&ac,false)&&!background_installs); /* no confirmation */
+    assert(update_input(UI_UPDATE_INSTALL,0,&net,&ac,false)&&view.update_confirm);
+    assert(update_input(UI_UPDATE_DOWNLOAD_BG,0,&net,&ac,false)&&background_installs==1&&parked&&!view.update_confirm);
+    assert(update_input(UI_BACK,0,&net,&ac,false)&&cancels==1&&view.settings_page==0);
+    parked=false;fake.phase=UPDATE_AVAILABLE;view.settings_page=UI_UPDATE_PAGE;
+    protected_home=0;
     assert(update_input(UI_UPDATE_NOTES_INSTALLED,0,&net,&ac,false)&&view.update_notes_full&&view.update_notes_current);
     for(unsigned i=0;i<30;++i)update_input(UI_UPDATE_NOTES_DOWN,0,&net,&ac,false);
     assert(view.update_scroll==12);

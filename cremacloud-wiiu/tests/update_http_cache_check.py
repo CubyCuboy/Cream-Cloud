@@ -45,7 +45,7 @@ code=r"""
 #include "update_manifest.h"
 #include "update_manifest_checkpoint.h"
 """+defs+cut("#define UPDATE_REPO","typedef struct { FILE *file;")+cut("static bool parse_version","static void fail(")+r"""
-static UpdateCatalog worker_catalog;
+static UpdateCatalog worker_catalog;static Metadata signed_catalog;
 static UpdateView worker_view;
 static UpdateOffer recovery_current,worker_offer;
 static char worker_installed_notes[16384],recovery_candidate[768]="backup",running_app[352]="running",staged_app[448];

@@ -41,7 +41,7 @@ typedef struct {
     NoticeNav inbox;struct{unsigned notice_kind;char update_version[32];}issues[4];
     char settings_notice[120];
 } UiView;
-enum { UI_NONE=-1, UI_BACK=-2,UI_UP_DIAG=-3100,UI_UPDATE_NOTES_INSTALLED=-3110,UI_UPDATE_RESTART=-3111,UI_UPDATE_VERSION_PREV=-3112,UI_UPDATE_VERSION_NEXT=-3113,UI_UPDATE_NOTES_GO=-3114,UI_SETTINGS=-6,UPDATE_LAYER_OFFER=1, VPAD_BUTTON_B=1, VPAD_BUTTON_A=2,
+enum { UI_NONE=-1, UI_BACK=-2,UI_UP_DIAG=-3100,UI_UPDATE_NOTES_INSTALLED=-3110,UI_UPDATE_RESTART=-3111,UI_UPDATE_VERSION_PREV=-3112,UI_UPDATE_VERSION_NEXT=-3113,UI_UPDATE_NOTES_GO=-3114,UI_UPDATE_DOWNLOAD_BG=-3115,UI_UPDATE_LATER=-3116,UI_SETTINGS=-6,UPDATE_LAYER_OFFER=1, VPAD_BUTTON_B=1, VPAD_BUTTON_A=2,
        VPAD_BUTTON_LEFT=4, VPAD_BUTTON_RIGHT=8, VPAD_BUTTON_UP=16, VPAD_BUTTON_DOWN=32, VPAD_BUTTON_X=64,VPAD_BUTTON_Y=128,VPAD_BUTTON_L=256,VPAD_BUTTON_R=512 };
 enum { SOUND_BACK,SOUND_MOVE,SOUND_ERROR,SOUND_START,SOUND_OPEN,SOUND_ACCEPT,SOUND_TAB };
 static void audio_play(int sound) {(void)sound;}
@@ -55,6 +55,15 @@ static UiView view;
 static void open_section(int section){assert(section==UI_SETTINGS);}
 bool update_offer_action(UpdateOfferAction action){return action==UPDATE_OFFER_OPEN;}
 static UpdateView doc;
+static bool parked;static unsigned background_installs;
+bool update_ready_fence(void){return doc.phase==UPDATE_READY&&!parked;}
+bool update_ready_available(void){return doc.phase==UPDATE_READY&&!doc.downgrade;}
+bool update_park_ready(void){if(!update_ready_available())return false;parked=true;return true;}
+bool update_background_active(void){return parked&&doc.phase==UPDATE_DOWNLOADING;}
+bool update_authorize_apply(void){return doc.phase==UPDATE_READY;}
+bool update_install_background(void){++background_installs;parked=true;doc.phase=UPDATE_DOWNLOADING;return true;}
+static bool ui_music_custom_is_dirty(const UiView *v){(void)v;return false;}
+static bool ui_music_custom_request_exit(UiView *v,unsigned d){(void)v;(void)d;return false;}
 static int checks,installs,cancels,older_installs,steps;
 static bool network_expected;static struct{bool busy,loading;}other;
 #define drive_view() (&other)
@@ -234,9 +243,9 @@ int main(void){
            update_page_touch(&view,45,150)==UI_NONE);
     assert(update_input(UI_NONE,VPAD_BUTTON_A,&network,&ac,false) && !view.update_confirm && !installs);
     assert(update_input(UI_UPDATE_INSTALL,0,&network,&ac,false) && view.update_confirm && !installs);
-    assert(tap(update_confirm_cancel)==UI_UPDATE_CANCEL && tap(update_confirm_ok)==UI_UPDATE_INSTALL);
+    assert(tap(update_confirm_alt_cancel)==UI_UPDATE_CANCEL && tap(update_confirm_alt_ok)==UI_UPDATE_INSTALL && tap(update_confirm_bg)==UI_UPDATE_DOWNLOAD_BG);
     for(int y=0;y<480;y+=8)for(int x=0;x<854;x+=9){
-        const int expected=contains(update_confirm_cancel,x,y)?UI_UPDATE_CANCEL:contains(update_confirm_ok,x,y)?UI_UPDATE_INSTALL:UI_NONE;
+        const int expected=contains(update_confirm_alt_cancel,x,y)?UI_UPDATE_CANCEL:contains(update_confirm_alt_ok,x,y)?UI_UPDATE_INSTALL:contains(update_confirm_bg,x,y)?UI_UPDATE_DOWNLOAD_BG:UI_NONE;
         assert(update_page_touch(&view,x,y)==expected);
     }
     assert(update_input(UI_NONE,VPAD_BUTTON_RIGHT,&network,&ac,false) && view.settings_selected==1);
@@ -278,12 +287,13 @@ int main(void){
     assert(tap(update_notes_open)==UI_NONE && tap(update_reader_back)==UI_NONE && tap(update_back)==UI_NONE);
     assert(ui_update_primary(&view)==UI_UPDATE_EXIT);
     for(int y=0;y<480;y+=7)for(int x=0;x<854;x+=7)
-        assert(update_page_touch(&view,x,y)==(contains(update_ready_return,x,y)?UI_UPDATE_EXIT:UI_NONE));
+        assert(update_page_touch(&view,x,y)==(contains(update_ready_return,x,y)?UI_UPDATE_EXIT:contains(update_ready_later,x,y)?UI_UPDATE_LATER:UI_NONE));
     restart_supported=true;
     assert(tap(update_ready_menu_choice)==UI_UPDATE_EXIT && tap(update_ready_restart)==UI_UPDATE_RESTART);
     assert(!update_input(UI_UPDATE_INSTALL,0,&network,&ac,false) && !update_exit_requested && installs==1);
     assert(update_input(tap(update_ready_menu_choice),0,&network,&ac,true) && !system_exit && !update_exit_requested);
-    assert(!update_input(UI_NONE,VPAD_BUTTON_B,&network,&ac,false) && view.settings_page==UI_UPDATE_PAGE);
+    assert(update_input(UI_NONE,VPAD_BUTTON_B,&network,&ac,false) && parked && view.settings_page==0);
+    parked=false;view.settings_page=UI_UPDATE_PAGE;
     assert(update_input(UI_NONE,VPAD_BUTTON_X,&network,&ac,false) && !view.update_notes_full &&
            system_exit && update_exit_requested && update_restart_requested);
     system_exit=update_exit_requested=update_restart_requested=false;

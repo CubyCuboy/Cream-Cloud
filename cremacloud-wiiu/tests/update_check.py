@@ -100,7 +100,8 @@ static UpdateCatalog release_catalog;
 static UpdateView view;
 static UpdateOffer offer;
 static CcUpdateSession boot_session;
-static bool active,recovery_ready;
+static bool active,recovery_ready,background_download,ready_screen,ready_prompt,ready_probe_job,apply_authorized,install_job;
+static atomic_bool committing,finished;
 static char running_app[64]="sd/fake.wuhb",mount_path[16]="sd";
 static unsigned launches,loader_calls;
 static bool launch(bool installing){assert(installing);++launches;return true;}
@@ -410,7 +411,7 @@ with tempfile.TemporaryDirectory() as d:
              str(root/"third_party/cJSON.c"),"/link","bcrypt.lib"]
     else:
         name="check"
-        cmd=["cc","-std=c11",f"-I{root}","check.c",str(root/"third_party/cJSON.c"),"-lcrypto","-o",name]
+        cmd=["cc","-std=c11","-D_POSIX_C_SOURCE=200809L",f"-I{root}","check.c",str(root/"third_party/cJSON.c"),"-lcrypto","-o",name]
     subprocess.run(cmd,cwd=tmp,check=True)
     subprocess.run([str(tmp/name)],cwd=tmp,check=True)
 print("Updater: ordered independently selectable fixes, exact tag/notes/SHA, explicit downgrade gate, stable secure origin, exclusive destination, verified hidden archive migration, collisions and bounded rollback retention passed.")

@@ -43,6 +43,10 @@ typedef struct {unsigned part[4];} Version;
 typedef struct{unsigned tag;char version[32];} UpdateOffer;
 static CcUpdatePolicy policy;static CcUpdateSession boot_session;
 static bool active,install_job,boot_marked,auto_job,legacy_result,foreground_seen,recovery_job,recovery_ready,recovery_authorized;
+static bool background_download,ready_screen,ready_prompt,ready_probe_pending,ready_probe_job,apply_authorized;
+static char ready_paths[2][448];
+typedef struct {char *data;size_t length,capacity;bool overflow;} Metadata;static Metadata signed_catalog;
+bool update_ready_available(void){return false;}
 static struct {unsigned count;} release_catalog,worker_catalog;
 static struct {uint32_t sequence;} manifest_floor;static uint32_t release_catalog_sequence;
 static UpdateView worker_view;

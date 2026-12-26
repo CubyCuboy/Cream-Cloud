@@ -25,7 +25,7 @@ assert 'draw_update_discovery_badge(now,false);' in ui and 'else update_motion_p
 assert 'worker_view.failed_phase=(UpdatePhase)atomic_load(&worker_phase);' in worker
 assert 'view.failed_phase=UPDATE_DOWNLOADING;view.phase=UPDATE_ERROR;' in worker
 assert 'view.failed_phase=UPDATE_INSTALLING;view.phase=UPDATE_ERROR;' in worker
-assert 'draw_update_stage_rail(view);' in ui[ui.index('if(update_view()->phase==UPDATE_READY){',ui.index('static void draw_screen')):]
+assert 'draw_update_stage_rail(view);' in ui[ui.index('if(update_ready_fence()){',ui.index('static void draw_screen')):]
 code=r"""
 #include <assert.h>
 #include <stdint.h>

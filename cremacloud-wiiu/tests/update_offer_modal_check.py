@@ -10,7 +10,7 @@ decl=r"""
 #include <string.h>
 #include "update.h"
 #include "concentration.h"
-enum{UI_NONE=-1,UI_BACK=-8,UI_UPDATE_CANCEL=-205,UI_UP_ACTION0=-3101,UI_UP_DIAG=-3100,UI_UPDATE_PAGE=16,UPDATE_LAYER_OFFER=1,UPDATE_LAYER_DIAGNOSTICS=2,UPDATE_LAYER_RECOVERY=3,
+enum{UI_NONE=-1,UI_BACK=-8,UI_UPDATE_CANCEL=-205,UI_UP_ACTION0=-3101,UI_UP_DIAG=-3100,UI_UPDATE_PAGE=16,UPDATE_LAYER_OFFER=1,UPDATE_LAYER_DIAGNOSTICS=2,UPDATE_LAYER_RECOVERY=3,UPDATE_LAYER_READY=4,
  VPAD_CHAN_0,VPAD_TP_854X480,TRANSFER_NONE=0,TRANSFER_LAN_REVIEW=7,VIDEO_PLAYING=2,VIDEO_LOADING=1,
  SOUND_RESULTS,SOUND_OPEN,SOUND_MOVE,SOUND_ERROR,SOUND_BACK,SOUND_ACCEPT,CC_TX_OFFLINE_CHECK_THE_WII_U_CONNECTION_AND_0965,CC_TX_NOTICE_VERSION_MISSING,CC_TX_COULD_NOT_START_SEARCH_0683,CC_TX_WAIT_FOR_TASKS_TO_FINISH_BEFORE_EXITIN_0439,CC_TX_NOTICE_VERSION_CHECK,UI_IDLE=0,SPEED_LATENCY=1,SPEED_UPLOAD=3};
 enum{VPAD_BUTTON_A=1,VPAD_BUTTON_B=2,VPAD_BUTTON_Y=4,VPAD_BUTTON_LEFT=8,VPAD_BUTTON_RIGHT=16,VPAD_BUTTON_UP=32,VPAD_BUTTON_DOWN=64,VPAD_BUTTON_X=128,VPAD_BUTTON_R=256};
@@ -34,6 +34,12 @@ static struct{int stage;}speed;
 static bool saved_busy,audio_busy,audio_scanning,media_loading_now;
 static unsigned pauses,resume_cues;
 static UpdateView doc;
+bool update_ready_probe_active(void){return false;}
+bool update_ready_available(void){return false;}
+bool update_ready_fence(void){return doc.phase==UPDATE_READY;}
+void update_open_ready(void){}
+bool update_take_ready_prompt(bool quiet){(void)quiet;return false;}
+bool update_park_ready(void){return false;}
 static CcUpdatePolicy pol;
 static bool network=true,graphics=true,update_first_draw=true,update_mark_attempted,update_layer_drain,update_layer_touch,
  pad_sample=true,touched,a_pending,dirty,ac,installed,available,lan,send,work;
@@ -200,7 +206,7 @@ layout=r"""
 typedef struct {int x,y,w,h;} Rect;
 typedef struct {bool update_save_error,wiimote_control;unsigned update_choice;} UiView;
 typedef unsigned Icon;
-enum {ICON_UPDATE,ICON_BACK,ICON_STOP,ICON_GEAR,ICON_TRAY,ICON_INFO,UPDATE_LAYER_OFFER=1,UPDATE_LAYER_DIAGNOSTICS=2,UPDATE_LAYER_RECOVERY=3,UI_UP_ACTION0=-3101,UI_NONE=-1};
+enum {ICON_UPDATE,ICON_BACK,ICON_STOP,ICON_GEAR,ICON_TRAY,ICON_INFO,UPDATE_LAYER_OFFER=1,UPDATE_LAYER_DIAGNOSTICS=2,UPDATE_LAYER_RECOVERY=3,UPDATE_LAYER_READY=4,UI_UP_ACTION0=-3101,UI_NONE=-1};
 static uint32_t ink,accent=1,muted=2,cream=3,border=4;
 static int lang,height,labels,focused,body_rows;
 static Rect boxes[30];

@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile,subprocess,shutil,os
 root=Path(__file__).resolve().parents[1]
 src=(root/'main.c').read_text('utf8')
-at=src.index('        if(update_view()->phase==UPDATE_READY){',src.index('const bool pad_sample=VPADRead'))
+at=src.index('        if(update_ready_fence()){',src.index('const bool pad_sample=VPADRead'))
 stop=src.index('        const uint32_t scroll_nav=',at)
 assert stop<src.index('if(ui_scroll_frame(&view,',stop)
 assert src.index('update_input_finished:',stop)>src.index('dirty|=update_input(hit,buttons,&network,&ac,busy)',stop)
@@ -14,11 +14,13 @@ code=r"""
 #include <stdint.h>
 #include <assert.h>
 #include "update.h"
-enum{UI_NONE=-1,UI_UPDATE_EXIT=-206,UI_UPDATE_CANCEL=-207,UI_UPDATE_RESTART=-3111,UI_UPDATE_PAGE=16,VPAD_BUTTON_A=1,VPAD_BUTTON_X=2,VPAD_BUTTON_B=4,SOUND_BACK=1,VPAD_CHAN_0=0,VPAD_TP_854X480=1};
+enum{UI_NONE=-1,UI_UPDATE_EXIT=-206,UI_UPDATE_CANCEL=-207,UI_UPDATE_RESTART=-3111,UI_UPDATE_LATER=-3116,UI_UPDATE_PAGE=16,VPAD_BUTTON_A=1,VPAD_BUTTON_X=2,VPAD_BUTTON_B=4,SOUND_BACK=1,VPAD_CHAN_0=0,VPAD_TP_854X480=1};
 typedef struct {int x,y,touched;} VPADTouchData;
 typedef struct {int x,y;bool visible,clicked,grab_block;} Cursor;
 static UpdateView doc;
-static const UpdateView *update_view(void){return &doc;}
+const UpdateView *update_view(void){return &doc;}
+static bool parked;bool update_ready_fence(void){return doc.phase==UPDATE_READY&&!parked;}
+bool update_ready_available(void){return doc.phase==UPDATE_READY;}
 static struct { bool settings_open,queue_open,workspace_nav,resting,alerts_modal,update_notes_full,update_confirm;
  unsigned settings_page,cache_page,rest_progress,rest_arc_progress; char settings_notice[30]; Cursor controller_pointer;int touch_fx;}view;
 static struct {uint32_t trigger; VPADTouchData tpNormal;}pad;
@@ -49,6 +51,7 @@ static void *never(void){return 0;}
 #define saves_background_busy() (false)
 #define audio_picker_busy() (false)
 static bool update_input(int hit,uint32_t b,bool *n,bool *a,bool blocked){
+ if(hit==UI_UPDATE_LATER){parked=true;return true;}
  assert((hit==UI_UPDATE_EXIT||hit==UI_UPDATE_RESTART)&&!b);++returns;if(!blocked)update_exit_requested=true;return true;
 }
 static void step(void){
@@ -66,7 +69,7 @@ int main(void){
  step();assert(returns==0&&globals==1&&aborts==2&&view.settings_open&&view.settings_page==16);
  assert(!view.update_notes_full&&!view.workspace_nav&&!view.queue_open&&!view.resting&&!view.alerts_modal);
  assert(!view.rest_progress&&!view.rest_arc_progress&&rest_hold.settled&&remote_rest_hold.settled);
- pad.trigger=~(uint32_t)VPAD_BUTTON_A;external_buttons=pad.trigger;step();assert(!returns&&calibrates==0);
+ pad.trigger=VPAD_BUTTON_X;external_buttons=pad.trigger;step();assert(!returns&&calibrates==0);
  pad.tpNormal.touched=0;step();pad.tpNormal=(VPADTouchData){40,20,1};step();assert(!returns&&calibrates==1);
  pad.tpNormal.touched=0;step();pad.tpNormal=(VPADTouchData){50,60,1};touch_enabled=false;step();assert(!returns);
  pad.tpNormal.touched=0;step();touch_enabled=true;pad.tpNormal.touched=1;busy_now=true;step();assert(returns==1&&!update_exit_requested);
@@ -77,6 +80,8 @@ int main(void){
  busy_now=false;pad.trigger=0;ir.visible=false;restart_supported=true;external_buttons=VPAD_BUTTON_X;step();
  assert(returns==4&&update_exit_requested&&globals==1);
  step();assert(returns==4&&globals==1);
+ update_exit_requested=false;external_buttons=0;pad.trigger=VPAD_BUTTON_B;step();assert(parked);
+ pad.trigger=0;step();assert(globals==2);
  return 0;
 }
 """
