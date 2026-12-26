@@ -30,7 +30,7 @@ bool ui_now_playing_allowed(const UiView *v){
     const DriveView *d=drive_view();
     return !v->concentration.target.kind&&!v->resting&&!v->setup.active&&!v->queue_open&&!v->alerts_modal&&!v->offer_open&&
         !v->delete_dialog&&!v->gallery_full&&!v->online_exporting&&!v->workspace_nav&&!rail_motion.px&&
-        !v->update_layer&&!ui_update_sheet(v)&&update_view()->phase!=UPDATE_READY&&v->transfer.page==TRANSFER_NONE&&!v->drive_rename_open&&
+        !v->update_layer&&!ui_update_sheet(v)&&!update_ready_fence()&&v->transfer.page==TRANSFER_NONE&&!v->drive_rename_open&&
         !v->drop_plan&&!v->online_plan_stage&&!v->rest_controller_menu&&!v->lan_ip_open&&!v->file_delete&&!v->music_remove&&!v->cloud_account_confirm&&
         !v->cloud_progress&&!v->notch_demo&&!v->notch_preview_level&&!v->alerts_motion_closing&&!v->alerts_motion_drain&&!v->rest_sleep_prompt&&
         !d->slot_chooser&&!(v->cloud&&(d->restoring||d->restore_finished))&&

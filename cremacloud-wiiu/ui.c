@@ -1001,7 +1001,7 @@ static bool renderer_vsync;
 static unsigned tv_height = HEIGHT;
 static int tv_output_width,tv_output_height;
 static char renderer_name[64] = "OSScreen";
-typedef enum { MOTION_BAR, MOTION_PACKET_OUT, MOTION_PACKET_BACK, MOTION_SKELETON, MOTION_FOCUS, MOTION_PULSE, MOTION_STORAGE, MOTION_UPDATE_ICON, MOTION_SIGNAL_SCAN, MOTION_VERTICAL_PAD, MOTION_HANDSHAKE, MOTION_CLOUD_UP, MOTION_CLOUD_DOWN, MOTION_RESTORE_ARC, MOTION_SD_DOWN, MOTION_SD_SKELETON, MOTION_SD_DOT, MOTION_LAN_ACTIVITY_OUT, MOTION_LAN_ACTIVITY_IN } MotionKind;
+typedef enum { MOTION_BAR, MOTION_PACKET_OUT, MOTION_PACKET_BACK, MOTION_SKELETON, MOTION_FOCUS, MOTION_PULSE, MOTION_STORAGE, MOTION_UPDATE_ICON, MOTION_SIGNAL_SCAN, MOTION_VERTICAL_PAD, MOTION_HANDSHAKE, MOTION_CLOUD_UP, MOTION_CLOUD_DOWN, MOTION_RESTORE_ARC, MOTION_SD_DOWN, MOTION_SD_SKELETON, MOTION_SD_DOT, MOTION_LAN_ACTIVITY_OUT, MOTION_LAN_ACTIVITY_IN, MOTION_CC_DOWN } MotionKind;
 #ifndef CREAM_PERF_BASELINE
 typedef struct { Rect area; uint32_t color; MotionKind kind; } Motion;
 static Motion motion[16];
@@ -1026,7 +1026,7 @@ static int workspace_painted_route=-1, workspace_painted_page=-1;
 static OSTime focus_start, storage_reveal_start;
 static uint64_t storage_values_revealed;
 #endif
-static SDL_Texture *cloud_stamp[2],*update_spinner[2],*vertical_pad_mask[2][CONTROL_STYLE_COUNT];
+static SDL_Texture *cloud_stamp[2],*cc_stamp[2],*update_spinner[2],*vertical_pad_mask[2][CONTROL_STYLE_COUNT];
 static bool settings_axis_software;
 static unsigned settings_axis_painted;
 static size_t motion_count;
@@ -1249,7 +1249,7 @@ static unsigned rest_lid_coverage(const UiView *view,OSTime now)
 
 static unsigned draw_gamepad_eyelids(SDL_Renderer *output,const UiView *view,OSTime now)
 {
-    if(update_view()->phase==UPDATE_READY)return 0;
+    if(update_ready_fence())return 0;
     const unsigned cover=rest_lid_coverage(view,now);
     if(!output || !cover)return 0;
     enum { LID_STRIPS=64 };
@@ -1976,6 +1976,7 @@ void ui_shutdown(void)
             vertical_pad_mask[output][k]=NULL;
         }
         if(cloud_stamp[output])SDL_DestroyTexture(cloud_stamp[output]);cloud_stamp[output]=NULL;
+        if(cc_stamp[output])SDL_DestroyTexture(cc_stamp[output]);cc_stamp[output]=NULL;
         if(update_spinner[output])SDL_DestroyTexture(update_spinner[output]);update_spinner[output]=NULL;
         if(clock_cache[output].surface)SDL_DestroyTexture(clock_cache[output].surface);
         clock_cache[output].surface=NULL;
@@ -2510,6 +2511,8 @@ static const Rect update_reader_back={89,393,155,41},update_reader_go={602,393,1
 static const Rect update_card={24,155,806,161};
 static const Rect update_confirm_panel={74,61,706,360};
 static const Rect update_confirm_cancel={101,350,259,50},update_confirm_ok={374,350,379,50};
+static const Rect update_confirm_alt_cancel={101,350,152,50},update_confirm_alt_ok={263,350,220,50},update_confirm_bg={493,350,260,50};
+static const Rect update_ready_later={174,369,506,40};
 static const Rect update_diag_entry={586,20,244,44};
 static const Rect internet_run={583,442,256,32};
 static const Rect internet_ip={672,168,150,31};
@@ -2543,8 +2546,8 @@ static Rect proto_settings_tile(unsigned slot){
 }
 int ui_update_primary(const UiView *view)
 {
-    if(update_view()->phase==UPDATE_READY)return UI_UPDATE_EXIT;
-    if(view->update_confirm)return view->settings_selected?UI_UPDATE_INSTALL:UI_UPDATE_CANCEL;
+    if(update_ready_fence())return UI_UPDATE_EXIT;
+    if(view->update_confirm)return view->settings_selected==2&&!update_view()->downgrade?UI_UPDATE_DOWNLOAD_BG:view->settings_selected?UI_UPDATE_INSTALL:UI_UPDATE_CANCEL;
     switch(update_view()->phase) {
     case UPDATE_IDLE: case UPDATE_CURRENT: case UPDATE_ERROR:return UI_UPDATE_CHECK;
     case UPDATE_AVAILABLE:return UI_UPDATE_INSTALL;
@@ -2562,12 +2565,13 @@ static bool update_ui_busy(UpdatePhase phase)
 
 static int update_page_touch(const UiView *view,int x,int y)
 {
-    if(update_view()->phase==UPDATE_READY){
+    if(update_ready_fence()){
         if(update_is_recovery()){
             if(contains(update_ready_menu_choice,x,y))return UI_UPDATE_CANCEL;
             if(contains(update_ready_restart,x,y))return UI_UPDATE_EXIT;
             return UI_NONE;
         }
+        if(update_ready_available()&&contains(update_ready_later,x,y))return UI_UPDATE_LATER;
         if(update_restart_supported()){
             if(contains(update_ready_menu_choice,x,y))return UI_UPDATE_EXIT;
             if(contains(update_ready_restart,x,y))return UI_UPDATE_RESTART;
@@ -2589,6 +2593,12 @@ static int update_page_touch(const UiView *view,int x,int y)
         return UI_NONE;
     }
     if(view->update_confirm) {
+        if(!update_view()->downgrade){
+            if(contains(update_confirm_alt_cancel,x,y))return UI_UPDATE_CANCEL;
+            if(contains(update_confirm_alt_ok,x,y))return UI_UPDATE_INSTALL;
+            if(contains(update_confirm_bg,x,y))return UI_UPDATE_DOWNLOAD_BG;
+            return UI_NONE;
+        }
         if(contains(update_confirm_cancel,x,y))return UI_UPDATE_CANCEL;
         if(contains(update_confirm_ok,x,y))return UI_UPDATE_INSTALL;
         return UI_NONE;
@@ -3200,11 +3210,20 @@ static const DriveView *notch_drive(const UiView *view)
     static const DriveView simulated={0};
     return view->notch_demo?&simulated:drive_view();
 }
+static bool notch_app_update(const UiView *v){return !v->notch_demo&&(update_background_active()||(update_ready_available()&&!update_ready_fence()));}
+static const char *notch_update_status(void){
+    switch(update_view()->phase){
+    case UPDATE_VERIFYING:return cc_text(CC_TX_UP_VERIFYING_STAGE);
+    case UPDATE_INSTALLING:return cc_text(CC_TX_UP_SD_STAGE);
+    case UPDATE_READY:return cc_text(CC_TX_UP_BG_READY);
+    default:return cc_text(CC_TX_DOWNLOADING_0353);
+    }
+}
 unsigned ui_dock_tabs(const UiView *view, unsigned tabs[3])
 {
     const DriveView *drive=notch_drive(view);
     unsigned n=0;
-    if(view->lan_incoming || (drive->downloading && drive->transfer))tabs[n++]=DOCK_DOWNLOADS;
+    if(view->lan_incoming || (drive->downloading && drive->transfer)||notch_app_update(view))tabs[n++]=DOCK_DOWNLOADS;
     if(view->queue->pending || view->queue->active || (!drive->downloading && drive->transfer))tabs[n++]=DOCK_TRANSFERS;
     if(view->connection_count && !(notch_options&NOTCH_NO_DEVICES))tabs[n++]=DOCK_LINKS;
     return n;
@@ -3292,7 +3311,7 @@ static const Rect restore_leave={68,392,174,44},restore_retry_button={516,392,27
 static const Rect notch_toggle = {728,8,45,32};
 static const Rect notch_pin_header={646,9,33,30};
 static Rect notch_row_pin(Rect row){return (Rect){row.x+row.w-39,row.y+3,33,26};}
-typedef struct {uint64_t key;const char *name;int percent;unsigned tab;bool reconnecting,cloud,local_copy;
+typedef struct {uint64_t key;const char *name;int percent;unsigned tab;bool reconnecting,cloud,local_copy,app_update;
     const char *source,*destination,*type;uint64_t bytes,elapsed;
     unsigned batch;size_t target;bool paused,pause_requested,can_pause,can_cancel,priority,can_priority,waiting,packing;
 } NotchTransfer;
@@ -3340,6 +3359,10 @@ static int dock_transfer_touch(const UiView *view,int x,int y){
         if(!detail)return (int)(first+i);
         /* Actions only apply to selected row; touch on others selects first. */
         if(first+i==view->dock_transfer){
+            if(item.app_update){
+                if(contains(dock_transfer_button(r,0),x,y))return UI_DOCK_UPDATE_NOTES;
+                if(contains(dock_transfer_button(r,2),x,y))return UI_DOCK_UPDATE_OPEN;
+            }
             if(item.can_pause && contains(dock_transfer_button(r,0),x,y))return UI_DOCK_TRANSFER_PAUSE;
             if(item.can_cancel && contains(dock_transfer_button(r,1),x,y))return UI_DOCK_TRANSFER_CANCEL;
             if(item.can_priority && contains(dock_transfer_button(r,2),x,y))return UI_DOCK_TRANSFER_PRIORITY;
@@ -3681,7 +3704,7 @@ static bool legacy_pane(const UiView *v){
 static bool drawer_available(const UiView *v){
     if(v->concentration.target.kind||v->now_playing)return false;
     return compact_drawer && !v->online_plan_stage && !v->rest_controller_menu && !v->queue_open && !v->alerts_modal&&!v->alerts_motion_closing&&!v->alerts_motion_drain&&!v->drop_plan&&!v->setup.active&&!v->update_layer&&
-        !v->update_notes_full&&!v->update_confirm&&update_view()->phase!=UPDATE_READY&&ui_workspace_section(v)>=0;
+        !v->update_notes_full&&!v->update_confirm&&!update_ready_fence()&&ui_workspace_section(v)>=0;
 }
 bool ui_drawer_at(const UiView *v,int x,int y){
     return drawer_available(v) && contains(rail_tab(),x,y);
@@ -3782,11 +3805,12 @@ static int ui_touch_at(int x,int y,const UiView *view);
 static int help_touch(const UiView *v,int x,int y);
 static bool workspace_body_hit_blocked(int x,int y);
 static Rect up_action_rect(unsigned layer,unsigned i){
+    if(layer==UPDATE_LAYER_READY)return (Rect){75+(int)i*357,350,347,43};
     if(layer==UPDATE_LAYER_OFFER)return i==4?(Rect){75,226,704,72}:(Rect){75+(int)(i%2)*357,350+(int)(i/2)*48,347,43};
     return (Rect){48+(int)(i%2)*384,layer==UPDATE_LAYER_DIAGNOSTICS?366+(int)(i/2)*45:332+(int)(i/2)*48,374,layer==UPDATE_LAYER_DIAGNOSTICS?40:43};
 }
 static int up_layer_hit(unsigned layer,int x,int y){
-    unsigned count=layer==UPDATE_LAYER_OFFER?(update_has_selected_notes(update_view())?5:4):layer==UPDATE_LAYER_RECOVERY?4:4;
+    unsigned count=layer==UPDATE_LAYER_READY?2:layer==UPDATE_LAYER_OFFER?(update_has_selected_notes(update_view())?5:4):4;
     for(unsigned i=layer==UPDATE_LAYER_RECOVERY?2u:0u;i<count;i++)if(contains(up_action_rect(layer,i),x,y))return UI_UP_ACTION0-(int)i;
     return UI_NONE;
 }
@@ -3895,7 +3919,7 @@ int ui_touch(int x, int y, const UiView *view)
         online_cancel_allowed(view->online_export_phase,view->online_export_cancel_requested)) &&
         contains(online_export_action_box,x,y)?UI_BACK:UI_NONE;
     if(view->setup.active)return setup_hit(view,x,y);
-    if(update_view()->phase==UPDATE_READY)return update_page_touch(view,x,y);
+    if(update_ready_fence())return update_page_touch(view,x,y);
     if(view->update_layer)return up_layer_hit(view->update_layer,x,y);
     if(view->now_playing)return np_touch(view,x,y);
     if(ui_update_sheet(view)){
@@ -5641,7 +5665,7 @@ static void focus_line(Rect rect)
 
 typedef enum { ICON_NONE, ICON_LAN, ICON_CLOUD, ICON_TRAY, ICON_GEAR, ICON_SEARCH, ICON_SAVE, ICON_PHOTO,
     ICON_COPY, ICON_SEND, ICON_BACK, ICON_CHECK, ICON_STOP, ICON_PLAY, ICON_INFO, ICON_TRASH, ICON_HOME,
-    ICON_PHONE, ICON_TABLET, ICON_GAMEPAD, ICON_DESKTOP, ICON_NETWORK, ICON_BELL, ICON_STYLUS, ICON_PALETTE, ICON_SPEAKER, ICON_FOLDER, ICON_MOTION, ICON_EMPTY_MEDIA, ICON_EMPTY_PHOTO, ICON_EMPTY_VIDEO, ICON_PAD_B, ICON_EYE, ICON_EYE_OFF, ICON_SUN, ICON_MOON, ICON_REPEAT, ICON_VIBRATE, ICON_UPDATE, ICON_LANGUAGE, ICON_WIIU_CONSOLE, ICON_MII, ICON_ACCOUNTS, ICON_ACCOUNT_PACK, ICON_SD_BACKUP, ICON_FILE, ICON_ZIP, ICON_TXT, ICON_NOTCH, ICON_PAUSE, ICON_SKIP_PREV, ICON_SKIP_NEXT, ICON_SEEK_BACK, ICON_SEEK_FWD, ICON_SHUFFLE, ICON_IN_ORDER, ICON_MANUAL, ICON_CAMERA, ICON_CONTROLLER, ICON_RESTORE, ICON_HISTORY, ICON_STAR, ICON_COPY_SEND, ICON_SPEAKER_OFF, ICON_COUNT } Icon;
+    ICON_PHONE, ICON_TABLET, ICON_GAMEPAD, ICON_DESKTOP, ICON_NETWORK, ICON_BELL, ICON_STYLUS, ICON_PALETTE, ICON_SPEAKER, ICON_FOLDER, ICON_MOTION, ICON_EMPTY_MEDIA, ICON_EMPTY_PHOTO, ICON_EMPTY_VIDEO, ICON_PAD_B, ICON_EYE, ICON_EYE_OFF, ICON_SUN, ICON_MOON, ICON_REPEAT, ICON_VIBRATE, ICON_UPDATE, ICON_LANGUAGE, ICON_WIIU_CONSOLE, ICON_MII, ICON_ACCOUNTS, ICON_ACCOUNT_PACK, ICON_SD_BACKUP, ICON_FILE, ICON_ZIP, ICON_TXT, ICON_NOTCH, ICON_PAUSE, ICON_SKIP_PREV, ICON_SKIP_NEXT, ICON_SEEK_BACK, ICON_SEEK_FWD, ICON_SHUFFLE, ICON_IN_ORDER, ICON_MANUAL, ICON_CAMERA, ICON_CONTROLLER, ICON_RESTORE, ICON_HISTORY, ICON_STAR, ICON_COPY_SEND, ICON_SPEAKER_OFF, ICON_CC, ICON_COUNT } Icon;
 
 static bool icon_circle(float x, float y, float cx, float cy, float radius)
 {
@@ -5694,6 +5718,13 @@ static bool action_glyph(Icon icon, float x, float y)
         const float m=dx*dx/(.176f*.176f)+dy*dy/(.375f*.375f);
         return (r>.352f*.352f && r<.421f*.421f) ||
                (r<.385f*.385f && (fabsf(dy)<.034f || (m>.70f && m<1.38f)));
+    }
+    case ICON_CC: {
+        if(!rest_art)return action_glyph(ICON_UPDATE,x,y);
+        if(x<0.f||x>=1.f||y<.16f||y>=.84f)return false;
+        unsigned sx=(unsigned)(x*BRAND_CUP_W),sy=(unsigned)((y-.16f)/.68f*BRAND_CUP_H);
+        if(sx>=BRAND_CUP_W||sy>=BRAND_CUP_H)return false;
+        return brand_cup_alpha(rest_art,sx,sy)>=128;
     }
     case ICON_UPDATE: {
         /* Mirrored sweep with two separate, tangential arrowheads. */
@@ -8288,7 +8319,7 @@ static uint64_t up_notes_sample_ms;
 static char up_notes_version[sizeof(((UpdateView*)0)->version)];
 static bool up_notes_older;
 static bool update_notes_visible(const UiView *v){
-    return !v->update_layer&&ui_update_sheet(v)==3&&update_view()->phase!=UPDATE_READY;
+    return !v->update_layer&&ui_update_sheet(v)==3&&!update_ready_fence();
 }
 /* Network setup or a rejected local preparation can fail before a worker
  * exists. These are the explicit localized failures set by update_input,
@@ -8308,7 +8339,7 @@ static UpdatePhase update_display_phase(const UiView *v,UpdatePhase *failed){
 }
 static unsigned update_motion_mode(const UiView *v){
     if(v->setup.active||v->online_exporting)return UP_MOTION_NONE;
-    if(update_view()->phase==UPDATE_READY)return update_is_recovery()?UP_MOTION_NONE:UP_MOTION_RAIL;
+    if(update_ready_fence())return update_is_recovery()?UP_MOTION_NONE:UP_MOTION_RAIL;
     if(v->update_layer==UPDATE_LAYER_OFFER)return UP_MOTION_DISCOVERY;
     return !v->update_layer&&ui_update_sheet(v)==3?UP_MOTION_RAIL:UP_MOTION_NONE;
 }
@@ -8727,11 +8758,20 @@ static void draw_update_sheet(const UiView *view)
         const uint32_t warning=dark_mode?0xFFAB9EFF:0x982F27FF;
         if(step>0&&warning_y<304)
             cloud_wrap(105,warning_y,647,1,warning,cc_text(CC_TX_UP_OLDER_WARNING),(304-warning_y)/step);
-    }else cloud_wrap(105,172,647,2,ink,cc_text(CC_TX_UPDATE_STAGE_CONSENT),4);
+    }else{
+        cloud_wrap(105,168,647,2,ink,cc_text(CC_TX_UPDATE_STAGE_CONSENT),3);
+        cloud_wrap(105,250,647,1,muted,cc_text(CC_TX_UP_BG_EXPLAIN),2);
+    }
     fit_label(105,304,644,1,muted,update->status[0]?update->status:cc_text(CC_TX_DOWNLOAD_BEGINS_WHEN_YOU_CONFIRM_0541));
     pill((Rect){101,333,652,2},1,border);
-    shortcut_state_id(update_confirm_cancel,CC_TX_B_CANCEL_0202,view->settings_selected==0);
-    shortcut_state_id(update_confirm_ok,update->downgrade?CC_TX_UP_CONFIRM_OLDER:CC_TX_A_DOWNLOAD_AND_INSTALL_0071,view->settings_selected!=0);
+    if(update->downgrade){
+        shortcut_state_id(update_confirm_cancel,CC_TX_B_CANCEL_0202,view->settings_selected==0);
+        shortcut_state_id(update_confirm_ok,CC_TX_UP_CONFIRM_OLDER,view->settings_selected!=0);
+    }else{
+        shortcut_state_id(update_confirm_alt_cancel,CC_TX_B_CANCEL_0202,view->settings_selected==0);
+        shortcut_state_id(update_confirm_alt_ok,CC_TX_A_DOWNLOAD_0070,view->settings_selected==1);
+        shortcut_state_id(update_confirm_bg,CC_TX_UP_BG_DOWNLOAD,view->settings_selected==2);
+    }
 
 }
 
@@ -10197,6 +10237,15 @@ static void cloud_cue(Rect r,bool down,bool active,uint32_t tone)
         pill((Rect){x+k-1,y+(3-k)*dir,2,2},1,tone);
     }
 }
+static void update_download_cue(Rect r,uint32_t tone){
+    const bool active=update_view()->phase==UPDATE_DOWNLOADING;
+    const int side=r.w>34?4:r.w>25?3:2;
+    action_icon(r.x+(r.w-8*side)/2,r.y,side,ICON_CC,active?icon_mix(cream,tone,130):tone);
+    if(active&&!(notch_options&NOTCH_REDUCE_MOTION)&&add_motion(r,tone,MOTION_CC_DOWN))return;
+    int x=r.x+r.w/2,y=r.y+r.h-8;
+    pill((Rect){x-1,y-3,2,7},1,tone);
+    for(int k=0;k<3;++k){pill((Rect){x-k-1,y+3-k,2,2},1,tone);pill((Rect){x+k-1,y+3-k,2,2},1,tone);}
+}
 static uint64_t notch_transfer_label_key(const char *label,unsigned source)
 {
     uint64_t n=5381;
@@ -10224,6 +10273,17 @@ static bool notch_transfer_at(const UiView *view,unsigned tab,size_t row,NotchTr
             return true;
         }
         return false;
+    }
+    if(tab==DOCK_DOWNLOADS&&notch_app_update(view)){
+        if(!row){
+            const UpdateView *u=update_view();
+            *out=(NotchTransfer){.key=notch_transfer_label_key(u->version,6),.name=u->version,.tab=tab,
+                .percent=u->phase==UPDATE_DOWNLOADING?(int)u->progress:u->phase==UPDATE_READY?100:-1,.app_update=true,.source="CreamCloud",.destination="SD",
+                .type=cc_text(CC_TX_UP_BG_OPEN),.bytes=u->expected_bytes,.elapsed=(uint64_t)u->elapsed_seconds*1000u,
+                .can_cancel=update_cancel_allowed()};
+            return true;
+        }
+        --row;
     }
     if(tab==DOCK_DOWNLOADS && view->lan_incoming) {
         size_t count=lan_receive_count();
@@ -10286,6 +10346,7 @@ size_t ui_dock_transfer_count(const UiView *view){
 int ui_dock_transfer_action(const UiView *view,int focus){
     NotchTransfer item;
     if(!notch_transfer_at(view,view->dock_tab,view->dock_transfer,&item))return UI_NONE;
+    if(item.app_update&&(focus==0||focus==2))return focus==0?UI_DOCK_UPDATE_NOTES:UI_DOCK_UPDATE_OPEN;
     return focus==0&&item.can_pause?UI_DOCK_TRANSFER_PAUSE:focus==1&&item.can_cancel?UI_DOCK_TRANSFER_CANCEL:
            focus==2&&item.can_priority?UI_DOCK_TRANSFER_PRIORITY:focus==3&&!(notch_options&NOTCH_NO_PIN)?UI_DOCK_PIN_ROW0:UI_NONE;
 }
@@ -10304,6 +10365,7 @@ bool ui_dock_transfer_control(UiView *view,int action){
         case 4:return send_queue_control(item.batch,item.target,cmd);
         case 1:return lan_receive_key_control(item.key&UINT64_C(0x0fffffffffffffff),cmd);
         case 2:case 3:return drive_transfer_control(cmd);
+        case 6:return cmd==TRANSFER_CANCEL&&update_cancel();
         default:return false;
     }
 }
@@ -10455,7 +10517,7 @@ static size_t dock_count_for(const UiView *view,unsigned tab){
     if(tab==DOCK_DOWNLOADS){
         unsigned count=view->lan_incoming?(view->notch_demo?1u:(unsigned)lan_receive_count()):0u;
         if(view->notch_demo&&count){unsigned m=view->notch_preview_cancelled|view->notch_preview_completed;count=3-!!(m&1)-!!(m&2)-!!(m&4);}
-        return count+(d->transfer&&d->downloading);
+        return count+(d->transfer&&d->downloading)+notch_app_update(view);
     }
     return view->queue->active+view->queue->pending+(d->transfer&&!d->downloading);
 }
@@ -10614,13 +10676,14 @@ static void draw_notch_controls(const UiView *view)
         int usable=pin?notch_pin_header.x-4:right-4;
         pill((Rect){x,5,right-x,39},9,beige);
         const char *name=transfer.name&&*transfer.name?transfer.name:cc_text(CC_TX_TRANSFER_1033);
-        const char *direction=transfer.paused?cc_text(CC_TX_PAUSED_0753):transfer.reconnecting?cc_text(CC_TX_RECONNECTING_0857):
+        const char *direction=transfer.app_update?notch_update_status():transfer.paused?cc_text(CC_TX_PAUSED_0753):transfer.reconnecting?cc_text(CC_TX_RECONNECTING_0857):
             transfer.local_copy&&!transfer.waiting?cc_text(CC_TX_UP_SD_STAGE):
             transfer.percent<0?cc_text(CC_TX_QUEUED_0405):transfer.tab==DOCK_DOWNLOADS?cc_text(CC_TX_RECEIVING_0853):cc_text(CC_TX_SENDING_0413);
         if(transfer.reconnecting && !(notch_options&NOTCH_REDUCE_MOTION))
             lan_handshake((Rect){x+10,38,50,4},lan_fx_tone(CC_LAN_PROBE));
-        int glyphw=transfer.cloud||transfer.local_copy?28:0;
-        if(transfer.local_copy)sd_backup_cue((Rect){x+3,7,24,32},!transfer.paused&&!transfer.pause_requested&&!transfer.waiting,accent);
+        int glyphw=transfer.cloud||transfer.local_copy||transfer.app_update?28:0;
+        if(transfer.app_update)update_download_cue((Rect){x+3,7,24,32},accent);
+        else if(transfer.local_copy)sd_backup_cue((Rect){x+3,7,24,32},!transfer.paused&&!transfer.pause_requested&&!transfer.waiting,accent);
         else if(transfer.cloud)cloud_cue((Rect){x+3,7,24,32},transfer.tab==DOCK_DOWNLOADS,!transfer.paused&&!transfer.waiting,accent);
         fit_label(x+7+glyphw,7,usable-x-11-glyphw,2,ink,name);
         fit_label(x+7+glyphw,26,usable-x-66-glyphw,1,muted,direction);
@@ -13514,7 +13577,7 @@ static void clock_surface_label(SDL_Surface *dst,const char *text,int center_y,b
 static void draw_clock_layer(SDL_Renderer *out,const UiView *view,OSTime now)
 {
     if(view && (view->concentration.target.kind||view->setup.active||view->update_layer))return;
-    if(update_view()->phase==UPDATE_READY)return;
+    if(update_ready_fence())return;
     char time[8],meridiem[3];
     if(!view || ((ui_update_sheet(view)||view->drop_plan||((view->alerts_modal||view->alerts_motion_closing)&&!view->offer_open))&&!alerts_composing) || !status_clock_text(clock_mode,view->clock_hour,view->clock_minute,view->clock_valid,time,meridiem))return;
     /* The stylus warning owns this exact corner for two seconds. Do not obscure it. */
@@ -13582,7 +13645,7 @@ static void draw_clock_layer(SDL_Renderer *out,const UiView *view,OSTime now)
 static void draw_rest_controls_layer(SDL_Renderer *out,const UiView *view,OSTime now)
 {
     if(view && (view->concentration.target.kind||view->setup.active||view->update_layer))return;
-    if(update_view()->phase==UPDATE_READY)return;
+    if(update_ready_fence())return;
     if(!view)return;
     if((ui_update_sheet(view)||view->online_plan_stage||view->rest_controller_menu||view->drop_plan||(compact_drawer&&view->workspace_nav)||((view->alerts_modal||view->alerts_motion_closing)&&!view->offer_open))&&!alerts_composing)return;
     const uint64_t ms=OSTicksToMilliseconds(now);
@@ -16319,11 +16382,12 @@ static void draw_dock_summary(const UiView *view)
             dock_mark_pixels(item.key,area,104,dock_summary_footer(dock_summary_height(view)).y-5);
             const bool fixed=item.key==view->notch_pinned;
             card(area,fixed||head+row==view->dock_transfer?accent:border,cream);
-            if(item.local_copy)sd_backup_cue((Rect){area.x+7,area.y+3,25,35},!item.paused&&!item.pause_requested&&!item.waiting,accent);
+            if(item.app_update)update_download_cue((Rect){area.x+7,area.y+3,25,35},accent);
+            else if(item.local_copy)sd_backup_cue((Rect){area.x+7,area.y+3,25,35},!item.paused&&!item.pause_requested&&!item.waiting,accent);
             else if(item.cloud)cloud_cue((Rect){area.x+7,area.y+3,25,35},item.tab==DOCK_DOWNLOADS,!item.paused&&!item.waiting,accent);
             else action_icon(area.x+10,area.y+7,2,item.tab==DOCK_DOWNLOADS?ICON_TRAY:ICON_SEND,accent);
             fit_label(area.x+39,area.y+4,area.w-142,2,ink,item.name);
-            const char *verb=item.paused?cc_text(CC_TX_PAUSED_0753):item.waiting?cc_text(CC_TX_QUEUED_0405):item.reconnecting?cc_text(CC_TX_RECONNECTING_0857):
+            const char *verb=item.app_update?notch_update_status():item.paused?cc_text(CC_TX_PAUSED_0753):item.waiting?cc_text(CC_TX_QUEUED_0405):item.reconnecting?cc_text(CC_TX_RECONNECTING_0857):
                 item.local_copy?cc_text(CC_TX_UP_SD_STAGE):item.tab==DOCK_DOWNLOADS?cc_text(CC_TX_RECEIVING_0853):item.percent<0?cc_text(CC_TX_QUEUED_0405):cc_text(CC_TX_UPLOADING_0999);
             if(item.percent>=0)snprintf(label_text,sizeof(label_text),"%s · %d%%",verb,item.percent>100?100:item.percent);
             else snprintf(label_text,sizeof(label_text),"%s",verb);
@@ -16663,14 +16727,15 @@ static void draw_dock_transfers(const UiView *view){
         const char *device_type=device&&(strstr(device,"Móvil")||strstr(device,"phone"))?"android":device&&strstr(device,"Drive")?"drive":"windows";
         for(size_t i=0;i<view->connection_count;++i)
             if(device&&!strcmp(device,view->connections[i].device.name))device_type=view->connections[i].device.type;
-        if(item.local_copy)sd_backup_cue((Rect){r.x+9,r.y+9,38,39},!item.paused&&!item.pause_requested&&!item.waiting,accent);
+        if(item.app_update)update_download_cue((Rect){r.x+9,r.y+9,38,39},accent);
+        else if(item.local_copy)sd_backup_cue((Rect){r.x+9,r.y+9,38,39},!item.paused&&!item.pause_requested&&!item.waiting,accent);
         else if(item.cloud)cloud_cue((Rect){r.x+9,r.y+9,38,39},item.tab==DOCK_DOWNLOADS,!item.paused&&!item.waiting,accent);
         else node_badge((Rect){r.x+9,r.y+11,38,38},device_type,fill,accent);
         fit_label(r.x+55,r.y+6,r.w-70,2,ink,item.name);
         fit_label(r.x+55,r.y+26,r.w-70,1,muted,device?device:"");
         int pct=item.percent<0?-1:item.percent>100?100:item.percent;
         Rect track={r.x+55,r.y+52,r.w-179,6};
-        if(!item.local_copy&&!item.cloud){
+        if(!item.local_copy&&!item.cloud&&!item.app_update){
             lan_meter(track,pct,!item.paused&&!item.pause_requested&&!item.waiting&&!item.reconnecting,
                 item.tab==DOCK_DOWNLOADS?CC_LAN_RECEIVE:CC_LAN_SEND);
             if(item.reconnecting)lan_handshake((Rect){track.x,track.y,track.w,5},lan_fx_tone(CC_LAN_PROBE));
@@ -16686,7 +16751,7 @@ static void draw_dock_transfers(const UiView *view){
         fit_label(r.x+12,r.y+68,353,1,ink,meta);
         snprintf(meta,sizeof(meta),"%s%s",cc_text(CC_TX_DESTINATION_0363),item.destination&&*item.destination?item.destination:cc_text(CC_TX_UNKNOWN_DESTINATION_0362));
         fit_label(r.x+375,r.y+68,385,1,ink,meta);
-        const char *state=item.paused?cc_text(CC_TX_PAUSED_0753):item.pause_requested?cc_text(CC_TX_PAUSING_0754):item.reconnecting?cc_text(CC_TX_RECONNECTING_0857):
+        const char *state=item.app_update?notch_update_status():item.paused?cc_text(CC_TX_PAUSED_0753):item.pause_requested?cc_text(CC_TX_PAUSING_0754):item.reconnecting?cc_text(CC_TX_RECONNECTING_0857):
             item.waiting?cc_text(CC_TX_QUEUED_0405):item.local_copy?cc_text(CC_TX_UP_SD_STAGE):item.packing?cc_text(CC_TX_PREPARING_ZIP_0779):item.tab==DOCK_DOWNLOADS?cc_text(CC_TX_RECEIVING_0853):cc_text(CC_TX_SENDING_0413);
         if(item.bytes)file_browser_size(size,sizeof(size),item.bytes);else snprintf(size,sizeof(size),"%s",cc_text(CC_TX_SIZE_1016));
         if(item.elapsed)snprintf(elapsed,sizeof(elapsed),"%llu:%02llu",(unsigned long long)(item.elapsed/60000),(unsigned long long)(item.elapsed/1000%60));else snprintf(elapsed,sizeof(elapsed),"%s",cc_text(CC_TX_TIME_1022));
@@ -16696,11 +16761,11 @@ static void draw_dock_transfers(const UiView *view){
             snprintf(speed,sizeof(speed),"~%s/s",rate_text);
         }else snprintf(speed,sizeof(speed),"%s",cc_text(CC_TX_SYMBOL_1252));
         unsigned source=(unsigned)(item.key>>60);
-        snprintf(meta,sizeof(meta),"%s  /  %s  /  %s",item.local_copy?"SD":item.cloud||source==2||source==3?"Google Drive":"LAN",item.type&&*item.type?item.type:cc_text(CC_TX_FILE_0180),size);
+        snprintf(meta,sizeof(meta),"%s  /  %s  /  %s",item.app_update?"CreamCloud":item.local_copy?"SD":item.cloud||source==2||source==3?"Google Drive":"LAN",item.type&&*item.type?item.type:cc_text(CC_TX_FILE_0180),size);
         fit_label(r.x+12,r.y+90,355,1,muted,meta);
         snprintf(meta,sizeof(meta),"%s  /  %s  /  %s",state,elapsed,speed);fit_label(r.x+375,r.y+90,381,1,muted,meta);
         if(focus){
-            const char *titles[]={item.paused||item.pause_requested?cc_text(CC_TX_RESUME_0841):cc_text(CC_TX_PAUSE_0755),cc_text(CC_TX_CANCEL_0254),item.priority?cc_text(CC_TX_HIGH_PRIORITY_0784):cc_text(CC_TX_PRIORITIZE_0785)};
+            const char *titles[]={item.app_update?cc_text(CC_TX_UP_BG_NOTES):item.paused||item.pause_requested?cc_text(CC_TX_RESUME_0841):cc_text(CC_TX_PAUSE_0755),cc_text(CC_TX_CANCEL_0254),item.app_update?cc_text(CC_TX_UP_BG_OPEN):item.priority?cc_text(CC_TX_HIGH_PRIORITY_0784):cc_text(CC_TX_PRIORITIZE_0785)};
             for(unsigned a=0;a<3;++a)if(ui_dock_transfer_action(view,(int)a)!=UI_NONE)shortcut_state(dock_transfer_button(r,a),titles[a],view->dock_transfer_focus==(int)a);
             if(view->dock_transfer_focus==3){Rect p=dock_transfer_button(r,3);horizontal(p.x+4,p.y+p.h-2,p.w-8,accent);}
         }else if(item.priority)fit_label(r.x+12,r.y+117,250,1,accent,cc_text(CC_TX_HIGH_PRIORITY_0783));
@@ -17387,6 +17452,16 @@ static void draw_detected_update(const UiView *v){
     }
 }
 static void draw_up_layer(const UiView *v){
+    if(v->update_layer==UPDATE_LAYER_READY){
+        card((Rect){47,65,760,354},accent,cream);
+        pill((Rect){75,92,62,62},18,icon_mix(cream,green,48));
+        action_icon(89,106,4,ICON_UPDATE,green);
+        fit_label(153,96,616,3,ink,cc_text(CC_TX_UP_BG_READY));
+        fit_label(153,127,616,2,muted,update_view()->version);
+        cloud_wrap(75,187,704,2,ink,cc_text(CC_TX_UP_BG_READY_TEXT),4);
+        shortcut_state_id(up_action_rect(UPDATE_LAYER_READY,0),CC_TX_UP_OPEN,v->update_choice==0);
+        shortcut_state_id(up_action_rect(UPDATE_LAYER_READY,1),CC_TX_UP_BG_LATER,v->update_choice==1);return;
+    }
     const CcUpdatePolicy *p=update_policy();
     for(int y=0;y<HEIGHT;y++)horizontal(0,y,WIDTH,background);
     card((Rect){24,20,806,439},accent,cream);
@@ -17536,7 +17611,7 @@ static void draw_screen_base(const UiView *view)
     if(view->cloud && (drive_view()->restoring || drive_view()->restore_finished)){
         sc_close();draw_restore_feedback(view,drive_view());return;
     }
-    if(update_view()->phase==UPDATE_READY){
+    if(update_ready_fence()){
         /* One terminal scene shared by TV, DRC, CPU and GPU. Never compose
            live overlays, a stale notes sheet, or input targets behind it. */
         sc_close();
@@ -17554,7 +17629,8 @@ static void draw_screen_base(const UiView *view)
             action_icon(62,92,4,ICON_CHECK,green);
             fit_label(126,79,674,3,ink,cc_text(update_view()->downgrade?CC_TX_UP_OLDER_READY:CC_TX_NEW_VERSION_READY_0716));
             fit_label(126,115,674,2,muted,update_view()->version);
-            cloud_wrap(48,154,758,1,ink,view->settings_notice[0]?view->settings_notice:cc_text(CC_TX_UPDATE_FINALIZE_ON_EXIT),2);
+            cloud_wrap(48,154,758,1,ink,view->settings_notice[0]?view->settings_notice:
+                !update_view()->downgrade&&!update_view()->ready_persisted?update_view()->status:cc_text(CC_TX_UPDATE_FINALIZE_ON_EXIT),2);
             draw_update_stage_rail(view);
         }
         if(update_is_recovery()){
@@ -17565,6 +17641,7 @@ static void draw_screen_base(const UiView *view)
             shortcut_id(update_ready_restart,CC_TX_UP_RESTART_HINT);
             fit_label(186,341,482,1,muted,cc_text(CC_TX_UP_RESTART_FALLBACK));
         }else shortcut_state_id(update_ready_return,CC_TX_A_RETURN_TO_WII_U_MENU_0091,true);
+        if(update_ready_available())shortcut_id(update_ready_later,CC_TX_UP_BG_B_LATER);
         return;
     }
     if(view->update_layer==UPDATE_LAYER_DIAGNOSTICS||view->update_layer==UPDATE_LAYER_RECOVERY){sc_close();draw_up_layer(view);return;}
@@ -17584,7 +17661,7 @@ static void draw_screen_base(const UiView *view)
     }
     if(!capture) lan_motion.kind=LAN_MOTION_NONE;
     const unsigned sheet=ui_update_sheet(view);
-    const bool detected=view->update_layer==UPDATE_LAYER_OFFER;
+    const bool detected=view->update_layer==UPDATE_LAYER_OFFER||view->update_layer==UPDATE_LAYER_READY;
     const bool power=view->rest_controller_menu;
     const bool modal=power||view->drop_plan||((view->alerts_modal||view->alerts_motion_closing)&&!view->offer_open)||sheet||detected;
     const bool drawer=!modal && !view->queue_open && !view->notch_demo && compact_drawer && (view->workspace_nav || rail_motion.px) && ui_workspace_section(view)>=0;
@@ -17635,7 +17712,7 @@ static void draw_screen_base(const UiView *view)
         motion_count=0;
 #endif
         if(power){sc_close();alerts_blur();draw_rest_controllers(view);}
-        else if(detected){sc_close();alerts_blur_level(87);draw_detected_update(view);}
+        else if(detected){sc_close();alerts_blur_level(87);if(view->update_layer==UPDATE_LAYER_READY)draw_up_layer(view);else draw_detected_update(view);}
         else if(sheet){alerts_blur_level(87);draw_update_sheet(view);}
         else{alerts_blur();if(view->drop_plan)draw_drop(view->drop_plan);else{draw_alerts_modal(view);notice_sheet_fade(view);}}
         if(!capture)lan_motion.kind=LAN_MOTION_NONE;
@@ -18082,7 +18159,7 @@ static void slide(unsigned elapsed)
 
 static unsigned pour_overlay(const UiView *view,SDL_Renderer *output,OSTime now)
 {
-    if(update_view()->phase==UPDATE_READY || !view->rest_pour_started || (notch_options&NOTCH_REDUCE_MOTION))return 0;
+    if(update_ready_fence() || !view->rest_pour_started || (notch_options&NOTCH_REDUCE_MOTION))return 0;
     uint64_t elapsed=OSTicksToMilliseconds(now-view->rest_pour_started);
     if(elapsed>=900)return 0;
     const unsigned frame=(unsigned)(elapsed*(REST_POUR_FRAMES-1)/900);
@@ -18256,7 +18333,7 @@ static void draw_frame(const UiView *view, bool redraw)
     }
     if(discard_closed_focus_frame(view))redraw=true;
     if(present_online_modal(view,redraw))return;
-    if(view->alerts_motion_since || view->now_playing || view->concentration.target.kind || view->setup.active || view->update_layer || ui_update_sheet(view) || update_view()->phase==UPDATE_READY){
+    if(view->alerts_motion_since || view->now_playing || view->concentration.target.kind || view->setup.active || view->update_layer || ui_update_sheet(view) || update_ready_fence()){
         transition_start=0;
         if(redraw || !have_frame)draw_screen(view);
         else update_motion_partial(view);
@@ -18470,19 +18547,20 @@ static unsigned draw_motions(SDL_Renderer *renderer, OSTime now)
             }
             continue;
         }
-        if(m->kind==MOTION_CLOUD_DOWN || m->kind==MOTION_CLOUD_UP){
-            SDL_Texture **stamp=&cloud_stamp[renderer==pad_renderer];
+        if(m->kind==MOTION_CLOUD_DOWN || m->kind==MOTION_CLOUD_UP||m->kind==MOTION_CC_DOWN){
+            const bool app=m->kind==MOTION_CC_DOWN;
+            SDL_Texture **stamp=app?&cc_stamp[renderer==pad_renderer]:&cloud_stamp[renderer==pad_renderer];
             if(!*stamp){uint32_t pixels[32*32];
                 for(int y=0;y<32;y++)for(int x=0;x<32;x++){
                     unsigned n=0;for(int iy=0;iy<2;iy++)for(int ix=0;ix<2;ix++)
-                        n+=action_glyph(ICON_CLOUD,(2*x+ix+.5f)/64.f,(2*y+iy+.5f)/64.f);
+                        n+=action_glyph(app?ICON_CC:ICON_CLOUD,(2*x+ix+.5f)/64.f,(2*y+iy+.5f)/64.f);
                     pixels[y*32+x]=0xffffff00u|(n*255u/4u);
                 }
                 *stamp=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_RGBA8888,SDL_TEXTUREACCESS_STATIC,32,32);
                 if(*stamp && SDL_UpdateTexture(*stamp,NULL,pixels,128)<0){SDL_DestroyTexture(*stamp);*stamp=NULL;}
                 if(*stamp)SDL_SetTextureBlendMode(*stamp,SDL_BLENDMODE_BLEND);
             }
-            bool down=m->kind==MOTION_CLOUD_DOWN;
+            bool down=m->kind!=MOTION_CLOUD_UP;
             const float t=(ms%1700u)/1700.f;
             const float arrow_fraction=.38f;
             int side=r.w>34?32:r.w>25?24:16;
@@ -19652,7 +19730,7 @@ static void gpu_frame(const UiView *view, bool redraw)
     last_layout=(int)compact_drawer;last_sim=view->notch_demo;
     if(discard_closed_focus_frame(view))redraw=true;
     if(present_online_modal(view,redraw))return;
-    if(view->alerts_motion_since || view->now_playing || view->concentration.target.kind || view->setup.active || view->update_layer || ui_update_sheet(view) || update_view()->phase==UPDATE_READY){
+    if(view->alerts_motion_since || view->now_playing || view->concentration.target.kind || view->setup.active || view->update_layer || ui_update_sheet(view) || update_ready_fence()){
         workspace_painted_ready=workspace_snapshot_valid=false;
         gallery_painted_safe=gallery_snapshot_valid=gallery_slide_pending=false;context_painted_ready=context_pending=false;
         workspace_entry_pending=cloud_entry_pending=false;help_entry_pending=false;rockola_entry_pending=rockola_painted_valid=false;transition_start=0;
@@ -20311,7 +20389,7 @@ static int sc_scope(const UiView *v){
     if(v->concentration.target.kind&&!concentration_underlay)return SC_NONE;
     if(v->now_playing||v->online_plan_stage||v->rest_controller_menu||v->rest_sleep_prompt)return SC_NONE;
     if(v->setup.active)return v->setup.step==SETUP_APPEARANCE||v->setup.step==SETUP_CONTROLS?SC_SETUP:SC_NONE;
-    if(update_view()->phase==UPDATE_READY||v->online_exporting||v->update_layer==UPDATE_LAYER_DIAGNOSTICS||v->update_layer==UPDATE_LAYER_RECOVERY)return SC_NONE;
+    if(update_ready_fence()||v->online_exporting||v->update_layer==UPDATE_LAYER_DIAGNOSTICS||v->update_layer==UPDATE_LAYER_RECOVERY)return SC_NONE;
     if(ui_update_sheet(v))return v->update_notes_full?SC_NOTES_FULL:SC_NONE;
     if(v->drop_plan || (compact_drawer && (v->workspace_nav||rail_motion.px)))return 0;
  if(v->offer_open||v->delete_dialog||v->issue_actions||v->dock_close_confirm||v->dock_stop_confirm||

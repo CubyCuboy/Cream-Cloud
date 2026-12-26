@@ -18,7 +18,7 @@ static CcFocusTarget concentration_target(const UiView *v,int hit,bool key){
        v->drop_plan||v->delete_dialog||v->transfer.page!=TRANSFER_NONE||v->update_layer||v->online_exporting||
        v->file_preview||v->file_delete||v->media_info||v->gallery_full||v->save_search||v->save_panel||v->account_panel||
        (key&&v->saved&&v->save_control)||(key&&v->gallery&&(v->gallery_filter_nav||v->gallery_action_focus))||v->drive_rename_open||v->cloud_account_open||v->cloud_inspect||
-       v->lan_ip_open||v->lan_detail_open||v->target||ui_update_sheet(v)||update_view()->phase==UPDATE_READY)return t;
+       v->lan_ip_open||v->lan_detail_open||v->target||ui_update_sheet(v)||update_ready_fence())return t;
     size_t row=hit>=0?(size_t)hit:SIZE_MAX;
     if(v->resting){
         if(key||hit!=UI_REST_ORDER_OPEN||v->rest_rockola||v->rest_volume_open||v->rest_seek_open||v->rest_order_phase||

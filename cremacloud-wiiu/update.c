@@ -5,6 +5,7 @@
 #include "update_manifest_key.h"
 #include "display_bytes.h"
 #include "update_transaction.h"
+#include "update_ready_record.h"
 #include "cream_paths.h"
 #include <coreinit/dynload.h>
 #include "localization.h"
@@ -58,6 +59,9 @@ static UpdateView view,worker_view;
 static UpdateOffer offer,worker_offer,recovery_current;
 static UpdateCatalog release_catalog,worker_catalog;
 static uint32_t release_catalog_sequence;
+static Metadata signed_catalog;
+static bool background_download,ready_screen,ready_prompt,ready_probe_pending,ready_probe_job,apply_authorized;
+static char ready_paths[2][448];
 static bool recovery_job,recovery_authorized;
 static atomic_bool recovery_ready;
 static char recovery_candidate[768];
@@ -573,8 +577,7 @@ static FeedReply fetch_feed(unsigned source)
     reply.ok=true;
     if(!reused){
         clear_feed_cache(feed);
-        if(http.etag[0]){feed->body=input;snprintf(feed->etag,sizeof(feed->etag),"%s",http.etag);}
-        else free(input.data);
+        feed->body=input;snprintf(feed->etag,sizeof(feed->etag),"%s",http.etag);
     }
     feed->last_error=retry?CC_TX_MANIFEST_RATE_LIMIT:0;
     cc_feed_finished(&feed->schedule,now,true,retry);return reply;
@@ -660,6 +663,12 @@ static void check_release(void)
     const unsigned selected=catalog_find(&worker_catalog,result==OFFER_CURRENT?CREAM_UPDATE_VERSION:worker_offer.version);
     if(!catalog_ok||!select_catalog(&worker_view,&worker_offer,&worker_catalog,selected)){
         worker_catalog.count=0;fail(cc_text(CC_TX_WII_U_RELEASE_LACKS_A_PACKAGE_WITH_PUB_0554));goto done;
+    }
+    if(!atomic_load(&canceled)){
+        const Metadata *verified=&update_feeds[chosen==&mirror?CC_FEED_MIRROR:CC_FEED_PRIMARY].body;
+        char *copy=verified->length?malloc(verified->length):NULL;
+        if(copy){memcpy(copy,verified->data,verified->length);free(signed_catalog.data);signed_catalog=(Metadata){.data=copy,.length=verified->length,.capacity=verified->length};}
+        else{free(signed_catalog.data);signed_catalog=(Metadata){0};}
     }
     if(!atomic_load(&canceled)&&worker_maintenance){
         migrate_recovery(&worker_catalog);
@@ -775,6 +784,78 @@ static bool verify_asset(FILE *source,FILE *destination,const UpdateOffer *updat
 #include "update_recovery_archive.inc"
 #include "update_retention.inc"
 
+/* The newest complete receipt wins structurally. Its file path is derived
+   from the loader, and its envelope must pass the pinned signature and
+   durable floor, followed by the actual WUHB SHA-256. */
+static bool ready_read_slot(unsigned slot,CcReadyRecord *record){
+    struct stat st;
+    if(!ready_paths[slot][0]||probe_path(ready_paths[slot],&st)!=0||!S_ISREG(st.st_mode)||
+       st.st_size<=0||(uint64_t)st.st_size>CC_MANIFEST_MAX_ENVELOPE+512u)return false;
+    FILE *f=fopen(ready_paths[slot],"rb");if(!f)return false;
+    bool ok=cc_ready_read(f,record);if(fclose(f)!=0)ok=false;if(!ok)cc_ready_free(record);return ok;
+}
+static int ready_latest(CcReadyRecord *record){
+    CcReadyRecord prior={0};int selected=-1;
+    for(unsigned i=0;i<2;i++){
+        CcReadyRecord candidate={0};
+        if(!ready_read_slot(i,&candidate))continue;
+        if(selected<0||candidate.generation>prior.generation){cc_ready_free(&prior);prior=candidate;selected=(int)i;}
+        else cc_ready_free(&candidate);
+    }
+    *record=prior;return selected;
+}
+static bool ready_save_verified(void){
+    if(!signed_catalog.data||!signed_catalog.length||!mount_path[0]||!running_app[0]||
+       worker_view.downgrade||!cc_policy_notice_version(worker_offer.version))return false;
+    CcReadyRecord prior={0};int slot=ready_latest(&prior);uint32_t generation=prior.generation;cc_ready_free(&prior);
+    if(generation==UINT32_MAX)return false;
+    unsigned dest=slot==0?1:0;
+    if(!ready_paths[dest][0])return false;
+    struct stat st;
+    if(probe_path(ready_paths[dest],&st)==0){if(!S_ISREG(st.st_mode))return false;}
+    else if(errno!=ENOENT)return false;
+    CcReadyRecord r={.generation=generation+1,.envelope=signed_catalog.data,.length=signed_catalog.length};
+    snprintf(r.base,sizeof(r.base),"%s",CREAM_UPDATE_VERSION);
+    snprintf(r.version,sizeof(r.version),"%s",worker_offer.version);
+    snprintf(r.target,sizeof(r.target),"%s",running_app+strlen(mount_path)+1);
+    FILE *f=fopen(ready_paths[dest],"wb");if(!f)return false;
+    bool ok=cc_ready_write(f,&r)&&flush_file(f);if(fclose(f)!=0)ok=false;
+    if(ok){CcReadyRecord check={0};ok=ready_read_slot(dest,&check)&&check.generation==r.generation&&
+        !strcmp(check.base,r.base)&&!strcmp(check.version,r.version)&&!strcmp(check.target,r.target)&&
+        check.length==r.length&&!memcmp(check.envelope,r.envelope,r.length);cc_ready_free(&check);}
+    return ok;
+}
+static void ready_resume(void){
+    CcReadyRecord r={0};CcManifest manifest={0};
+    if(ready_latest(&r)<0||strcmp(r.base,CREAM_UPDATE_VERSION)||
+       strcmp(r.target,running_app+strlen(mount_path)+1)||atomic_load(&canceled))goto done;
+    const CcManifestKey pinned={cc_update_key_spki,sizeof(cc_update_key_spki),cc_update_key_id};
+    if(!cc_manifest_open(r.envelope,r.length,&pinned,&manifest)||!manifest_wiiu_catalog(manifest.wiiu)||
+       cc_manifest_floor_check(&manifest_floor,&manifest)==CC_MANIFEST_FLOOR_STALE||!read_catalog(manifest.wiiu,&worker_catalog))goto done;
+    unsigned index=catalog_find(&worker_catalog,r.version);
+    if(!select_catalog(&worker_view,&worker_offer,&worker_catalog,index)||worker_view.phase!=UPDATE_AVAILABLE||worker_view.downgrade)goto done;
+    char folder[352],final[448];
+    if(!update_paths(folder,final,&worker_offer)||!apply_verify(final,&worker_offer)||atomic_load(&canceled)||
+       manifest_floor_accept(&manifest)!=CC_MANIFEST_FLOOR_OK)goto done;
+    (void)read_installed_notes(manifest.wiiu,worker_installed_notes,sizeof(worker_installed_notes));
+    recovery_current=(UpdateOffer){0};const cJSON *item;
+    cJSON_ArrayForEach(item,manifest.wiiu){UpdateOffer current;
+        if(release_asset(item,&current)&&!strcmp(current.version,CREAM_UPDATE_VERSION)){recovery_current=current;break;}}
+    free(signed_catalog.data);signed_catalog=(Metadata){.data=r.envelope,.length=r.length,.capacity=r.length};r.envelope=NULL;
+    snprintf(staged_app,sizeof(staged_app),"%s",final);
+    worker_view.phase=UPDATE_READY;worker_view.progress=100;worker_view.ready_persisted=true;
+    snprintf(worker_view.status,sizeof(worker_view.status),"%s",cc_text(CC_TX_STAGED_UPDATE_READY));
+done:
+    if(worker_view.phase!=UPDATE_READY){worker_view=(UpdateView){0};worker_offer=(UpdateOffer){0};worker_catalog.count=0;}
+    cc_manifest_close(&manifest);cc_ready_free(&r);
+}
+static void ready_verified(void){
+    worker_view.phase=UPDATE_READY;worker_view.progress=100;
+    const bool persisted=worker_view.downgrade||ready_save_verified();
+    worker_view.ready_persisted=persisted&&!worker_view.downgrade;
+    snprintf(worker_view.status,sizeof(worker_view.status),"%s",cc_text(persisted?CC_TX_STAGED_UPDATE_READY:CC_TX_UP_BG_RECEIPT_FAILED));
+}
+
 static void install_release(void)
 {
     char folder[352],final[448],temporary[448];
@@ -791,8 +872,7 @@ static void install_release(void)
             if(same)fclose(same);
             if(valid) {
                 snprintf(staged_app,sizeof(staged_app),"%s",final);
-                worker_view.phase=UPDATE_READY;worker_view.progress=100;
-                snprintf(worker_view.status,sizeof(worker_view.status),"%s",cc_text(CC_TX_STAGED_UPDATE_READY));
+                ready_verified();
                 return;
             }
         }
@@ -849,9 +929,7 @@ static void install_release(void)
                     }
                     if(copied) {
                         snprintf(staged_app,sizeof(staged_app),"%s",final);
-                        worker_view.phase=UPDATE_READY;
-                        worker_view.progress=100;
-                        snprintf(worker_view.status,sizeof(worker_view.status),"%s",cc_text(CC_TX_STAGED_UPDATE_READY));
+                        ready_verified();
                     } else {
                         unlink(final); /* Only the file reserved by this attempt. */
                         fail(cc_text(CC_TX_COULD_NOT_SAVE_THE_NEW_VERSION_PREVIOU_0676));
@@ -867,7 +945,7 @@ static void install_release(void)
 static void *run(void *unused)
 {
     (void)unused;
-    if(install_job)install_release();else check_release();
+    if(install_job)install_release();else if(ready_probe_job)ready_resume();else check_release();
     if(atomic_load(&canceled) && worker_view.phase!=UPDATE_READY) {
         worker_view.phase=install_job?UPDATE_AVAILABLE:UPDATE_IDLE;
         worker_view.failed_phase=UPDATE_IDLE;worker_view.progress=0;
@@ -957,6 +1035,7 @@ bool update_notice_visible(const CcUpdateNotice *notice){
         parse_installed_version(&installed)&&parse_version(notice->version,&parsed)&&compare_version(parsed,installed)>0;
 }
 bool update_notice_flag(const char *version,unsigned flag,bool enabled){
+    if(version&&update_ready_available()&&!strcmp(version,view.version))return flag==CC_UPDATE_NOTICE_READ;
     int index=cc_policy_notice_index(&policy,version);if(index<0||!(flag==CC_UPDATE_NOTICE_READ||flag==CC_UPDATE_NOTICE_DISMISSED))return false;
     CcUpdatePolicy next=policy;CcUpdateNotice *n=&next.notices[index];
     if(enabled)n->flags|=flag;else n->flags&=~flag;
@@ -966,6 +1045,7 @@ bool update_notice_flag(const char *version,unsigned flag,bool enabled){
     return ok;
 }
 bool update_notice_later(const char *version){
+    if(version&&update_ready_available()&&!strcmp(version,view.version))return true;
     int index=cc_policy_notice_index(&policy,version);if(index<0)return false;
     CcUpdatePolicy next=policy;next.notices[index].flags|=CC_UPDATE_NOTICE_READ;
     snprintf(next.snoozed,sizeof(next.snoozed),"%s",version);next.snooze_until=update_now()+3600;
@@ -974,6 +1054,7 @@ bool update_notice_later(const char *version){
     return true;
 }
 bool update_notice_select(const char *version){
+    if(version&&view.version[0]&&!strcmp(version,view.version)&&(update_ready_available()||update_background_active()))return true;
     Version installed,parsed;if(active||recovery_ready||view.phase==UPDATE_READY||!parse_installed_version(&installed)||
         !parse_version(version,&parsed)||compare_version(parsed,installed)<=0)return false;
     const unsigned index=catalog_find(&release_catalog,version);if(index>=release_catalog.count||!select_catalog(&view,&offer,&release_catalog,index))return false;
@@ -1021,6 +1102,14 @@ bool update_check(void){
     return false;
 }
 void update_startup_poll(bool network,bool quiet,uint64_t now){
+    if(ready_probe_pending&&!active&&quiet){
+        ready_probe_pending=false;
+        if((running_app[0]||loader_destination())&&apply_file(running_app)){
+            ready_probe_job=true;auto_job=true;
+            if(!launch(false)){ready_probe_job=false;auto_job=false;}
+            return;
+        }
+    }
     if(active||view.phase==UPDATE_READY||recovery_ready||boot_session.offer_pending||boot_session.visible_version[0]||
        !cc_policy_start(&boot_session,&policy,network,quiet,now))return;
     auto_job=true;
@@ -1079,7 +1168,7 @@ bool update_release_step(int direction)
     cc_policy_clear_offer(&boot_session);
     return true;
 }
-static bool install_selected(bool older_confirmed)
+static bool install_selected(bool older_confirmed,bool background)
 {
     if(view.phase!=UPDATE_AVAILABLE||active||recovery_ready||!offer.bytes||view.downgrade!=older_confirmed||
        view.release_count!=release_catalog.count)return false;
@@ -1096,10 +1185,23 @@ static bool install_selected(bool older_confirmed)
         snprintf(view.status,sizeof(view.status),"%s",cc_text(CC_TX_UPDATE_TARGET_UNAVAILABLE));
         return false;
     }
-    return launch(true);
+    apply_authorized=false;background_download=background&&!older_confirmed;ready_screen=!background_download;
+    if(launch(true))return true;
+    background_download=ready_screen=false;return false;
 }
-bool update_install(void){return install_selected(false);}
-bool update_install_older(void){return install_selected(true);}
+bool update_install(void){return install_selected(false,false);}
+bool update_install_background(void){return install_selected(false,true);}
+bool update_install_older(void){return install_selected(true,false);}
+bool update_background_active(void){return background_download&&active&&install_job;}
+bool update_ready_probe_active(void){return active&&ready_probe_job;}
+bool update_ready_available(void){return view.phase==UPDATE_READY&&!recovery_ready&&!view.downgrade;}
+bool update_ready_fence(void){return view.phase==UPDATE_READY&&(recovery_ready||ready_screen||!background_download);}
+bool update_ready_prompt_pending(void){return ready_prompt;}
+bool update_take_ready_prompt(bool quiet){if(!quiet||!ready_prompt||!update_ready_available())return false;ready_prompt=false;return true;}
+bool update_park_ready(void){if(!update_ready_available()||apply_authorized)return false;background_download=true;ready_screen=false;ready_prompt=false;return true;}
+void update_open_ready(void){if(update_ready_available()){ready_screen=true;ready_prompt=false;}}
+bool update_authorize_apply(void){if(active||view.phase!=UPDATE_READY)return false;apply_authorized=true;return true;}
+bool update_cancel_allowed(void){return active&&!atomic_load(&committing)&&!atomic_load(&finished);}
 bool update_recovery_available(void)
 {
     return boot_target[0]&&boot_backup[0]&&boot_marked;
@@ -1114,7 +1216,7 @@ bool update_recovery_prepare(void)
     if(!cc_update_backup_path(boot_backup)&&!cc_update_sibling_archive(boot_target,boot_backup,hidden,sizeof(hidden)))return false;
     int n=snprintf(recovery_candidate,sizeof(recovery_candidate),"%s/%s",mount_path,boot_backup);
     if(n<=0||n>=(int)sizeof(staged_app)||!apply_file(recovery_candidate))return false;
-    recovery_job=true;recovery_ready=false;recovery_authorized=false;
+    recovery_job=true;recovery_ready=false;recovery_authorized=false;apply_authorized=false;ready_screen=true;background_download=false;
     if(launch(false))return true;
     recovery_job=false;return false;
 }
@@ -1122,7 +1224,7 @@ bool update_is_recovery(void){return atomic_load(&recovery_ready);}
 void update_recovery_authorize(void){if(update_is_recovery()&&view.phase==UPDATE_READY)recovery_authorized=true;}
 void update_recovery_abort(void){
     if(!update_is_recovery()||active||view.phase!=UPDATE_READY)return;
-    recovery_authorized=false;atomic_store(&recovery_ready,false);staged_app[0]=0;
+    recovery_authorized=apply_authorized=false;atomic_store(&recovery_ready,false);staged_app[0]=0;
     offer=(UpdateOffer){0};view=(UpdateView){0};
 }
 bool update_cancel(void)
@@ -1137,6 +1239,18 @@ bool update_tick(void)
     if(!active)return false;
     if(atomic_load(&finished)) {
         pthread_join(thread,NULL);
+        if(ready_probe_job){
+            const bool interrupted=atomic_load(&canceled);
+            active=auto_job=ready_probe_job=false;
+            if(interrupted){ready_probe_pending=true;return false;}
+            if(worker_view.phase==UPDATE_READY){
+                view=worker_view;offer=worker_offer;release_catalog=worker_catalog;release_catalog_sequence=manifest_floor.sequence;
+                snprintf(installed_notes,sizeof(installed_notes),"%s",worker_installed_notes);
+                background_download=true;ready_screen=apply_authorized=false;ready_prompt=true;return true;
+            }
+            if(release_catalog.count&&release_catalog_sequence!=manifest_floor.sequence){release_catalog.count=0;release_catalog_sequence=0;view=(UpdateView){0};offer=(UpdateOffer){0};return true;}
+            return false;
+        }
         const bool background=auto_job,was_cancelled=atomic_load(&canceled);
         const bool check=!install_job&&!recovery_job;
         const bool check_ok=check&&!was_cancelled&&
@@ -1196,6 +1310,7 @@ bool update_tick(void)
                 }
             }else policy.checked=next.checked;
         }
+        if(install_job&&view.phase!=UPDATE_READY){background_download=ready_screen=false;}
         auto_job=false;
         return !background||check_ok||stale_catalog;
     }
@@ -1232,9 +1347,17 @@ void update_init(const char *mount)
     installed_notes[0]=worker_installed_notes[0]=0;
     view=(UpdateView){0};offer=(UpdateOffer){0};mount_path[0]=0;running_app[0]=staged_app[0]=0;
     release_catalog.count=worker_catalog.count=0;release_catalog_sequence=0;
+    free(signed_catalog.data);signed_catalog=(Metadata){0};
+    background_download=ready_screen=ready_prompt=ready_probe_pending=ready_probe_job=apply_authorized=false;
     result_path[0]=0;
     if(mount && strlen(mount)<sizeof(mount_path))snprintf(mount_path,sizeof(mount_path),"%s",mount);
     manifest_floor_load(mount_path);
+    for(unsigned i=0;i<2;i++){
+        ready_paths[i][0]=0;
+        if(mount_path[0]){int n=snprintf(ready_paths[i],sizeof(ready_paths[i]),"%s" CREAM_CONFIG_DIR "/update-ready-%u.cfg",mount_path,i);
+            if(n<=0||n>=(int)sizeof(ready_paths[i]))ready_paths[i][0]=0;
+            else if(apply_file(ready_paths[i]))ready_probe_pending=true;}
+    }
     if(mount_path[0]) {
         int n=snprintf(result_path,sizeof(result_path),"%s" CREAM_CONFIG_DIR "/update-result.txt",mount_path);
         if(n<=0||n>=(int)sizeof(result_path))result_path[0]=0;
@@ -1301,7 +1424,7 @@ void update_shutdown(void)
         if(!atomic_load(&committing))atomic_store(&canceled,true);
         pthread_join(thread,NULL);active=false;
     }
-    clear_metadata_cache();
+    clear_metadata_cache();free(signed_catalog.data);signed_catalog=(Metadata){0};
 }
 
 
@@ -1388,7 +1511,7 @@ bool update_enable_legacy_backup(void){
 static int apply_staged_update(void)
 {
     retention_anchor[0]=0;
-    if(view.phase!=UPDATE_READY||!staged_app[0]||!running_app[0]||(recovery_ready&&!recovery_authorized))
+    if(!apply_authorized||view.phase!=UPDATE_READY||!staged_app[0]||!running_app[0]||(recovery_ready&&!recovery_authorized))
         return CC_UPDATE_APPLY_NOT_STAGED;
     /* The content bundle is held open by Aroma, not just by our own FILEs.
      * Only call after audio, UI, and all media workers have been destroyed.

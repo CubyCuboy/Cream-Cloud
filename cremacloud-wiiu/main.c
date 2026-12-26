@@ -1191,7 +1191,7 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
              * selected notes equivalents of L/R. Keep 2 for diagnostics
              * when there is only the installed note card; preserve READY's
              * restart and every other screen's normal X/Y mappings. */
-            const bool update_keys=ui_update_sheet(layout)&&!layout->update_layer&&update_view()->phase!=UPDATE_READY;
+            const bool update_keys=ui_update_sheet(layout)&&!layout->update_layer&&!update_ready_fence();
             const bool gallery_keys=layout->gallery&&layout->gallery_full&&!layout->queue_open&&!layout->offer_open&&!layout->settings_open&&
                 !layout->alerts_modal&&!layout->drop_plan&&!layout->delete_dialog&&layout->transfer.page==TRANSFER_NONE;
             /* On the dedicated IP keypad 1 erases and 2 submits; no
@@ -1493,25 +1493,38 @@ static void remove_transfer_issue_raw(unsigned index)
 static bool remove_transfer_issue(unsigned index){
     if(index>=view.issue_count)return false;
     const TransferIssue *e=&view.issues[index];
+    if(e->notice_kind==NC_UPDATE&&update_ready_available()&&!strcmp(e->update_version,update_view()->version))return false;
     if(e->notice_kind==NC_UPDATE&&!update_notice_flag(e->update_version,CC_UPDATE_NOTICE_DISMISSED,true))return false;
     remove_transfer_issue_raw(index);return true;
 }
 static bool update_notice_sync(void){
     const CcUpdatePolicy *p=update_policy();bool changed=false;
+    const bool ready=update_ready_available();const char *version=update_view()->version;bool ready_found=false;
     for(unsigned j=view.issue_count;j--;){TransferIssue *e=&view.issues[j];if(e->notice_kind!=NC_UPDATE)continue;
         int i=cc_policy_notice_index(p,e->update_version);
-        if(i<0||!update_notice_visible(p->notices+i)){remove_transfer_issue_raw(j);changed=true;}
+        const bool exact_ready=ready&&!strcmp(version,e->update_version);
+        if(exact_ready){
+            ready_found=true;const char *title=cc_source(CC_TX_UP_BG_READY);
+            if(strcmp(e->title,title)){snprintf(e->title,sizeof(e->title),"%s",title);e->read=false;changed=true;}
+            const char *message=update_view()->ready_persisted?version:cc_source(CC_TX_UP_BG_RECEIPT_FAILED);
+            if(strncmp(e->message,message,sizeof(e->message)-1)){snprintf(e->message,sizeof(e->message),"%s",message);changed=true;}
+        }else if(i<0||!update_notice_visible(p->notices+i)){remove_transfer_issue_raw(j);changed=true;}
         else{bool read=(p->notices[i].flags&CC_UPDATE_NOTICE_READ)!=0;if(e->read!=read){e->read=read;changed=true;}}
     }
     for(unsigned i=0;i<p->notice_count;i++){
-        const CcUpdateNotice *n=p->notices+i;if(!update_notice_visible(n))continue;bool found=false;
+        const CcUpdateNotice *n=p->notices+i;if(!update_notice_visible(n)||(ready&&!strcmp(version,n->version)))continue;bool found=false;
         for(unsigned j=0;j<view.issue_count;j++)if(view.issues[j].notice_kind==NC_UPDATE&&!strcmp(view.issues[j].update_version,n->version)){found=true;break;}
         if(found)continue;TransferIssue *e=issue_insert();e->direction=ISSUE_GENERAL;e->notice_kind=NC_UPDATE;e->read=(n->flags&CC_UPDATE_NOTICE_READ)!=0;
         snprintf(e->update_version,sizeof(e->update_version),"%s",n->version);
         snprintf(e->title,sizeof(e->title),"%s",cc_source(CC_TX_UP_NEW_TITLE));snprintf(e->message,sizeof(e->message),"%s",n->version);changed=true;
-        /* A manual/background check records here regardless of popup preference.
-           The separate startup offer or new in-session toast owns transient presentation. */
-    }return changed;
+    }
+    if(ready&&!ready_found){
+        TransferIssue *e=issue_insert();e->direction=ISSUE_GENERAL;e->notice_kind=NC_UPDATE;
+        snprintf(e->update_version,sizeof(e->update_version),"%s",version);
+        snprintf(e->title,sizeof(e->title),"%s",cc_source(CC_TX_UP_BG_READY));
+        snprintf(e->message,sizeof(e->message),"%s",update_view()->ready_persisted?version:cc_source(CC_TX_UP_BG_RECEIPT_FAILED));changed=true;
+    }
+    return changed;
 }
 static LanServer visible_target;
 static QueueView queue_view;
@@ -2724,10 +2737,14 @@ static bool update_staging(UpdatePhase phase)
 static bool update_input(int hit,uint32_t buttons,bool *network,bool *ac,bool other_work)
 {
     const UpdatePhase phase=update_view()->phase;
-    if(phase==UPDATE_READY){
+    if(update_ready_fence()){
         /* A focused controller action or the explicit on-screen return target;
            ignore B/X, stale confirmation actions and all navigation. */
         if(update_exit_requested)return false;
+        if(!update_is_recovery()&&(hit==UI_UPDATE_LATER||(buttons&VPAD_BUTTON_B))&&update_park_ready()){
+            view.settings_page=0;view.settings_selected=UI_UPDATE_SETTINGS_TILE;view.settings_notice[0]=0;
+            view.update_confirm=view.update_notes_full=false;audio_play(SOUND_BACK);return true;
+        }
         view.update_notes_full=view.update_confirm=false;
         if(hit==UI_NONE && (buttons&VPAD_BUTTON_A))hit=UI_UPDATE_EXIT;
         else if(hit==UI_NONE && (buttons&VPAD_BUTTON_X)&&update_restart_supported())hit=UI_UPDATE_RESTART;
@@ -2803,6 +2820,9 @@ static bool update_input(int hit,uint32_t buttons,bool *network,bool *ac,bool ot
             view.update_confirm=false;
             view.settings_selected=0;
             audio_play(SOUND_BACK);
+        } else if(waiting&&update_background_active()){
+            view.settings_page=0;view.settings_selected=UI_UPDATE_SETTINGS_TILE;view.settings_notice[0]=0;
+            audio_play(SOUND_BACK);
         } else if(waiting) {
             if(safe_cancel && update_cancel()) {
                 snprintf(view.settings_notice,sizeof(view.settings_notice),cc_text(CC_TX_CANCELING_0252));
@@ -2820,7 +2840,9 @@ static bool update_input(int hit,uint32_t buttons,bool *network,bool *ac,bool ot
     }
     if(view.update_confirm) {
         if(buttons&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT)) {
-            view.settings_selected=(buttons&VPAD_BUTTON_RIGHT)?1:0;
+            const unsigned count=update_view()->downgrade?2u:3u;
+            if(buttons&VPAD_BUTTON_RIGHT){if(view.settings_selected+1<count)++view.settings_selected;}
+            else if(view.settings_selected)--view.settings_selected;
             audio_play(SOUND_MOVE);
         }
     }
@@ -2843,6 +2865,11 @@ static bool update_input(int hit,uint32_t buttons,bool *network,bool *ac,bool ot
                 *network?cc_text(CC_TX_COULD_NOT_START_SEARCH_0683):cc_text(CC_TX_OFFLINE_CHECK_THE_WII_U_CONNECTION_AND_0965));
             audio_play(SOUND_ERROR);
         } else audio_play(SOUND_START);
+    } else if(hit==UI_UPDATE_DOWNLOAD_BG && phase==UPDATE_AVAILABLE && view.update_confirm&&!update_view()->downgrade){
+        view.update_confirm=false;view.settings_selected=0;view.settings_notice[0]=0;
+        if(update_install_background()){
+            home_menu_protect();view.settings_page=0;view.settings_selected=UI_UPDATE_SETTINGS_TILE;audio_play(SOUND_START);
+        }else{snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(CC_TX_COULD_NOT_PREPARE_THE_DOWNLOAD_CHECK_T_0695));audio_play(SOUND_ERROR);}
     } else if(hit==UI_UPDATE_INSTALL && phase==UPDATE_AVAILABLE) {
         view.settings_notice[0]=0;
         if(!view.update_confirm) {
@@ -2868,6 +2895,7 @@ static bool update_input(int hit,uint32_t buttons,bool *network,bool *ac,bool ot
             /* Finish all content consumers, then attempt the verified rename.
              * The only optional relaunch is an explicit request via the documented
              * Aroma API after a successful transaction and all consumers stop. */
+            if(!update_authorize_apply())return false;
             audio_play(SOUND_ACCEPT);
             if(update_is_recovery())update_recovery_authorize();
             update_restart_requested=hit==UI_UPDATE_RESTART&&update_restart_supported();
@@ -3052,7 +3080,12 @@ int main(int argc, char **argv)
                 }
                 update_cue_bucket=bucket;
             }else if(phase!=UPDATE_DOWNLOADING)update_cue_bucket=0;
-            if(watching)dirty=true;
+            if(watching||update_background_active()||update_ready_available()||
+               update_staging(update_previous))dirty=true;
+            if(phase==UPDATE_READY&&update_previous!=UPDATE_READY&&update_ready_available()&&!update_ready_fence()&&!update_ready_prompt_pending()&&update_notification_popups()){
+                transfer_toast(ISSUE_GENERAL,cc_source(CC_TX_UP_BG_READY));
+                snprintf(view.toast_message,sizeof(view.toast_message),"%s",update_view()->version);audio_play(SOUND_SUCCESS);
+            }
             if(phase!=update_previous)cc_runtime_event(CC_LOG_UPDATE,phase);
             update_previous=phase;
         }
@@ -3537,7 +3570,7 @@ int main(int argc, char **argv)
         else if(!gamepad_seen||scroll_now-gamepad_seen>=REST_INPUT_STALE_MS)gamepad_note_held=gamepad_slider_held=gamepad_visual_held=0;
         /* Wizard and terminal updater intercept the normal controller-selection
            block; still update physical display source before they can return. */
-        if(view.setup.active||update_view()->phase==UPDATE_READY||view.update_layer){
+        if(view.setup.active||update_ready_fence()||view.update_layer){
             if(pad_sample&&(pad.trigger||pad.tpNormal.touched||(view.setup.active&&
                 (pad.leftStick.x>.58f||pad.leftStick.x<-.58f||pad.leftStick.y>.58f||pad.leftStick.y<-.58f))))controller_select(CC_PAD_GAMEPAD,-1);
             else if(ir.clicked&&external_pointer_channel>=0)controller_select(CC_PAD_REMOTE,external_pointer_channel);
@@ -3552,7 +3585,8 @@ int main(int argc, char **argv)
         else if(view.update_notes_full)gamepad_notes_hold_fenced=true;
 #include "setup_input.inc"
 #include "update_startup_input.inc"
-        if(update_view()->phase==UPDATE_READY){
+        if(!update_ready_fence())update_ready_presented=false;
+        if(update_ready_fence()){
             /* Intercept input BEFORE the notch, notifications, rest mode, rail,
                swipe recognizer and global shortcuts. Background work still ticks. */
             const bool down=pad_sample && pad.tpNormal.touched!=0;
@@ -3569,22 +3603,24 @@ int main(int argc, char **argv)
             if(!first && !update_exit_requested){
                 if(a&VPAD_BUTTON_A)requested=UI_UPDATE_EXIT;
                 else if((a&VPAD_BUTTON_X)&&update_restart_supported())requested=UI_UPDATE_RESTART;
-                else if((a&VPAD_BUTTON_B)&&update_is_recovery())requested=UI_UPDATE_CANCEL;
+                else if((a&VPAD_BUTTON_B)&&(update_is_recovery()||update_ready_available()))requested=update_is_recovery()?UI_UPDATE_CANCEL:UI_UPDATE_LATER;
                 if(graphics && ir.visible && ir.clicked && !ir.grab_block){
                     const int point=ui_touch(ir.x,ir.y,&view);
-                    if(point==UI_UPDATE_EXIT||point==UI_UPDATE_RESTART||(point==UI_UPDATE_CANCEL&&update_is_recovery()))requested=point;
+                    if(point==UI_UPDATE_EXIT||point==UI_UPDATE_RESTART||point==UI_UPDATE_LATER||(point==UI_UPDATE_CANCEL&&update_is_recovery()))requested=point;
                 }
                 if(graphics && down && !update_ready_touch && ui_touch_enabled()){
                     VPADTouchData point={0};
                     VPADGetTPCalibratedPointEx(VPAD_CHAN_0,VPAD_TP_854X480,&point,&pad.tpNormal);
                     const int chosen=ui_touch(point.x,point.y,&view);
-                    if(chosen==UI_UPDATE_EXIT||chosen==UI_UPDATE_RESTART||(chosen==UI_UPDATE_CANCEL&&update_is_recovery()))requested=chosen;
+                    if(chosen==UI_UPDATE_EXIT||chosen==UI_UPDATE_RESTART||chosen==UI_UPDATE_LATER||(chosen==UI_UPDATE_CANCEL&&update_is_recovery()))requested=chosen;
                 }
             }
             if(pad_sample)update_ready_touch=down;
             view.controller_pointer=ir;
             if(requested==UI_UPDATE_CANCEL&&update_is_recovery()){
                 update_recovery_abort();update_ready_presented=false;dirty=true;audio_play(SOUND_BACK);
+            }else if(requested==UI_UPDATE_LATER){
+                dirty|=update_input(requested,0,&network,&ac,false);update_ready_presented=false;
             }else if(requested==UI_UPDATE_EXIT||requested==UI_UPDATE_RESTART){
                 const bool busy=drive_view()->busy || lan_transfer_active() || send_queue_busy() ||
                     file_browser_view()->loading || saves_background_busy() || audio_picker_busy();
@@ -6782,7 +6818,7 @@ concentration_dispatch:
             if(view.dock_transfer>=count){view.dock_transfer=count?count-1:0;view.dock_transfer_focus=-1;}
             const uint64_t current_transfer=ui_dock_transfer_key(&view);
             /* Never apply a stale row action after another transfer completes. */
-            if(current_transfer!=view.dock_transfer_key && (hit==UI_DOCK_TRANSFER_PAUSE||hit==UI_DOCK_TRANSFER_CANCEL||hit==UI_DOCK_TRANSFER_PRIORITY||(buttons&VPAD_BUTTON_A))){
+            if(current_transfer!=view.dock_transfer_key && (hit==UI_DOCK_TRANSFER_PAUSE||hit==UI_DOCK_TRANSFER_CANCEL||hit==UI_DOCK_TRANSFER_PRIORITY||hit==UI_DOCK_UPDATE_NOTES||hit==UI_DOCK_UPDATE_OPEN||(buttons&VPAD_BUTTON_A))){
                 hit=UI_NONE;buttons&=~VPAD_BUTTON_A;view.dock_transfer_focus=-1;dirty=true;
             }
             if(hit>=0&&(size_t)hit<count){view.dock_transfer=(size_t)hit;view.dock_transfer_focus=-1;}
@@ -6794,6 +6830,14 @@ concentration_dispatch:
             if((buttons&VPAD_BUTTON_A)&&view.dock_transfer_focus>=0)hit=ui_dock_transfer_action(&view,view.dock_transfer_focus);
             if(hit==UI_DOCK_TRANSFER_PAUSE||hit==UI_DOCK_TRANSFER_CANCEL||hit==UI_DOCK_TRANSFER_PRIORITY)
                 audio_play(ui_dock_transfer_control(&view,hit)?SOUND_ACCEPT:SOUND_ERROR);
+            if((hit==UI_DOCK_UPDATE_NOTES||hit==UI_DOCK_UPDATE_OPEN)&&(view.dock_transfer_key>>60)==6u&&
+               (update_background_active()||update_ready_available())){
+                view.queue_open=false;open_section(UI_SETTINGS);view.settings_open=true;view.settings_page=UI_UPDATE_PAGE;
+                view.update_confirm=view.update_notes_current=view.update_notes_from_offer=false;
+                view.update_notes_full=hit==UI_DOCK_UPDATE_NOTES;view.update_scroll=0;view.settings_notice[0]=0;
+                if(hit==UI_DOCK_UPDATE_OPEN)update_open_ready();
+                audio_play(SOUND_OPEN);dirty=true;
+            }
             if(hit==UI_DOCK_PIN_ROW0)ui_toggle_transfer_pin(&view,(int)(view.dock_transfer<2?view.dock_transfer:1));
             if(hit==UI_BACK||(buttons&VPAD_BUTTON_B)){view.queue_open=false;view.dock_transfer_focus=-1;}
             dirty=dirty||hit!=UI_NONE||buttons;

@@ -11,14 +11,14 @@ typedef struct {
     UpdatePhase phase,failed_phase; /* Exact worker phase for terminal errors. */
     unsigned progress,received_bytes,expected_bytes,elapsed_seconds;
     unsigned release_count,release_index;
-    bool downgrade;
+    bool downgrade,ready_persisted;
     char version[32],notes[16384],status[192],filename[96];
 } UpdateView;
 /* A selected alternate verified release owns its own notes; checking must
  * not expose stale release metadata and the installed version stays one card. */
 static inline bool update_has_selected_notes(const UpdateView *v){
     return v->version[0] && v->phase!=UPDATE_IDLE &&
-        v->phase!=UPDATE_CHECKING && v->phase!=UPDATE_CURRENT && v->phase!=UPDATE_READY;
+        v->phase!=UPDATE_CHECKING && v->phase!=UPDATE_CURRENT;
 }
 /* Calls are made by the UI thread, after curl_global_init for check/install. */
 const UpdateView *update_view(void);
@@ -28,6 +28,17 @@ bool update_restart_supported(void);
 bool update_restart_after_apply(int result);
 bool update_check(void);
 bool update_install(void);
+bool update_install_background(void);
+bool update_background_active(void);
+bool update_ready_fence(void);
+bool update_ready_available(void);
+bool update_ready_probe_active(void);
+bool update_take_ready_prompt(bool quiet);
+bool update_ready_prompt_pending(void);
+bool update_park_ready(void);
+void update_open_ready(void);
+bool update_authorize_apply(void);
+bool update_cancel_allowed(void);
 /* Only the distinct, explicit older-version confirmation may call this. */
 bool update_install_older(void);
 /* Browse the verified catalogue in descending version order; never downloads. */
