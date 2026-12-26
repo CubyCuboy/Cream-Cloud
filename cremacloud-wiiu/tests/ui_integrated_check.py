@@ -371,7 +371,7 @@ assert(disjoint(controller_option_rect(CONTROL_POWER_SETTINGS),controller_option
     solid_style=MATERIAL_MUSICA;
     assert(ui_settings_move(1,APPEARANCE_SERIGRAFIA,0,1)==APPEARANCE_MUSIC_CUSTOM&&ui_settings_move(1,APPEARANCE_MUSICA,0,1)==APPEARANCE_MUSIC_CUSTOM);
     assert(ui_settings_move(1,APPEARANCE_MUSIC_CUSTOM,0,1)==APPEARANCE_DARK&&ui_settings_move(1,APPEARANCE_DARK,0,-1)==APPEARANCE_MUSIC_CUSTOM);
-    assert(ui_settings_move(1,APPEARANCE_PACKAGE_SCROLL,0,1)==APPEARANCE_PACKAGE_SCROLL&&ui_settings_move(1,APPEARANCE_PACKAGE_SCROLL,0,-1)==APPEARANCE_DRAWER);
+    assert(ui_settings_move(1,APPEARANCE_PACKAGE_SCROLL,0,1)==APPEARANCE_WALLPAPER_INTENSITY&&ui_settings_move(1,APPEARANCE_PACKAGE_SCROLL,0,-1)==APPEARANCE_DRAWER);
     assert(ui_settings_move(1,APPEARANCE_DARK,-1,0)==APPEARANCE_DARK&&ui_settings_move(1,APPEARANCE_DRAWER,0,1)==APPEARANCE_PACKAGE_SCROLL);
     solid_style=MATERIAL_AERO;
     assert(disjoint(appearance_style,appearance_enamel)&&disjoint(appearance_aero,appearance_enamel));
@@ -409,7 +409,7 @@ assert(disjoint(controller_option_rect(CONTROL_POWER_SETTINGS),controller_option
         if(pages[p]==0)assert(seen[UI_HELP_SETTINGS_TILE]);
         for(unsigned k=0;k<counts[p];++k){
             if(pages[p]==0){assert(seen[proto_settings_order[k]]);continue;}
-            if(pages[p]==1&&!appearance_choice_enabled(solid_style,k)){assert(!seen[k]);continue;}
+            if(pages[p]==1&&!appearance_choice_focusable(solid_style,k)){assert(!seen[k]);continue;}
             assert(seen[k]);
         }
     }
@@ -419,7 +419,11 @@ assert(disjoint(controller_option_rect(CONTROL_POWER_SETTINGS),controller_option
             const size_t dest[]={ui_settings_move(1,k,-1,0),ui_settings_move(1,k,1,0),ui_settings_move(1,k,0,-1),ui_settings_move(1,k,0,1)};
             for(unsigned j=0;j<4;j++){assert(dest[j]<APPEARANCE_END);seen[dest[j]]=true;}
         }
-        for(unsigned k=0;k<APPEARANCE_END;k++)assert(seen[k]==appearance_choice_enabled(m,k));
+        for(unsigned k=0;k<APPEARANCE_END;k++)assert(seen[k]==appearance_choice_focusable(m,k));
+        assert(ui_settings_move(1,APPEARANCE_PATTERN_FIRST-1,0,1)==APPEARANCE_PATTERN_INTENSITY);
+        size_t last=APPEARANCE_PATTERN_FIRST+PANEL_PATTERN_COUNT-1;
+        assert(seen[last]&&!appearance_choice_enabled(m,last));
+        assert(ui_settings_move(1,last,0,-1)==last-3);
     }
     solid_style=MATERIAL_AERO;
     for(unsigned n=0;n<PROTO_SAVE_SLOTS;++n) {

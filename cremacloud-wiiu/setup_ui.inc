@@ -453,11 +453,11 @@ static void setup_footer(const SetupWizard *w,const Palette *p){
         Rect r=setup_box(w,i);
         if(primary){
             material_control(r,focus?p->text:p->primary,p->primary,p->primary,w->prefs.solid,(p->base>>24)<128,focus);
-            draw_pad_button_as(r.x+12,r.y+18,w->step==SETUP_REVIEW?PAD_A:PAD_RIGHT,(PadColors){p->panel,p->surface,p->text},cc_controller_button_style(render_pad_kind,(ControllerStyle)w->prefs.button_style));
+            draw_pad_button_as(r.x+12,r.y+18,w->step==SETUP_REVIEW?PAD_A:render_wiimote?PAD_PLUS:PAD_R,(PadColors){p->panel,p->surface,p->text},cc_controller_button_style(render_pad_kind,(ControllerStyle)w->prefs.button_style));
             setup_copy((Rect){r.x+45,r.y+4,r.w-57,r.h-8},2,p->base,setup_text(w,id),true);
         }else{
             setup_outline(r,p,focus,w->prefs.solid);
-            draw_pad_button_as(r.x+9,r.y+18,prev?PAD_LEFT:PAD_B,(PadColors){p->surface,p->primary,p->text},cc_controller_button_style(render_pad_kind,(ControllerStyle)w->prefs.button_style));
+            draw_pad_button_as(r.x+9,r.y+18,prev?(render_wiimote?PAD_MINUS:PAD_L):PAD_B,(PadColors){p->surface,p->primary,p->text},cc_controller_button_style(render_pad_kind,(ControllerStyle)w->prefs.button_style));
             setup_copy((Rect){r.x+40,r.y+4,r.w-49,r.h-8},2,p->text,setup_text(w,id),true);
         }
     }
@@ -514,6 +514,7 @@ static void draw_setup(const UiView *v){
             if(!setup_appearance_enabled(w,i)&&i!=7){
                 if(i==SETUP_WALLPAPER_INTENSITY||i==SETUP_PATTERN_INTENSITY)shared_package_decoration(r,p,appearance_package_decoration(o->solid,i==SETUP_PATTERN_INTENSITY),(CcLanguageMode)o->lang);
                 else shared_locked_tile(r,p,appearance_material_palette(o->theme,o->dark!=0,MATERIAL_SOLID),i<SETUP_PATTERN_FIRST?i-SETUP_WALLPAPER_FIRST:i-SETUP_PATTERN_FIRST,i>=SETUP_PATTERN_FIRST,(CcLanguageMode)o->lang);
+                if(focus&&setup_appearance_focusable(w,i))focus_line(r);
             }else if(i==SETUP_WALLPAPER_INTENSITY||i==SETUP_PATTERN_INTENSITY)
                 shared_decor_intensity(r,p,focus,i==SETUP_PATTERN_INTENSITY,i==SETUP_PATTERN_INTENSITY?o->pattern_intensity:o->wallpaper_intensity,(CcLanguageMode)o->lang);
             else if(i<10)shared_appearance_choice(r,p,focus,i-7,o,(CcLanguageMode)o->lang);

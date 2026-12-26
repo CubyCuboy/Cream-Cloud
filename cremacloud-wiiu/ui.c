@@ -731,6 +731,17 @@ bool ui_select_appearance_choice(const char *mount,size_t choice)
     return false;
 }
 
+const char *ui_appearance_locked_hint(size_t choice)
+{
+    if(appearance_choice_enabled(solid_style,choice))return NULL;
+    if(choice>=APPEARANCE_WALLPAPER_FIRST&&choice<APPEARANCE_PATTERN_FIRST)
+        return cc_text(CC_TX_PACKAGE_WALLPAPER_LOCKED);
+    if(choice==APPEARANCE_WALLPAPER_INTENSITY)return cc_text(CC_TX_PACKAGE_WALLPAPER_LOCKED);
+    if((choice>=APPEARANCE_PATTERN_FIRST&&choice<APPEARANCE_WALLPAPER_INTENSITY)||choice==APPEARANCE_PATTERN_INTENSITY)
+        return cc_text(CC_TX_PACKAGE_PATTERN_LOCKED);
+    return NULL;
+}
+
 static bool ui_set_tv_resolution(const char *mount,unsigned next);
 SetupOptions ui_setup_current(bool privacy,bool live){
     return (SetupOptions){(unsigned)cc_language_mode(),preferred_theme,preferred_dark,compact_drawer,solid_style,privacy,live,control_prefs.hover,(notch_options&NOTCH_REDUCE_MOTION)!=0,(unsigned)control_prefs.style,(notch_options&NOTCH_QUIET_BELL)!=0,control_prefs,true,save_grid_mode,clock_mode,ui_tv_height()<=480?0:ui_tv_height()<=720?1:2,true,current_wallpaper,current_pattern,drive_timezone(),current_wallpaper_intensity,current_pattern_intensity,music_theme};
@@ -2467,6 +2478,7 @@ static const Rect settings_help={558,84,280,46};
 static const Rect credit_prev={182,342,156,38},credit_next={348,342,156,38},credit_qr={685,174,138,138};
 
 #include "setup_layout.h"
+unsigned ui_setup_move(const SetupWizard *w,int dx,int dy){return setup_move_focus(w,dx,dy);}
 enum { CACHE_DOC_H=204,CACHE_DOC_TOP=186,CACHE_ROW_H=60,CACHE_ROW_PITCH=68,
        CACHE_DOC_RANGE=4*CACHE_ROW_PITCH+CACHE_ROW_H-CACHE_DOC_H, CONNECTION_DOC_TOP=221,CONNECTION_DOC_H=200,CONNECTION_DOC_RANGE=646-CONNECTION_DOC_H };
 static Rect cache_list_card(unsigned row){return (Rect){180,CACHE_DOC_TOP+(int)row*CACHE_ROW_PITCH,634,CACHE_ROW_H};}
@@ -2760,7 +2772,7 @@ size_t ui_settings_move(unsigned page,size_t current,int dx,int dy)
         return current;
     }
     if(page!=1)return current;
-    if(!appearance_choice_enabled(solid_style,current))return appearance_music(solid_style)?APPEARANCE_DARK:APPEARANCE_DRAWER;
+    if(!appearance_choice_focusable(solid_style,current))return appearance_music(solid_style)?APPEARANCE_DARK:APPEARANCE_DRAWER;
     if(current>=1 && current<=THEME_COUNT) {
         if(dy<0&&current>3)return current-3;
         if(dy>0&&current+3<=THEME_COUNT)return current+3;
@@ -2783,7 +2795,7 @@ size_t ui_settings_move(unsigned page,size_t current,int dx,int dy)
         if(dy<0)return APPEARANCE_MUSICA;if(dy>0)return APPEARANCE_DARK;
     } else if(current==APPEARANCE_PACKAGE_SCROLL){
         if(dy<0)return APPEARANCE_DRAWER;
-        if(dy>0)return appearance_wallpaper_locked(solid_style)?current:APPEARANCE_WALLPAPER_INTENSITY;
+        if(dy>0)return APPEARANCE_WALLPAPER_INTENSITY;
     } else if(current==APPEARANCE_LIGHT || current==APPEARANCE_DARK) {
         if(dy<0)return appearance_music(solid_style)?APPEARANCE_MUSIC_CUSTOM:(current==APPEARANCE_LIGHT?APPEARANCE_SERIGRAFIA:APPEARANCE_MUSICA);
         if(dy>0)return current==APPEARANCE_LIGHT?0:APPEARANCE_SAVE_GRID;
@@ -2808,7 +2820,7 @@ size_t ui_settings_move(unsigned page,size_t current,int dx,int dy)
         if(dy<0)return i<3?APPEARANCE_WALLPAPER_INTENSITY:current-3;
         if(dy>0){unsigned target=i+3;if(target<WALLPAPER_COUNT)return APPEARANCE_WALLPAPER_FIRST+target;
             if(i/3<(WALLPAPER_COUNT-1)/3)return APPEARANCE_PATTERN_FIRST-1;
-            return appearance_patterns_locked(solid_style)?current:APPEARANCE_PATTERN_INTENSITY;}
+            return APPEARANCE_PATTERN_INTENSITY;}
         if(dx<0 && i%3)return current-1;
         if(dx>0 && i%3!=2 && i+1<WALLPAPER_COUNT)return current+1;
     }else if(current>=APPEARANCE_PATTERN_FIRST && current<APPEARANCE_WALLPAPER_INTENSITY){
@@ -9075,14 +9087,21 @@ static void draw_settings(const UiView *view)
                 const bool locked=pattern?appearance_patterns_locked(solid_style):appearance_wallpaper_locked(solid_style);
                 if(pattern){appearance_heading(app_pattern_heading_for_material(solid_style)-appearance_pos,CC_TX_PANEL_PATTERN_SECTION);intensity=app_display(app_intensity_card_material(true,solid_style),appearance_pos);}
                 if(settings_document_visible(intensity,APP_DOC_TOP,APP_DOC_HEIGHT)){
-                    if(locked)shared_package_decoration(pane_rect(pane_wide,intensity),wall_palette,appearance_package_decoration(solid_style,pattern!=0),cc_language_mode());
+                    if(locked){
+                        Rect drawn=pane_rect(pane_wide,intensity);
+                        shared_package_decoration(drawn,wall_palette,appearance_package_decoration(solid_style,pattern!=0),cc_language_mode());
+                        if(view->settings_selected==(pattern?APPEARANCE_PATTERN_INTENSITY:APPEARANCE_WALLPAPER_INTENSITY))focus_line(drawn);
+                    }
                     else shared_decor_intensity(pane_rect(pane_wide,intensity),wall_palette,view->settings_selected==(pattern?APPEARANCE_PATTERN_INTENSITY:APPEARANCE_WALLPAPER_INTENSITY),pattern!=0,pattern?current_pattern_intensity:current_wallpaper_intensity,cc_language_mode());
                 }
                 for(unsigned i=0;i<(pattern?PANEL_PATTERN_COUNT:WALLPAPER_COUNT);i++){
                     Rect tile=app_display(pattern?app_pattern_card_material(i,solid_style):app_wallpaper_card_material(i,solid_style),appearance_pos);
                     if(!settings_document_visible(tile,APP_DOC_TOP,APP_DOC_HEIGHT))continue;
                     Rect drawn=pane_rect(pane_wide,tile);
-                    if(locked)shared_locked_tile(drawn,wall_palette,underlying,i,pattern!=0,cc_language_mode());
+                    if(locked){
+                        shared_locked_tile(drawn,wall_palette,underlying,i,pattern!=0,cc_language_mode());
+                        if(view->settings_selected==(pattern?APPEARANCE_PATTERN_FIRST:APPEARANCE_WALLPAPER_FIRST)+i)focus_line(drawn);
+                    }
                     else if(pattern)shared_pattern_tile(drawn,wall_palette,solid_style,i,i==current_pattern,view->settings_selected==APPEARANCE_PATTERN_FIRST+i,cc_language_mode());
                     else shared_wallpaper_tile(drawn,wall_palette,solid_style,i,i==current_wallpaper,view->settings_selected==APPEARANCE_WALLPAPER_FIRST+i,cc_language_mode());
                 }
@@ -9128,7 +9147,7 @@ static void draw_settings(const UiView *view)
             if(sc_partial_rows)return;
         }
         shortcut_id(!page?saved_display(proto_settings_back):proto_settings_back,CC_TX_B_BACK_0208);
-        if(page)fit_label(284,453,page==1?220:550,1,muted,cc_tr(view->settings_notice));
+        if(page)fit_label(284,453,550,1,muted,cc_tr(view->settings_notice));
         return;
     }
     const char *titles[]={cc_text(CC_TX_SETTINGS_0301),cc_text(CC_TX_APPEARANCE_0170),cc_text(CC_TX_SOUND_AND_VIBRATION_0992),cc_text(CC_TX_ADD_MUSIC_0151),
@@ -20434,9 +20453,9 @@ bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
      else if(v->notch_preview_tab==DOCK_LINKS){SC_SYNC(v->notch_preview_peer);v->notch_preview_focus=-1;}else{SC_SYNC(v->notch_preview_transfer);}break;
     case SC_APPEARANCE:{
          appearance_pos=sc_pos();
-         if(!appearance_choice_enabled(solid_style,v->settings_selected) || !settings_document_fully_visible(app_choice(v->settings_selected),APP_DOC_TOP,APP_DOC_HEIGHT,appearance_pos)){
+         if(!appearance_choice_focusable(solid_style,v->settings_selected) || !settings_document_fully_visible(app_choice(v->settings_selected),APP_DOC_TOP,APP_DOC_HEIGHT,appearance_pos)){
              v->settings_selected=APPEARANCE_END;
-             for(unsigned i=0;i<APPEARANCE_END;i++)if(appearance_choice_enabled(solid_style,i)&&settings_document_fully_visible(app_choice(i),APP_DOC_TOP,APP_DOC_HEIGHT,appearance_pos)){v->settings_selected=i;break;}
+             for(unsigned i=0;i<APPEARANCE_END;i++)if(appearance_choice_focusable(solid_style,i)&&settings_document_fully_visible(app_choice(i),APP_DOC_TOP,APP_DOC_HEIGHT,appearance_pos)){v->settings_selected=i;break;}
          }
          appearance_last=v->settings_selected;break;
      }

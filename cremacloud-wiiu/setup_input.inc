@@ -6,9 +6,14 @@ if(view.setup.active){
     bool down=pad_sample && pad.tpNormal.touched,was_down=w->contact;
     const bool scroll_page=w->step==SETUP_CONTROLS||w->step==SETUP_APPEARANCE;
     int choice=UI_NONE;unsigned keys=(pad_sample?pad.trigger:0)|(ir.visible?external_buttons&~VPAD_BUTTON_A:external_buttons);
-    if(pad_sample)keys|=nav_repeat(&setup_nav_repeat,(pad.hold&~pad.release)&(VPAD_BUTTON_UP|VPAD_BUTTON_DOWN),
-        keys,ms,true);
-    if(ui_scroll_frame(&view,ms,!!(keys&(VPAD_BUTTON_UP|VPAD_BUTTON_DOWN))&&!w->scroll_grip))dirty=true;
+    const uint32_t arrows=VPAD_BUTTON_UP|VPAD_BUTTON_DOWN|VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT;
+    if(pad_sample){
+        const uint32_t stick=stick_navigation(pad.leftStick.x,pad.leftStick.y,&setup_stick);
+        uint32_t held=(pad.hold&~pad.release)&arrows;
+        if(!held){held=setup_stick;keys|=stick;}
+        keys|=nav_repeat(&setup_nav_repeat,held,keys,ms,true);
+    }
+    if(ui_scroll_frame(&view,ms,!!(keys&arrows)&&!w->scroll_grip))dirty=true;
     VPADTouchData point={0};
     if(down&&ui_touch_enabled())VPADGetTPCalibratedPointEx(VPAD_CHAN_0,VPAD_TP_854X480,&point,&pad.tpNormal);
     if(scroll_page){
@@ -77,13 +82,21 @@ if(view.setup.active){
         }
         goto update_input_finished;
     }
-    bool changed=false;unsigned n=setup_rows(w->step),count=setup_items(w);
-    if(keys&VPAD_BUTTON_UP){w->focus=w->step==SETUP_APPEARANCE?setup_available_appearance_move(w,w->focus,count,-1):(w->focus+count-1)%count;dirty=true;}
-    if(keys&VPAD_BUTTON_DOWN){w->focus=w->step==SETUP_APPEARANCE?setup_available_appearance_move(w,w->focus,count,1):(w->focus+1)%count;dirty=true;}
-    /* Left/right or shoulders operate steps, never alter an option. UP/DOWN moves the
-       option focus; A or an explicit tap chooses it. Review requires A/tap. */
-    if(choice==UI_NONE && (keys&(VPAD_BUTTON_L|VPAD_BUTTON_LEFT)) && w->step){choice=(int)n+1;keys&=~VPAD_BUTTON_A;}
-    if(choice==UI_NONE && (keys&(VPAD_BUTTON_R|VPAD_BUTTON_RIGHT)) && w->step<SETUP_PAGES-1){choice=(int)n;keys&=~VPAD_BUTTON_A;}
+    bool changed=false;unsigned n=setup_rows(w->step);
+    /* Remote +/- were translated to L/R by the wizard-specific physical
+       ingress. Shoulders operate pages; all four arrows move actual focus.
+       Review always requires an explicit A or a tap, never next-page. */
+    const unsigned page_keys=keys&(VPAD_BUTTON_L|VPAD_BUTTON_R);
+    if(choice==UI_NONE&&page_keys){
+        keys&=~(arrows|VPAD_BUTTON_A);
+        if(page_keys==VPAD_BUTTON_L&&w->step)choice=(int)n+1;
+        else if(page_keys==VPAD_BUTTON_R&&w->step<SETUP_PAGES-1)choice=(int)n;
+    }else if(choice==UI_NONE&&(keys&arrows)){
+        const int dx=!!(keys&VPAD_BUTTON_RIGHT)-!!(keys&VPAD_BUTTON_LEFT);
+        const int dy=!!(keys&VPAD_BUTTON_DOWN)-!!(keys&VPAD_BUTTON_UP);
+        const unsigned next=ui_setup_move(w,dx,dy);
+        if(next!=w->focus){w->focus=next;audio_play(SOUND_KEY);dirty=true;}
+    }
     if(keys&VPAD_BUTTON_B){
         if(!w->first){(void)drive_setup_finish(false);w->active=false;view.settings_notice[0]=0;audio_play(SOUND_BACK);dirty=true;goto update_input_finished;}
         if(w->step){w->step--;w->focus=0;w->control_scroll=w->appearance_scroll=0;w->scroll_grip=false;w->scroll_source=0;w->tap_choice=UI_NONE;changed=true;}
@@ -113,10 +126,10 @@ if(view.setup.active){
         }else if(i==n+1 && w->step){--w->step;w->focus=0;w->control_scroll=w->appearance_scroll=0;w->scroll_grip=false;w->scroll_source=0;w->tap_choice=UI_NONE;changed=true;audio_play(SOUND_BACK);}
         else if(!w->first){(void)drive_setup_finish(false);w->active=false;audio_play(SOUND_BACK);}
     }
-    if(w->step==SETUP_APPEARANCE && (keys&(VPAD_BUTTON_UP|VPAD_BUTTON_DOWN)))setup_reveal_appearance(w);
+    if(w->step==SETUP_APPEARANCE && (keys&arrows))setup_reveal_appearance(w);
     if(w->step==SETUP_CONTROLS){
         /* Keep the selected card fully visible using the same document geometry. */
-        if(keys&(VPAD_BUTTON_UP|VPAD_BUTTON_DOWN))setup_reveal_control(w);
+        if(keys&arrows)setup_reveal_control(w);
     }
     if(changed){
         w->error=!mount?2:w->first && !setup_store(mount,w,false)?1:0;dirty=true;

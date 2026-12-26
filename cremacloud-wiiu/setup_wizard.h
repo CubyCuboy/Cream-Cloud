@@ -157,6 +157,9 @@ static inline bool setup_appearance_enabled(const SetupWizard *w,unsigned row){
     if(appearance_patterns_locked(material)&&(row==SETUP_PATTERN_INTENSITY||(row>=SETUP_PATTERN_FIRST&&row<SETUP_WALLPAPER_INTENSITY)))return false;
     return true;
 }
+static inline bool setup_appearance_focusable(const SetupWizard *w,unsigned row){
+    return setup_appearance_enabled(w,row)||(row>=SETUP_WALLPAPER_FIRST&&row<SETUP_APPEARANCE_ROWS);
+}
 static inline int setup_decor_delta(unsigned material,bool pattern){return appearance_package_decor_delta(material,pattern,SETUP_DECOR_LEVEL_H);}
 static inline int setup_appearance_top_material(unsigned row,unsigned material){
     int top=setup_appearance_top(row);
@@ -190,7 +193,7 @@ static inline bool setup_option_visible(const SetupWizard *w,unsigned row){
         int top=control_document_top(option),bottom=top+control_document_height(option);
         return top>=w->control_scroll+5 && bottom<=w->control_scroll+CONTROL_DOC_H-5;
     }
-    if(w->step==SETUP_APPEARANCE && row<SETUP_APPEARANCE_ROWS && setup_appearance_enabled(w,row)){
+    if(w->step==SETUP_APPEARANCE && row<SETUP_APPEARANCE_ROWS && setup_appearance_focusable(w,row)){
         int top=111+setup_appearance_top_material(row,w->prefs.solid);
         int h=setup_appearance_height_material(row,w->prefs.solid);
         return top>=111+w->appearance_scroll && top+h<=391+w->appearance_scroll;
@@ -221,7 +224,7 @@ static inline unsigned setup_appearance_move(unsigned row,unsigned count,int dir
     return setup_appearance_at((at+count+(dir<0?count-1:1))%count);
 }
 static inline unsigned setup_available_appearance_move(const SetupWizard *w,unsigned row,unsigned count,int dir){
-    for(unsigned i=0;i<count;i++){row=setup_appearance_move(row,count,dir);if(setup_appearance_enabled(w,row))return row;}
+    for(unsigned i=0;i<count;i++){row=setup_appearance_move(row,count,dir);if(setup_appearance_focusable(w,row))return row;}
     return SETUP_APPEARANCE_ROWS;
 }
 static inline unsigned setup_items(const SetupWizard *w){return setup_rows(w->step)+1+(w->step>0)+(!w->first);}

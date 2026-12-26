@@ -51,3 +51,44 @@ static inline Rect setup_box(const SetupWizard *w,unsigned i){
     if(i==n+1)return (Rect){27,407,181,58};
     return (Rect){220,407,271,58};
 }
+
+/* Move inside the actual row/column layout, in document coordinates. The
+ * fixed footer is a separate row after the last option, even when content
+ * scrolls below its screen Y. Locked decoration previews can receive focus
+ * but setup_edit still rejects them. */
+static inline unsigned setup_move_focus(const SetupWizard *w,int dx,int dy){
+    const unsigned n=setup_rows(w->step),total=setup_items(w);
+    unsigned current=w->focus<total?w->focus:0;
+    if(!dx&&!dy)return current;
+    if(dy)dx=0;
+    SetupWizard doc=*w;doc.control_scroll=doc.appearance_scroll=0;
+    const Rect a=setup_box(&doc,current);
+    const int ax=a.x+a.w/2,ay=a.y+a.h/2;
+    if(current>=n && dx)return setup_footer_move(w,current,dx);
+    if(current>=n&&dy>=0)return current;
+    unsigned best=current,best_score=UINT32_MAX;
+    int lowest=0;
+    if(current>=n){
+        for(unsigned i=0;i<n;++i){
+            if(w->step==SETUP_APPEARANCE&&!setup_appearance_focusable(w,i))continue;
+            Rect b=setup_box(&doc,i);int by=b.y+b.h/2;if(by>lowest)lowest=by;
+        }
+    }
+    for(unsigned i=0;i<n;++i){
+        if(i==current||(w->step==SETUP_APPEARANCE&&!setup_appearance_focusable(w,i)))continue;
+        const Rect b=setup_box(&doc,i);
+        int x=b.x+b.w/2-ax,y=b.y+b.h/2-ay;
+        int absx=x<0?-x:x,absy=y<0?-y:y;
+        unsigned score;
+        if(current>=n)score=(unsigned)((lowest-b.y-b.h/2)*8+absx);
+        else if(dy){if(y*dy<=0)continue;score=(unsigned)(absy*8+absx);}
+        else {if(x*dx<=0||absy>10)continue;score=(unsigned)absx;}
+        if(score<best_score){best_score=score;best=i;}
+    }
+    if(best==current&&current<n&&dy>0){
+        /* Primary Continue is still one A away on the last visible row;
+         * Left/Right then moves across Previous/Exit/Continue. */
+        return n;
+    }
+    return best;
+}

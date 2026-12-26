@@ -34,6 +34,22 @@ int main(void){
    }
   }
   assert(k==n+1+(p!=0)+(!first));
+  for(unsigned m=0;m<MATERIAL_COUNT;++m){
+   w.prefs.solid=m;bool seen[128]={true};assert(k<128);
+   for(unsigned pass=0;pass<k;pass++)for(unsigned i=0;i<k;i++)if(seen[i]){
+    w.focus=i;
+    unsigned dest[]={setup_move_focus(&w,-1,0),setup_move_focus(&w,1,0),setup_move_focus(&w,0,-1),setup_move_focus(&w,0,1)};
+    for(unsigned d=0;d<4;d++){assert(dest[d]<k);seen[dest[d]]=true;}
+   }
+   for(unsigned i=0;i<k;i++){
+    bool focusable=p!=SETUP_APPEARANCE||setup_appearance_focusable(&w,i);
+    assert(seen[i]==focusable);
+    if(focusable&&i<n&&(p==SETUP_APPEARANCE||p==SETUP_CONTROLS)){
+      w.focus=i;w.control_scroll=w.appearance_scroll=0;setup_reveal_control(&w);setup_reveal_appearance(&w);
+      assert(setup_option_visible(&w,i));
+    }
+   }
+  }
  }
 }
 '''

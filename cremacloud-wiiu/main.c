@@ -679,6 +679,7 @@ static bool nunchuk_present[4],nunchuk_ready[4],remote_rest_combined[4];
 static WiiRestChord nunchuk_chords[4];
 static bool gamepad_notes_hold_fenced;
 static NavRepeat gamepad_nav_repeat,setup_nav_repeat,external_nav_repeat[4];
+static uint32_t setup_stick;
 static bool nav_repeat_allowed(const UiView *v){
     if(v->update_notes_full||v->update_layer||v->gallery_full||v->media_detail||v->drop_plan||v->delete_dialog||v->offer_open)
         return false;
@@ -905,6 +906,10 @@ static void rest_apply_entry_preference(UiView *v,bool gamepad,uint64_t now)
         if(drop&(1u<<ch))rest_disconnect_controller(ch,gp);
     }
 }
+static uint32_t setup_remote_page_keys(uint32_t edges)
+{
+    return (edges&WPAD_BUTTON_MINUS?VPAD_BUTTON_L:0)|(edges&WPAD_BUTTON_PLUS?VPAD_BUTTON_R:0);
+}
 static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layout)
 {
     uint32_t buttons=0;
@@ -1027,7 +1032,7 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
                 const CcNunchukAction mapped=cc_nunchuk_shortcut(short_plus,cup.minus_tap,cup.held,cup.released,
                     nunchuk.plus_tap,nunchuk.minus_tap,nunchuk.held,nunchuk.released,track->grab.blocked||drawer->blocked,
                     cc_nunchuk_c_alias(layout->resting||layout->now_playing,layout->queue_open,layout->notch_preview_level));
-                switch(mapped){
+                if(!layout->setup.active)switch(mapped){
                     case CC_NC_NOTCH:external_nunchuk_notch=true;buttons|=VPAD_BUTTON_MINUS;break;
                     case CC_NC_ALT1:near_1=true;break;
                     case CC_NC_ALT2:near_2=true;break; /* C uses the same context-aware action as physical 2. */
@@ -1053,8 +1058,10 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
             external_plus_poll(channel,CC_PAD_REMOTE,combined&&!previous,combined,!combined&&previous,now);
             if(!extended){
                 const bool short_plus=cc_remote_plus_tap(&remote_plus_taps[channel],physical_plus,cup.held,now);
-                if(short_plus&&ui_workspace_section(layout)>=0)buttons|=VPAD_BUTTON_ZL;
-                if(cup.minus_tap)buttons|=VPAD_BUTTON_MINUS;
+                if(!layout->setup.active){
+                    if(short_plus&&ui_workspace_section(layout)>=0)buttons|=VPAD_BUTTON_ZL;
+                    if(cup.minus_tap)buttons|=VPAD_BUTTON_MINUS;
+                }
             }
             wiimote_button_activity=pad.trigger!=0 || cup.released || cup.plus_tap || cup.minus_tap||nunchuk.pressed||nunchuk.released||nunchuk.plus_tap||nunchuk.minus_tap;
             if(wiimote_button_activity)external_action_channel=channel;
@@ -1152,8 +1159,7 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
             const uint32_t hn=(held&~released);
             const uint32_t proheld=(hn&WPAD_PRO_BUTTON_UP?VPAD_BUTTON_UP:0)|(hn&WPAD_PRO_BUTTON_DOWN?VPAD_BUTTON_DOWN:0)|
                 (hn&WPAD_PRO_BUTTON_LEFT?VPAD_BUTTON_LEFT:0)|(hn&WPAD_PRO_BUTTON_RIGHT?VPAD_BUTTON_RIGHT:0);
-            const uint32_t repeat_mask=layout->setup.active?(VPAD_BUTTON_UP|VPAD_BUTTON_DOWN):UINT32_MAX;
-            if((held&reserved)!=reserved)buttons|=nav_repeat(&external_nav_repeat[channel],(proheld?proheld:previous_stick[channel])&repeat_mask,
+            if((held&reserved)!=reserved)buttons|=nav_repeat(&external_nav_repeat[channel],proheld?proheld:previous_stick[channel],
                 buttons&~before_buttons,now,nav_repeat_allowed(layout));
             if(in || before_buttons!=buttons || (released&WPAD_PRO_BUTTON_PLUS))external_action_channel=channel;
         } else if(remote) {
@@ -1163,10 +1169,9 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
                 (physical&WPAD_BUTTON_LEFT?VPAD_BUTTON_LEFT:0)|(physical&WPAD_BUTTON_RIGHT?VPAD_BUTTON_RIGHT:0);
             const uint32_t remoteedge=(in&WPAD_BUTTON_UP?VPAD_BUTTON_UP:0)|(in&WPAD_BUTTON_DOWN?VPAD_BUTTON_DOWN:0)|
                 (in&WPAD_BUTTON_LEFT?VPAD_BUTTON_LEFT:0)|(in&WPAD_BUTTON_RIGHT?VPAD_BUTTON_RIGHT:0);
-            const uint32_t repeat_mask=layout->setup.active?(VPAD_BUTTON_UP|VPAD_BUTTON_DOWN):UINT32_MAX;
             const uint32_t navheld=remoteheld?remoteheld:nunchuk_present[channel]?previous_stick[channel]:0;
             const uint32_t navedge=remoteedge?remoteedge:nunchuk_nav;
-            const uint32_t repeat=nav_repeat(&external_nav_repeat[channel],navheld&repeat_mask,navedge,now,
+            const uint32_t repeat=nav_repeat(&external_nav_repeat[channel],navheld,navedge,now,
                 nav_repeat_allowed(layout)&&!track->grab.blocked&&!remote_drawer.consumed&&!(physical&WPAD_BUTTON_A));
             if(!track->grab.blocked&&!remote_drawer.consumed)buttons|=nunchuk_nav|repeat;
             if(repeat||nunchuk_nav)external_action_channel=channel;
@@ -1175,8 +1180,9 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
                 external_slider_held[channel]=navheld&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT);
             }
 
-            if (in & WPAD_BUTTON_LEFT) buttons |= layout->setup.active?VPAD_BUTTON_L:VPAD_BUTTON_LEFT;
-            if (in & WPAD_BUTTON_RIGHT) buttons |= layout->setup.active?VPAD_BUTTON_R:VPAD_BUTTON_RIGHT;
+            if(layout->setup.active)buttons|=setup_remote_page_keys(in);
+            if (in & WPAD_BUTTON_LEFT) buttons |= VPAD_BUTTON_LEFT;
+            if (in & WPAD_BUTTON_RIGHT) buttons |= VPAD_BUTTON_RIGHT;
             if (in & WPAD_BUTTON_UP) buttons |= VPAD_BUTTON_UP;
             if (in & WPAD_BUTTON_DOWN) buttons |= VPAD_BUTTON_DOWN;
             if ((in & WPAD_BUTTON_A) && !pointer_a) buttons |= VPAD_BUTTON_A;
@@ -3532,7 +3538,8 @@ int main(int argc, char **argv)
         /* Wizard and terminal updater intercept the normal controller-selection
            block; still update physical display source before they can return. */
         if(view.setup.active||update_view()->phase==UPDATE_READY||view.update_layer){
-            if(pad_sample&&(pad.trigger||pad.tpNormal.touched))controller_select(CC_PAD_GAMEPAD,-1);
+            if(pad_sample&&(pad.trigger||pad.tpNormal.touched||(view.setup.active&&
+                (pad.leftStick.x>.58f||pad.leftStick.x<-.58f||pad.leftStick.y>.58f||pad.leftStick.y<-.58f))))controller_select(CC_PAD_GAMEPAD,-1);
             else if(ir.clicked&&external_pointer_channel>=0)controller_select(CC_PAD_REMOTE,external_pointer_channel);
             else if(external_action_channel>=0)controller_select(external_battery[external_action_channel].kind,external_action_channel);
             const bool remote=active_controller_kind==CC_PAD_REMOTE;
@@ -6476,7 +6483,7 @@ concentration_dispatch:
                 } else if(view.cache_page==3 && index==1 && view.cache.ready && view.cache_expected){
                     home_menu_protect();cache_begin(true);audio_play(SOUND_START);
                 } else if(!view.settings_page && index==UI_SETUP_SETTINGS_TILE) {
-                    setup_nav_repeat=(NavRepeat){0};ui_scroll_abort(1);ui_scroll_abort(2);
+                    setup_nav_repeat=(NavRepeat){0};setup_stick=0;ui_scroll_abort(1);ui_scroll_abort(2);
                     view.setup=(SetupWizard){.active=true,.contact=touched,
                         .prefs=ui_setup_current(view.lan_private_ips,view.lan_live_status)};
                     view.settings_notice[0]=0;audio_play(SOUND_OPEN);
@@ -6645,6 +6652,9 @@ concentration_dispatch:
                     view.saved_preview_grid=ui_saved_grid_preference();
                     view.saved_preview_cursor=0;view.settings_notice[0]=0;
                     audio_play(SOUND_OPEN);
+                } else if (view.settings_page==1 && ui_appearance_locked_hint(index)) {
+                    snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",ui_appearance_locked_hint(index));
+                    audio_play(SOUND_KEY); /* read-only package preview; never save */
                 } else if (view.settings_page==1 && index) {
                     bool ok=ui_select_appearance_choice(sd?WHBGetSdCardMountPath():NULL,index);
                     snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",

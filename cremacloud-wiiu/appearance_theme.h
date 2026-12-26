@@ -185,6 +185,13 @@ static inline bool appearance_choice_enabled(unsigned material,size_t id){
     if(appearance_patterns_locked(material)&&(id==APPEARANCE_PATTERN_INTENSITY||(id>=APPEARANCE_PATTERN_FIRST&&id<APPEARANCE_WALLPAPER_INTENSITY)))return false;
     return id<APPEARANCE_END;
 }
+/* Package-owned decorations still appear in the document. They must be
+ * reachable with a controller even when selecting them cannot change a
+ * saved preference. Keep edit permission separate from navigation. */
+static inline bool appearance_choice_focusable(unsigned material,size_t id){
+    return appearance_choice_enabled(material,id)||
+        (id>=APPEARANCE_WALLPAPER_FIRST&&id<=APPEARANCE_PATTERN_INTENSITY);
+}
 static inline CcTextId appearance_material_name(unsigned material){
     static const CcTextId ids[]={CC_TX_FRUTIGER_AERO_1240,CC_TX_SOLID_1008,CC_TX_STYLE_ENAMEL,CC_TX_STYLE_GRAFITO,CC_TX_STYLE_SERIGRAFIA,CC_TX_MUSIC_0621};
     return ids[material<MATERIAL_COUNT?material:MATERIAL_AERO];
