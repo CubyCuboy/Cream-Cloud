@@ -21,6 +21,9 @@ assert 'music_composition_begin(out,v,now)' in u and 'music_composition_end();' 
 assert 'if(tagged)for(size_t i=0;i<WIDTH*HEIGHT;++i)canvas[i]=cc_music_dim_retain' in u
 assert 'return music_visual_due(view,now) || steam_due' in u
 code=r"""
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +35,7 @@ code=r"""
 #include "video.h"
 #include "appearance_theme.h"
 #include "music_visualizer.h"
+#include "performance_mode.h"
 #include "workspace_slide.h"
 #include "gallery_slide.h"
 #include "cloud_entrance.h"
@@ -42,7 +46,7 @@ enum{WIDTH=854,HEIGHT=480,NOTCH_REDUCE_MOTION=64};
 typedef uint64_t OSTime;
 #define OSMillisecondsToTicks(v) ((uint64_t)(v))
 static unsigned solid_style=CC_MUSIC_STYLE,current_theme=3,notch_options;
-static bool dark_mode=true,capture;
+static bool dark_mode=true,capture,performance_mode;
 static uint32_t canvas[WIDTH*HEIGHT],snapshot[WIDTH*HEIGHT];
 static Rect sc_clip={0,0,WIDTH,HEIGHT},music_preview_box;
 static const Palette *music_preview_palette;static bool music_preview_interaction;
@@ -255,7 +259,14 @@ int main(int argc,char **argv){
     prefs.bar_height=prefs.footer_intensity=0;last_present=1202;reads=0;
     assert(music_visual_due(&v,1236));music_frame_begin(1237);
     assert(reads==1&&!music_bg_count&&music_frame_energy(1238)>0);
-    muted=true;music_frame_begin(1271);assert(!music_frame_energy(1271)&&!music_bg_count);muted=false;
+    /* Performance mode doubles idle sample/presentation cadence without
+       removing the actual reactive spectrum or its one-sample consumption. */
+    performance_mode=true;last_present=1237;reads=0;
+    assert(!music_visual_due(&v,1270)&&reads==0);
+    assert(music_visual_due(&v,1303)&&reads==1);
+    music_frame_begin(1303);assert(reads==1&&music_frame_energy(1303)>0);
+    performance_mode=false;
+    muted=true;music_frame_begin(1304);assert(!music_frame_energy(1304)&&!music_bg_count);muted=false;
     paused=true;music_frame_begin(1305);assert(!music_energy);paused=false;
     volume=0;music_frame_begin(1339);assert(!music_energy);volume=100;
     notch_options=NOTCH_REDUCE_MOTION;music_frame_begin(1373);assert(!music_energy&&!music_bg_count);notch_options=0;

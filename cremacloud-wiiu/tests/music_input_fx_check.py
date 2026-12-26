@@ -1,6 +1,6 @@
 """Native Music input effects: actual frame strength, per-channel controls and safe rim compositing."""
 from pathlib import Path
-import os,shutil,subprocess,tempfile
+import os,re,shutil,subprocess,tempfile
 root=Path(__file__).resolve().parents[1]
 ui=(root/'ui.c').read_text('utf8')
 a=ui.index('/* Shared actual spectrum frame')
@@ -12,7 +12,7 @@ assert ui.count('music_input_strength(CC_MUSIC_INPUT_TRAIL,tick,reduce)')>=3
 assert 'pointer_trail_batch(out,segments,segment_count,trail_glow' in ui
 assert 'hud_round_stroke(out,a->x,a->y,b->x,b->y,trail_glow' in ui
 assert 'if(!cursor.visible)return button_draws;' in ui
-assert 'if(!capture)music_input_count=0;' in ui and 'music_input_count=0; /* retained moving rows' in ui
+assert re.search(r'if\s*\(!capture\)\s*\{?\s*music_input_count=0;',ui) and 'music_input_count=0; /* retained moving rows' in ui
 assert 'music_input_rim_pixel(x+(int)px,y+(int)py,col[CC_KEY_RIM])' in ui
 assert 'music_input_rim_pixel(rect.x+x,rect.y+y,tone)' in ui
 src=r"""

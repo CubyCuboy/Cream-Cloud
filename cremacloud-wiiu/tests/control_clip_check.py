@@ -60,7 +60,7 @@ static unsigned draw_value_layers(SDL_Renderer *out,const CcScrollPlan *plan,uns
     assert(!out&&opacity==255);for(unsigned i=0;i<plan->count;i++)pill(plan->layers[i].box,plan->layers[i].radius,plan->layers[i].color);return plan->count;
 }
 '''
-source+=fn("static void draw_value_steps(Rect bounds,", '#include "setup_ui.inc"')
+source+=fn("static void draw_value_steps(Rect bounds,", '/* A switch is normally only')
 source+=fn("static void draw_input_hand_preview(int cx,int cy,unsigned size)\n{",'#include "debug_ui.inc"')
 source+=r'''
 static void clear(void){for(int i=0;i<WIDTH*HEIGHT;i++)canvas[i]=0xa0a0a0ff;}
