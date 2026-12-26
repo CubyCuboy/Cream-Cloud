@@ -2,10 +2,10 @@
 #include <stdbool.h>
 #include "update_policy.h"
 
-#ifdef CREAM_INTERNAL_BUILD
-#define CREAM_UPDATE_VERSION "1.5.0-i1"
-#else
+#ifndef CREAM_INTERNAL_BUILD
 #define CREAM_UPDATE_VERSION "1.5.0"
+#else
+#define CREAM_UPDATE_VERSION "1.5.0-i1"
 #endif
 typedef enum {
     UPDATE_IDLE, UPDATE_CHECKING, UPDATE_CURRENT, UPDATE_AVAILABLE, UPDATE_DOWNLOADING,
