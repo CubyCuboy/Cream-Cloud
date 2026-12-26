@@ -33,7 +33,7 @@ const char *cc_text(CcTextId id){(void)id;return "notice";}
 typedef struct{unsigned settings_page;size_t settings_selected;bool appearance_profile_confirm;unsigned appearance_profile_slot,appearance_profile_confirm_focus;char settings_notice[120];}UiView;
 '''
 code+=cut('static bool preference_paths(', 'static AppearancePrefs read_appearance(')
-code+=cut('static bool commit_preferences(', 'static bool write_appearance(')
+code+=cut('static bool commit_preferences(', 'static void experimental_read(')
 code+=cut('static AppearanceProfileSlot appearance_profiles[', 'static CcMusicPrefs music_prefs,music_draft;')
 code+=r'''
 static bool same(AppearanceProfile a,AppearanceProfile b){return !memcmp(&a,&b,sizeof a);}

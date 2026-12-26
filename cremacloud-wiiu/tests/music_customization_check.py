@@ -9,9 +9,10 @@ def cut(src,a,b):
  i=src.index(a);return src[i:src.index(b,i)]
 prefs=cut(ui,'static CcMusicPrefs music_prefs,music_draft;','static InputPrefs read_input_preferences(')
 paths=cut(ui,'static bool preference_paths(','static AppearancePrefs read_appearance(')
-write=cut(ui,'static bool commit_preferences(','static InputPrefs read_input_preferences(')
-# commit_preferences and write_appearance are immediately before prefs. Preserve actual I/O.
-write=write[:write.index('static CcMusicPrefs music_prefs')]
+write=cut(ui,'static bool commit_preferences(','static void experimental_read(')
+# Preserve the actual shared transaction helper and appearance writer, not the
+# unrelated experimental and appearance profile handlers between them.
+write+=cut(ui,'static bool write_appearance(','/* Fixed local slots;')
 paths=paths[:paths.index('static AppearancePrefs') if 'static AppearancePrefs' in paths else len(paths)]
 apply=cut(ui,'static void apply_theme(unsigned index)','static bool preference_paths(')
 blur=cut(setup,'static void shared_lock_frost(Rect sample)','static void shared_lock_mark(')
