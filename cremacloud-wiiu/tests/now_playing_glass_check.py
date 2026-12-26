@@ -7,6 +7,7 @@ def part(src,a,b):
  i=src.index(a);return src[i:src.index(b,i)]
 src=r"""
 #include "now_playing_state.h"
+#include "appearance_theme.h"
 #include "album_raster.h"
 #include <assert.h>
 #include <stdio.h>
@@ -25,8 +26,9 @@ static unsigned solid_style,appearance_rev,current_pattern,np_tile_generation,np
 static uint64_t np_blur_since;static bool dark_mode,np_tile_ready,np_tile_hint;
 static const uint32_t *np_tile_art;
 static uint32_t cream,accent,border,beige,ink,muted;
-enum { MATERIAL_AERO,MATERIAL_SOLID,MATERIAL_ENAMEL,MATERIAL_GRAFITO,MATERIAL_SERIGRAFIA,MATERIAL_MUSICA,CC_TX_NOW_PLAYING };
-static unsigned shadows,cards;
+
+static unsigned shadows,cards,current_glass_transparency;
+static bool material_shadow_skip;
 static bool cc_content_span(CcContentClip *c,int y,int *a,int *b){(void)c;(void)y;return *a<*b;}
 static void horizontal(int x,int y,int w,uint32_t color){
  assert(y>=0&&y<HEIGHT);if(y<sc_clip.y||y>=sc_clip.y+sc_clip.h)return;
@@ -36,13 +38,13 @@ static void surface_shadow(Rect p,uint32_t fill){(void)p;(void)fill;++shadows;ca
 /* Deliberately permit the footer child to draw into a corner; the real
    final toast alpha mask must clip it, independent of child's style. */
 static void material_footer_pattern(Rect p,unsigned pat,uint32_t tone){(void)pat;canvas[(p.y+p.h-1)*WIDTH+p.x]=tone;}
-static void card(Rect p,uint32_t edge,uint32_t fill){(void)edge;++cards;for(int y=p.y;y<p.y+p.h;++y)horizontal(p.x,y,p.w,fill);}
+static void card(Rect p,uint32_t edge,uint32_t fill){(void)edge;++cards;if(solid_style==MATERIAL_LIQUID_GLASS){assert(material_shadow_skip);assert(canvas[p.y*WIDTH+p.x]&&canvas[(p.y+p.h-1)*WIDTH+p.x]);}for(int y=p.y;y<p.y+p.h;++y)horizontal(p.x,y,p.w,fill);}
 static void pill(Rect r,int radius,uint32_t fill){(void)radius;for(int y=r.y;y<r.y+r.h;++y)horizontal(r.x,y,r.w,fill);}
 static void album_blit(Rect r,const uint32_t *p,unsigned w,unsigned h){
  for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x)
    horizontal(r.x+(r.w-(int)w)/2+x,r.y+(r.h-(int)h)/2+y,1,p[(size_t)y*w+x]);
 }
-static const char *cc_text(int i){(void)i;return "Ahora suena";}
+const char *cc_text(CcTextId i){(void)i;return "Ahora suena";}
 static void fit_label(int x,int y,int w,int font,uint32_t color,const char *text){(void)text;(void)font;horizontal(x,y,w,color);}
 static uint32_t art[68*68];
 static bool art_pending,art_missing;
@@ -57,6 +59,15 @@ static const char *audio_music_artist(void){return "Artist";}
 int main(void){
  for(unsigned i=0;i<68*68;++i)art[i]=0xd53f74ff;
  UiView v={0};v.now_music.revision=7;v.now_music.since=100;
+ const Rect tile={0,0,NP_W,NP_H};
+ assert(material_radius(tile,MATERIAL_AERO,false)==20);
+ assert(material_radius(tile,MATERIAL_LIQUID_GLASS,false)==28);
+ assert(material_radius((Rect){0,0,18,12},MATERIAL_LIQUID_GLASS,false)==6);
+ for(unsigned i=0;i<NP_W*NP_H;++i)np_tile[i]=0x123456ff;
+ np_glass_tile_alpha(np_tile,NP_W,NP_H,material_radius(tile,MATERIAL_LIQUID_GLASS,false));
+ assert(np_tile[0]==0&&np_tile[NP_W-1]==0&&np_tile[NP_W*NP_H-1]==0);
+ assert(np_tile[NP_W/2]==0x123456ff);
+ const unsigned cov20=pill_coverage(28,20,0);assert(np_tile[20]==(cov20?(0x12345600u|((cov20*255u+8u)/16u)):0u));
  solid_style=MATERIAL_AERO;
  for(unsigned mode=0;mode<2;++mode){
    dark_mode=mode;cream=mode?0x493a52ff:0xead6c8ff;accent=mode?0xc4aedbff:0x866040ff;
@@ -98,9 +109,38 @@ int main(void){
  // Authentic artwork wins over the fallback once available.
  art_missing=false;++v.now_music.art_revision;np_cache_toast(&v);
  assert(np_tile[45*NP_W+44]==0xd53f74ff);
- // Non-Aero uses the existing material card path, without the glass mask.
+ // Liquid Glass retains its static material face with correctly masked
+ // translucent edges on the detached tile. No sampled backdrop blur.
+ solid_style=MATERIAL_LIQUID_GLASS;
+ const unsigned blur_revision=np_blur_revision,blur_appearance=np_blur_appearance;
+ const uint64_t blur_since=np_blur_since;
+ for(unsigned mode=0;mode<2;++mode)for(unsigned level=0;level<GLASS_TRANSPARENCY_COUNT;++level){
+   dark_mode=mode;current_glass_transparency=level;
+   const Palette *palette=appearance_material_palette(0,mode,solid_style);
+   cream=palette->surface;accent=palette->primary;border=palette->outline;beige=palette->panel;
+   const uint32_t backdrop=mode?0x324052ff:0x9dc6deff;
+   for(unsigned i=0;i<WIDTH*HEIGHT;++i)canvas[i]=backdrop;
+   const bool skip=material_shadow_skip=level==GLASS_FROSTED;
+   ++appearance_rev;np_cache_toast(&v);
+   assert(material_shadow_skip==skip);
+   assert(np_blur_revision==blur_revision&&np_blur_appearance==blur_appearance&&np_blur_since==blur_since);
+   unsigned partial=0;
+   for(int y=0;y<NP_H;++y)for(int x=0;x<NP_W;++x){
+     const int ex=x<NP_W-1-x?x:NP_W-1-x,ey=y<NP_H-1-y?y:NP_H-1-y;
+     const unsigned cov=ex<28&&ey<28?pill_coverage(28,ex,ey):16;
+     const uint32_t px=np_tile[y*NP_W+x];
+     assert((px&255u)==(cov*255u+8u)/16u);
+     if(cov>0&&cov<16){++partial;assert((px>>24)>20);}
+     if(!cov)assert(album_on(px,backdrop)==backdrop);
+     assert(canvas[y*WIDTH+x]==backdrop);
+   }
+   assert(partial>20&&np_tile[45*NP_W+44]==0xd53f74ff);
+ }
+ material_shadow_skip=false;
+ assert(cards==6);
+ // Non-Aero/non-Liquid uses the existing material card path, without the glass mask.
  solid_style=MATERIAL_SOLID;++appearance_rev;np_cache_toast(&v);
- assert(cards==1&&np_tile[0]==cream);
+ assert(cards==7&&np_tile[0]==cream);
  return 0;
 }
 """
@@ -111,4 +151,4 @@ with tempfile.TemporaryDirectory() as tmp:
  subprocess.run(cmd,cwd=p,check=True);subprocess.run([str(exe)],cwd=p,check=True)
  for name in ["day.ppm","night.ppm"]:
   data=(p/name).read_bytes();assert data.startswith(b"P6\n356 96\n255\n") and len(data)==len(b"P6\n356 96\n255\n")+356*96*3
-print("Aero detached tile raster + actual compositor: day/night rounded transparent corners, preserved RGB/cover, smooth edges, no black shadow; solid path unchanged; genuine pending/absent/real cover cache transitions.")
+print("Aero detached tile raster + actual compositor, Liquid Glass 28px radius and static masked toast in all six tint/mode combinations: day/night rounded transparent corners, preserved RGB/cover, smooth edges, no black shadow; solid path unchanged; genuine pending/absent/real cover cache transitions.")

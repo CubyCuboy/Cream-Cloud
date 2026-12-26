@@ -162,10 +162,29 @@ static void np_cache_toast(const UiView *v){
     Rect old_clip=sc_clip;CcContentClip old_content=content_clip;
     for(int y=0;y<NP_H;y++){memcpy(np_backup+y*NP_W,canvas+y*WIDTH,NP_W*sizeof(uint32_t));memset(canvas+y*WIDTH,0,NP_W*sizeof(uint32_t));}
     content_clip.count=0;sc_clip=(Rect){0,0,NP_W,NP_H};
+    /* Liquid Glass uses the regular static tint rather than a sampled
+       backdrop. Seed straight RGB with its rim so software antialiasing
+       cannot blend against the zeroed transparent tile. The final mask
+       below owns coverage, as it does for the Aero detached toast. */
+    const bool liquid=solid_style==MATERIAL_LIQUID_GLASS;
+    const bool old_shadow_skip=material_shadow_skip;
+    if(liquid){
+        const GlassFaceTones face=appearance_glass_face(cream,beige,dark_mode,current_glass_transparency);
+        const uint32_t top=icon_mix(border,0xffffffffu,dark_mode?58:164);
+        const uint32_t middle=icon_mix(border,face.middle,dark_mode?48:72);
+        const uint32_t bottom=icon_mix(border,face.bottom,dark_mode?27:42);
+        for(int y=0;y<NP_H;++y){
+            const uint32_t rim=y<NP_H/2?icon_mix(top,middle,(unsigned)y*255u/(NP_H/2)):
+                icon_mix(middle,bottom,(unsigned)(y-NP_H/2)*255u/(NP_H-1-NP_H/2));
+            horizontal(0,y,NP_W,rim);
+        }
+        material_shadow_skip=true;
+    }
     np_toast_card(0,0,art,w,h,hint,solid_style==MATERIAL_AERO?np_blur:NULL);
+    material_shadow_skip=old_shadow_skip;
     for(int y=0;y<NP_H;y++){memcpy(np_tile+y*NP_W,canvas+y*WIDTH,NP_W*sizeof(uint32_t));memcpy(canvas+y*WIDTH,np_backup+y*NP_W,NP_W*sizeof(uint32_t));}
-    if(solid_style==MATERIAL_AERO)np_glass_tile_alpha(np_tile,NP_W,NP_H,
-        material_radius((Rect){0,0,NP_W,NP_H},MATERIAL_AERO,false));
+    if(solid_style==MATERIAL_AERO||liquid)np_glass_tile_alpha(np_tile,NP_W,NP_H,
+        material_radius((Rect){0,0,NP_W,NP_H},solid_style,false));
     sc_clip=old_clip;content_clip=old_content;
     np_tile_ready=true;np_tile_hint=hint;np_tile_rev=v->now_music.revision;np_tile_appearance=appearance_rev;np_tile_art_rev=v->now_music.art_revision;np_tile_art=art;np_tile_aw=w;np_tile_ah=h;
     if(++np_tile_generation==0)++np_tile_generation;
