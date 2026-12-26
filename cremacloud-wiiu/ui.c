@@ -21051,7 +21051,7 @@ static int sc_scope(const UiView *v){
    case UI_INPUT_SETTINGS_PAGE:return SC_INPUT_SETTINGS;
    case UI_DEBUG_PAGE:return !v->debug.detail&&!v->debug.state?SC_DEBUG:SC_NONE;
    case 2:case 11:return SC_SETTINGS_OTHER;case UI_SAVE_LAYOUT_PAGE:return SC_SAVE_PREVIEW;
-   case 7:case 8:case 9:case 10:case 12:case UI_SUPPORT_PAGE:case UI_HELP_PAGE:case UI_EXPERIMENTAL_PAGE:return SC_NONE;
+   case 7:case 8:case 9:case 10:case 12:case UI_SUPPORT_PAGE:case UI_HELP_PAGE:case UI_EXPERIMENTAL_PAGE:case UI_DIAGNOSTICS_PAGE:case UI_APPEARANCE_PROFILES_PAGE:return SC_NONE;
    default:return SC_SETTINGS_OTHER;
   }
  }

@@ -10,7 +10,7 @@ static void draw_diagnostics(const UiView *v){
         const int y=143+(int)i*33;
         char name[70],status[70],keys[100];
         const char *kind=pad.battery.kind==CC_PAD_PRO?"Pro Controller":pad.battery.kind==CC_PAD_CLASSIC?"Classic Controller":
-            pad.battery.kind==CC_PAD_REMOTE?(pad.nunchuk?"Wiimote + Nunchuk":"Wiimote"):"GamePad";
+            pad.battery.kind==CC_PAD_REMOTE?(pad.nunchuk?"Wiimote + Nunchuk":"Wiimote"):pad.battery.kind==CC_PAD_GAMEPAD?"GamePad":"WPAD";
         if(!i)snprintf(name,sizeof(name),"Wii U GamePad");
         else if(pad.live)snprintf(name,sizeof(name),"%u · %s",i,kind);
         else snprintf(name,sizeof(name),"WPAD %u",i);
