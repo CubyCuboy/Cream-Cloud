@@ -16,6 +16,9 @@ code=r"""
 typedef struct {int x,y,w,h;}Rect;
 #include "appearance_theme.h"
 #include "appearance_document.h"
+#include "experimental_display.h"
+enum {UI_ASYM_CHOICE=1000};
+static CcExperimentalPrefs experimental_prefs;
 #include "workspace_width.h"
 #include "drawer_motion.h"
 enum {WIDTH=854,HEIGHT=480,UI_NONE=-4,UI_DOCK_DETAILS=-22,UI_NOTCH_PREVIEW_PAGE=20,DOCK_ALERTS=4};
@@ -62,6 +65,25 @@ int main(void){
      assert(app_hit(shown.x+shown.w/2,shown.y+shown.h/2)==(appearance_choice_enabled(m,id)?(int)id:UI_NONE));
    }
  }
+ /* The asymmetric row is absent from both touch and document range
+    until opt-in. Check actual reveal/hit geometry across all materials. */
+ for(unsigned mat=0;mat<MATERIAL_COUNT;mat++)for(unsigned wide=0;wide<2;wide++){
+   solid_style=mat;experimental_prefs=cc_experimental_defaults();
+   assert(asym_document_end()==app_document_end(mat));
+   Rect asym=asym_appearance_row(),profiles=app_profiles_card(mat);
+   assert(asym.y==profiles.y+profiles.h+SETTINGS_PAD);
+   appearance_pos=app_document_range(mat);Rect hidden=app_display(asym,appearance_pos);
+   assert(app_hit(hidden.x+hidden.w/2,hidden.y+hidden.h/2)==UI_NONE);
+   cc_experimental_toggle(&experimental_prefs);
+   assert(asym_document_end()==app_document_end(mat)+asym.h+SETTINGS_PAD);
+   appearance_pos=asym_appearance_reveal(0,asym);
+   Rect shown=app_display(asym,appearance_pos),physical=pane_rect(wide,shown);
+   assert(shown.y>=APP_DOC_TOP&&shown.y+shown.h<=APP_DOC_TOP+APP_DOC_HEIGHT);
+   assert(app_hit(pane_unx(wide,physical.x+physical.w/2),physical.y+physical.h/2)==UI_ASYM_CHOICE);
+   assert(asym_appearance_focusable(UI_ASYM_CHOICE));
+   cc_experimental_toggle(&experimental_prefs);
+   assert(!asym_appearance_focusable(UI_ASYM_CHOICE)&&asym_document_end()==app_document_end(mat));
+ }
  solid_style=MATERIAL_AERO;
  /* Last two cells are a live, inert preview, not an eighth palette.
     Every visible color, clock, layout and TV setting keeps its own hit target. */
@@ -102,6 +124,6 @@ for anchor in ['if(compact_drawer && !view->queue_open)draw_closed_tab(view);','
  assert anchor in u,anchor
 with tempfile.TemporaryDirectory() as d:
  p=Path(d);(p/'test.c').write_text(code,'utf8');cl=shutil.which('cl')
- cmd=['cl','/nologo','/std:c11','/I'+str(r),'test.c'] if cl else ['cc','-std=c11','-I'+str(r),'test.c','-o','test']
+ cmd=['cl','/nologo','/std:c11','/I'+str(r),'test.c'] if cl else ['cc','-std=c11','-I'+str(r),'test.c','-lm','-o','test']
  subprocess.run(cmd,cwd=p,check=True);subprocess.run([str(p/('test.exe' if cl else 'test'))],cwd=p,check=True)
 print('Actual appearance controls: every choice visible and touch-selectable in both widths; kinetic touch and Wiimote; isolated first-tap ZR in real/demo compact/expanded with content; no phantom ZR when empty.')

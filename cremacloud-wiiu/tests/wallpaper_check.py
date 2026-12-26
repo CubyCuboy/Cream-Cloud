@@ -26,10 +26,17 @@ typedef struct {int x,y,w,h;} Rect;
 enum{WIDTH=854,HEIGHT=480,CAPTURE_STRIDE=WIDTH*3};
 static uint32_t canvas[WIDTH*HEIGHT];static uint8_t *capture;static Rect sc_clip;static CcContentClip content_clip;
 #include "appearance_document.h"
+#include "experimental_display.h"
+enum {UI_ASYM_CHOICE=1000};
+static CcExperimentalPrefs experimental_prefs;
 #include "setup_layout.h"
 static unsigned current_wallpaper,current_pattern,current_theme,notch_options,appearance_rev,clock_mode,solid_style,current_wallpaper_intensity,current_pattern_intensity,current_glass_transparency;
 static bool compact_drawer,dark_mode,preferred_dark,neutral_package_scroll;static unsigned preferred_theme,music_theme;static const Palette *active_palette;
 static unsigned writes;
+static bool experimental_write(const char *mount){(void)mount;return true;}
+static bool asym_appearance_focusable(size_t id){
+    return id==UI_ASYM_CHOICE?experimental_prefs.enabled:appearance_choice_focusable(solid_style,id);
+}
 static bool write_appearance(const char *mount){(void)mount;writes++;return true;}
 static void apply_palette_colors(const Palette *p){active_palette=p;}
 '''+apply+'\n'+style+'\n'+move+'\n'+select+'\n'+blit+r'''
@@ -149,6 +156,18 @@ int main(void){
         assert(setup_edit(&w,w.focus,1)&&w.prefs.pattern==i);
         assert(setup_valid(w.prefs));w.prefs.pattern=PANEL_PATTERN_COUNT;assert(!setup_valid(w.prefs));
     }
+    for(unsigned material=0;material<MATERIAL_COUNT;material++){
+        solid_style=material;experimental_prefs=cc_experimental_defaults();
+        assert(move(1,APPEARANCE_PROFILES,0,1)==APPEARANCE_PROFILES);
+        assert(!ui_select_appearance_choice(NULL,UI_ASYM_CHOICE));
+        cc_experimental_toggle(&experimental_prefs);
+        assert(move(1,APPEARANCE_PROFILES,0,1)==UI_ASYM_CHOICE);
+        assert(move(1,UI_ASYM_CHOICE,0,-1)==APPEARANCE_PROFILES);
+        assert(ui_select_appearance_choice(NULL,UI_ASYM_CHOICE)&&experimental_prefs.mode==CC_ASYM_TV_STATUS);
+        cc_experimental_toggle(&experimental_prefs);
+        assert(move(1,UI_ASYM_CHOICE,0,1)==APPEARANCE_PROFILES);
+    }
+    solid_style=MATERIAL_ENAMEL;
     assert(parse("2 1 3 0 0 0 0 1 4\n").pattern==4);
     assert(parse("2 1 3 0 0 0 0 1\n").pattern==PANEL_PATTERN_NONE);
     assert(parse("2 1 3 0 0 0 0 1 4\n").wallpaper_intensity==DECOR_NORMAL);

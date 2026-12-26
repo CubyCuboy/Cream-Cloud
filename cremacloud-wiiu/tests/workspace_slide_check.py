@@ -5,7 +5,7 @@ root=Path(__file__).resolve().parents[1]
 u=(root/'ui.c').read_text('utf8');m=(root/'main.c').read_text('utf8')
 def cut(s,a,b):
     i=s.index(a);return s[i:s.index(b,i+len(a))]
-route=cut(u,'static int workspace_scene_route(', 'static bool cloud_entrance_safe(')
+route=cut(u,'static int workspace_scene_route(', '#include "experimental_display_ui.inc"')
 handler=cut(m,'        int rail=ui_workspace_section(&view);','        if (!view.resting && !view.music_remove')
 composite=cut(u,'    if(transition_local==3 || transition_local==4 || transition_local==15 || transition_local==CLOUD_ENTRANCE_TRANSITION){','    if(transition_local==10){')
 assert 'if(view->workspace_nav)return 10000u+' not in u

@@ -53,7 +53,8 @@ assert 'UI_EXPERIMENTAL_TILE)' in main and 'view.settings_page=UI_EXPERIMENTAL_P
 assert 'ui_experimental_toggle(sd?' in main
 assert 'view.settings_page==1 && index==UI_ASYM_CHOICE' in main
 assert 'experimental_prefs.enabled && contains(asym_appearance_row(),x,y)' in ui
-assert 'if(experimental_prefs.enabled)return UI_ASYM_CHOICE;' in ui
+assert 'if(dy>0&&experimental_prefs.enabled)return UI_ASYM_CHOICE;' in ui
+assert 'if(current==UI_ASYM_CHOICE)return !experimental_prefs.enabled||dy<0?APPEARANCE_PROFILES:current;' in ui
 assert 'SDL_WINDOW_WIIU_TV_ONLY | SDL_WINDOW_WIIU_PREVENT_SWAP' in ui
 assert 'SDL_WINDOW_WIIU_GAMEPAD_ONLY' in ui
 assert ui.count('asym_dashboard(renderer,view,split)')==2

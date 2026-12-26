@@ -21,6 +21,9 @@ code=r'''
 #include "setup_wizard.h"
 typedef struct {int x,y,w,h;} Rect;
 #include "appearance_document.h"
+#include "experimental_display.h"
+enum {UI_ASYM_CHOICE=1000};
+static CcExperimentalPrefs experimental_prefs;
 #include "setup_layout.h"
 #include "workspace_width.h"
 #include "online_export_layout.h"
@@ -46,7 +49,7 @@ int main(void){
        option in each 480p document and the staged first-run document. */
     assert(APP_COLOR_HEADING-APP_DOC_TOP==SETTINGS_PAD);
     gap(APP_COLOR_HEADING,app_palette_card(0).y,app_palette_card(6).y+APP_COLOR_H,APP_MATERIAL_HEADING);
-    gap(APP_MATERIAL_HEADING,appearance_aero.y,appearance_musica.y+appearance_musica.h,APP_PACKAGE_NOTE_TOP);
+    gap(APP_MATERIAL_HEADING,appearance_aero.y,appearance_liquid_glass.y+appearance_liquid_glass.h,APP_PACKAGE_NOTE_TOP);
     assert(APP_MODE_HEADING-APP_PACKAGE_NOTE_TOP-APP_PACKAGE_NOTE_H==SETTINGS_PAD);
     assert(appearance_package_scroll.y==APP_PACKAGE_SCROLL_TOP&&appearance_package_scroll.h>=44);
     assert(APP_PACKAGE_SCROLL_TOP-(appearance_menu.y+appearance_menu.h)==SETTINGS_PAD);
@@ -87,6 +90,13 @@ int main(void){
             gap(head,a.y,b.y+b.h,head+SETTINGS_GROUP_H);
             assert(a.x==p.x+12&&a.y+a.h+SETTINGS_ROW_GAP==b.y);
         }
+        /* The system group retains its layout; Experimental/Diagnostics
+           occupy the first row in the newly appended fourth group. */
+        Rect new_a=proto_settings_tile(12),new_b=proto_settings_tile(13);
+        int group4=SETTINGS_DOC_TOP+SETTINGS_PAD+3*SETTINGS_GROUP_H;
+        assert(new_a.y==group4+SETTINGS_GROUP_HEAD+SETTINGS_PAD);
+        assert(new_a.y==new_b.y&&!overlap(new_a,new_b));
+        assert(new_b.x+new_b.w<=p.x+p.w-12);
         for(unsigned id=0;id<APPEARANCE_END;id++){
             Rect a=app_choice(id),r=pane_rect(wide,a);
             assert(r.x>=pane_x(wide,180)&&r.x+r.w<=pane_x(wide,828));
