@@ -5,7 +5,8 @@ import os, shutil, subprocess, tempfile, sys
 root=Path(__file__).resolve().parents[1]
 ui=(root/'ui.c').read_text(encoding='utf8')
 blend=ui[ui.index('static uint32_t shadow_over('):ui.index('/* Rounded silhouette distance bands')]
-radius=ui[ui.index('static int material_radius(Rect r,unsigned material,bool control)\n'):ui.index('static int rounded_opaque_inset(')]
+radius_start=ui.index('static int material_radius(Rect r,unsigned material,bool control)\n')
+radius=ui[radius_start:ui.index('static int rounded_opaque_inset(',radius_start)]
 footer=ui[ui.index('static unsigned graphite_pattern_budget('):ui.index('static void card(Rect rect',ui.index('static unsigned graphite_pattern_budget('))]
 code=r'''
 #include "wallpaper_render.h"
