@@ -45,9 +45,12 @@ int main(void){
 }
 '''
 worker=cut('static void *scan_worker(', 'static bool start_scan_kind(')
-assert 'lan_measure_probe' in worker and 'lan_discover' in worker
+assert 'lan_measure_probe' in worker and 'lan_discover_private' in worker
 assert 'lan_register_verified' not in code and 'lan_send_file' not in code and 'lan_verify_background' not in code
 assert 'setup_lan_complete(&view.setup);' in main
+lan=(root/'lan.c').read_text('utf8')
+for label in ('UDP: IPv4 propia=','UDP: servidor compatible','HTTP: puerto=','HTTP: servidor compatible'):
+ assert 'if(!private_log)WHBLogPrintf("'+label in lan
 with tempfile.TemporaryDirectory() as tmp:
  d=Path(tmp);(d/'wizard.c').write_text(code,encoding='utf8')
  cmd=['cl','/nologo','/std:c11','/utf-8',f'/I{root}','wizard.c'] if shutil.which('cl') else ['cc','-std=c11','-I',str(root),'wizard.c','-o','wizard']

@@ -260,7 +260,7 @@ static void local_network(uint32_t *address, uint32_t *mask)
     if (!*address) ACGetAssignedAddress(address);
 }
 
-static size_t discover_udp(LanServer servers[LAN_MAX_SERVERS], bool (*running)(void))
+static size_t discover_udp(LanServer servers[LAN_MAX_SERVERS], bool (*running)(void),bool private_log)
 {
     int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (fd < 0) {
@@ -282,7 +282,7 @@ static size_t discover_udp(LanServer servers[LAN_MAX_SERVERS], bool (*running)(v
     }
     char address_text[INET_ADDRSTRLEN] = "?";
     inet_ntop(AF_INET, &own_ip, address_text, sizeof(address_text));
-    WHBLogPrintf("UDP: IPv4 propia=%s, destino=%u", address_text, DISCOVERY_PORT);
+    if(!private_log)WHBLogPrintf("UDP: IPv4 propia=%s, destino=%u", address_text, DISCOVERY_PORT);
 
     struct sockaddr_in destination = {
         .sin_family = AF_INET,
@@ -371,7 +371,7 @@ static size_t discover_udp(LanServer servers[LAN_MAX_SERVERS], bool (*running)(v
         }
         if (!duplicate) {
             servers[count++] = candidate;
-            WHBLogPrintf("UDP: servidor compatible %s:%u tipo=%s", candidate.host, candidate.port, candidate.type);
+            if(!private_log)WHBLogPrintf("UDP: servidor compatible %s:%u tipo=%s", candidate.host, candidate.port, candidate.type);
         }
     }
     WHBLogPrintf("UDP: broadcast=%u directos=%u fallidos=%u errno_envio=%d recibidos=%u incompatibles=%u errno_rx=%d",
@@ -440,7 +440,7 @@ static void start_probe(CURLM *pool, DiscoveryProbe *probe, uint32_t ip)
         curl_easy_cleanup(easy);
 }
 
-static size_t discover_http(LanServer servers[LAN_MAX_SERVERS], size_t count, bool (*running)(void))
+static size_t discover_http(LanServer servers[LAN_MAX_SERVERS], size_t count, bool (*running)(void),bool private_log)
 {
     uint32_t assigned = 0;
     if (count == LAN_MAX_SERVERS) return count;
@@ -473,7 +473,7 @@ static size_t discover_http(LanServer servers[LAN_MAX_SERVERS], size_t count, bo
     unsigned attempted = 0, completed = 0, timed_out = 0, connect_errors = 0, other_errors = 0;
     unsigned http_ok = 0, http_other = 0;
     bool multi_failed = false;
-    WHBLogPrintf("HTTP: puerto=%u barrido=%d IPv4=%08lx mascara=%08lx",
+    if(!private_log)WHBLogPrintf("HTTP: puerto=%u barrido=%d IPv4=%08lx mascara=%08lx",
                  LAN_DEFAULT_PORT, sweep, (unsigned long)own, (unsigned long)mask);
     OSTime deadline = OSGetSystemTime() + OSSecondsToTicks(60);
     while (count < LAN_MAX_SERVERS && OSGetSystemTime() < deadline && running()) {
@@ -523,7 +523,7 @@ static size_t discover_http(LanServer servers[LAN_MAX_SERVERS], size_t count, bo
                 json_string(json, "device_type", probe->server.type, sizeof(probe->server.type)) &&
                 !already_found(servers, count, &probe->server)) {
                 servers[count++] = probe->server;
-                WHBLogPrintf("HTTP: servidor compatible %s:%u tipo=%s", probe->server.host,
+                if(!private_log)WHBLogPrintf("HTTP: servidor compatible %s:%u tipo=%s", probe->server.host,
                              probe->server.port, probe->server.type);
             }
             curl_multi_remove_handle(pool, easy);
@@ -551,13 +551,15 @@ static size_t discover_http(LanServer servers[LAN_MAX_SERVERS], size_t count, bo
     return count;
 }
 
-size_t lan_discover(LanServer servers[LAN_MAX_SERVERS], bool (*running)(void))
+static size_t lan_discover_mode(LanServer servers[LAN_MAX_SERVERS], bool (*running)(void),bool private_log)
 {
-    size_t udp_count = discover_udp(servers, running);
-    size_t total = running() ? discover_http(servers, udp_count, running) : udp_count;
+    size_t udp_count = discover_udp(servers, running,private_log);
+    size_t total = running() ? discover_http(servers, udp_count, running,private_log) : udp_count;
     WHBLogPrintf("Busqueda LAN: UDP %u, HTTP %u.", (unsigned)udp_count, (unsigned)(total - udp_count));
     return total;
 }
+size_t lan_discover(LanServer servers[LAN_MAX_SERVERS], bool (*running)(void)){return lan_discover_mode(servers,running,false);}
+size_t lan_discover_private(LanServer servers[LAN_MAX_SERVERS], bool (*running)(void)){return lan_discover_mode(servers,running,true);}
 
 static CURLcode run_request(CURL *curl, long *status, bool (*running)(void), bool poll_host)
 {

@@ -506,7 +506,7 @@ static void *scan_worker(void *unused)
 {
     (void)unused;
     if(discovery.setup_kind==2)discovery.probe_ok=lan_measure_probe(&discovery.manual,discovery_running,&discovery.probe_ms);
-    else if(discovery.setup_kind==1)discovery.count=lan_discover(discovery.found,discovery_running);
+    else if(discovery.setup_kind==1)discovery.count=lan_discover_private(discovery.found,discovery_running);
     else discovery.count = scan(discovery.found, discovery.manual.port ? &discovery.manual : NULL);
     atomic_store(&discovery.done, true);
     return NULL;

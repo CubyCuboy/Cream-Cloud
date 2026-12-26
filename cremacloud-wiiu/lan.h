@@ -19,6 +19,8 @@ typedef struct {
 } LanServer;
 
 size_t lan_discover(LanServer servers[LAN_MAX_SERVERS], bool (*running)(void));
+/* Same discovery; omit IPs, subnet and peer identifiers from workspace diagnostics. */
+size_t lan_discover_private(LanServer servers[LAN_MAX_SERVERS], bool (*running)(void));
 typedef enum { LAN_VERIFY_PING, LAN_VERIFY_PACKET, LAN_VERIFY_CONFIRM } LanVerifyPhase;
 bool lan_verify_background(LanServer *server, const char **failure, bool (*running)(void),
                            void (*progress)(LanVerifyPhase), int *ping_ms, bool deliberate);
