@@ -1,4 +1,4 @@
-# CreamCloud Wii U 1.4.0 — compilación candidata privada
+# CreamCloud Wii U 1.4.0
 
 ## Nuevos contenidos
 - Avisos de batería baja de los mandos cuando Wii U proporciona un valor válido y de desconexiones observadas.
@@ -11,4 +11,4 @@
 - Personalización de Música: Guardar, Descartar o Seguir editando ante cambios no guardados; el cierre no debe perderlos.
 
 ## Distribución
-Candidato para pruebas de Cuby en hardware. No publicado en el canal público; conserva el nombre del lanzador Cream Cloud. Catálogo de actualizaciones firmado y fuentes Firebase/GitHub sin cambios de confianza. No se han realizado operaciones reales de instalación ni restauración en Wii U.
+Edición Wii U; mantiene el nombre del lanzador Cream Cloud y la compatibilidad de las fuentes de actualización firmadas Firebase/GitHub. La distribución mantiene los archivos multimedia y las funciones de guardados existentes. Las comprobaciones automatizadas y la compilación PowerPC no sustituyen la validación física en consola. Android y Windows conservan su versión actual.
