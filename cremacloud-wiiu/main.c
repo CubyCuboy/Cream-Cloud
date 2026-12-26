@@ -1927,8 +1927,10 @@ static void enqueue_save(bool sd, bool local)
 static bool viewing_received_file,viewing_browser_file;
 static MediaItem resume_clip;
 
+static bool history_pending_entry;
 static void open_section(int section)
 {
+    const bool pending_history=history_pending_entry;history_pending_entry=false;view.diagnostics.speed_return=false;
     drive_leave_game_history();view.game_backup_review_painted=false;view.game_backup_account_count=0;view.game_backup_recovery_first=0;
     /* Any independent navigation abandons a contextual return. Only explicit
        child-section and parent-return helpers carry the identity across it. */
@@ -1960,7 +1962,7 @@ static void open_section(int section)
     view.movement_open=view.movement_detail=view.movement_confirm=false;
     view.movement_page=view.movement_cursor=0;
     view.movement_filter=0;view.movement_errors=false;view.movement_filter_focus=-1;
-    if(view.history){memset(view.activity_ips,0,sizeof(view.activity_ips));view.activity_ip_slot=0;view.activity_tab=HISTORY_RECEIVED;view.activity_cursor=0;view.activity_state_filter=0;view.activity_device_filter[0]=0;view.activity_filter_focus=-1;drive_show_page(DRIVE_RECEIVED);}
+    if(view.history){memset(view.activity_ips,0,sizeof(view.activity_ips));view.activity_ip_slot=0;view.activity_tab=pending_history?HISTORY_PENDING:HISTORY_RECEIVED;view.activity_cursor=0;view.activity_state_filter=0;view.activity_device_filter[0]=0;view.activity_filter_focus=-1;if(!pending_history)drive_show_page(DRIVE_RECEIVED);}
     if(section!=UI_SENT && section!=UI_RECEIVED) view.activity_return=false;
     bool file_section = section == UI_RECEIVED || section == UI_RECEIVED_MEDIA || section == UI_GALLERY ||
                         section == UI_SENT || section == UI_RECEIVED_INCIDENTS;
@@ -3605,6 +3607,7 @@ int main(int argc, char **argv)
         int hit = UI_NONE;
         bool action_plus = false;
         const uint64_t scroll_now=OSTicksToMilliseconds(OSGetSystemTime());
+        uint64_t controller_now=scroll_now;
         const bool pad_sample=VPADRead(VPAD_CHAN_0, &pad, 1, &error)>0 && error==VPAD_READ_SUCCESS;
         if(rest_lcd_owned)cc_pad_notice_suspend(&pad_notices[4]);
         else if(pad_sample){
@@ -3684,6 +3687,51 @@ int main(int argc, char **argv)
              * work or worker joins. */
             if(update_exit_requested)break;
             goto update_input_finished;
+        }
+        /* The raw action test owns input before ordinary shortcuts, without
+           intercepting setup or the terminal update fence above. */
+        {
+            CcDiagnostics *d=&view.diagnostics;
+            const bool page=view.settings_open&&!view.cache_page&&view.settings_page==UI_DIAGNOSTICS_PAGE;
+            const bool clear=page&&!view.queue_open&&!view.offer_open&&!view.alerts_modal&&!view.alerts_motion_closing&&
+                !view.update_layer&&!view.drop_plan&&!view.workspace_nav&&!view.now_playing&&!view.resting&&view.transfer.page==TRANSFER_NONE;
+            if(!clear&&d->capture){d->capture=false;d->escape_since=0;dirty=true;}
+            if(page){
+                CcDiagPad pads[5]={0};
+                pads[0]=cc_diag_pad(gamepad_battery,gamepad_seen,scroll_now,gamepad_visual_held,false);
+                for(unsigned j=0;j<4;j++)pads[j+1]=cc_diag_pad(external_battery[j],external_seen[j],scroll_now,external_visual_held[j],nunchuk_present[j]);
+                for(unsigned j=0;j<5;j++){
+                    CcDiagPad *p=&d->pads[j],q=pads[j];
+                    if(p->live!=q.live||p->nunchuk!=q.nunchuk||p->buttons!=q.buttons||p->battery.kind!=q.battery.kind||
+                       p->battery.level!=q.battery.level||p->battery.max!=q.battery.max||p->battery.valid!=q.battery.valid||p->battery.charging!=q.battery.charging){*p=q;dirty=true;}
+                }
+                CcDiagPerformance perf=cc_runtime_performance();
+                if(memcmp(&d->perf,&perf,sizeof(perf))){d->perf=perf;dirty=true;}
+                if(d->drive_result!=drive_diagnostic_state()){d->drive_result=drive_diagnostic_state();dirty=true;}
+            }
+            static bool capture_touch,capture_drain;
+            bool b=false;
+            for(unsigned j=0;j<5;j++)b|=(d->pads[j].buttons&CC_PAD_BIT(PAD_B))!=0;
+            if(!page)capture_drain=false;
+            if(clear&&(d->capture||capture_drain)){
+                capture_drain=b&&!d->capture;
+                bool back=false;
+                if(d->capture){
+                    if(b){if(!d->escape_since)d->escape_since=scroll_now;back=scroll_now-d->escape_since>=1000;}
+                    else d->escape_since=0;
+                    if(graphics&&ir.visible&&ir.clicked&&!ir.grab_block&&ui_touch(ir.x,ir.y,&view)==UI_BACK)back=true;
+                    if(graphics&&pad_sample&&pad.tpNormal.touched&&!capture_touch&&ui_touch_enabled()){
+                        VPADTouchData point={0};VPADGetTPCalibratedPointEx(VPAD_CHAN_0,VPAD_TP_854X480,&point,&pad.tpNormal);
+                        if(ui_touch(point.x,point.y,&view)==UI_BACK)back=true;
+                    }
+                    if(back){d->capture=false;capture_drain=true;d->escape_since=0;dirty=true;}
+                }
+                if(pad_sample)capture_touch=pad.tpNormal.touched!=0;
+                view.controller_pointer=ir;
+                rest_abort_hold(&rest_hold);rest_abort_hold(&remote_rest_hold);audio_rest_fill(false);
+                controller_rumble_tick(scroll_now);hit=UI_NONE;buttons=0;goto update_input_finished;
+            }
+            capture_touch=pad_sample&&pad.tpNormal.touched;
         }
         const uint32_t scroll_nav=VPAD_BUTTON_UP|VPAD_BUTTON_DOWN|VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT|
             VPAD_BUTTON_L|VPAD_BUTTON_R|VPAD_BUTTON_B|VPAD_BUTTON_A|VPAD_BUTTON_ZL|VPAD_BUTTON_ZR;
@@ -4008,7 +4056,7 @@ int main(int argc, char **argv)
               (view.rest_display.phase==REST_DISPLAY_LIVE && pad.tpNormal.touched)));
         const bool ir_moved=ir.visible && (!view.controller_pointer.visible ||
             abs(ir.x-view.controller_pointer.x)>2 || abs(ir.y-view.controller_pointer.y)>2);
-        const uint64_t controller_now=OSTicksToMilliseconds(OSGetSystemTime());
+        controller_now=OSTicksToMilliseconds(OSGetSystemTime());
         static uint64_t last_explicit_input;
         const bool gamepad_live=gamepad_seen && controller_now>=gamepad_seen && controller_now-gamepad_seen<=2500;
         if(!view.sensor_bar_auto){
@@ -4545,8 +4593,8 @@ concentration_dispatch:
         const bool now_chord=pad_sample&&(pad.hold&now_shortcut)==now_shortcut&&(pad.trigger&now_shortcut)!=0;
         const bool now_allowed=ui_now_playing_allowed(&view);
         const bool now_manual=now_chord&&!view.resting&&!view.setup.active&&!view.queue_open&&!view.offer_open&&!view.alerts_modal&&!view.concentration.target.kind&&!view.workspace_nav&&!view.update_layer&&!view.delete_dialog&&!view.cloud_progress&&
-            (view.home||(view.settings_open&&!view.cache_page&&view.settings_page==2))&&*audio_current();
-        if(now_allowed&&(now_manual||(audio_now_playing_enabled()&&(hit==UI_NOW_OPEN||(now_chord&&np_visible(&view.now_music,controller_now)))))&&!view.now_playing){
+            (ui_notch_music_available(&view)||view.home||(view.settings_open&&!view.cache_page&&view.settings_page==2))&&*audio_current();
+        if(now_allowed&&(hit==UI_DOCK_MUSIC_OPEN||now_manual||(audio_now_playing_enabled()&&(hit==UI_NOW_OPEN||(now_chord&&np_visible(&view.now_music,controller_now)))))&&!view.now_playing){
             np_open(&view.now_music,controller_now,ui_notice_reduced_motion());view.now_playing=true;
             view.now_music.last_level_paint=0;a_pending=gallery_a_pending=false;ir_hold_target=UI_NONE;ir_defer=false;ui_scroll_abort(1);ui_scroll_abort(2);dirty=true;hit=UI_NONE;buttons=0;goto update_input_finished;
         }
@@ -6473,8 +6521,9 @@ concentration_dispatch:
             buttons=0;hit=UI_NONE;
         }
         if(!view.settings_open||view.settings_page!=UI_APPEARANCE_PROFILES_PAGE)view.appearance_profile_confirm=false;
+#include "diagnostics_input.inc"
         if (view.settings_open && view.settings_page!=UI_DEBUG_PAGE && view.settings_page!=UI_SAVE_LAYOUT_PAGE && view.settings_page!=UI_UPDATE_PAGE &&
-            view.settings_page!=UI_NOTCH_PREVIEW_PAGE && view.settings_page!=UI_MUSIC_CUSTOM_PAGE && view.settings_page!=UI_APPEARANCE_PROFILES_PAGE &&
+            view.settings_page!=UI_NOTCH_PREVIEW_PAGE && view.settings_page!=UI_MUSIC_CUSTOM_PAGE && view.settings_page!=UI_APPEARANCE_PROFILES_PAGE && view.settings_page!=UI_DIAGNOSTICS_PAGE &&
             view.settings_page!=4 && view.settings_page!=UI_HELP_PAGE && view.settings_page!=UI_SUPPORT_PAGE &&
             !view.queue_open && hit != UI_QUEUE && !(buttons & VPAD_BUTTON_ZR)) {
             if(!view.cache_page && !view.lan_private_ips &&
@@ -6596,10 +6645,10 @@ concentration_dispatch:
                     snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(ok?CC_TX_LANGUAGE_SAVED_0504:CC_TX_LANGUAGE_APPLIED_FOR_THIS_SESSION_ONLY_0503));
                     audio_play(ok?SOUND_ACCEPT:SOUND_KEY);dirty=true;
                 } else if (!view.settings_page) {
-                    view.settings_page=index==UI_UPDATE_SETTINGS_TILE?UI_UPDATE_PAGE:
+                    view.settings_page=index==UI_DIAGNOSTICS_SETTINGS_TILE?UI_DIAGNOSTICS_PAGE:index==UI_UPDATE_SETTINGS_TILE?UI_UPDATE_PAGE:
                         index==UI_INPUT_SETTINGS_TILE?UI_INPUT_SETTINGS_PAGE:
                         index==0?1:index==2?2:index==3?5:index==4?6:index==6?11:7;
-                    if(view.settings_page==5)lan_network_info(&view.lan_network);
+                    if(view.settings_page==5||view.settings_page==UI_DIAGNOSTICS_PAGE)lan_network_info(&view.lan_network);
                     if(view.settings_page==UI_UPDATE_PAGE) {
                         /* Distinguish failure before/after the first presented frame. */
                         update_entry_pending=true;cc_runtime_event(CC_LOG_UPDATE,200);
@@ -6807,10 +6856,11 @@ concentration_dispatch:
                     unsigned previous=view.settings_page;
                     if(previous==12)speed_cancel();
                     if(previous==13)view.lan_rules_show_ip=false;
-                    view.settings_page=previous==3 || previous==4 || previous==UI_EFFECTS_PAGE ? 2 : previous==12 || previous==13 ? 5 : 0;
+                    view.settings_page=previous==12&&view.diagnostics.speed_return?UI_DIAGNOSTICS_PAGE:previous==3 || previous==4 || previous==UI_EFFECTS_PAGE ? 2 : previous==12 || previous==13 ? 5 : 0;
                     view.settings_selected=previous==UI_MOVEMENT_PAGE?UI_MOVEMENT_TILE:previous==UI_LANGUAGE_PAGE ? UI_LANGUAGE_SETTINGS_TILE :previous==UI_INPUT_SETTINGS_PAGE ? UI_INPUT_SETTINGS_TILE :
                         previous==UI_EFFECTS_PAGE?9:previous==12 ? 3 : previous==13 ? 4 : previous==3 ? 7 : previous==4 ? 6 : previous==5 ? 3 :
                         previous==2 ? 2 : previous==6 ? 4 : previous==11 ? 6 : (previous>=7 && previous<=10) ? 5 : 0;
+                    if(previous==12&&view.diagnostics.speed_return){view.diagnostics.speed_return=false;view.settings_selected=CC_DIAG_NETWORK;}
                     view.music_count=audio_list_tracks(); view.settings_notice[0]=0;
                 } else if(view.cache_page==1&&view.cache_from_storage){
                     view.cache_from_storage=false;view.cache_page=0;view.settings_open=false;
@@ -6879,13 +6929,13 @@ concentration_dispatch:
             if(view.dock_transfer>=count){view.dock_transfer=count?count-1:0;view.dock_transfer_focus=-1;}
             const uint64_t current_transfer=ui_dock_transfer_key(&view);
             /* Never apply a stale row action after another transfer completes. */
-            if(current_transfer!=view.dock_transfer_key && (hit==UI_DOCK_TRANSFER_PAUSE||hit==UI_DOCK_TRANSFER_CANCEL||hit==UI_DOCK_TRANSFER_PRIORITY||hit==UI_DOCK_UPDATE_NOTES||hit==UI_DOCK_UPDATE_OPEN||(buttons&VPAD_BUTTON_A))){
+            if(current_transfer!=view.dock_transfer_key && (hit==UI_DOCK_TRANSFER_PAUSE||hit==UI_DOCK_TRANSFER_CANCEL||hit==UI_DOCK_TRANSFER_PRIORITY||hit==UI_DOCK_UPDATE_NOTES||hit==UI_DOCK_UPDATE_OPEN||hit==UI_DOCK_OPERATION_OPEN||(buttons&VPAD_BUTTON_A))){
                 hit=UI_NONE;buttons&=~VPAD_BUTTON_A;view.dock_transfer_focus=-1;dirty=true;
             }
             if(hit>=0&&(size_t)hit<count){view.dock_transfer=(size_t)hit;view.dock_transfer_focus=-1;}
             if(buttons&VPAD_BUTTON_UP){if(view.dock_transfer)--view.dock_transfer;view.dock_transfer_focus=-1;}
             if(buttons&VPAD_BUTTON_DOWN){if(view.dock_transfer+1<count)++view.dock_transfer;view.dock_transfer_focus=-1;}
-            if(view.dock_details&&(buttons&VPAD_BUTTON_RIGHT)){for(int i=view.dock_transfer_focus+1;i<4;++i)if(ui_dock_transfer_action(&view,i)!=UI_NONE){view.dock_transfer_focus=i;break;}}
+            if(view.dock_details&&(buttons&VPAD_BUTTON_RIGHT)){for(int i=view.dock_transfer_focus+1;i<5;++i)if(ui_dock_transfer_action(&view,i)!=UI_NONE){view.dock_transfer_focus=i;break;}}
             if(buttons&VPAD_BUTTON_LEFT){int i=view.dock_transfer_focus-1;while(i>=0&&ui_dock_transfer_action(&view,i)==UI_NONE)--i;view.dock_transfer_focus=i;}
             view.dock_transfer_key=ui_dock_transfer_key(&view);
             if((buttons&VPAD_BUTTON_A)&&view.dock_transfer_focus>=0)hit=ui_dock_transfer_action(&view,view.dock_transfer_focus);
@@ -6903,6 +6953,11 @@ concentration_dispatch:
                     if(hit==UI_DOCK_UPDATE_OPEN)update_open_ready();
                     audio_play(SOUND_OPEN);dirty=true;
                 }
+            }
+            if(hit==UI_DOCK_OPERATION_OPEN&&ui_dock_transfer_action(&view,4)==UI_DOCK_OPERATION_OPEN){
+                view.queue_open=false;view.dock_details=false;
+                history_pending_entry=true;open_section(UI_HISTORY);
+                audio_play(SOUND_OPEN);dirty=true;
             }
             if(hit==UI_DOCK_PIN_ROW0)ui_toggle_transfer_pin(&view,(int)(view.dock_transfer<2?view.dock_transfer:1));
             if(hit==UI_BACK||(buttons&VPAD_BUTTON_B)){view.queue_open=false;view.dock_transfer_focus=-1;}
@@ -8258,11 +8313,11 @@ concentration_dispatch:
         const bool music_paused_now=audio_paused_music(),music_buffering_now=audio_music_buffering(),
                    music_waiting_now=audio_music_read_waiting();
         if(last_music_buffering!=music_buffering_now || last_music_waiting!=music_waiting_now) {
-            if(view.resting || (view.settings_open && view.settings_page==2))dirty=true;
+            if(ui_notch_music_available(&view)||view.resting || (view.settings_open && view.settings_page==2))dirty=true;
             last_music_buffering=music_buffering_now;last_music_waiting=music_waiting_now;
         }
         if(last_music_paused!=music_paused_now) {
-            if(view.resting || (view.settings_open && view.settings_page==2))dirty=true;
+            if(ui_notch_music_available(&view)||view.resting || (view.settings_open && view.settings_page==2))dirty=true;
             last_music_paused=music_paused_now;
         }
         const int scanned_music=audio_picker_scan_tick();

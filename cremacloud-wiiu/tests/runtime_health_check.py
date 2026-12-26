@@ -24,7 +24,15 @@ prefix=r"""
 #define ENOTSUP EINVAL
 #endif
 #endif
-typedef int pthread_t,OSThread;
+#include <stdlib.h>
+#ifndef _WIN32
+#include <pthread.h>
+#define pthread_create cc_test_pthread_create
+#define pthread_join cc_test_pthread_join
+#else
+typedef int pthread_t;
+#endif
+typedef int OSThread;
 static OSThread *OSGetCurrentThread(void){return 0;}
 static void OSSetThreadPriority(OSThread *t,int p){(void)t;(void)p;}
 static unsigned OSMillisecondsToTicks(unsigned n){return n;}
@@ -65,7 +73,8 @@ int main(int argc,char **argv){
  test_decoded=240;test_dropped=10;test_unique=210;
  cc_runtime_tick(2,2,1,false,100,1,6500);
  assert(!cc_runtime_pressure());
- cc_runtime_pause();
+ CcDiagPerformance measured=cc_runtime_performance();assert(measured.frames==3&&measured.slow_frames==3&&measured.max_us==32000&&measured.interval_ms==5500);
+ cc_runtime_pause();assert(cc_runtime_performance().interval_ms==0);
  assert(!cc_runtime_pressure());
  cc_runtime_event(CC_LOG_UPLOAD,-1);
  for(unsigned i=0;i<LOG_CAP+50;++i)enqueue("record");

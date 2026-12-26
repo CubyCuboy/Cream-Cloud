@@ -25,6 +25,8 @@ static bool running;
 static unsigned frames, render_max, slow_run, slow_frames, previous_status, previous_backend;
 static uint64_t sample_since, slow_until;
 static bool have_sample, slow_pending;
+static CcDiagPerformance diagnostic_perf;
+CcDiagPerformance cc_runtime_performance(void){return diagnostic_perf;}
 static unsigned dropped;
 static unsigned decoded_snapshot,dropped_snapshot,unique_snapshot;
 static VideoWork work_snapshot;
@@ -169,6 +171,7 @@ void cc_runtime_tick(unsigned status,unsigned backend,unsigned fallbacks,bool vi
         enqueue(line); previous_status=status;previous_backend=backend;
     }
     if(now-sample_since<5000)return;
+    diagnostic_perf=(CcDiagPerformance){(unsigned)(now-sample_since),frames,render_max,slow_frames};
     char line[LOG_LINE];
     snprintf(line,sizeof(line),"tick=%llu interval=%llu present=%u max-render-us=%u slow=%u audio-buffer=%u jobs=%u backend=%u fallbacks=%u dropped-log=%u",
         (unsigned long long)now,(unsigned long long)(now-sample_since),frames,render_max,slow_frames,audio_pending,jobs,backend,fallbacks,dropped);
@@ -229,6 +232,7 @@ void cc_runtime_tick(unsigned status,unsigned backend,unsigned fallbacks,bool vi
 }
 bool cc_runtime_pressure(void){return atomic_load_explicit(&pressure,memory_order_relaxed);}
 void cc_runtime_pause(void){
+    diagnostic_perf=(CcDiagPerformance){0};
     have_sample=false;slow_run=0;slow_pending=false;slow_until=0;
     atomic_store(&pressure,false);
 }

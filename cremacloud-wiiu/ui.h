@@ -1,5 +1,6 @@
 #pragma once
 #include "debug_view.h"
+#include "diagnostics.h"
 #include "concentration.h"
 #include "setup_wizard.h"
 #include "online_export_state.h"
@@ -74,6 +75,7 @@ typedef struct {
 
 typedef struct {
     CcFocusModal concentration;
+    CcDiagnostics diagnostics;
     char update_notice_request[32],update_notice_return[32],update_notice_previous_message[120];
     bool update_notice_notes,update_notice_started,update_previous_request;
     uint64_t alerts_motion_since;bool alerts_motion_closing,alerts_motion_drain;
@@ -407,6 +409,8 @@ enum { UI_REST_ORDER_OPEN=-2380, UI_REST_ORDER_0=-2381, UI_REST_ORDER_CLOSE=-238
 enum { UI_ONLINE_DUMP=-2480,UI_ONLINE_ACTIVE=-2481,UI_ONLINE_TARGET=-2482,UI_ONLINE_CONFIRM=-2483,UI_ONLINE_PLAN_BACK=-2484 };
 enum { UPDATE_LAYER_NONE,UPDATE_LAYER_OFFER,UPDATE_LAYER_DIAGNOSTICS,UPDATE_LAYER_RECOVERY,UPDATE_LAYER_READY };
 enum { UI_UP_DIAG=-3100, UI_UP_ACTION0=-3101, UI_UPDATE_NOTES_INSTALLED=-3110, UI_UPDATE_RESTART=-3111, UI_UPDATE_VERSION_PREV=-3112, UI_UPDATE_VERSION_NEXT=-3113, UI_UPDATE_NOTES_GO=-3114, UI_UPDATE_DOWNLOAD_BG=-3115, UI_UPDATE_LATER=-3116, UI_DOCK_UPDATE_NOTES=-3117, UI_DOCK_UPDATE_OPEN=-3118 };
+enum { UI_DIAGNOSTICS_PAGE=28, UI_DIAGNOSTICS_SETTINGS_TILE=15, UI_DOCK_OPERATION_OPEN=-3119, UI_DOCK_MUSIC_OPEN=-3120 };
+bool ui_notch_music_available(const UiView *v);
 enum { UI_UPDATE_PAGE=16, UI_UPDATE_SETTINGS_TILE=8, UI_LANGUAGE_SETTINGS_TILE=9 };
 enum { UI_STORAGE_BACKUPS=-610, /* -611 retired: direct NAND browsing */ UI_STORAGE_INVENTORY_ROW0=-612,
        UI_STORAGE_INVENTORY_PREV=-620, UI_STORAGE_INVENTORY_NEXT=-621, UI_STORAGE_INVENTORY_RELOAD=-622,

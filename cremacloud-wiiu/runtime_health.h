@@ -14,3 +14,6 @@ void cc_runtime_tick(unsigned video_status, unsigned backend, unsigned fallbacks
 bool cc_runtime_pressure(void);
 void cc_runtime_pause(void);
 void cc_runtime_shutdown(void);
+
+#include "diagnostics.h"
+CcDiagPerformance cc_runtime_performance(void);

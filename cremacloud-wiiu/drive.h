@@ -86,6 +86,9 @@ typedef struct {
 /* UI thread: requests an asynchronous refresh, returns snapshot or NULL if unlinked. */
 const DriveProfile *drive_profile(void);
 const DriveView *drive_view(void);
+enum { DRIVE_DIAG_IDLE,DRIVE_DIAG_RUNNING,DRIVE_DIAG_OK,DRIVE_DIAG_FAILED };
+unsigned drive_diagnostic_state(void);
+bool drive_diagnostic_start(void);
 CloudZonePreference drive_timezone(void);
 CloudZoneComparison drive_timezone_comparison(CloudZonePreference p);
 bool drive_timezone_set(CloudZonePreference next);

@@ -56,7 +56,8 @@ static int mbedtls_sha256_update_ret(mbedtls_sha256_context *h,const unsigned ch
 static int mbedtls_sha256_finish_ret(mbedtls_sha256_context *h,unsigned char *p){memcpy(p,h->bytes,32);return 0;}
 static void mbedtls_sha256_free(mbedtls_sha256_context *h){}
 static char access_token[2200]="fake-access",refresh_token[2200],client[180],secret[180],mount_path[192]=".";
-static struct{bool linked;}view={true};
+static struct{bool linked,pending;}view={true};
+enum { DRIVE_DIAG_IDLE,DRIVE_DIAG_RUNNING,DRIVE_DIAG_OK,DRIVE_DIAG_FAILED };
 static OSTime token_expires=1000000;
 static bool active,setup_auth_ready;
 #define CREAM_CONFIG_DIR ""
@@ -129,7 +130,17 @@ int main(void){
     view.linked=true;link="https://lh3.googleusercontent.com/a/real-fixture=s64-c";request_at(100);
     assert(dp_ui.photo&&dp_ui.source_side==DP_SIDE&&dp_picture(&dp_ui,DP_FULL)&&dp_picture(&dp_ui,DP_TILE));
     unsigned count=photos;dp_next=0;request_at(101);assert(photos==count&&dp_ui.source_side==DP_SIDE);
-    dp_reset();view.linked=false;dp_shutdown();assert(!exists());
+    int before_gets=gets,before_photos=photos;char before_name[161];strcpy(before_name,dp_ui.name);
+    assert(drive_diagnostic_state()==DRIVE_DIAG_IDLE);
+    view.pending=true;assert(!drive_diagnostic_start());view.pending=false;
+    assert(drive_diagnostic_start());assert(!drive_diagnostic_start());
+    dp_tick(102);assert(dp_active&&dp_job.diagnostic&&!dp_job.persist);
+    dp_work(NULL);dp_tick(102);
+    assert(drive_diagnostic_state()==DRIVE_DIAG_OK&&gets==before_gets+1&&photos==before_photos&&!strcmp(dp_ui.name,before_name));
+    owner="";assert(drive_diagnostic_start());dp_tick(103);dp_work(NULL);dp_tick(103);
+    assert(drive_diagnostic_state()==DRIVE_DIAG_FAILED&&photos==before_photos);
+    owner="003";assert(drive_diagnostic_start());dp_tick(104);dp_work(NULL);dp_reset();view.linked=false;dp_tick(104);
+    assert(drive_diagnostic_state()==DRIVE_DIAG_IDLE);if(dp_active){dp_work(NULL);dp_tick(105);}dp_shutdown();assert(!exists());
 }
 '''
 with tempfile.TemporaryDirectory() as td:

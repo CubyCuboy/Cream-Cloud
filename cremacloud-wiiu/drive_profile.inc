@@ -14,7 +14,7 @@ static size_t dp_date_header(char *data,size_t size,size_t count,void *context){
 }
 typedef struct {
     char access[sizeof(access_token)],refresh[sizeof(refresh_token)],app[sizeof(client)],app_secret[sizeof(secret)];
-    char file[360],part[370],namefile[360],namepart[370];bool purge,persist,verified,want_retry;
+    char file[360],part[370],namefile[360],namepart[370];bool purge,persist,verified,want_retry,diagnostic;
     unsigned epoch;
     DriveProfile info;
 } DPJob;
@@ -22,7 +22,13 @@ static DPJob dp_job;
 static DriveProfile dp_ui;
 static pthread_t dp_thread;
 static bool dp_active,dp_wanted,dp_needs_purge;
-static unsigned dp_epoch;
+static unsigned dp_epoch,dp_diagnostic;
+static bool dp_diagnostic_request;
+unsigned drive_diagnostic_state(void){return dp_diagnostic;}
+bool drive_diagnostic_start(void){
+    if(!view.linked||active||dp_active||view.pending||dp_needs_purge||dp_diagnostic_request)return false;
+    dp_diagnostic_request=true;dp_diagnostic=DRIVE_DIAG_RUNNING;return true;
+}
 static OSTime dp_next;
 static atomic_bool dp_stop,dp_done;
 static size_t dp_receive(char *p,size_t size,size_t count,void *user){
@@ -87,6 +93,7 @@ static void *dp_work(void *unused){
     const char *id=string(u,"permissionId"),*link=string(u,"photoLink");
     if(!dp_identity(id)){cJSON_Delete(doc);goto done;}
     dp_screen_name(j->info.name,string(u,"displayName"));j->verified=true;
+    if(j->diagnostic){cJSON_Delete(doc);goto done;}
     if(j->persist&&*j->namefile){
         unsigned char identity[32];mbedtls_sha256_context names;mbedtls_sha256_init(&names);
         bool valid=mbedtls_sha256_starts_ret(&names,0)==0&&
@@ -141,7 +148,7 @@ static void dp_paths(DPJob *j){
     snprintf(j->namepart,sizeof(j->namepart),"%s.part",j->namefile);
 }
 static void dp_reset(void){
-    ++dp_epoch;dp_wanted=false;dp_next=0;dp_needs_purge=true;
+    ++dp_epoch;dp_diagnostic=DRIVE_DIAG_IDLE;dp_diagnostic_request=false;dp_wanted=false;dp_next=0;dp_needs_purge=true;
     memset(&dp_ui,0,sizeof(dp_ui));if(dp_active)atomic_store(&dp_stop,true);
 }
 const DriveProfile *drive_profile(void){
@@ -152,16 +159,19 @@ static bool dp_tick(OSTime now){
     bool changed=false;
     if(dp_active&&atomic_load(&dp_done)){
         pthread_join(dp_thread,NULL);dp_active=false;
-        if(dp_job.epoch==dp_epoch&&(view.linked||setup_auth_ready)&&dp_job.verified){
+        if(dp_job.diagnostic){
+            if(dp_job.epoch==dp_epoch&&view.linked){dp_diagnostic=dp_job.verified?DRIVE_DIAG_OK:DRIVE_DIAG_FAILED;changed=true;}
+        }else if(dp_job.epoch==dp_epoch&&(view.linked||setup_auth_ready)&&dp_job.verified){
             dp_ui=dp_job.info;changed=true;
             if(!dp_job.want_retry)dp_next=now+OSSecondsToTicks(3600);
         }
         memset(&dp_job,0,sizeof(dp_job));
     }
-    const bool requested=dp_wanted&&now>=dp_next&&(view.linked||setup_auth_ready);
+    const bool diagnostic=dp_diagnostic_request&&view.linked;
+    const bool requested=diagnostic||(dp_wanted&&now>=dp_next&&(view.linked||setup_auth_ready));
     if(dp_active || (!requested&&!dp_needs_purge) || active)return changed;
     memset(&dp_job,0,sizeof(dp_job));dp_paths(&dp_job);
-    dp_job.epoch=dp_epoch;dp_job.purge=dp_needs_purge;dp_job.persist=view.linked;
+    dp_job.epoch=dp_epoch;dp_job.purge=dp_needs_purge;dp_job.persist=view.linked&&!diagnostic;dp_job.diagnostic=diagnostic;
     if(requested){
         if(*access_token&&token_expires>now)snprintf(dp_job.access,sizeof(dp_job.access),"%s",access_token);
         else{snprintf(dp_job.refresh,sizeof(dp_job.refresh),"%s",refresh_token);snprintf(dp_job.app,sizeof(dp_job.app),"%s",client);
@@ -169,8 +179,8 @@ static bool dp_tick(OSTime now){
     }
     atomic_store(&dp_done,false);atomic_store(&dp_stop,false);
     if(pthread_create(&dp_thread,NULL,dp_work,NULL)==0){
-        dp_active=true;dp_needs_purge=false;if(requested){dp_wanted=false;dp_next=now+OSSecondsToTicks(120);}
-    }else{memset(&dp_job,0,sizeof(dp_job));if(requested)dp_next=now+OSSecondsToTicks(120);}
+        dp_active=true;dp_needs_purge=false;if(diagnostic)dp_diagnostic_request=false;else if(requested){dp_wanted=false;dp_next=now+OSSecondsToTicks(120); }
+    }else{memset(&dp_job,0,sizeof(dp_job));if(diagnostic){dp_diagnostic_request=false;dp_diagnostic=DRIVE_DIAG_FAILED;changed=true;}else if(requested)dp_next=now+OSSecondsToTicks(120);}
     return changed;
 }
 static void dp_shutdown(void){

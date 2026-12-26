@@ -2648,6 +2648,7 @@ static int appearance_profiles_touch(const UiView *v,int x,int y){
     return UI_NONE;
 }
 
+static Rect diagnostics_action(unsigned i){return (Rect){168+(int)(i%2)*338,339+(int)(i/2)*44,330,39};}
 #include "online_export_layout.h"
 static const Rect about_back={168,442,101,32},about_next={533,442,305,32};
 static const Rect about_qr={683,187,143,143},about_link={182,370,486,40};
@@ -2711,7 +2712,7 @@ static bool connection_speed_testing(void)
     const SpeedStage stage=speed_view()->stage;
     return stage>=SPEED_LATENCY && stage<=SPEED_UPLOAD;
 }
-enum { SETTINGS_DOC_TOP=142, SETTINGS_DOC_H=281, SETTINGS_GROUP_HEAD=36, SETTINGS_ROW_H=59, SETTINGS_GROUP_H=SETTINGS_GROUP_HEAD+2*SETTINGS_PAD+2*SETTINGS_ROW_H+SETTINGS_ROW_GAP, SETTINGS_DOC_END=SETTINGS_PAD+3*SETTINGS_GROUP_H, SETTINGS_DOC_RANGE=SETTINGS_DOC_END-SETTINGS_DOC_H };
+enum { SETTINGS_DOC_TOP=142, SETTINGS_DOC_H=281, SETTINGS_GROUP_HEAD=36, SETTINGS_ROW_H=59, SETTINGS_GROUP_H=SETTINGS_GROUP_HEAD+2*SETTINGS_PAD+2*SETTINGS_ROW_H+SETTINGS_ROW_GAP, SETTINGS_DOC_END=SETTINGS_PAD+4*SETTINGS_GROUP_H, SETTINGS_DOC_RANGE=SETTINGS_DOC_END-SETTINGS_DOC_H };
 static Rect settings_root_viewport(void){
     return (Rect){compact_drawer?48:167,SETTINGS_DOC_TOP,compact_drawer?792:673,SETTINGS_DOC_H};
 }
@@ -2822,7 +2823,7 @@ static const Rect demo_play={280,385,447,39},demo_back={168,439,115,34};
 static const Rect demo_tab_prev={292,439,145,34},demo_tab_next={444,439,145,34},demo_pin={597,439,242,34};
 /* Grouped in reading order, action IDs remain identical to all previous releases.
  * Two columns in every section keep directional navigation predictable. */
-static const unsigned proto_settings_order[]={0,6,2,UI_INPUT_SETTINGS_TILE,3,1,4,UI_UPDATE_SETTINGS_TILE,UI_LANGUAGE_SETTINGS_TILE,5,UI_DEBUG_SETTINGS_TILE,UI_SETUP_SETTINGS_TILE};
+static const unsigned proto_settings_order[]={0,6,2,UI_INPUT_SETTINGS_TILE,3,1,4,UI_UPDATE_SETTINGS_TILE,UI_LANGUAGE_SETTINGS_TILE,5,UI_DEBUG_SETTINGS_TILE,UI_SETUP_SETTINGS_TILE,UI_DIAGNOSTICS_SETTINGS_TILE};
 enum { SETTINGS_TILES=sizeof(proto_settings_order)/sizeof(*proto_settings_order) };
 bool ui_settings_root_action(size_t id){
     if(id==UI_HELP_SETTINGS_TILE)return true;
@@ -3512,7 +3513,10 @@ uint64_t ui_inbox_painted(unsigned i){return i<=ISSUE_LIMIT?painted_notices[i]:0
 static size_t alerts_first(size_t at){return at<ALERT_VIEWS?0:at-(ALERT_VIEWS-1);}
 static const Rect restore_leave={68,392,174,44},restore_retry_button={516,392,270,44};
 static const Rect notch_toggle = {728,8,45,32};
-static const Rect notch_pin_header={646,9,33,30};
+static const Rect notch_pin_header={646,9,33,30},notch_music_button={607,7,33,35};
+bool ui_notch_music_available(const UiView *v){
+    return !(notch_options&NOTCH_HIDE)&&!v->now_playing&&!v->diagnostics.capture&&ui_now_playing_allowed(v)&&*audio_current()&&audio_music_output_available();
+}
 static Rect notch_row_pin(Rect row){return (Rect){row.x+row.w-39,row.y+3,33,26};}
 typedef struct {uint64_t key;const char *name;int percent;unsigned tab;bool reconnecting,cloud,local_copy,app_update;
     const char *source,*destination,*type;uint64_t bytes,elapsed;
@@ -3550,6 +3554,11 @@ static int dock_scroll_touch(const UiView *view,int x,int y){
     if(count<=visible||x<811||x>829||y<top||y>=top+h)return UI_NONE;
     return (int)(((size_t)(y-top)*(count-1)+(size_t)(h-1)/2)/(size_t)(h-1));
 }
+static bool diagnostic_activity_route(const UiView *v,uint64_t key){
+    return (key>>60)>=1&&(key>>60)<=4&&!v->notch_demo&&!v->resting&&!v->offer_open&&!v->alerts_modal&&
+        !v->setup.active&&!v->update_layer&&!v->music_exit_prompt&&!ui_music_custom_is_dirty(v)&&
+        v->transfer.page==TRANSFER_NONE&&!v->upload_prompt_step;
+}
 static int dock_transfer_touch(const UiView *view,int x,int y){
     const bool detail=view->dock_details;
     size_t first=sc_index(detail?dock_transfer_first(view->dock_transfer):dock_summary_first(view->dock_transfer));
@@ -3562,6 +3571,7 @@ static int dock_transfer_touch(const UiView *view,int x,int y){
         if(!detail)return (int)(first+i);
         /* Actions only apply to selected row; touch on others selects first. */
         if(first+i==view->dock_transfer){
+            if(diagnostic_activity_route(view,item.key)&&contains(dock_transfer_button(r,4),x,y))return UI_DOCK_OPERATION_OPEN;
             if(item.app_update){
                 if(contains(dock_transfer_button(r,0),x,y))return UI_DOCK_UPDATE_NOTES;
                 if(contains(dock_transfer_button(r,2),x,y))return UI_DOCK_UPDATE_OPEN;
@@ -3865,7 +3875,7 @@ int ui_workspace_section(const UiView *view)
     if(view->settings_open && (view->cache_page==1 || view->cache_page==2))return 7;
     if(view->settings_open)return !view->cache_page && !view->update_confirm &&
         (!view->settings_page || view->settings_page==1 || view->settings_page==11 ||
-         view->settings_page==UI_INPUT_SETTINGS_PAGE || view->settings_page==UI_DEBUG_PAGE || view->settings_page==UI_LANGUAGE_PAGE || view->settings_page==UI_SAVE_LAYOUT_PAGE ||
+         view->settings_page==UI_INPUT_SETTINGS_PAGE || view->settings_page==UI_DEBUG_PAGE || view->settings_page==UI_DIAGNOSTICS_PAGE || view->settings_page==UI_LANGUAGE_PAGE || view->settings_page==UI_SAVE_LAYOUT_PAGE ||
          view->settings_page==UI_UPDATE_PAGE || view->settings_page==5 || view->settings_page==6 || view->settings_page==13 ||
          (view->settings_page==12 && !connection_speed_testing()))?7:-1;
     if(view->home)return 0;
@@ -3901,11 +3911,11 @@ static bool legacy_pane(const UiView *v){
        v->drop_plan || v->offer_open || v->online_exporting)return false; /* backdrop keeps its existing workspace geometry */
     unsigned p=v->settings_page;
     return v->cache_page || p==1 || p==2 || p==5 || p==6 || p==11 || p==12 || p==13 || p==UI_LANGUAGE_PAGE ||
-       p==UI_INPUT_SETTINGS_PAGE || p==UI_MOVEMENT_PAGE || p==UI_DEBUG_PAGE || p==UI_EFFECTS_PAGE || p==UI_MUSIC_CUSTOM_PAGE ||
+       p==UI_INPUT_SETTINGS_PAGE || p==UI_MOVEMENT_PAGE || p==UI_DEBUG_PAGE || p==UI_DIAGNOSTICS_PAGE || p==UI_EFFECTS_PAGE || p==UI_MUSIC_CUSTOM_PAGE ||
        p==UI_NOTCH_PREVIEW_PAGE || p==UI_UPDATE_PAGE || (p>=7 && p<=10);
 }
 static bool drawer_available(const UiView *v){
-    if(v->concentration.target.kind||v->now_playing)return false;
+    if(v->concentration.target.kind||v->now_playing||v->diagnostics.capture)return false;
     return compact_drawer && !v->online_plan_stage && !v->rest_controller_menu && !v->queue_open && !v->alerts_modal&&!v->alerts_motion_closing&&!v->alerts_motion_drain&&!v->drop_plan&&!v->setup.active&&!v->update_layer&&
         !v->update_notes_full&&!v->update_confirm&&!update_ready_fence()&&ui_workspace_section(v)>=0;
 }
@@ -4442,6 +4452,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
         if (media_selected()+1<media_count() && (contains(gallery_capture_arrow(gallery_full_r,true),x,y) || contains(gallery_capture_film(true,2),x,y))) return UI_NEXT;
         return UI_MEDIA_CONTROLS;
     }
+    if(ui_notch_music_available(view)&&contains(notch_music_button,x,y))return UI_DOCK_MUSIC_OPEN;
     if (contains(notch_bell,x,y)) return UI_DOCK_ALERTS;
     if (ui_dock_allows_expansion() && (view->queue_open||ui_dock_has_content(view)) && contains(notch_toggle,x,y)) return UI_QUEUE;
     if(!(notch_options&(NOTCH_HIDE|NOTCH_NO_PIN)) && contains(notch_pin_header,x,y)) {
@@ -4645,6 +4656,11 @@ static int ui_touch_at(int x,int y,const UiView *view)
         }
         if(!view->cache_page && view->settings_page==UI_MUSIC_CUSTOM_PAGE){int id=view->music_exit_prompt?mc_exit_hit(x,y):mc_hit(music_custom_tab,x,y);return id==-1?UI_BACK:id<0?UI_NONE:id;}
         if(!view->cache_page && view->settings_page==UI_DEBUG_PAGE)return debug_hit(view,x,y);
+        if(!view->cache_page && view->settings_page==UI_DIAGNOSTICS_PAGE){
+            if(contains(proto_settings_back,x,y))return UI_BACK;
+            if(!view->diagnostics.capture)for(unsigned i=0;i<CC_DIAG_ACTIONS;++i)if(contains(diagnostics_action(i),x,y))return (int)i;
+            return UI_NONE;
+        }
         if(!view->cache_page && view->settings_page==UI_LANGUAGE_PAGE)return language_touch(x,y);
         if(!view->cache_page && view->settings_page==UI_UPDATE_PAGE)return update_page_touch(view,x,y);
         if(!view->cache_page&&view->settings_page==UI_APPEARANCE_PROFILES_PAGE)return appearance_profiles_touch(view,x,y);
@@ -7559,6 +7575,7 @@ size_t ui_settings_count(const UiView *v)
     if (v->settings_page==13) return privacy_count(v);
     if (v->settings_page==UI_INPUT_SETTINGS_PAGE) return CONTROL_SETTINGS_COUNT;
     if (v->settings_page==6) return 3;
+    if(v->settings_page==UI_DIAGNOSTICS_PAGE)return CC_DIAG_ACTIONS;
     if (v->settings_page == UI_EFFECTS_PAGE) return EFFECT_SETTINGS_COUNT;
     if (v->settings_page == 2) return SOUND_OPTION_COUNT;
     if (v->settings_page == 4) return v->music_count;
@@ -9239,6 +9256,7 @@ static void notch_option_panel_row(Rect logical,const Palette *p,bool focus,unsi
 #include "online_export_settings.inc"
 #include "music_customization_ui.inc"
 #include "help_ui.inc"
+#include "diagnostics_ui.inc"
 
 static void draw_appearance_profiles(const UiView *view)
 {
@@ -9313,6 +9331,7 @@ static void draw_settings(const UiView *view)
     if(page==12){draw_speed_settings(view);return;}
     if(page==13){draw_privacy_settings(view);return;}
     if(page==UI_DEBUG_PAGE){draw_debug(view);return;}
+    if(page==UI_DIAGNOSTICS_PAGE){draw_diagnostics(view);return;}
     if(page==UI_LANGUAGE_PAGE){draw_language_settings(view);return;}
     if(page==UI_INPUT_SETTINGS_PAGE){draw_controller_settings(view);return;}
     if(page==UI_SAVE_LAYOUT_PAGE){draw_saved_layout(view);return;}
@@ -9334,20 +9353,20 @@ static void draw_settings(const UiView *view)
         }
         if(!page) {
             const char *titles[]={cc_text(CC_TX_APPEARANCE_0170),cc_text(CC_TX_CACHE_AND_STORAGE_0241),cc_text(CC_TX_SOUND_AND_VIBRATION_0992),cc_text(CC_TX_CONNECTION_SETTINGS_0302),
-                cc_text(CC_TX_ONLINE_FILES_0189),cc_text(CC_TX_ABOUT_CREAMCLOUD_0134),cc_text(CC_TX_NOTCH_1221),cc_text(CC_TX_CONTROLS_0314),cc_text(CC_TX_UPDATES_0142),cc_text(CC_TX_LANGUAGE_0502),cc_text(CC_TX_MOVEMENTS),cc_text(1800),cc_text(2000)};
+                cc_text(CC_TX_ONLINE_FILES_0189),cc_text(CC_TX_ABOUT_CREAMCLOUD_0134),cc_text(CC_TX_NOTCH_1221),cc_text(CC_TX_CONTROLS_0314),cc_text(CC_TX_UPDATES_0142),cc_text(CC_TX_LANGUAGE_0502),cc_text(CC_TX_MOVEMENTS),cc_text(1800),cc_text(2000),[UI_DIAGNOSTICS_SETTINGS_TILE]=cc_text(CC_TX_DIAG_TITLE)};
             const char *sub[]={cc_text(CC_TX_PALETTES_FINISH_AND_TV_FORMAT_0740),cc_text(CC_TX_SD_DATA_COVER_ART_AND_ACCOUNT_0345),
                 cc_text(CC_TX_VOLUME_EFFECTS_AND_MUSIC_LIBRARY_1087),cc_text(CC_TX_LAN_RECEPTION_PERMISSIONS_0763),
                 cc_text(CC_TX_CONSOLE_TOOLS_0493),cc_text(CC_TX_CREDITS_LICENSES_AND_TERMS_0328),cc_text(CC_TX_STAGES_INDICATORS_AND_DEVICES_0453),cc_text(CC_TX_ICON_STYLE_AND_TOUCHSCREEN_0452),
-                cc_text(CC_TX_SETTINGS_BUILD_NOTES),cc_language_caption(),cc_text(CC_TX_MOVEMENT_OLD),cc_text(1801),cc_text(2001)};
-            const Icon icons[]={ICON_PALETTE,ICON_SAVE,ICON_SPEAKER,ICON_LAN,ICON_NETWORK,ICON_INFO,ICON_NOTCH,ICON_CONTROLLER,ICON_UPDATE,ICON_LANGUAGE,ICON_TRAY,ICON_INFO,ICON_CHECK};
+                cc_text(CC_TX_SETTINGS_BUILD_NOTES),cc_language_caption(),cc_text(CC_TX_MOVEMENT_OLD),cc_text(1801),cc_text(2001),[UI_DIAGNOSTICS_SETTINGS_TILE]=cc_text(CC_TX_DIAG_DESC)};
+            const Icon icons[]={ICON_PALETTE,ICON_SAVE,ICON_SPEAKER,ICON_LAN,ICON_NETWORK,ICON_INFO,ICON_NOTCH,ICON_CONTROLLER,ICON_UPDATE,ICON_LANGUAGE,ICON_TRAY,ICON_INFO,ICON_CHECK,[UI_DIAGNOSTICS_SETTINGS_TILE]=ICON_CONTROLLER};
             const Rect panel=settings_root_viewport();
             const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
             if(!sc_partial_rows)card(panel,border,cream); /* one parent for all three groups */
             const int offset=(int)sc_open(SC_SETTINGS,panel,1,1,SETTINGS_DOC_H,0,SETTINGS_DOC_END,settings_top(view));
             if(!sc_paint)sc_clip=panel;
             const unsigned panel_clip=material_content_begin(panel,solid_style,false,false,0);
-            const CcTextId headings[]={CC_TX_ROOT_EXPERIENCE,CC_TX_ROOT_NETWORK_DATA,CC_TX_SYSTEM_0980};
-            for(unsigned h=0;h<3;h++){
+            const CcTextId headings[]={CC_TX_ROOT_EXPERIENCE,CC_TX_ROOT_NETWORK_DATA,CC_TX_SYSTEM_0980,CC_TX_DIAG_GROUP};
+            for(unsigned h=0;h<4;h++){
                 const int y=SETTINGS_DOC_TOP+SETTINGS_PAD+(int)h*SETTINGS_GROUP_H-offset;
                 if(y>=panel.y&&y+SETTINGS_GROUP_HEAD<=panel.y+panel.h)
                     settings_panel_heading(panel.x+12,y,panel.w-24,p,cc_text(headings[h]));
@@ -10700,6 +10719,7 @@ size_t ui_dock_transfer_count(const UiView *view){
 int ui_dock_transfer_action(const UiView *view,int focus){
     NotchTransfer item;
     if(!notch_transfer_at(view,view->dock_tab,view->dock_transfer,&item))return UI_NONE;
+    if(focus==4&&diagnostic_activity_route(view,item.key))return UI_DOCK_OPERATION_OPEN;
     if(item.app_update&&(focus==0||focus==2))return focus==0?UI_DOCK_UPDATE_NOTES:UI_DOCK_UPDATE_OPEN;
     return focus==0&&item.can_pause?UI_DOCK_TRANSFER_PAUSE:focus==1&&item.can_cancel?UI_DOCK_TRANSFER_CANCEL:
            focus==2&&item.can_priority?UI_DOCK_TRANSFER_PRIORITY:focus==3&&!(notch_options&NOTCH_NO_PIN)?UI_DOCK_PIN_ROW0:UI_NONE;
@@ -10978,14 +10998,15 @@ static void draw_notch_controls(const UiView *view)
     char text[124];
     if(!(notch_options&NOTCH_HIDE)) {
     const size_t connected=(notch_options&NOTCH_NO_DEVICES)?0:view->link_count;
-    const bool motion=active||waiting;
+    const bool motion=active||waiting,music=ui_notch_music_available(view);
+    const int header_right=music?603:681;
     unsigned members[5]={0},types=0;const LanServer *examples[5]={0};
     for(size_t i=0;i<connected;++i){unsigned k=notch_device_kind(view->links[i].type);if(!members[k]++)++types;examples[k]=&view->links[i];}
-    int target=!connected?0:!motion?600:connected==1?206:52+38*(int)types;
+    int target=!connected?0:!motion?header_right-81:connected==1?206:52+38*(int)types;
     int width=notch_header_width(target,OSGetSystemTime());
     /* Never draw an old device block over a newly arrived transfer's controls. */
     if(!connected)width=0;else if(width<46)width=46;
-    if(width>(motion?306:600))width=motion?306:600;
+    if(width>(motion?(music?220:306):header_right-81))width=motion?(music?220:306):header_right-81;
     int x=80;
     if(connected){
         pill((Rect){x,5,width,39},8,beige);
@@ -11026,8 +11047,8 @@ static void draw_notch_controls(const UiView *view)
                 snprintf(text,sizeof(text),"%u",nums[i]);notch_badge_text((Rect){x+22,7,w-24,35},ink,text);x+=w+3;
             }
         }
-        int right=681;const bool pin=!(notch_options&NOTCH_NO_PIN);
-        int usable=pin?notch_pin_header.x-4:right-4;
+        int right=header_right;const bool pin=!(notch_options&NOTCH_NO_PIN);
+        int usable=pin&&!music?notch_pin_header.x-4:right-4;
         pill((Rect){x,5,right-x,39},9,beige);
         const char *name=transfer.name&&*transfer.name?transfer.name:cc_text(CC_TX_TRANSFER_1033);
         const char *direction=transfer.app_update?notch_update_status():transfer.paused?cc_text(CC_TX_PAUSED_0753):transfer.reconnecting?cc_text(CC_TX_RECONNECTING_0857):
@@ -11047,8 +11068,16 @@ static void draw_notch_controls(const UiView *view)
         }
         if(pin)draw_pin(notch_pin_header,transfer.key==view->notch_pinned);
     }
-    if(!connected && !motion)
-        centered_notch_label(WIDTH/2,66,notch_bell.x-8,17,2,muted,cc_text(CC_TX_NO_ACTIVITY_YET_0935));
+    if(music){
+        glossy_button_state(notch_music_button,false);
+        action_icon(notch_music_button.x+7,notch_music_button.y+9,2,ICON_SPEAKER,audio_paused_music()?muted:accent);
+    }
+    if(!connected && !motion){
+        if(music){
+            fit_label(87,8,508,2,ink,audio_music_title());
+            fit_label(87,27,508,1,muted,cc_text(audio_paused_music()?CC_TX_PAUSED_0753:audio_music_silenced()?CC_TX_MUTED_0933:(audio_music_buffering()||audio_music_read_waiting())?CC_TX_LOADING_AUDIO_0264:CC_TX_PLAYING_MUSIC_0888));
+        }else centered_notch_label(WIDTH/2,66,notch_bell.x-8,17,2,muted,cc_text(CC_TX_NO_ACTIVITY_YET_0935));
+    }
     }
     glossy_button_state(notch_bell,view->alerts_modal ||
         (alerts && !(notch_options&NOTCH_QUIET_BELL)));
@@ -17150,6 +17179,7 @@ static void draw_dock_transfers(const UiView *view){
         if(focus){
             const char *titles[]={item.app_update?cc_text(CC_TX_UP_BG_NOTES):item.paused||item.pause_requested?cc_text(CC_TX_RESUME_0841):cc_text(CC_TX_PAUSE_0755),cc_text(CC_TX_CANCEL_0254),item.app_update?cc_text(CC_TX_UP_BG_OPEN):item.priority?cc_text(CC_TX_HIGH_PRIORITY_0784):cc_text(CC_TX_PRIORITIZE_0785)};
             for(unsigned a=0;a<3;++a)if(ui_dock_transfer_action(view,(int)a)!=UI_NONE)shortcut_state(dock_transfer_button(r,a),titles[a],view->dock_transfer_focus==(int)a);
+            if(ui_dock_transfer_action(view,4)==UI_DOCK_OPERATION_OPEN)shortcut_state(dock_transfer_button(r,4),cc_text(CC_TX_DIAG_ACTIVITY),view->dock_transfer_focus==4);
             if(view->dock_transfer_focus==3){Rect p=dock_transfer_button(r,3);horizontal(p.x+4,p.y+p.h-2,p.w-8,accent);}
         }else if(item.priority)fit_label(r.x+12,r.y+117,250,1,accent,cc_text(CC_TX_HIGH_PRIORITY_0783));
     }

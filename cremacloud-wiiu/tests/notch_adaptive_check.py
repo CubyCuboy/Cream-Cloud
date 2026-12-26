@@ -20,7 +20,7 @@ static unsigned notch_options;
 typedef struct{size_t connection_count;unsigned dock_tab;bool dock_details;} UiView;
 static size_t dock_count_for(const UiView *v,unsigned tab){return v->connection_count;}
 static unsigned ui_dock_tabs(const UiView *v,unsigned tabs[3]){return v->connection_count?1:0;}
-""" + cut('static unsigned notch_device_kind(', 'static size_t dock_count_for(const UiView *view,unsigned tab){') + cut('static int notch_header_goal=', 'static void draw_notch_controls(const UiView *view)\n{') + cut('static Rect dock_live_tab(', 'static Rect dock_card_action(') + cut('enum { DOCK_SUMMARY_ROWS=', 'static unsigned dock_summary_height(const UiView *view);') + cut('static unsigned dock_summary_height(const UiView *view)\n{', 'static void draw_dock_more(') + cut('static int dock_scroll_touch(', 'static int dock_transfer_touch(') + r"""
+""" + cut('static unsigned notch_device_kind(', 'static size_t dock_count_for(const UiView *view,unsigned tab){') + cut('static int notch_header_goal=', 'static void draw_notch_controls(const UiView *view)\n{') + cut('static Rect dock_live_tab(', 'static Rect dock_card_action(') + cut('enum { DOCK_SUMMARY_ROWS=', 'static unsigned dock_summary_height(const UiView *view);') + cut('static unsigned dock_summary_height(const UiView *view)\n{', 'static void draw_dock_more(') + cut('static int dock_scroll_touch(', 'static bool diagnostic_activity_route(') + r"""
 int main(void){
     UiView v={.dock_tab=DOCK_DOWNLOADS};
     for(unsigned n=0;n<12;n++){
