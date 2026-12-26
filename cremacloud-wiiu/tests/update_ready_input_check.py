@@ -4,8 +4,12 @@ import tempfile,subprocess,shutil,os
 root=Path(__file__).resolve().parents[1]
 src=(root/'main.c').read_text('utf8')
 at=src.index('        if(update_ready_fence()){',src.index('const bool pad_sample=VPADRead'))
-stop=src.index('        const uint32_t scroll_nav=',at)
-assert stop<src.index('if(ui_scroll_frame(&view,',stop)
+# Extract only the READY owner. The independent physical-button capture
+# follows it and is exercised by diagnostics_check; neither may own input
+# while the update's terminal fence is active.
+stop=src.index('        /* The raw action test owns input',at)
+scroll=src.index('        const uint32_t scroll_nav=',stop)
+assert at<stop<scroll<src.index('if(ui_scroll_frame(&view,',scroll)
 assert src.index('update_input_finished:',stop)>src.index('dirty|=update_input(hit,buttons,&network,&ac,busy)',stop)
 gate=src[at:stop]
 assert "if(update_exit_requested)break;" in gate
