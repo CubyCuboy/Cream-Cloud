@@ -356,7 +356,13 @@ static void setting_switch_keyed(Rect r,const Palette *p,bool on,bool allowed,un
     const unsigned mix=(unsigned)pose.progress*255u/CC_SWITCH_ONE;
     uint32_t edge=allowed?icon_mix(p->outline,p->text,mix/2):p->outline;
     const int radius=solid_style==MATERIAL_ENAMEL?6:r.h/2;
+#ifdef CC_NATIVE_SWITCH_PATCH
+    if(!switch_patch_painting)
+#endif
     if(allowed)surface_shadow_profile(r,radius,false,(p->base>>24)<128,solid_style);
+#ifdef CC_NATIVE_SWITCH_PATCH
+    if(!capture&&!switch_patch_painting&&key<CC_SWITCH_COUNT)switch_patch_record(r,key,p,on,allowed);
+#endif
     Rect inside={r.x+2,r.y+2,r.w-4,r.h-4};
     const uint32_t track=allowed?icon_mix(p->panel,p->primary,mix):p->panel;
     if(solid_style==MATERIAL_ENAMEL){retro_fill(r,radius,edge);retro_fill(inside,4,track);}
@@ -370,6 +376,9 @@ static void setting_switch_keyed(Rect r,const Palette *p,bool on,bool allowed,un
     const uint32_t tone=allowed?icon_mix(p->text,p->base,mix):p->secondary;
     if(solid_style==MATERIAL_ENAMEL)retro_fill(thumb,3,tone);
     else pill(thumb,w<h?w/2:h/2,tone);
+#ifdef CC_NATIVE_SWITCH_PATCH
+    if(!capture&&!switch_patch_painting&&key<CC_SWITCH_COUNT)switch_patch_front(key);
+#endif
 }
 /* Debug has one switch; its established four-argument entry point stays
  * available while multi-row documents use stable independent keys. */

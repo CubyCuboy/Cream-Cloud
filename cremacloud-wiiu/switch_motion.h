@@ -4,7 +4,7 @@
 /* Leading edge travels first, then the delayed trailing edge catches up.
  * All motion is relative to the two physical end stops. A visible stretch
  * (not a barely perceptible 1 px squash) is bounded within the track. */
-enum { CC_SWITCH_MS=320, CC_SWITCH_LEAD_MS=215, CC_SWITCH_DELAY_MS=70, CC_SWITCH_ONE=1024, CC_SWITCH_MUSIC_FIRST=12,CC_SWITCH_PACKAGE_SCROLL=17,CC_SWITCH_COUNT=18 };
+enum { CC_SWITCH_MS=320, CC_SWITCH_LEAD_MS=215, CC_SWITCH_DELAY_MS=70, CC_SWITCH_ONE=1024, CC_SWITCH_MUSIC_FIRST=12,CC_SWITCH_PACKAGE_SCROLL=17,CC_SWITCH_SENSOR=18,CC_SWITCH_PERFORMANCE=19,CC_SWITCH_COUNT=28 };
 typedef struct { uint64_t started,seen; int from,left_from,right_from; bool ready,target,moving; } CcSwitchMotion;
 typedef struct { int progress; unsigned squash; int left,right; } CcSwitchPose;
 static inline CcSwitchPose cc_switch_rest(bool on){int p=on?CC_SWITCH_ONE:0;return(CcSwitchPose){p,0,p,p};}
@@ -48,9 +48,9 @@ static inline CcSwitchPose cc_switch_update(CcSwitchMotion *m,bool on,bool reduc
     return p;
 }
 static inline bool cc_switch_due(const CcSwitchMotion *m,uint64_t now){
-    /* Terminal draw must settle the exact state. Hidden controls expire
-       only from the repaint scheduler, not from the remembered state. */
-    return m->ready&&m->moving&&now>=m->started&&now-m->started<=CC_SWITCH_MS+500u;
+    /* Terminal draw must settle the exact state. The scene scheduler excludes hidden controls,
+       so even a stall longer than the animation must settle the visible thumb. */
+    return m->ready&&m->moving&&now>=m->started;
 }
 static inline int cc_switch_thumb_travel(CcSwitchPose p,int span){return (span*p.progress+CC_SWITCH_ONE/2)/CC_SWITCH_ONE;}
 static inline int cc_switch_edge_travel(int p,int span){return (span*p+CC_SWITCH_ONE/2)/CC_SWITCH_ONE;}

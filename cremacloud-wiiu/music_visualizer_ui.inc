@@ -88,8 +88,8 @@ static uint32_t music_frame_tint(OSTime now,unsigned slot){
     return icon_mix(music_pigment(p,slot),p->text,energy*72u/100u);
 }
 static bool music_visual_due(const UiView *v,OSTime now){
-    if(!renderer||!music_visual_allowed(v)||now-last_present<OSMillisecondsToTicks(33))return false;
-    if(!music_pending_ready||now<music_pending_tick||now-music_pending_tick>=OSMillisecondsToTicks(33)){
+    if(!renderer||!music_visual_allowed(v)||now-last_present<OSMillisecondsToTicks(cc_ambient_interval(performance_mode,33)))return false;
+    if(!music_pending_ready||now<music_pending_tick||now-music_pending_tick>=OSMillisecondsToTicks(cc_ambient_interval(performance_mode,33))){
         music_pending_ready=true;music_pending_tick=now;music_visual_sample(music_pending);
     }
     /* Don't wake every vsync for true silence. A zero frame still erases

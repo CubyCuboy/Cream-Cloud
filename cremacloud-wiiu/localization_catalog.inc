@@ -2680,3 +2680,6 @@ CC_ITEM(CC_TX_UNLINK_1214, 1214, "−  Desvincular", "−  Unlink")
 CC_ITEM(CC_TX_OPEN_1215, 1215, "− Abrir", "− Open")
 CC_ITEM(CC_TX_CLOUD_TZ_MINUS15, 4728, "−15 min", "−15 min")
 CC_ITEM(CC_TX_SYMBOL_1242, 1242, "★", "★")
+
+CC_ITEM(CC_TX_PERFORMANCE_MODE, 6250, "Modo rendimiento", "Performance mode")
+CC_ITEM(CC_TX_PERFORMANCE_MODE_DETAIL, 6251, "Reduce desenfoque y efectos ambientales; conserva el tema.", "Reduces blur and ambient effects; keeps the theme.")

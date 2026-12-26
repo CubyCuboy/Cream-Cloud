@@ -68,6 +68,9 @@ typedef struct { int x, y, w, h; } Rect;
 static CcContentClip content_clip;
 #define CC_SC_CONTENT_CLIP 1
 #include "switch_motion.h"
+#include "performance_mode.h"
+static bool performance_mode;
+static uint32_t switch_visible;
 static CcSwitchMotion switch_motion[CC_SWITCH_COUNT];
 static unsigned switch_context;
 static bool switch_reduced;
@@ -793,6 +796,14 @@ unsigned ui_touch_vibration(void){return input_vibration_strength(control_prefs.
 
 bool ui_select_input_option(const char *mount,unsigned option)
 {
+    if(option==CONTROL_PERFORMANCE){
+        performance_mode=!performance_mode;++appearance_rev;
+        char path[320],part[320],previous[320];
+        if(!preference_paths(mount,"performance.cfg",path,part,previous))return false;
+        FILE *file=fopen(part,"w");
+        if(!file)return false;
+        return commit_preferences(file,path,part,previous,cc_performance_write(file,performance_mode));
+    }
     if(option==CONTROL_REDUCE_MOTION) {
         notch_options^=NOTCH_REDUCE_MOTION;++appearance_rev;
         return write_appearance(mount);
@@ -2009,6 +2020,12 @@ bool ui_init(const char *sd_mount)
 {
     load_rest_art();
     control_prefs=read_input_preferences(sd_mount);
+    char perf_path[320],perf_part[320],perf_previous[320];
+    performance_mode=false;
+    if(preference_paths(sd_mount,"performance.cfg",perf_path,perf_part,perf_previous)){
+        FILE *f=fopen(perf_path,"r");if(!f)f=fopen(perf_previous,"r");
+        performance_mode=cc_performance_read(f);if(f)fclose(f);
+    }
     load_private_hand(sd_mount);
     const AppearancePrefs appearance=read_appearance(sd_mount);
     solid_style=appearance.solid;
@@ -2880,7 +2897,7 @@ static int language_touch(int x,int y)
 static Rect touch_pref_card(void){return control_document_box(CONTROL_TOUCH_OPTION,168,145,654);}
 static Rect input_effect_card(unsigned option){return control_document_box(option,168,145,654);}
 enum { CONTROL_POWER_HEADING=CONTROL_DOC_END, CONTROL_POWER_TOP=CONTROL_POWER_HEADING+SETTINGS_SECTION_H+SETTINGS_PAD,
-       CONTROL_SETTINGS_DOC_RANGE=CONTROL_POWER_TOP+2*CONTROL_ROW_STEP+SETTINGS_PAD-CONTROL_DOC_H };
+       CONTROL_SETTINGS_DOC_RANGE=CONTROL_POWER_TOP+3*CONTROL_ROW_STEP+SETTINGS_PAD-CONTROL_DOC_H };
 static Rect controller_option_rect(unsigned id){
     if(id>=CONTROL_OPTION_COUNT&&id<CONTROL_SETTINGS_COUNT)
         return (Rect){168+CONTROL_DOC_INSET,145+CONTROL_POWER_TOP+(int)(id-CONTROL_OPTION_COUNT)*CONTROL_ROW_STEP,654-2*CONTROL_DOC_INSET,CONTROL_OPTION_H};
@@ -3376,6 +3393,20 @@ static Rect dock_summary_row(unsigned row){return (Rect){38,104+(int)row*52,772,
 static size_t dock_summary_first(size_t chosen){return chosen<DOCK_SUMMARY_ROWS?0:chosen-DOCK_SUMMARY_ROWS+1;}
 static unsigned dock_summary_height(const UiView *view);
 static int notch_visible_extent(void);
+/* The connection preview uses a synthetic ACK only inside its explicitly
+ * simulated model. On the GPU, render the moving packet at presentation
+ * cadence and rebuild the row only at ACK/end or another actual state change. */
+static unsigned preview_phase_painted;
+static unsigned notch_preview_probe_phase(const UiView *v,OSTime now){
+    if(!v->settings_open||v->settings_page!=UI_NOTCH_PREVIEW_PAGE||!v->notch_preview_level||
+       v->notch_preview_tab!=DOCK_LINKS||!v->notch_preview_probe||now<v->notch_preview_probe)return 0;
+    return cc_preview_probe_phase((unsigned)OSTicksToMilliseconds(now-v->notch_preview_probe),700,
+        PROBE_LEG_MS*2+PROBE_HOLD_MS+PROBE_TAIL_MS);
+}
+static bool notch_preview_periodic(const UiView *v){
+    return v->settings_open&&v->settings_page==UI_NOTCH_PREVIEW_PAGE&&
+        cc_preview_periodic(v->notch_preview_scenario,v->notch_preview_level,v->notch_preview_tab==DOCK_LINKS,v->notch_preview_pinned);
+}
 static const UiView *notch_preview_view(const UiView *view);
 static const DriveView *notch_drive(const UiView *view)
 {
@@ -8061,6 +8092,35 @@ static void draw_value_steps(Rect bounds,const Palette *p,unsigned material,unsi
         draw_value_layers(NULL,&plan.rail,255);draw_value_layers(NULL,&plan.value,255);
     }
 }
+/* A switch is normally only 52 x 28 yet the former scheduler rasterized
+ * and uploaded the complete 854 x 480 scene for every tween sample.
+ * Keep the actual underlay and painted pixels per visible switch; validate
+ * the exact rectangle before changing it and fall back on an ordinary
+ * scene draw if an overlay, clipping or a renderer transition intervened. */
+#define CC_NATIVE_SWITCH_PATCH
+enum { SWITCH_PATCH_W=64, SWITCH_PATCH_H=32 };
+typedef struct {
+    Rect r;Palette palette;bool valid,on,allowed;
+    uint32_t base[SWITCH_PATCH_W*SWITCH_PATCH_H],front[SWITCH_PATCH_W*SWITCH_PATCH_H];
+} SwitchPatch;
+static SwitchPatch switch_patch[CC_SWITCH_COUNT];
+static bool switch_patch_painting;
+static bool switch_patch_record(Rect r,unsigned key,const Palette *p,bool on,bool allowed){
+    SwitchPatch *b=&switch_patch[key];b->valid=false;
+    if(r.w<=0||r.h<=0||r.x<0||r.y<0||r.x+r.w>WIDTH||r.y+r.h>HEIGHT)return false;
+    if(sc_point(r.x,r.y)||sc_point(r.x+r.w-1,r.y+r.h-1)||sc_point(r.x,r.y+r.h-1)||sc_point(r.x+r.w-1,r.y))
+        switch_visible|=1u<<key;
+    if(!renderer||sc_partial_rows||r.w>SWITCH_PATCH_W||r.h>SWITCH_PATCH_H)return false;
+    for(int y=r.y;y<r.y+r.h;++y)
+        if(!sc_point(r.x,y)||!sc_point(r.x+r.w-1,y))return false;
+    b->r=r;b->palette=*p;b->on=on;b->allowed=allowed;
+    for(int y=0;y<r.h;++y)memcpy(b->base+y*r.w,canvas+(r.y+y)*WIDTH+r.x,r.w*sizeof(uint32_t));
+    return b->valid=true;
+}
+static void switch_patch_front(unsigned key){
+    SwitchPatch *b=&switch_patch[key];Rect r=b->r;
+    if(b->valid)for(int y=0;y<r.h;++y)memcpy(b->front+y*r.w,canvas+(r.y+y)*WIDTH+r.x,r.w*sizeof(uint32_t));
+}
 #include "setup_ui.inc"
 
 static void draw_language_settings(const UiView *view)
@@ -8126,16 +8186,19 @@ static void draw_controller_settings(const UiView *view)
             const unsigned scope=material_content_begin(q,solid_style,true,focused,1);
             pill((Rect){q.x+12,q.y+12,34,34},9,p->panel);
             action_icon(q.x+20,q.y+20,2,ICON_GAMEPAD,p->primary);
-            fit_label(r.x+55,r.y+7,r.w-154,2,ink,cc_text(i==CONTROL_POWER_SETTINGS?CC_TX_POWER_MANAGEMENT:CC_TX_SENSOR_AUTO_TITLE));
+            fit_label(r.x+55,r.y+7,r.w-154,2,ink,cc_text(i==CONTROL_POWER_SETTINGS?CC_TX_POWER_MANAGEMENT:i==CONTROL_PERFORMANCE?CC_TX_PERFORMANCE_MODE:CC_TX_SENSOR_AUTO_TITLE));
             if(i==CONTROL_POWER_SETTINGS){
                 fit_label(r.x+55,r.y+32,r.w-125,1,muted,cc_text(CC_TX_POWER_MANAGEMENT_DETAIL));
                 action_icon(r.x+r.w-45,r.y+22,2,ICON_PLAY,accent);
+            }else if(i==CONTROL_PERFORMANCE){
+                fit_label(r.x+55,r.y+32,r.w-145,1,muted,cc_text(CC_TX_PERFORMANCE_MODE_DETAIL));
+                setting_switch_keyed((Rect){q.x+q.w-66,q.y+(q.h-28)/2,52,28},p,performance_mode,true,CC_SWITCH_PERFORMANCE);
             }else {
                 const CcTextId detail=view->sensor_bar_status==REST_SENSOR_REQUESTED?CC_TX_SENSOR_REQUESTED:
                     view->sensor_bar_status==REST_SENSOR_FAILED?CC_TX_SENSOR_FAILED:
                     view->sensor_bar_auto?CC_TX_SENSOR_WAITING:CC_TX_SENSOR_AUTO_DETAIL;
                 fit_label(r.x+55,r.y+32,r.w-145,1,muted,cc_text(detail));
-                setting_switch((Rect){q.x+q.w-66,q.y+(q.h-28)/2,52,28},p,view->sensor_bar_auto,true);
+                setting_switch_keyed((Rect){q.x+q.w-66,q.y+(q.h-28)/2,52,28},p,view->sensor_bar_auto,true,CC_SWITCH_SENSOR);
             }
             material_content_end(scope);
         }
@@ -11960,8 +12023,8 @@ static void draw_connections(const UiView *view)
     if(gpu_motion) {
         lan_motion.kind=LAN_MOTION_MAP;
         lan_motion.origin=own;
-        lan_motion.scanning=view->activity==UI_SCANNING;
-        lan_motion.hosting=view->hosting;
+        lan_motion.scanning=!performance_mode&&view->activity==UI_SCANNING;
+        lan_motion.hosting=!performance_mode&&view->hosting;
         for(size_t slot=total>first?total-first:0;slot<LAN_MAP_CARDS;++slot)lan_motion.arrivals[slot]=0;
         lan_motion.slot=active_slot;
         if(active_slot<LAN_MAP_CARDS) {
@@ -11978,8 +12041,8 @@ static void draw_connections(const UiView *view)
         Rect strip={own.x+6,own.y+own.h-34,own.w-12,27};pill(strip,8,beige);
         centered_notch_label(strip.x+strip.w/2,strip.x+4,strip.x+strip.w-4,strip.y+7,1,ink,status);
     }
-    if(view->hosting && !gpu_motion)lan_draw_waves(NULL,own,now,false);
-    if(view->activity==UI_SCANNING && !gpu_motion)lan_draw_search_waves(NULL,own,now);
+    if(!performance_mode&&view->hosting && !gpu_motion)lan_draw_waves(NULL,own,now,false);
+    if(!performance_mode&&view->activity==UI_SCANNING && !gpu_motion)lan_draw_search_waves(NULL,own,now);
     if(view->activity!=UI_SCANNING && view->lan_error_until>now && view->notice && *view->notice)
         if(!local_ip)fit_label(pane_x(compact_drawer,430),79,compact_drawer?294:265,1,muted,cc_tr(view->notice));
     shortcut_id(pane_rect(compact_drawer,proto_lan_back),CC_TX_B_BACK_0208);
@@ -17460,10 +17523,15 @@ static void blur_backdrop(uint32_t **pixels,bool *ready,unsigned shade){
         if(tagged)for(size_t i=0;i<WIDTH*HEIGHT;++i)music_blur_class[i]=(uint8_t)cc_music_marker_class(canvas[i]);
         /* As in the save dialog, take one smooth, full-resolution backdrop
            per opening. The old sparse kernel produced visible grid ghosts. */
-        cc_blur_pass(canvas,WIDTH,(*pixels),WIDTH,WIDTH,HEIGHT,0,256);
-        cc_blur_pass((*pixels),WIDTH,canvas,WIDTH,WIDTH,HEIGHT,0,256);
-        cc_blur_pass(canvas,WIDTH,(*pixels),WIDTH,WIDTH,HEIGHT,1,256);
-        cc_blur_pass((*pixels),WIDTH,canvas,WIDTH,WIDTH,HEIGHT,1,shade);
+        if(performance_mode&&!capture){
+            cc_blur_pass(canvas,WIDTH,(*pixels),WIDTH,WIDTH,HEIGHT,0,256);
+            cc_blur_pass((*pixels),WIDTH,canvas,WIDTH,WIDTH,HEIGHT,1,shade);
+        }else{
+            cc_blur_pass(canvas,WIDTH,(*pixels),WIDTH,WIDTH,HEIGHT,0,256);
+            cc_blur_pass((*pixels),WIDTH,canvas,WIDTH,WIDTH,HEIGHT,0,256);
+            cc_blur_pass(canvas,WIDTH,(*pixels),WIDTH,WIDTH,HEIGHT,1,256);
+            cc_blur_pass((*pixels),WIDTH,canvas,WIDTH,WIDTH,HEIGHT,1,shade);
+        }
         if(tagged)for(size_t i=0;i<WIDTH*HEIGHT;++i)canvas[i]=cc_music_dim_retain(music_blur_class[i],canvas[i]);
         memcpy((*pixels),canvas,sizeof(canvas));(*ready)=true;
     }else memcpy(canvas,(*pixels),sizeof(canvas));
@@ -17895,13 +17963,13 @@ static unsigned switch_scene(const UiView *view)
 static bool switch_paint_due(const UiView *view,OSTime now){
     if(!switch_context||switch_context!=switch_scene(view)||switch_reduced)return false;
     const uint64_t ms=OSTicksToMilliseconds(now);
-    for(unsigned i=0;i<CC_SWITCH_COUNT;++i)if(cc_switch_due(&switch_motion[i],ms))return true;
+    for(unsigned i=0;i<CC_SWITCH_COUNT;++i)if((switch_visible&(1u<<i))&&cc_switch_due(&switch_motion[i],ms))return true;
     return false;
 }
 static bool concentration_underlay;
 static void draw_screen_base(const UiView *view)
 {
-    if(!capture)music_input_count=0;
+    if(!capture){music_input_count=0;switch_visible=0;for(unsigned i=0;i<CC_SWITCH_COUNT;++i)switch_patch[i].valid=false;}
     /* Every full scene starts without an inherited content mask. A scoped
        clip is balanced locally after the surface and all its contents. */
     content_clip.count=0;
@@ -18340,7 +18408,7 @@ bool ui_animating(const UiView *view)
     if(sd_software && settings_axis_software && !reduce_hud && view->settings_open && !view->resting &&
        !view->queue_open && !view->alerts_modal && !view->offer_open &&
        (unsigned)OSTicksToMilliseconds(now)/180u!=settings_axis_painted)return true;
-    if(switch_paint_due(view,now) && now-last_present>=OSMillisecondsToTicks(renderer?26:40))return true;
+    if(switch_paint_due(view,now) && now-last_present>=OSMillisecondsToTicks(renderer?16:40))return true;
     if(sd_scan_animating(view) && now-last_present>=OSMillisecondsToTicks(renderer?32:65))return true;
     if(sd_reveal_due(view,now))return true;
     const WiiPointerCursor ir=view->controller_pointer;
@@ -18373,13 +18441,13 @@ bool ui_animating(const UiView *view)
          hud_ms-view->touch_fx.down_at<3000))));
     const bool hud_changed=(touch_active!=hud_touch_visible || warning!=hud_warning_visible);
     const bool rest_meter_due=rest_rhythm_visible(view);
-    const bool steam_due=view->resting && !view->rest_progress && !view->rest_pour_started && !reduce_hud && !view->gallery_full && !view->setup.active && !view->update_layer && !view->alerts_modal && !(compact_drawer&&view->workspace_nav) && now-last_present>=OSMillisecondsToTicks(renderer?33u:(view->resting?72u:100u));
+    const bool steam_due=view->resting && !view->rest_progress && !view->rest_pour_started && !reduce_hud && !view->gallery_full && !view->setup.active && !view->update_layer && !view->alerts_modal && !(compact_drawer&&view->workspace_nav) && now-last_present>=OSMillisecondsToTicks(cc_ambient_interval(performance_mode,renderer?33u:(view->resting?72u:100u)));
     const bool meter_due=(settings_music_meter(view) || rest_meter_due) &&
-        !audio_paused_music() && now-last_present>=OSMillisecondsToTicks(48);
+        !audio_paused_music() && now-last_present>=OSMillisecondsToTicks(cc_ambient_interval(performance_mode,48));
     const bool lid_motion=view->resting &&
         (view->rest_display.phase==REST_DISPLAY_CLOSING || view->rest_display.phase==REST_DISPLAY_OPENING);
     const bool notch_demo_motion=view->settings_open&&view->settings_page==UI_NOTCH_PREVIEW_PAGE &&
-        (view->notch_preview_scenario>=2 || (view->notch_preview_probe&&now-view->notch_preview_probe<OSMillisecondsToTicks(2600)) ||
+        (notch_preview_periodic(view) || notch_preview_probe_phase(view,now)!=preview_phase_painted ||
         (view->notch_preview_changed&&now-view->notch_preview_changed<OSMillisecondsToTicks(250)));
     const bool notice_cpu_pulse=!renderer&&!reduce_hud&&view->alerts_modal&&view->inbox.popup==NP_PROBE&&nc_probe_active(&view->inbox.probe);
     if(notice_cpu_pulse&&now-last_present>=OSMillisecondsToTicks(40))return true;
@@ -18391,7 +18459,7 @@ bool ui_animating(const UiView *view)
        now-last_present>=OSMillisecondsToTicks(50))return true;
 #endif
     static bool lan_probe_was_visible = false,lan_scan_was_visible=false;
-    const bool lan_scan_motion=!reduce_hud && view->connections_open && !view->lan_ip_open &&
+    const bool lan_scan_motion=!performance_mode&&!reduce_hud && view->connections_open && !view->lan_ip_open &&
         !view->target && !view->settings_open && !view->resting && !view->queue_open && !view->alerts_modal &&
         (view->activity==UI_SCANNING || view->hosting);
     const bool target_arrival_motion=!reduce_hud && view->transfer.page==TRANSFER_TARGETS &&
@@ -18747,8 +18815,8 @@ static void draw_frame(const UiView *view, bool redraw)
 
 #ifdef CREAM_PERF_BASELINE
 bool ui_ready(void) {return true;}
-void ui_draw(const UiView *view) { video_present_picture();draw_frame(notch_preview_view(view), true); }
-void ui_animate(const UiView *view) { video_present_picture();draw_frame(notch_preview_view(view),!renderer || (view->settings_open&&view->settings_page==UI_NOTCH_PREVIEW_PAGE) || lan_probe_repaint ||
+void ui_draw(const UiView *view) { preview_phase_painted=notch_preview_probe_phase(view,OSGetSystemTime());video_present_picture();draw_frame(notch_preview_view(view), true); }
+void ui_animate(const UiView *view) { preview_phase_painted=notch_preview_probe_phase(view,OSGetSystemTime());video_present_picture();draw_frame(notch_preview_view(view),!renderer || (view->settings_open&&view->settings_page==UI_NOTCH_PREVIEW_PAGE) || lan_probe_repaint ||
     notch_motion_repaint || rest_repaint || cloud_trash_visible(view) || sd_scan_animating(view) || sd_reveal_due(view,OSGetSystemTime()) || switch_paint_due(view,OSGetSystemTime()) || keyboard_motion_due(view,OSGetSystemTime())); }
 
 void ui_idle(const UiView *view)
@@ -20000,6 +20068,8 @@ static bool scroll_tile_paint(const UiView *v,unsigned now,bool changing){
     if(perf_enabled())return false;
 #endif
     Rect r=scroll_tile.r;
+    switch_visible=0;
+    for(unsigned i=0;i<CC_SWITCH_COUNT;++i)switch_patch[i].valid=false;
     /* Keep stationary GPU effects (header/footer), regenerate row-bound ones. */
     for(size_t i=0;i<motion_count;){Rect b=motion[i].area;
         if(b.x<r.x+r.w && b.x+b.w>r.x && b.y<r.y+r.h && b.y+b.h>r.y){memmove(motion+i,motion+i+1,(motion_count-i-1)*sizeof(*motion));--motion_count;}
@@ -20407,7 +20477,11 @@ static void gpu_frame(const UiView *view, bool redraw)
         const bool can_transition=!warning_open && !view->alerts_modal && !gpu_notch_started && !gpu_dock_tab_started &&
             !gpu_dock_exit_started && !notch && have_frame && previous_texture && !context_edge &&
             !(notch_options&NOTCH_REDUCE_MOTION) && !layout_change && !workspace_settled;
-        bool wanted=can_transition && (search_changed||rockola_changed||context_move||filter_slide||regular_slide||cards||folder||film_move||film_reveal||film_chrome||player_chrome_change||saved_preview_change||media_page_move||saved_grid_move||credit_move||help_move);
+        /* On the optional low-impact profile skip redundant animated
+           focus-card changes during rapid scrolling, not page/Notch motions. */
+        bool wanted=can_transition && (search_changed||rockola_changed||context_move||filter_slide||regular_slide||
+            (cards&&!performance_mode)||folder||film_move||film_reveal||film_chrome||player_chrome_change||saved_preview_change||
+            media_page_move||saved_grid_move||credit_move||help_move);
         /* Explicit query resets/commits outrank FAQ category/page transitions. */
         unsigned kind=search_changed?SEARCH_RESULTS_TRANSITION:rockola_changed?ROCKOLA_TRANSITION:cloud_entry?CLOUD_ENTRANCE_TRANSITION:help_move?HELP_PAGE_TRANSITION:section_changed&&regular_slide?3:credit_sections||credit_move?11:saved_preview_change?7:media_page_move?9:saved_grid_move?8:player_chrome_change?17:film_chrome?14:film_move?6:film_reveal?12:filter_slide?15:context_move?2:settings_slide?4:folder?15:cards&&page==3?5:regular_slide?3:0;
         const bool body_motion=kind==3||kind==4||kind==15||kind==CLOUD_ENTRANCE_TRANSITION;
@@ -20599,6 +20673,7 @@ void ui_draw(const UiView *view)
 {
     const uint64_t draw_ms=OSTicksToMilliseconds(OSGetSystemTime());
     sc_nav_validate(view,draw_ms);
+    preview_phase_painted=notch_preview_probe_phase(view,OSGetSystemTime());
     const bool retain_rockola=renderer&&!sc_frame_only&&sc_nav.active&&sc_nav.kind==SC_ROCKOLA&&
         scroll_tile.valid&&scroll_tile.owner==SC_ROCKOLA&&scroll_tile.ctx==sc_nav.key&&
         scroll_tile.count==audio_rockola_count()&&draw_ms-scroll_tile.birth<400u&&rockola_chrome_matches(view);
@@ -20631,22 +20706,62 @@ void ui_draw(const UiView *view)
     sc_nav.active=false;
 }
 
+static bool switch_patch_repaint(const UiView *v,OSTime now){
+    if(!have_frame||needs_buffers||sc_moving()||sc_frame_only||transition_start||gpu_notch_started||
+       gpu_dock_tab_started||gpu_dock_exit_started||gpu_lan_close_exit_started||v->queue_open||
+       v->alerts_modal||v->offer_open||v->concentration.target.kind||v->now_playing||
+       v->alerts_motion_since||!ProcUIInForeground())return false;
+    unsigned due=0;uint64_t ms=OSTicksToMilliseconds(now);
+    for(unsigned i=0;i<CC_SWITCH_COUNT;++i){
+        if(!(switch_visible&(1u<<i))||!cc_switch_due(&switch_motion[i],ms))continue;
+        SwitchPatch *b=&switch_patch[i];Rect r=b->r;
+        if(!b->valid)return false;
+        for(int y=0;y<r.h;++y)if(memcmp(b->front+y*r.w,canvas+(r.y+y)*WIDTH+r.x,r.w*sizeof(uint32_t)))return false;
+        due|=1u<<i;
+    }
+    if(!due)return false;
+    for(unsigned i=0;i<CC_SWITCH_COUNT;++i)if(due&(1u<<i)){
+        SwitchPatch *b=&switch_patch[i];Rect r=b->r;
+        for(int y=0;y<r.h;++y)memcpy(canvas+(r.y+y)*WIDTH+r.x,b->base+y*r.w,r.w*sizeof(uint32_t));
+        switch_patch_painting=true;
+        setting_switch_keyed(r,&b->palette,b->on,b->allowed,i);
+        switch_patch_painting=false;
+        switch_patch_front(i);
+        /* Music's alpha markers are decoded by complete raster rows; the
+           narrow track still repaints locally, then uploads only that band. */
+        SDL_Rect region=solid_style==CC_MUSIC_STYLE?(SDL_Rect){0,r.y,WIDTH,r.h}:(SDL_Rect){r.x,r.y,r.w,r.h};
+        if(!upload_scene_part(&region,canvas+region.y*WIDTH+region.x))return false;
+    }
+    music_scene_changed();
+    return true;
+}
+
 void ui_animate(const UiView *view)
 {
-    sc_nav_validate(view,OSTicksToMilliseconds(OSGetSystemTime()));
+    OSTime now=OSGetSystemTime();
+    sc_nav_validate(view,OSTicksToMilliseconds(now));
+    const unsigned phase=notch_preview_probe_phase(view,now);
+    const bool phase_changed=phase!=preview_phase_painted;
+    const bool periodic=notch_preview_periodic(view);
+    if(!phase)preview_phase_painted=0;
     view=notch_preview_view(view);
     if (renderer) {
         static OSTime demo_refresh;
-        OSTime now=OSGetSystemTime();
-        bool demo_due=view->notch_demo && !gpu_notch_started && !gpu_dock_tab_started && now-demo_refresh>=OSMillisecondsToTicks(250);
-        if(demo_due)demo_refresh=now;
+        bool demo_due=view->notch_demo && !gpu_notch_started && !gpu_dock_tab_started &&
+            (phase_changed||(periodic&&now-demo_refresh>=OSMillisecondsToTicks(250)));
+        if(demo_due){demo_refresh=now;preview_phase_painted=phase;}
         bool header_motion=(notch_header_changed && now-notch_header_changed<OSMillisecondsToTicks(330)) || (notch_cells_changed && now-notch_cells_changed<OSMillisecondsToTicks(330));
         /* Real phase/count changes arrive through file_browser_progress_tick.
            Skeleton/dot breathing needs no full CPU raster or texture upload. */
         bool storage_due=sd_reveal_due(view,now);
-        gpu_frame(view,concentration_motion(view,OSTicksToMilliseconds(now)) || keyboard_motion_due(view,now) || header_motion || demo_due || lan_probe_scene_changed || notch_motion_repaint || rest_repaint || storage_due || switch_paint_due(view,now));
+        const bool full=concentration_motion(view,OSTicksToMilliseconds(now)) || keyboard_motion_due(view,now) || header_motion || demo_due || lan_probe_scene_changed || notch_motion_repaint || rest_repaint || storage_due;
+        const bool switching=switch_paint_due(view,now);
+        gpu_frame(view,full||(switching&&!switch_patch_repaint(view,now)));
+        /* Consumed once; earlier scheduler branches may return before
+           recomputing the flag (pointer movement, switch or keyboard). */
+        lan_probe_scene_changed=false;
     }
-    else {video_present_picture();draw_frame(view,update_motion_mode(view)==UP_MOTION_NONE);}
+    else {preview_phase_painted=phase;video_present_picture();draw_frame(view,update_motion_mode(view)==UP_MOTION_NONE);}
     sc_nav.active=false;
 }
 
