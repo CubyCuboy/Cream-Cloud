@@ -442,6 +442,7 @@ static InputPrefs control_prefs=INPUT_PREFS_DEFAULT;
 static CcExperimentalPrefs experimental_prefs;
 static CcAsymMode asym_presented=CC_ASYM_MIRROR;
 static unsigned asym_status_tab;
+static WiiPointerCursor asym_status_cursor;
 static uint32_t background, ink, muted, accent, cream, beige, border, green;
 enum { REST_ART_COLS=6,REST_ART_ROWS=3,REST_ART_SIDE=160,REST_ART_FRAME_MS=37,REST_HINT_MS=12000 };
 static uint8_t *rest_art;
@@ -560,6 +561,13 @@ bool ui_experimental_toggle(const char *mount)
     return experimental_write(mount);
 }
 CcAsymMode ui_asym_presented_mode(void){return asym_presented;}
+bool ui_asym_status_pointer(WiiPointerCursor pointer)
+{
+    const bool changed=pointer.visible!=asym_status_cursor.visible||
+        (pointer.visible&&(pointer.x!=asym_status_cursor.x||pointer.y!=asym_status_cursor.y));
+    asym_status_cursor=pointer;
+    return changed;
+}
 bool ui_asym_status_nav(int direction)
 {
     const unsigned next=cc_asym_tab(asym_status_tab,direction);

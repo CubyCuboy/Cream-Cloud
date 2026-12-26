@@ -401,6 +401,7 @@ bool ui_asym_needs_restart(void);
 bool ui_asym_gamepad_seen(bool available);
 CcAsymMode ui_asym_presented_mode(void);
 bool ui_asym_status_nav(int direction);
+bool ui_asym_status_pointer(WiiPointerCursor pointer);
 bool ui_asym_status_touch(int x,int y);
 enum { UI_SUPPORT_OPEN=-580, UI_HELP_OPEN=-581, UI_HELP_SEARCH=-582, UI_HELP_CAT_PREV=-583,
     UI_HELP_CAT_NEXT=-584, UI_HELP_PREV=-585, UI_HELP_NEXT=-586, UI_HELP_QR=-587, UI_HELP_SCOPE=-588, UI_HELP_ROW0=-590 };

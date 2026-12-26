@@ -110,5 +110,14 @@ static void asym_dashboard(SDL_Renderer *out,const UiView *v,CcAsymMode route)
     }
     asym_text(out,12,body_font,24,402,806,ink,cc_text(route==CC_ASYM_TV_STATUS?CC_TX_ASYM_TV_NAV:CC_TX_ASYM_PAD_NAV));
     asym_text(out,13,body_font,24,431,806,muted,cc_text(CC_TX_ASYM_LIMIT));
+    if(route==CC_ASYM_TV_STATUS&&asym_status_cursor.visible){
+        // Dedicated pointer for the informational screen. The actual primary
+        // controller pointer remains hidden and never sees this interaction.
+        const int x=asym_status_cursor.x,y=asym_status_cursor.y;
+        asym_fill(out,(SDL_Rect){x-2,y-12,4,24},ink);
+        asym_fill(out,(SDL_Rect){x-12,y-2,24,4},ink);
+        asym_fill(out,(SDL_Rect){x-1,y-10,2,20},accent);
+        asym_fill(out,(SDL_Rect){x-10,y-1,20,2},accent);
+    }
     SDL_SetRenderDrawBlendMode(out,old_blend);SDL_RenderSetClipRect(out,clip?&old_clip:NULL);
 }

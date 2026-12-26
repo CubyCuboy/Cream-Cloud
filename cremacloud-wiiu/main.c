@@ -958,6 +958,7 @@ static uint32_t setup_remote_page_keys(uint32_t edges)
 static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layout)
 {
     uint32_t buttons=0;
+    const bool status_only=ui_asym_presented_mode()==CC_ASYM_TV_STATUS;
     *pointer=(WiiPointerCursor){0};
     remote_drawer=(WiiDrawerContact){0};
     wiimote_plus_pressed=wiimote_plus_released=wiimote_button_activity=false;
@@ -1133,7 +1134,7 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
         bool back=remote&&!pointer_owner&&(pad.trigger&WPAD_BUTTON_B);
         if(pointer_owner){
             const bool point=track->cursor.visible;
-            const bool tab=point&&ui_drawer_at(layout,track->cursor.x,track->cursor.y);
+            const bool tab=!status_only&&point&&ui_drawer_at(layout,track->cursor.x,track->cursor.y);
             const bool a=(pad.hold&WPAD_BUTTON_A)!=0,b=(pad.hold&WPAD_BUTTON_B)!=0;
             const bool down_a=(pad.trigger&WPAD_BUTTON_A)!=0,down_b=(pad.trigger&WPAD_BUTTON_B)!=0;
             wii_drawer_sample(drawer,now,point,tab,track->cursor.x,track->cursor.y,
@@ -1146,7 +1147,7 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
                 track->cursor.grabbing=remote_drawer.down&&point;track->cursor.grab_block=true;
                 track->cursor.clicked=track->cursor.held=false;pointer_a=true;
             }else{
-                bool zone=point && (pad.trigger&(WPAD_BUTTON_A|WPAD_BUTTON_B)) &&
+                bool zone=!status_only && point && (pad.trigger&(WPAD_BUTTON_A|WPAD_BUTTON_B)) &&
                     !layout->now_playing&&!ui_now_playing_toast_at(layout,track->cursor.x,track->cursor.y)&&
                     (tab||ui_scroll_at(layout,track->cursor.x,track->cursor.y));
                 back=wiimote_scroll_chord(&track->grab,point,zone,
@@ -3603,6 +3604,7 @@ int main(int argc, char **argv)
         static bool asym_external_fence;
         bool external_held=ir.held||ir.grabbing||wiimote_plus_held;
         for(unsigned ch=0;ch<4;++ch)external_held|=external_visual_held[ch]!=0||external_visual_stick[ch]!=0;
+        dirty|=ui_asym_status_pointer(split_drawn==CC_ASYM_TV_STATUS?ir:(WiiPointerCursor){0});
         if(split_drawn==CC_ASYM_TV_STATUS||asym_external_fence){
             if(split_drawn==CC_ASYM_TV_STATUS){
                 if(external_buttons&VPAD_BUTTON_LEFT)dirty|=ui_asym_status_nav(-1);
