@@ -17122,7 +17122,8 @@ static Icon notice_event_icon(const TransferIssue *e,NoticeRow row){
     if(!e)return ICON_TRAY;
     if(row.kind==NC_UPDATE)return ICON_UPDATE;
     if(e->notice_cloud||row.kind==NC_DRIVE)return ICON_CLOUD;
-    if(row.kind==NC_LINK){
+    if(row.kind==NC_CONTROLLER)return ICON_CONTROLLER;
+    if(row.kind==NC_LINK||row.kind==NC_DEVICE){
         const char *t=e->notice_peer.type;
         if(!strncmp(t,"android",7)||!strncmp(t,"ios",3))return ICON_PHONE;
         if(!strncmp(t,"windows",7)||!strncmp(t,"mac",3)||!strncmp(t,"linux",5))return ICON_DESKTOP;

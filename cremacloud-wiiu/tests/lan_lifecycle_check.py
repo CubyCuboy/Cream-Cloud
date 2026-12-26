@@ -56,7 +56,7 @@ int main(void){
 '''
 assert 'if (manual && !lan_peer_excluded(manual)' in main
 assert 'if(discovery.started && ignored_during_scan_count' in main and 'ignored_during_scan_count=0;' in main
-assert 'while(lan_take_closed_peer(&remote_close))' in main and 'if(client && !seen)' in main
+assert 'while(lan_take_closed_peer(&remote_close))' in main and 'if(client&&(!seen||(now>=seen&&now-seen>OSSecondsToTicks(60))))' in main
 assert 'bool linked=(peer&&peer->ready)||remote_verified(client_address)' in lan
 assert 'if(lan_gpu_ring(output,&ring,flat' in ui and 'float frac=ring->fraction/256.f' in ui
 assert 'if(lan_motion.hosting)calls+=lan_draw_waves(output,own,now,false);' in ui and 'if(lan_motion.scanning)calls+=lan_draw_search_waves' in ui

@@ -20,6 +20,7 @@
 #include "appearance_theme.h"
 #include "input_preferences.h"
 #include "controller_status.h"
+#include "controller_notice.h"
 #include "rest_controller_power.h"
 #include "drive.h"
 #include "media.h"
@@ -633,6 +634,16 @@ static CcPadEpisode external_episode[4];
 static unsigned active_controller_kind=CC_PAD_GAMEPAD;
 static int active_controller_channel=-1;
 static CcBattery gamepad_battery,external_battery[4];
+static CcPadNotice pad_notices[5]; /* 0–3 WPAD, 4 VPAD. */
+static bool controller_notice_dirty,controller_notice_quiet;
+static void controller_notice_emit(unsigned slot,unsigned kind,unsigned event);
+static void controller_notice_absent(unsigned slot,uint64_t now){
+    const unsigned kind=pad_notices[slot].kind;
+    if(cc_pad_notice_absent(&pad_notices[slot],now))controller_notice_emit(slot,kind,CC_PAD_NOTICE_LOST);
+}
+static void controller_notice_suspend(void){
+    for(unsigned i=0;i<5;++i)cc_pad_notice_suspend(&pad_notices[i]);
+}
 static uint64_t gamepad_seen,external_seen[4],external_battery_poll[4];
 static uint32_t external_note_held[4],gamepad_note_held,external_slider_held[4],gamepad_slider_held;
 static uint32_t concentration_external_confirm[4];
@@ -696,10 +707,13 @@ static void controller_external_battery(int channel,unsigned kind,bool charging,
 {
     if(external_battery[channel].kind!=kind && rumble_channel==channel)controller_rumble_stop();
     external_seen[channel]=now;
+    const bool observed=cc_pad_notice_seen(&pad_notices[channel],kind,now);
     if(external_battery[channel].kind!=kind || now>=external_battery_poll[channel]) {
         const unsigned raw=WPADGetBatteryLevel((WPADChan)channel);
         external_battery[channel]=cc_external_battery(kind,raw,charging);
         external_battery_poll[channel]=now+2000;
+        if(observed&&cc_pad_notice_battery(&pad_notices[channel],external_battery[channel],now))
+            controller_notice_emit((unsigned)channel,kind,CC_PAD_NOTICE_LOW);
     } else external_battery[channel].charging=charging;
 }
 /* When changing speaker volume with another controller or touch, use the
@@ -795,6 +809,7 @@ static void external_plus_lost(int channel);
 static void rest_disconnect_controller(unsigned channel,bool gamepad)
 {
     if(channel>=4)return;
+    cc_pad_notice_intent(&pad_notices[channel],OSTicksToMilliseconds(OSGetSystemTime()));
     if(rumble_channel==(int)channel)controller_rumble_stop();
     if(active_controller_channel==(int)channel)controller_select(gamepad?CC_PAD_GAMEPAD:CC_PAD_UNKNOWN,-1);
     audio_remote_preview_channel(-1);
@@ -920,7 +935,10 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
                no-controller probe is different; clear all held/IR state. */
             if(error==KPAD_ERROR_INVALID_CONTROLLER||!probe_at[channel]||now-probe_at[channel]>=250){
                 probe_at[channel]=now;WPADExtensionType ext=WPAD_EXT_UNKNOWN;
-                if(WPADProbe((WPADChan)channel,&ext)==WPAD_ERROR_NO_CONTROLLER&&
+                const WPADError probed=WPADProbe((WPADChan)channel,&ext);
+                if(probed==WPAD_ERROR_NO_CONTROLLER)controller_notice_absent((unsigned)channel,now);
+                else if(probed==WPAD_ERROR_NONE)cc_pad_notice_seen(&pad_notices[channel],external_kind(ext),now);
+                if(probed==WPAD_ERROR_NO_CONTROLLER&&
                     cc_pad_observe(&external_episode[channel],false,0)){
                     external_episode_reset(channel);previous_stick[channel]=0;
                     wiimote_owner_disconnect(&owner,channel);ir_enabled[channel]=false;
@@ -941,6 +959,7 @@ static uint32_t controller_buttons(WiiPointerCursor *pointer,const UiView *layou
             external_note_held[channel]=external_slider_held[channel]=0;external_visual_held[channel]=external_visual_stick[channel]=0;external_nav_repeat[channel]=(NavRepeat){0};
             (void)wiimote_pointer_read(track,now,false,0,0,false,false);
             if(pad.error==WPAD_ERROR_NO_CONTROLLER) {
+                controller_notice_absent((unsigned)channel,now);
                 cc_pad_observe(&external_episode[channel],false,0);
                 external_lcd_latch[channel]=false;nunchuk_present[channel]=nunchuk_ready[channel]=remote_rest_combined[channel]=false;nunchuk_chords[channel]=(WiiRestChord){0};
                 ir_enabled[channel]=false;
@@ -1596,6 +1615,33 @@ static void collect_receivers(const LanServer *nearby, size_t count)
 }
 
 static bool dock_had_live_content;
+static void device_notice_record(unsigned kind,const char *title,CcTextId status,const LanServer *peer,
+                                 AudioNotice cue,bool quiet,bool error){
+    TransferIssue *e=issue_insert();
+    e->direction=ISSUE_GENERAL;e->notice_kind=kind;e->notice_error=error;
+    if(peer)e->notice_peer=*peer;
+    snprintf(e->title,sizeof(e->title),"%s",title);
+    snprintf(e->message,sizeof(e->message),"%s",cc_source(status));
+    if(!quiet){
+        if(!view.toast_started&&update_notification_popups()){
+            transfer_toast(ISSUE_GENERAL,title);
+            snprintf(view.toast_message,sizeof(view.toast_message),"%s",e->message);
+        }
+        audio_notice(cue);
+    }
+}
+static void controller_notice_emit(unsigned slot,unsigned kind,unsigned event){
+    const CcTextId names[]={CC_TX_WII_U_GAMEPAD_1282,CC_TX_WII_REMOTE_1283,
+        CC_TX_WII_U_PRO_CONTROLLER_1284,CC_TX_CLASSIC_CONTROLLER_0591};
+    if(kind>=CC_PAD_UNKNOWN||slot>4)return;
+    char title[95];
+    if(slot<4)snprintf(title,sizeof(title),"%s · P%u",cc_text(names[kind]),slot+1);
+    else snprintf(title,sizeof(title),"%s",cc_source(names[kind]));
+    const bool lost=event==CC_PAD_NOTICE_LOST;
+    device_notice_record(NC_CONTROLLER,title,lost?CC_TX_NOTICE_PAD_LOST:CC_TX_NOTICE_PAD_LOW,NULL,
+        lost?AUDIO_NOTICE_DISCONNECTED:AUDIO_NOTICE_ERROR,controller_notice_quiet,lost);
+    controller_notice_dirty=true;
+}
 static void notify_dock(const char *message)
 {
     if (!message || !*message) return;
@@ -2335,7 +2381,7 @@ typedef struct {
     LanServer device;
     OSTime heartbeat,last_seen,connected_since;
     unsigned retries, misses;
-    bool manual_test, disconnected;
+    bool manual_test, disconnected,loss_reported;
     OSTime client_test_start, probe_started, probe_ended;
     int probe_ms, status_ms;
     bool probe_ok, live_measured;
@@ -2345,6 +2391,28 @@ typedef struct {
     OSTime probe_request_time;
 } OutboundLink;
 
+static bool lan_loss_announced;
+static bool lost_device_same(const LanServer *a,const LanServer *b){
+    return !strcmp(a->host,b->host)&&!strcmp(a->name,b->name)&&!strcmp(a->type,b->type);
+}
+static bool lost_device_alive(const OutboundLink *link,OSTime now){
+    if(!link->device.port||link->disconnected)return false;
+    if(!link->device.client_only)return !link->retries&&link->last_seen;
+    const uint64_t seen=lan_client_seen(&link->device);
+    return seen&&now>=seen&&now-seen<=OSSecondsToTicks(60);
+}
+static bool lost_device_report(OutboundLink *pool,const OutboundLink *lost,OSTime now,bool explicit_close,bool quiet){
+    if(!lost->device.port||lost->disconnected||(!lost->last_seen&&!lost->connected_since))return false;
+    for(unsigned i=0;i<CONNECTION_LIMIT;++i)if(pool[i].device.port&&lost_device_same(&pool[i].device,&lost->device)){
+        if(pool[i].loss_reported)return false;
+        if(!explicit_close && &pool[i]!=lost&&lost_device_alive(&pool[i],now))return false;
+    }
+    for(unsigned i=0;i<CONNECTION_LIMIT;++i)if(pool[i].device.port&&lost_device_same(&pool[i].device,&lost->device))pool[i].loss_reported=true;
+    device_notice_record(NC_DEVICE,lost->device.name,CC_TX_NOTICE_DEVICE_LOST,&lost->device,
+        AUDIO_NOTICE_DISCONNECTED,quiet,!explicit_close);
+    lan_loss_announced=true;
+    return true;
+}
 static OSTime probe_result_time(const OutboundLink *link)
 {
     const OSTime earliest=link->probe_started+OSMillisecondsToTicks(PROBE_LEG_MS+PROBE_HOLD_MS);
@@ -2893,6 +2961,7 @@ int main(int argc, char **argv)
     OSTime next_listener_retry = OSGetSystemTime() + OSMillisecondsToTicks(2000);
     bool search = false;
     bool audio_paused = false;
+    OSTime resumed_presence=0;
     uint32_t previous_vpad_stick = 0;
     UpdatePhase update_previous=update_view()->phase;
     bool update_ready_presented=false,update_ready_touch=false,update_entry_pending=false;
@@ -2945,6 +3014,8 @@ int main(int argc, char **argv)
         const bool reacquired=atomic_exchange_explicit(&home_audio_released,false,memory_order_acq_rel);
         if (audio_paused || reacquired) {
             controller_support_enable();
+            controller_notice_suspend();
+            resumed_presence=OSGetSystemTime();
             for(unsigned ch=0;ch<4;++ch)if(cc_pad_observe(&external_episode[ch],false,0))external_episode_reset(ch);
             video_os_resume();audio_resume();dirty=true;
         }
@@ -2996,7 +3067,12 @@ int main(int argc, char **argv)
         lan_host_poll();
         LanServer remote_close;
         while(lan_take_closed_peer(&remote_close)){
-            /* Peer has already terminated its session; do not prompt or notify it again. */
+            /* The peer ended its real session. Report locally once, but never
+               send a second close request. Our own retired slots are absent. */
+            for(unsigned j=0;j<CONNECTION_LIMIT;++j)if(outbound[j].device.port&&
+                !strcmp(outbound[j].device.host,remote_close.host)&&
+                lost_device_report(outbound,&outbound[j],OSGetSystemTime(),true,
+                    view.setup.active||view.update_layer||update_view()->phase==UPDATE_READY)){dirty=true;break;}
             drop_check.peers[0]=remote_close;drop_check.peers[0].port=0;drop_check.peers_n=1;drop_check.count=0;drop_check.ambiguous=false;
             send_queue_drop_list(&drop_check);(void)send_queue_drop_apply(&drop_check);
             lan_forget_peer(&remote_close);connection_retire_device(outbound,&remote_close);dirty=true;
@@ -3131,6 +3207,8 @@ int main(int argc, char **argv)
                 lan_clear_verified(&link->device);
                 ++link->retries;
                 if (link->retries == 1) transfer_feedback(SOUND_ERROR);
+                if(link->retries==4&&lost_device_report(outbound,link,OSGetSystemTime(),false,
+                    view.setup.active||view.update_layer||update_view()->phase==UPDATE_READY))dirty=true;
                 snprintf(notice, sizeof(notice), link->retries <= 3 ?
                     cc_text(CC_TX_RECONNECTING_TO_75S_0858) : cc_text(CC_TX_NO_RESPONSE_FROM_70S_0971), link->device.name);
                 dirty = true;
@@ -3194,11 +3272,17 @@ int main(int argc, char **argv)
             if (!link->device.port || link->disconnected) continue;
             bool client = link->device.client_only;
             uint64_t seen = client ? lan_client_seen(&link->device) : 0;
-            if(client && !seen){*link=(OutboundLink){0};continue;}
+            if(client&&(!seen||(now>=seen&&now-seen>OSSecondsToTicks(60)))){
+                /* Match lan_host_peers' existing 60s liveness window.
+                   Keep the policy/credentials: this is not a manual drop. */
+                if(lan_enabled&&(!resumed_presence||(seen&&seen>=resumed_presence))&&lost_device_report(outbound,link,now,false,
+                    view.setup.active||view.update_layer||update_view()->phase==UPDATE_READY))dirty=true;
+                *link=(OutboundLink){0};continue;
+            }
             if(!client && link->retries>3 && !link->manual_test && !link->probe_reveal)continue;
             bool connected = !link->disconnected && (client ? seen != 0 : link->retries == 0);
             if(connected&&(client?seen!=0:link->last_seen!=0)){
-                if(!link->connected_since)link->connected_since=now?now:1;
+                if(!link->connected_since){link->connected_since=now?now:1;link->loss_reported=false;}
             }else link->connected_since=0;
             bool running_test = !client && link_job.active && link_job.slot == i && link_job.operation == TEST_LINK;
             if (client && !link->disconnected) {
@@ -3312,11 +3396,12 @@ int main(int argc, char **argv)
                              memcmp(links, remaining, connected_count * sizeof(*links)) != 0;
         if (links_changed) {
             if(connected_count>view.link_count)audio_connection_notice(true);
-            else if(connected_count<view.link_count)audio_connection_notice(false);
+            else if(connected_count<view.link_count&&!lan_loss_announced)audio_connection_notice(false);
             memcpy(links, remaining, connected_count * sizeof(*links));
             view.link_count = connected_count;
             dirty = true;
         }
+        lan_loss_announced=false;
         view.peer = connected_count ? &links[0] : NULL;
         if (links_changed && view.transfer.page == TRANSFER_TARGETS) collect_receivers(nearby, nearby_count);
         static uint64_t detail_second;
@@ -3417,9 +3502,10 @@ int main(int argc, char **argv)
         }
         if (!view.gallery || !view.media_detail) view.gallery_full = false;
         VPADStatus pad;
-        VPADReadError error;
+        VPADReadError error=VPAD_READ_NO_SAMPLES;
         bool fresh_touch=false;
         WiiPointerCursor ir;
+        controller_notice_quiet=view.setup.active||view.update_layer||update_view()->phase==UPDATE_READY||rest_lcd_owned;
         const uint32_t external_buttons=controller_buttons(&ir,&view);
         bool gamepad_action=false,remote_current=false,gamepad_focus_contact=false;
         uint32_t buttons=external_buttons,gamepad_stick=0;
@@ -3430,6 +3516,13 @@ int main(int argc, char **argv)
         bool action_plus = false;
         const uint64_t scroll_now=OSTicksToMilliseconds(OSGetSystemTime());
         const bool pad_sample=VPADRead(VPAD_CHAN_0, &pad, 1, &error)>0 && error==VPAD_READ_SUCCESS;
+        if(rest_lcd_owned)cc_pad_notice_suspend(&pad_notices[4]);
+        else if(pad_sample){
+            if(cc_pad_notice_seen(&pad_notices[4],CC_PAD_GAMEPAD,scroll_now)&&
+                cc_pad_notice_battery(&pad_notices[4],cc_gamepad_battery(pad.battery),scroll_now))
+                controller_notice_emit(4,CC_PAD_GAMEPAD,CC_PAD_NOTICE_LOW);
+        }else if(error==VPAD_READ_INVALID_CONTROLLER)controller_notice_absent(4,scroll_now);
+        if(controller_notice_dirty){dirty=true;controller_notice_dirty=false;}
         if(ui_update_sheet(&view)!=1)ui_update_notes_reset();
         if(pad_sample){gamepad_seen=scroll_now;gamepad_battery=cc_gamepad_battery(pad.battery);
             gamepad_visual_held=cc_visual_gamepad((pad.hold|pad.trigger)&~pad.release);
