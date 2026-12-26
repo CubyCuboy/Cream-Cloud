@@ -29,7 +29,11 @@ typedef struct {bool visible,clicked,held,grab_block,grabbing;int x,y;} Ir;
 typedef struct {bool linked,pending,busy;} DriveView;
 static DriveView d;static const DriveView *drive_view(void){return &d;}
 static bool drive_setup_ready(void){return d.linked;}
-static unsigned grants,cancels;
+static unsigned grants,cancels,lan_requests,lan_cancels;
+static bool network,ac;
+static void setup_lan_cancel(void){++lan_cancels;}
+static void setup_lan_choose(SetupWizard *w,unsigned row,bool *network,bool *ac){(void)network;(void)ac;++lan_requests;if(row==0)w->lan_state=SETUP_LAN_SCANNING;}
+static void ui_setup_refresh_notices(SetupOptions *o){if(!o->notices_staged){o->notice_music=o->notice_popups=o->update_auto=1;o->notices_staged=true;}}
 static bool drive_setup_begin(void){++grants;return true;}
 static bool drive_setup_finish(bool ok){if(!ok)++cancels;return true;}
 static struct {SetupWizard setup;Ir controller_pointer;char settings_notice[2],lan_peer_ip_host[2];unsigned lan_peer_ip_port;uint64_t activity_ips[2];bool lan_private_ips,lan_live_status,lan_show_ip,dock_show_ip,lan_rules_show_ip;} view;
@@ -78,7 +82,13 @@ int main(int argc,char **argv){assert(argc==2);mount_arg=argv[1];
  view.setup.focus=1;step(VPAD_BUTTON_A);assert(view.setup.step==SETUP_DRIVE&&view.setup.prefs.cloud_zone.zone==CC_ZONE_UTC&&grants==1);
  view.setup.focus=2;step(VPAD_BUTTON_A);assert(view.setup.prefs.cloud_zone.zone==CC_ZONE_FIXED&&view.setup.prefs.cloud_zone.offset==CC_ZONE_OFF_ZERO-1);
  view.setup.focus=3;step(VPAD_BUTTON_A);assert(view.setup.prefs.cloud_zone.offset==CC_ZONE_OFF_ZERO);
- view.setup.focus=setup_rows(SETUP_DRIVE);step(VPAD_BUTTON_A);assert(view.setup.step==SETUP_REVIEW);step(VPAD_BUTTON_A);
+ view.setup.focus=setup_rows(SETUP_DRIVE);step(VPAD_BUTTON_A);assert(view.setup.step==SETUP_LAN && !lan_requests);
+ step(VPAD_BUTTON_A);assert(lan_requests==1&&view.setup.lan_state==SETUP_LAN_SCANNING&&!applied);
+ step(VPAD_BUTTON_R);assert(view.setup.step==SETUP_NOTIFICATIONS&&lan_cancels==1);
+ assert(view.setup.prefs.notice_popups);step(VPAD_BUTTON_A);assert(!view.setup.prefs.notice_popups&&!applied);
+ step(VPAD_BUTTON_R);assert(view.setup.step==SETUP_REVIEW&&view.setup.focus==setup_rows(SETUP_REVIEW));
+ view.setup.focus=SETUP_NOTIFICATIONS;step(VPAD_BUTTON_A);assert(view.setup.step==SETUP_NOTIFICATIONS&&!applied);
+ step(VPAD_BUTTON_R);assert(view.setup.step==SETUP_REVIEW);step(VPAD_BUTTON_A);
  assert(applied==1&&view.setup.step==SETUP_WELCOME);now=100;assert(step(0)&&view.setup.active);
  now=1000;assert(step(0)&&!view.setup.active&&setup_done(mount_arg));assert(step(0)==0);
  /* Manual assistant: horizontal focus uses actual visual neighbours,

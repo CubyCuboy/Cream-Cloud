@@ -11,16 +11,19 @@
 #include "cloud_zone.h"
 
 /* Isolated staged settings. Nothing in this model opens a socket or alters user data. */
-enum { UI_SETUP_SETTINGS_TILE=12, SETUP_LANGUAGE=0, SETUP_APPEARANCE, SETUP_PRIVACY, SETUP_CONTROLS, SETUP_DRIVE, SETUP_REVIEW, SETUP_PAGES, SETUP_WELCOME=SETUP_PAGES };
-typedef struct { unsigned lang,theme,dark,drawer,solid,private_ips,live,hover,reduce,button_style,quiet_notifications; InputPrefs input; bool input_staged; unsigned grid,clock,tv; bool display_staged; unsigned wallpaper, pattern; CloudZonePreference cloud_zone;unsigned wallpaper_intensity,pattern_intensity,music_theme; } SetupOptions;
+enum { UI_SETUP_SETTINGS_TILE=12, SETUP_LANGUAGE=0, SETUP_APPEARANCE, SETUP_PRIVACY, SETUP_CONTROLS, SETUP_DRIVE, SETUP_LAN, SETUP_NOTIFICATIONS, SETUP_REVIEW, SETUP_PAGES, SETUP_WELCOME=SETUP_PAGES };
+typedef struct { unsigned lang,theme,dark,drawer,solid,private_ips,live,hover,reduce,button_style,quiet_notifications; InputPrefs input; bool input_staged; unsigned grid,clock,tv; bool display_staged; unsigned wallpaper, pattern; CloudZonePreference cloud_zone;unsigned wallpaper_intensity,pattern_intensity,music_theme; unsigned update_auto,notice_popups,notice_music; bool notices_staged; } SetupOptions;
 typedef struct {
     SetupOptions prefs; unsigned step,focus,error; bool active,first,contact,auth_attempt;
     uint64_t welcome_at; unsigned welcome_frame; int control_scroll,appearance_scroll; bool scroll_grip;
     unsigned scroll_source;int tap_choice;
+    /* Ephemeral results only: no peer identities or test state enter the SD draft. */
+    unsigned lan_state,lan_count,lan_selected; int lan_ms; char lan_name[80];
 } SetupWizard;
+enum { SETUP_LAN_IDLE,SETUP_LAN_SCANNING,SETUP_LAN_FOUND,SETUP_LAN_EMPTY,SETUP_LAN_PINGING,SETUP_LAN_PING_OK,SETUP_LAN_PING_FAILED,SETUP_LAN_START_FAILED };
 enum { SETUP_FRESH,SETUP_RESUME,SETUP_EXISTING };
 static inline bool setup_valid(SetupOptions o){
-    return o.lang<3 && o.theme<7 && o.dark<2 && o.drawer<2 && o.solid<MATERIAL_COUNT && o.private_ips<2 && o.live<2 && o.hover<3 && o.reduce<2 && o.button_style<3 && o.quiet_notifications<2 && (!o.input_staged || input_prefs_valid(o.input)) && o.grid<2 && o.clock<3 && o.tv<3 && o.wallpaper<WALLPAPER_COUNT && o.pattern<PANEL_PATTERN_COUNT && cloud_zone_valid(o.cloud_zone) && o.wallpaper_intensity<DECOR_INTENSITY_COUNT && o.pattern_intensity<DECOR_INTENSITY_COUNT && o.music_theme<=THEME_COUNT;
+    return o.lang<3 && o.theme<7 && o.dark<2 && o.drawer<2 && o.solid<MATERIAL_COUNT && o.private_ips<2 && o.live<2 && o.hover<3 && o.reduce<2 && o.button_style<3 && o.quiet_notifications<2 && (!o.input_staged || input_prefs_valid(o.input)) && o.grid<2 && o.clock<3 && o.tv<3 && o.wallpaper<WALLPAPER_COUNT && o.pattern<PANEL_PATTERN_COUNT && cloud_zone_valid(o.cloud_zone) && o.wallpaper_intensity<DECOR_INTENSITY_COUNT && o.pattern_intensity<DECOR_INTENSITY_COUNT && o.music_theme<=THEME_COUNT && o.update_auto<2 && o.notice_popups<2 && o.notice_music<2;
 }
 static inline int setup_path(char *out,size_t cap,const char *m,const char *name){
     int n=m&&*m?snprintf(out,cap,"%s" CREAM_CONFIG_DIR "/%s",m,name):-1;return n>0 && (size_t)n<cap;
@@ -29,11 +32,16 @@ static inline bool setup_exists(const char *m,const char *name){
     char p[512]; if(!setup_path(p,sizeof p,m,name))return false; FILE *f=fopen(p,"rb");if(!f)return false;fclose(f);return true;
 }
 static inline bool setup_load_file(const char *m,const char *name,SetupWizard *w){
-    char p[512],line[256],extra; SetupOptions o={0};o.cloud_zone=cloud_zone_default();unsigned step=0;
+    char p[512],line[384],extra; SetupOptions o={0};o.cloud_zone=cloud_zone_default();unsigned step=0;
     if(!setup_path(p,sizeof p,m,name))return false;FILE *f=fopen(p,"rb");if(!f)return false;
     bool ok=false;
     if(fgets(line,sizeof line,f)){
-        if(!strncmp(line,"CCSETUP9 ",9)){
+        const bool modern=!strncmp(line,"CCSETUP10 ",10);
+        if(modern){
+            unsigned touch=0,staged=0;
+            ok=sscanf(line,"CCSETUP10 %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %c",&step,&o.lang,&o.theme,&o.dark,&o.drawer,&o.solid,&o.private_ips,&o.live,&o.hover,&o.reduce,&o.button_style,&o.quiet_notifications,&touch,&o.input.pointer_size,&o.input.pointer_trail,&o.input.pointer_light,&o.input.touch_trail,&o.input.touch_click,&o.input.touch_hold,&o.input.touch_vibration,&o.grid,&o.clock,&o.tv,&o.wallpaper,&o.pattern,&o.cloud_zone.zone,&o.cloud_zone.offset,&o.wallpaper_intensity,&o.pattern_intensity,&o.music_theme,&o.update_auto,&o.notice_popups,&o.notice_music,&staged,&extra)==34 && touch<2 && staged<2;
+            o.input.style=(ControllerStyle)o.button_style;o.input.hover=o.hover;o.input.touch_enabled=touch!=0;o.input_staged=o.display_staged=true;o.notices_staged=staged!=0;
+        }else if(!strncmp(line,"CCSETUP9 ",9)){
             unsigned touch=0;
             ok=sscanf(line,"CCSETUP9 %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %c",&step,&o.lang,&o.theme,&o.dark,&o.drawer,&o.solid,&o.private_ips,&o.live,&o.hover,&o.reduce,&o.button_style,&o.quiet_notifications,&touch,&o.input.pointer_size,&o.input.pointer_trail,&o.input.pointer_light,&o.input.touch_trail,&o.input.touch_click,&o.input.touch_hold,&o.input.touch_vibration,&o.grid,&o.clock,&o.tv,&o.wallpaper,&o.pattern,&o.cloud_zone.zone,&o.cloud_zone.offset,&o.wallpaper_intensity,&o.pattern_intensity,&o.music_theme,&extra)==30 && touch<2;
             o.input.style=(ControllerStyle)o.button_style;o.input.hover=o.hover;o.input.touch_enabled=touch!=0;o.input_staged=o.display_staged=true;
@@ -71,6 +79,9 @@ static inline bool setup_load_file(const char *m,const char *name,SetupWizard *w
             o.input=input_defaults();o.input.style=(ControllerStyle)o.button_style;o.input.hover=o.hover;
             o.input_staged=true;
         }
+        /* v1.4 review was index 5. Resume there rather than interpreting it
+           as the newly inserted LAN page. Older drafts never staged notices. */
+        if(!modern){if(step==5)step=SETUP_REVIEW;else if(step>5)ok=false;}
         ok=ok && step<SETUP_PAGES && setup_valid(o);
     }
     fclose(f); if(ok){w->step=step;w->prefs=o;}return ok;
@@ -95,7 +106,7 @@ static inline bool setup_store(const char *m,const SetupWizard *w,bool done){
     if(done && setup_done(m))return true;
     FILE *f=fopen(tmp,"wb");if(!f)return false; SetupOptions o=w->prefs;
     if(!o.input_staged){o.input=input_defaults();o.input.style=(ControllerStyle)o.button_style;o.input.hover=o.hover;}
-    bool ok=done?fputs("CCSETUP-DONE-1\n",f)>=0:fprintf(f,"CCSETUP9 %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u\n",w->step,o.lang,o.theme,o.dark,o.drawer,o.solid,o.private_ips,o.live,o.hover,o.reduce,o.button_style,o.quiet_notifications,(unsigned)o.input.touch_enabled,o.input.pointer_size,o.input.pointer_trail,o.input.pointer_light,o.input.touch_trail,o.input.touch_click,o.input.touch_hold,o.input.touch_vibration,o.grid,o.clock,o.tv,o.wallpaper,o.pattern,o.cloud_zone.zone,o.cloud_zone.offset,o.wallpaper_intensity,o.pattern_intensity,o.music_theme)>0;
+    bool ok=done?fputs("CCSETUP-DONE-1\n",f)>=0:fprintf(f,"CCSETUP10 %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u\n",w->step,o.lang,o.theme,o.dark,o.drawer,o.solid,o.private_ips,o.live,o.hover,o.reduce,o.button_style,o.quiet_notifications,(unsigned)o.input.touch_enabled,o.input.pointer_size,o.input.pointer_trail,o.input.pointer_light,o.input.touch_trail,o.input.touch_click,o.input.touch_hold,o.input.touch_vibration,o.grid,o.clock,o.tv,o.wallpaper,o.pattern,o.cloud_zone.zone,o.cloud_zone.offset,o.wallpaper_intensity,o.pattern_intensity,o.music_theme,o.update_auto,o.notice_popups,o.notice_music,(unsigned)o.notices_staged)>0;
     if(fclose(f))ok=false;if(!ok){remove(tmp);return false;}
     if(rename(tmp,p)){if(done){remove(p);if(rename(tmp,p)){remove(tmp);return false;}}
         else{remove(prev);bool old=rename(p,prev)==0;if(rename(tmp,p)){if(old)rename(prev,p);remove(tmp);return false;}}}
@@ -206,7 +217,7 @@ static inline void setup_focus_visible(SetupWizard *w){
     for(unsigned i=0;i<n;i++)if(setup_option_visible(w,i)){w->focus=i;return;}
     if(w->step==SETUP_APPEARANCE&&n)w->focus=n;
 }
-static inline unsigned setup_rows(unsigned page){static const unsigned rows[]={3,SETUP_APPEARANCE_ROWS,3,CONTROL_OPTION_COUNT,4,0};return page<SETUP_PAGES?rows[page]:0;}
+static inline unsigned setup_rows(unsigned page){static const unsigned rows[]={3,SETUP_APPEARANCE_ROWS,3,CONTROL_OPTION_COUNT,4,3,3,SETUP_REVIEW};return page<SETUP_PAGES?rows[page]:0;}
 /* Focus after options: Next, Back (unless first page), then Exit (reopened only). */
 /* Directional traversal follows visible rows, although the two new
  * choices are appended to persisted IDs for compatibility. */
@@ -256,6 +267,10 @@ static inline bool setup_edit(SetupWizard *w,unsigned row,int direction){
         p->button_style=p->input.style;p->hover=p->input.hover;
     }
     else if(w->step==SETUP_DRIVE && row>=1){p->cloud_zone=cloud_zone_edit(p->cloud_zone,row-1);}
+    else if(w->step==SETUP_NOTIFICATIONS){
+        if(row==0)p->notice_popups^=1;else if(row==1)p->notice_music^=1;else p->update_auto^=1;
+        p->notices_staged=true;
+    }
     else return false;
     return true;
 }

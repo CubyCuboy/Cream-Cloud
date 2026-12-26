@@ -33,10 +33,16 @@ int main(int argc,char **argv){
  assert(setup_load_file(sd,"setup.draft",&restored)&&restored.prefs.wallpaper==WALLPAPER_ORIGINAL&&restored.prefs.display_staged&&restored.prefs.wallpaper_intensity==DECOR_NORMAL&&restored.prefs.pattern_intensity==DECOR_NORMAL);
  assert(setup_store(sd,&w,false));char p[512];setup_path(p,sizeof p,sd,"runtime.log");FILE *f=fopen(p,"wb");assert(f);fputs("first run log",f);fclose(f);
  assert(setup_probe(sd,&restored)==SETUP_RESUME && restored.step==SETUP_CONTROLS && restored.prefs.input_staged && restored.prefs.input.pointer_size==2 && !restored.prefs.input.touch_enabled && restored.prefs.button_style==1 && restored.prefs.display_staged && restored.prefs.grid==1 && restored.prefs.clock==1 && restored.prefs.tv==1 && restored.prefs.wallpaper==WALLPAPER_LEAVES && restored.prefs.pattern==PANEL_PATTERN_CIRCUIT && restored.prefs.wallpaper_intensity==DECOR_STRONG && restored.prefs.pattern_intensity==DECOR_SOFT&&restored.prefs.music_theme==1);
+ w.step=SETUP_NOTIFICATIONS;assert(setup_edit(&w,0,1)&&w.prefs.notice_popups&&w.prefs.notices_staged);
+ assert(setup_edit(&w,1,1)&&w.prefs.notice_music);assert(setup_edit(&w,2,1)&&w.prefs.update_auto);
+ w.lan_state=SETUP_LAN_PING_OK;w.lan_count=1;w.lan_ms=50;strcpy(w.lan_name,"ephemeral device");
+ assert(setup_store(sd,&w,false));restored=(SetupWizard){0};
+ assert(setup_probe(sd,&restored)==SETUP_RESUME && restored.step==SETUP_NOTIFICATIONS && restored.prefs.notice_popups && restored.prefs.notice_music && restored.prefs.update_auto && restored.prefs.notices_staged);
+ assert(!restored.lan_count&&!restored.lan_name[0]&&restored.lan_state==SETUP_LAN_IDLE);
  w.step=SETUP_REVIEW;assert(setup_store(sd,&w,false));assert(setup_probe(sd,&restored)==SETUP_RESUME && restored.step==SETUP_REVIEW);
  assert(setup_store(sd,&w,true) && setup_done(sd));assert(!setup_exists(sd,"setup.draft"));
  assert(setup_probe(sd,&restored)==SETUP_EXISTING && setup_store(sd,&w,true));
- assert(setup_items(&(SetupWizard){.step=SETUP_REVIEW,.first=false})==3);assert(!setup_store(NULL,&w,false));
+ assert(setup_items(&(SetupWizard){.step=SETUP_REVIEW,.first=false})==SETUP_REVIEW+3);assert(!setup_store(NULL,&w,false));
  return 0;
 }
 '''

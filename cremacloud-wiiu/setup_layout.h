@@ -40,6 +40,8 @@ static inline Rect setup_box(const SetupWizard *w,unsigned i){
             if(i==1)return (Rect){27,189,422,68};
             return (Rect){i==2?459:647,189,i==2?178:180,68};
         }
+        if(w->step==SETUP_LAN||w->step==SETUP_NOTIFICATIONS)return (Rect){27,112+(int)i*78,800,71};
+        if(w->step==SETUP_REVIEW)return (Rect){27+(int)(i%2)*405,112+(int)(i/2)*64,395,60};
         return (Rect){27,118,800,83};
     }
     if(i==n){

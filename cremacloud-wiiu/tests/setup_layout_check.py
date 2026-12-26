@@ -72,11 +72,11 @@ def fits_both(ids,width,size,maxlines):
     if used and used+1+len(word)>cols:count+=1;used=0
     used+=int(bool(used))+len(word)
    assert count<=maxlines,(value,cols,count,maxlines)
-fits_both((2019,2033),298,2,2)
+fits_both((2019,2033,6330),298,2,2)
 fits_both((2020,),161,2,2)
 fits_both((2032,),251,2,2)
-fits_both(range(2002,2007),625,3,1)
-fits_both(range(2007,2012),717,1,2)
+fits_both((*range(2002,2007),6310,6324),625,3,1)
+fits_both((*range(2007,2012),6311,6325,6331),717,1,2)
 fits_both((*range(2015,2019),*range(2025,2029)),478,2,2)
 fits_both((2012,1226,1227,2029,2030,2031),695,3,2)
 fits_both((2037,2038,2039),794,1,2)
@@ -84,7 +84,7 @@ screen=(root/'setup_ui.inc').read_text()
 assert 'fit_label(' not in screen and 'font_display_text' not in screen and 'cloud_line(' in screen
 assert 'shared_palette_tile' in screen and 'shared_language_tile' in screen
 assert 'Rect r=setup_box(w,i)' in screen and 'contains(r,x,y)' in screen and 'setup_control_visible(r)' in screen
-print('Setup layout: all 12 first-run/settings flows, hit targets, footer focus/order and complete ES/EN control labels passed.')
+print('Setup layout: all 16 first-run/settings flows, hit targets, footer focus/order and complete ES/EN control labels passed.')
 
 assert "r.y+r.h>111&&r.y<391" in screen
 assert "sc_open(SC_SETUP" in screen and "sc_close();" in screen

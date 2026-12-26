@@ -255,6 +255,7 @@ void ui_draw(const UiView *view);
 /* Last safe screen, before blocking shutdown/installer work. */
 void ui_exit_screen(bool finalizing,bool restarting);
 SetupOptions ui_setup_current(bool privacy,bool live);
+void ui_setup_refresh_notices(SetupOptions *options);
 bool ui_setup_apply(const char *mount,SetupOptions options);
 bool ui_save_capture(const char *path, const UiView *view);
 bool ui_scroll_begin(const UiView *,int,int,int,uint64_t);

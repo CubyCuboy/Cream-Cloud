@@ -12,8 +12,8 @@ static unsigned setup_value_id(const SetupOptions *o,unsigned row,unsigned step)
     if(step==SETUP_PRIVACY)return row==0?(o->private_ips?718:723):row==1?(o->live?138:348):(o->quiet_notifications?348:138);
     return o->button_style==CONTROL_WIIU?1217:o->button_style==CONTROL_XBOX?1287:1288;
 }
-static const unsigned setup_titles[]={2002,2003,CC_TX_SETUP_PRIVACY_TITLE,CC_TX_SETUP_CONTROL_TITLE,2005,2006};
-static const unsigned setup_subtitles[]={2007,2008,CC_TX_SETUP_PRIVACY_HINT,CC_TX_SETUP_CONTROL_HINT,2010,CC_TX_SETUP_REVIEW_HINT_2};
+static const unsigned setup_titles[]={2002,2003,CC_TX_SETUP_PRIVACY_TITLE,CC_TX_SETUP_CONTROL_TITLE,2005,CC_TX_SETUP_LAN_TITLE,CC_TX_SETUP_NOTIFICATIONS_TITLE,2006};
+static const unsigned setup_subtitles[]={2007,2008,CC_TX_SETUP_PRIVACY_HINT,CC_TX_SETUP_CONTROL_HINT,2010,CC_TX_SETUP_LAN_HINT,CC_TX_SETUP_NOTIFICATIONS_HINT,CC_TX_SETUP_REVIEW_JUMP};
 static bool setup_control_visible(Rect r){return r.y+r.h>111&&r.y<391;}
 static bool setup_control_interior(Rect r){return setup_control_visible(r);}
 static bool setup_has_scroll(const SetupWizard *w){return w->step==SETUP_CONTROLS||w->step==SETUP_APPEARANCE;}
@@ -449,7 +449,9 @@ static void setup_footer(const SetupWizard *w,const Palette *p){
     horizontal(27,398,800,p->outline);
     for(unsigned i=n;i<setup_items(w);++i){
         bool primary=i==n,prev=i==n+1&&w->step,focus=w->focus==i;
-        unsigned id=primary?(w->step==SETUP_REVIEW?2033:2019):prev?2020:2032;
+        unsigned id=primary?(w->step==SETUP_REVIEW?2033:
+            ((w->step==SETUP_DRIVE&&!drive_setup_ready()&&!drive_view()->pending)||
+             (w->step==SETUP_LAN&&w->lan_state==SETUP_LAN_IDLE))?CC_TX_SETUP_SKIP_OPTIONAL:2019):prev?2020:2032;
         Rect r=setup_box(w,i);
         if(primary){
             material_control(r,focus?p->text:p->primary,p->primary,p->primary,w->prefs.solid,(p->base>>24)<128,focus);
@@ -483,7 +485,7 @@ static void draw_setup(const UiView *v){
        the draw colors without changing preferences, selection or revision. */
     solid_style=o->solid;current_pattern=o->pattern;current_wallpaper_intensity=o->wallpaper_intensity;current_pattern_intensity=o->pattern_intensity;dark_mode=shown_dark;apply_palette_colors(p);
     unsigned page=w->step,n=setup_rows(page);char ordinal[20];
-    static const Icon marks[]={ICON_LANGUAGE,ICON_PALETTE,ICON_EYE_OFF,ICON_GAMEPAD,ICON_CLOUD,ICON_CHECK};
+    static const Icon marks[]={ICON_LANGUAGE,ICON_PALETTE,ICON_EYE_OFF,ICON_GAMEPAD,ICON_CLOUD,ICON_NETWORK,ICON_BELL,ICON_CHECK};
     snprintf(ordinal,sizeof ordinal,"%u / %u",page+1,SETUP_PAGES);
     pill((Rect){27,20,60,60},18,p->panel);action_icon(41,34,4,marks[page],p->primary);
     setup_copy((Rect){103,8,542,26},1,p->secondary,setup_text(w,2000),false);
@@ -491,7 +493,8 @@ static void draw_setup(const UiView *v){
     setup_copy((Rect){103,64,717,33},1,p->secondary,setup_text(w,setup_subtitles[page]),false);
     pill((Rect){752,16,75,37},16,p->panel);
     setup_copy((Rect){758,18,63,33},2,p->primary,ordinal,true);
-    for(unsigned i=0;i<SETUP_PAGES;++i)pill((Rect){27+(int)i*134,101,129,5},2,i<=page?p->primary:p->outline);
+    const int progress_step=800/SETUP_PAGES;
+    for(unsigned i=0;i<SETUP_PAGES;++i)pill((Rect){27+(int)i*progress_step,101,progress_step-5,5},2,i<=page?p->primary:p->outline);
     if(page==SETUP_CONTROLS)setup_outline((Rect){27,111,780,CONTROL_DOC_H},p,false,o->solid);
     if(page==SETUP_APPEARANCE)setup_outline((Rect){27,111,780,SETUP_APPEARANCE_H},p,false,o->solid);
     const unsigned doc_clip=content_clip.count;
@@ -537,6 +540,21 @@ static void draw_setup(const UiView *v){
             InputPrefs prefs=o->input_staged?o->input:input_defaults();
             prefs.style=(ControllerStyle)o->button_style;prefs.hover=o->hover;
             shared_control_tile(r,p,focus,control_document_order[i],prefs,o->reduce,true,(CcLanguageMode)o->lang,o->solid);
+        }else if(page==SETUP_LAN){
+            static const CcTextId heads[]={CC_TX_SETUP_LAN_SEARCH,CC_TX_SETUP_LAN_SELECT,CC_TX_SETUP_LAN_PING};
+            static const CcTextId hints[]={CC_TX_SETUP_LAN_SCAN_HINT,CC_TX_SETUP_LAN_NO_SELECTION,CC_TX_SETUP_LAN_PING_HINT};
+            char peer[128];
+            const char *value=setup_text(w,hints[i]);
+            if(i==1&&w->lan_count){snprintf(peer,sizeof peer,"%u/%u · %s",w->lan_selected+1,w->lan_count,w->lan_name);value=peer;}
+            shared_setting_tile(r,p,focus,ICON_NETWORK,setup_text(w,heads[i]),value,o->solid);
+        }else if(page==SETUP_NOTIFICATIONS){
+            static const CcTextId heads[]={CC_TX_NOTICE_POPUPS,CC_TX_NOW_TOAST_TITLE,CC_TX_SETUP_UPDATE_AUTO};
+            static const CcTextId hints[]={CC_TX_SETUP_POPUP_HINT,CC_TX_SETUP_MUSIC_HINT,CC_TX_SETUP_UPDATE_AUTO_HINT};
+            const bool on=i==0?o->notice_popups:i==1?o->notice_music:o->update_auto;
+            shared_setting_tile_tail(r,p,focus,i==2?ICON_CHECK:ICON_BELL,setup_text(w,heads[i]),setup_text(w,hints[i]),o->solid,100);
+            setting_switch_keyed((Rect){r.x+r.w-66,r.y+(r.h-28)/2,52,28},p,on,true,20+i);
+        }else if(page==SETUP_REVIEW){
+            /* Each editable summary tile is rendered below using this same hitbox. */
         }else if(page==SETUP_DRIVE&&i){
             setup_outline(r,p,focus,o->solid);
             if(i==1){
@@ -578,11 +596,28 @@ static void draw_setup(const UiView *v){
             setup_copy((Rect){128,305,660,43},3,p->text,account&&*account->name?account->name:setup_text(w,2030),false);
         }else setup_copy((Rect){50,271,754,83},1,p->secondary,d->auth_error||d->busy?cc_tr(d->status):setup_text(w,CC_TX_CLOUD_TZ_SETUP_HINT),true);
     }
+    if(page==SETUP_LAN&&!w->error){
+        char status[150];unsigned id=CC_TX_SETUP_LAN_IDLE;
+        switch(w->lan_state){
+        case SETUP_LAN_SCANNING:id=CC_TX_SEARCHING_FOR_DEVICES_0226;break;
+        case SETUP_LAN_FOUND:id=CC_TX_LAN_FOUND_COUNT;break;
+        case SETUP_LAN_EMPTY:id=CC_TX_SETUP_LAN_EMPTY;break;
+        case SETUP_LAN_PINGING:id=CC_TX_SETUP_LAN_PINGING;break;
+        case SETUP_LAN_PING_OK:id=CC_TX_SETUP_LAN_PING_OK;break;
+        case SETUP_LAN_PING_FAILED:id=CC_TX_SETUP_LAN_PING_FAILED;break;
+        case SETUP_LAN_START_FAILED:id=CC_TX_SETUP_LAN_START_FAILED;break;
+        default:break;
+        }
+        if(id==CC_TX_LAN_FOUND_COUNT)snprintf(status,sizeof status,setup_text(w,id),w->lan_count);
+        else if(id==CC_TX_SETUP_LAN_PING_OK)snprintf(status,sizeof status,setup_text(w,id),w->lan_ms);
+        else snprintf(status,sizeof status,"%s",setup_text(w,id));
+        setup_copy((Rect){32,352,790,42},2,w->lan_state==SETUP_LAN_PING_OK?p->success:p->secondary,status,true);
+    }
     if(page==SETUP_REVIEW){
         const unsigned lang=o->lang==2?1227:o->lang==1?1226:2012;
-        const unsigned heads[]={2002,2003,CC_TX_SETUP_PRIVACY_TITLE,CC_TX_SETUP_CONTROL_TITLE,2005};
-        const Icon marks[]={ICON_LANGUAGE,ICON_PALETTE,ICON_EYE_OFF,ICON_GAMEPAD,ICON_CLOUD};
-        char captions[5][192];
+        const unsigned heads[]={2002,2003,CC_TX_SETUP_PRIVACY_TITLE,CC_TX_SETUP_CONTROL_TITLE,2005,CC_TX_SETUP_LAN_TITLE,CC_TX_SETUP_NOTIFICATIONS_TITLE};
+        const Icon marks[]={ICON_LANGUAGE,ICON_PALETTE,ICON_EYE_OFF,ICON_GAMEPAD,ICON_CLOUD,ICON_NETWORK,ICON_BELL};
+        char captions[7][192];
         snprintf(captions[0],sizeof captions[0],"%s",setup_text(w,lang));
         const unsigned heights[]={480,720,1080};
         snprintf(captions[1],sizeof captions[1],"%s / %s / %s / %up / %s",setup_text(w,themes[shown_theme].name),setup_text(w,setup_value_id(o,1,SETUP_APPEARANCE)),setup_text(w,appearance_wallpaper_locked(o->solid)?appearance_material_name(o->solid):wallpaper_names[o->wallpaper]),heights[o->tv],setup_text(w,o->grid?CC_TX_GRID_0330:CC_TX_CAROUSEL_0276));
@@ -590,9 +625,15 @@ static void draw_setup(const UiView *v){
         snprintf(captions[3],sizeof captions[3],"%s / %s: %s",setup_text(w,setup_value_id(o,0,SETUP_CONTROLS)),setup_text(w,CC_TX_REDUCE_MOTION_0866),setup_text(w,o->reduce?138:348));
         char zone[100];drive_timezone_label(o->cloud_zone,o->lang,zone,sizeof(zone));
         snprintf(captions[4],sizeof captions[4],"%s / %s",setup_text(w,drive_setup_ready()?2030:2036),zone);
-        for(unsigned i=0;i<5;++i){
-            Rect r=i==4?(Rect){27,292,800,85}:(Rect){27+(int)(i%2)*405,112+(int)(i/2)*90,395,85};
-            shared_setting_tile(r,p,false,marks[i],setup_text(w,heads[i]),captions[i],o->solid);
+        char lan[100];
+        if(w->lan_state==SETUP_LAN_PING_OK)snprintf(lan,sizeof lan,setup_text(w,CC_TX_SETUP_LAN_PING_OK),w->lan_ms);
+        else if(w->lan_count)snprintf(lan,sizeof lan,setup_text(w,CC_TX_LAN_FOUND_COUNT),w->lan_count);
+        else snprintf(lan,sizeof lan,"%s",setup_text(w,CC_TX_SETUP_LAN_IDLE));
+        snprintf(captions[5],sizeof captions[5],setup_text(w,CC_TX_SETUP_SUMMARY_LAN),lan);
+        snprintf(captions[6],sizeof captions[6],setup_text(w,CC_TX_SETUP_SUMMARY_ALERTS),setup_text(w,o->notice_popups?138:348),setup_text(w,o->notice_music?138:348),setup_text(w,o->update_auto?138:348));
+        for(unsigned i=0;i<SETUP_REVIEW;++i){
+            Rect r=setup_box(w,i);
+            shared_setting_tile(r,p,w->focus==i,marks[i],setup_text(w,heads[i]),captions[i],o->solid);
         }
     }
     if(w->error){pill((Rect){27,367,800,30},6,p->base);setup_copy((Rect){30,367,794,28},1,p->text,setup_text(w,w->error==3?2039:w->error==2?2038:2037),false);}

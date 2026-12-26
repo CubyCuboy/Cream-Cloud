@@ -2,6 +2,7 @@
    participate. LAN/renderer/Drive polling continue through the normal frame tail. */
 if(view.setup.active){
     SetupWizard *w=&view.setup;
+    ui_setup_refresh_notices(&w->prefs);
     view.controller_pointer=ir;const uint64_t ms=OSTicksToMilliseconds(OSGetSystemTime());
     bool down=pad_sample && pad.tpNormal.touched,was_down=w->contact;
     const bool scroll_page=w->step==SETUP_CONTROLS||w->step==SETUP_APPEARANCE;
@@ -82,7 +83,7 @@ if(view.setup.active){
         }
         goto update_input_finished;
     }
-    bool changed=false;unsigned n=setup_rows(w->step);
+    bool changed=false;unsigned n=setup_rows(w->step),previous_step=w->step;
     /* Remote +/- were translated to L/R by the wizard-specific physical
        ingress. Shoulders operate pages; all four arrows move actual focus.
        Review always requires an explicit A or a tap, never next-page. */
@@ -98,13 +99,17 @@ if(view.setup.active){
         if(next!=w->focus){w->focus=next;audio_play(SOUND_KEY);dirty=true;}
     }
     if(keys&VPAD_BUTTON_B){
-        if(!w->first){(void)drive_setup_finish(false);w->active=false;view.settings_notice[0]=0;audio_play(SOUND_BACK);dirty=true;goto update_input_finished;}
+        if(!w->first){setup_lan_cancel();(void)drive_setup_finish(false);w->active=false;view.settings_notice[0]=0;audio_play(SOUND_BACK);dirty=true;goto update_input_finished;}
         if(w->step){w->step--;w->focus=0;w->control_scroll=w->appearance_scroll=0;w->scroll_grip=false;w->scroll_source=0;w->tap_choice=UI_NONE;changed=true;}
     }else if(choice>=0 || (keys&VPAD_BUTTON_A)){
         unsigned i=choice>=0?(unsigned)choice:w->focus;w->focus=i;dirty=true;
         if(i<n){
             if(w->step==SETUP_DRIVE&&i==0){const DriveView *d=drive_view();
                 if(!drive_setup_ready()&&!d->pending&&!d->busy){w->auth_attempt=true;w->error=mount && drive_setup_begin()?0:3;audio_play(w->error?SOUND_ERROR:SOUND_OPEN);}
+            }else if(w->step==SETUP_LAN){
+                setup_lan_choose(w,i,&network,&ac);dirty=true;
+            }else if(w->step==SETUP_REVIEW){
+                w->step=i;w->focus=0;w->control_scroll=w->appearance_scroll=0;changed=true;audio_play(SOUND_OPEN);
             }else if(w->step==SETUP_CONTROLS&&control_document_order[i]==CONTROL_TOUCH_OPTION&&
                 !(down||was_down||((pad_sample)&&(pad.trigger&VPAD_BUTTON_A)))){
                 audio_play(SOUND_KEY);
@@ -113,6 +118,7 @@ if(view.setup.active){
             if(w->step==SETUP_PAGES-1){
                 /* Reapply the persisted draft if an interrupted first-run commit is retried.
                    No staged option changes the application's settings merely by previewing it. */
+                setup_lan_cancel();
                 bool ok=ui_setup_apply(mount,w->prefs);
                 bool lang_ok=cc_language_set((CcLanguageMode)w->prefs.lang);
                 bool lan_ok=lan_save_connection_prefs(w->prefs.private_ips!=0,w->prefs.live!=0);
@@ -122,9 +128,12 @@ if(view.setup.active){
                 if(!mount || (ok && lang_ok && lan_ok && drive_setup_finish(true) && setup_store(mount,w,true))){
                     w->step=SETUP_WELCOME;w->welcome_at=ms;w->welcome_frame=0;w->error=0;audio_play(SOUND_SUCCESS);
                 }else{w->error=1;audio_play(SOUND_ERROR);}
-            }else{++w->step;w->focus=0;w->control_scroll=w->appearance_scroll=0;w->scroll_grip=false;w->scroll_source=0;w->tap_choice=UI_NONE;changed=true;audio_play(SOUND_OPEN);}
+            }else{++w->step;w->focus=w->step==SETUP_REVIEW?setup_rows(SETUP_REVIEW):0;w->control_scroll=w->appearance_scroll=0;w->scroll_grip=false;w->scroll_source=0;w->tap_choice=UI_NONE;changed=true;audio_play(SOUND_OPEN);}
         }else if(i==n+1 && w->step){--w->step;w->focus=0;w->control_scroll=w->appearance_scroll=0;w->scroll_grip=false;w->scroll_source=0;w->tap_choice=UI_NONE;changed=true;audio_play(SOUND_BACK);}
-        else if(!w->first){(void)drive_setup_finish(false);w->active=false;audio_play(SOUND_BACK);}
+        else if(!w->first){setup_lan_cancel();(void)drive_setup_finish(false);w->active=false;audio_play(SOUND_BACK);}
+    }
+    if(previous_step==SETUP_LAN&&w->step!=SETUP_LAN&&(w->lan_state==SETUP_LAN_SCANNING||w->lan_state==SETUP_LAN_PINGING)){
+        setup_lan_cancel();w->lan_state=w->lan_count?SETUP_LAN_FOUND:SETUP_LAN_IDLE;
     }
     if(w->step==SETUP_APPEARANCE && (keys&arrows))setup_reveal_appearance(w);
     if(w->step==SETUP_CONTROLS){

@@ -469,10 +469,13 @@ static struct {
     pthread_t thread;
     atomic_bool cancel, done;
     bool started;
+    unsigned setup_kind; /* 0 normal discovery, 1 wizard discovery, 2 wizard ping */
+    bool probe_ok;int probe_ms;
     LanServer found[LAN_MAX_SERVERS];
     LanServer manual;
     size_t count;
 } discovery;
+static LanServer setup_lan_found[LAN_MAX_SERVERS];
 
 static bool discovery_running(void)
 {
@@ -502,21 +505,28 @@ static size_t scan(LanServer *servers, const LanServer *manual)
 static void *scan_worker(void *unused)
 {
     (void)unused;
-    discovery.count = scan(discovery.found, discovery.manual.port ? &discovery.manual : NULL);
+    if(discovery.setup_kind==2)discovery.probe_ok=lan_measure_probe(&discovery.manual,discovery_running,&discovery.probe_ms);
+    else if(discovery.setup_kind==1)discovery.count=lan_discover(discovery.found,discovery_running);
+    else discovery.count = scan(discovery.found, discovery.manual.port ? &discovery.manual : NULL);
     atomic_store(&discovery.done, true);
     return NULL;
 }
 
-static bool start_scan(const LanServer *manual)
+static bool start_scan_kind(const LanServer *manual,unsigned setup_kind)
 {
     if (discovery.started) return false;
     ignored_during_scan_count=0;
     discovery.manual = manual ? *manual : (LanServer){0};
+    discovery.setup_kind=setup_kind;discovery.probe_ms=-1;discovery.probe_ok=false;
     atomic_store(&discovery.cancel, false);
     atomic_store(&discovery.done, false);
     home_menu_protect();
     discovery.started = pthread_create(&discovery.thread, NULL, scan_worker, NULL) == 0;
     return discovery.started;
+}
+static bool start_scan(const LanServer *manual){return start_scan_kind(manual,0);}
+static void setup_lan_cancel(void){
+    if(discovery.started&&discovery.setup_kind)atomic_store(&discovery.cancel,true);
 }
 
 static bool send_file(const LanServer *server, const char *path)
@@ -546,6 +556,41 @@ static bool start_network(bool *ac)
     return false;
 }
 
+/* Only explicit wizard row activation may start LAN discovery or a read-only
+   protocol ping. Never add to the live inventory or pair/send user files. */
+static void setup_lan_choose(SetupWizard *w,unsigned row,bool *network,bool *ac){
+    if(discovery.started||row>2)return;
+    if(row==1){
+        if(w->lan_count){
+            w->lan_selected=(w->lan_selected+1u)%w->lan_count;
+            snprintf(w->lan_name,sizeof w->lan_name,"%s",setup_lan_found[w->lan_selected].name);
+            w->lan_state=SETUP_LAN_FOUND;w->lan_ms=-1;
+        }
+        return;
+    }
+    if(row==2&&(!w->lan_count||w->lan_selected>=w->lan_count))return;
+    if(!*network)*network=start_network(ac);
+    if(row==0){w->lan_count=w->lan_selected=0;w->lan_name[0]=0;w->lan_ms=-1;}
+    if(!*network||!start_scan_kind(row==2?&setup_lan_found[w->lan_selected]:NULL,row==2?2:1)){
+        w->lan_state=SETUP_LAN_START_FAILED;return;
+    }
+    w->lan_state=row==2?SETUP_LAN_PINGING:SETUP_LAN_SCANNING;
+}
+static void setup_lan_complete(SetupWizard *w){
+    if(w->active&&!atomic_load(&discovery.cancel)){
+        if(discovery.setup_kind==1){
+            w->lan_count=(unsigned)(discovery.count>LAN_MAX_SERVERS?LAN_MAX_SERVERS:discovery.count);
+            w->lan_selected=0;w->lan_name[0]=0;
+            memcpy(setup_lan_found,discovery.found,w->lan_count*sizeof(*setup_lan_found));
+            if(w->lan_count)snprintf(w->lan_name,sizeof w->lan_name,"%s",setup_lan_found[0].name);
+            w->lan_state=w->lan_count?SETUP_LAN_FOUND:SETUP_LAN_EMPTY;
+        }else{
+            w->lan_ms=discovery.probe_ms;
+            w->lan_state=discovery.probe_ok?SETUP_LAN_PING_OK:SETUP_LAN_PING_FAILED;
+        }
+    }
+    discovery.setup_kind=0;
+}
 static bool start_host(char ip[16])
 {
     if (!lan_host_start()) {
@@ -2982,6 +3027,10 @@ int main(int argc, char **argv)
         ui_draw(&view);
         audio_init(sd ? WHBGetSdCardMountPath() : NULL);
     }
+    if(view.setup.active){
+        ui_setup_refresh_notices(&view.setup.prefs);
+        if(view.setup.step==SETUP_REVIEW)view.setup.focus=setup_rows(SETUP_REVIEW);
+    }
     if (drive_view()->restore.pending) notify_dock(cc_source(CC_TX_RECOVERY_PENDING_REVIEW_NOTIFICATIONS_0863));
 
     char test_path[256] = {0};
@@ -3490,7 +3539,9 @@ int main(int argc, char **argv)
         if (discovery.started && atomic_load(&discovery.done)) {
             pthread_join(discovery.thread, NULL);
             discovery.started = false;
-            if (!atomic_load(&discovery.cancel)) {
+            if(discovery.setup_kind){
+                setup_lan_complete(&view.setup);
+            }else if (!atomic_load(&discovery.cancel)) {
                 nearby_count = discovery.count;
             if(cc_debug_verbose())cc_runtime_event(CC_LOG_DISCOVERY,(int)nearby_count);
                 memcpy(nearby, discovery.found, nearby_count * sizeof(*nearby));
@@ -8368,7 +8419,7 @@ concentration_dispatch:
                     unsigned n=setup_rows(w->step),i=w->focus;
                     unsigned id=w->step==SETUP_WELCOME?2034:i==n?(w->step==SETUP_REVIEW?2033:2019):i>n?(w->step && i==n+1?2020:2032):
                         w->step==0?(i==0?2012:i==1?1227:1226):w->step==1?(i<7?2015:2016+i-7):w->step==SETUP_PRIVACY?(i<2?2025+i:CC_TX_HIGHLIGHT_ALERTS_0891):w->step==SETUP_CONTROLS?CC_TX_SETUP_CONTROL_TITLE:2029;
-                    WHBLogPrintf("%s: %s",cc_text_in(w->step==SETUP_WELCOME?2000:w->step==SETUP_CONTROLS?CC_TX_SETUP_CONTROL_TITLE:w->step==SETUP_PRIVACY?CC_TX_SETUP_PRIVACY_TITLE:w->step==SETUP_DRIVE?2005:w->step==SETUP_REVIEW?2006:2002+w->step,w->prefs.lang),cc_text_in(id,w->prefs.lang));
+                    WHBLogPrintf("%s: %s",cc_text_in(w->step==SETUP_WELCOME?2000:w->step==SETUP_CONTROLS?CC_TX_SETUP_CONTROL_TITLE:w->step==SETUP_PRIVACY?CC_TX_SETUP_PRIVACY_TITLE:w->step==SETUP_DRIVE?2005:w->step==SETUP_LAN?CC_TX_SETUP_LAN_TITLE:w->step==SETUP_NOTIFICATIONS?CC_TX_SETUP_NOTIFICATIONS_TITLE:w->step==SETUP_REVIEW?2006:2002+w->step,w->prefs.lang),cc_text_in(id,w->prefs.lang));
                     previous=*w;shown=true;
                 }
             }

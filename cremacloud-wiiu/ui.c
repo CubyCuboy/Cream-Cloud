@@ -744,7 +744,11 @@ const char *ui_appearance_locked_hint(size_t choice)
 
 static bool ui_set_tv_resolution(const char *mount,unsigned next);
 SetupOptions ui_setup_current(bool privacy,bool live){
-    return (SetupOptions){(unsigned)cc_language_mode(),preferred_theme,preferred_dark,compact_drawer,solid_style,privacy,live,control_prefs.hover,(notch_options&NOTCH_REDUCE_MOTION)!=0,(unsigned)control_prefs.style,(notch_options&NOTCH_QUIET_BELL)!=0,control_prefs,true,save_grid_mode,clock_mode,ui_tv_height()<=480?0:ui_tv_height()<=720?1:2,true,current_wallpaper,current_pattern,drive_timezone(),current_wallpaper_intensity,current_pattern_intensity,music_theme};
+    return (SetupOptions){(unsigned)cc_language_mode(),preferred_theme,preferred_dark,compact_drawer,solid_style,privacy,live,control_prefs.hover,(notch_options&NOTCH_REDUCE_MOTION)!=0,(unsigned)control_prefs.style,(notch_options&NOTCH_QUIET_BELL)!=0,control_prefs,true,save_grid_mode,clock_mode,ui_tv_height()<=480?0:ui_tv_height()<=720?1:2,true,current_wallpaper,current_pattern,drive_timezone(),current_wallpaper_intensity,current_pattern_intensity,music_theme,update_policy()->automatic,update_notification_popups(),audio_now_playing_enabled(),false};
+}
+void ui_setup_refresh_notices(SetupOptions *o){
+    if(o->notices_staged)return;
+    o->update_auto=update_policy()->automatic;o->notice_popups=update_notification_popups();o->notice_music=audio_now_playing_enabled();o->notices_staged=true;
 }
 bool ui_setup_apply(const char *mount,SetupOptions o){
     if(!setup_valid(o))return false;
@@ -756,6 +760,11 @@ bool ui_setup_apply(const char *mount,SetupOptions o){
     }
     apply_theme(o.theme);bool ok=write_appearance(mount);
     ok=drive_timezone_set(o.cloud_zone)&&ok;
+    if(o.notices_staged){
+        if((bool)o.update_auto!=update_policy()->automatic)ok=update_set_automatic(o.update_auto!=0)&&ok;
+        if((bool)o.notice_popups!=update_notification_popups())ok=update_set_notification_popups(o.notice_popups!=0)&&ok;
+        if((bool)o.notice_music!=audio_now_playing_enabled())ok=audio_set_now_playing_enabled(o.notice_music!=0)&&ok;
+    }
     if(o.display_staged){
         const unsigned heights[]={480,720,1080};unsigned next=heights[o.tv];
         if(ui_tv_height()!=next)ok=ui_set_tv_resolution(mount,next)&&ok;
