@@ -43,15 +43,15 @@ static double contrast(uint32_t a,uint32_t b){
     return (fmax(x,y)+.05)/(fmin(x,y)+.05);
 }
 int main(void){
-    double min[7]={99,99,99,99,99,99,99};
-    for(unsigned m=0;m<6;m++)for(unsigned theme=0;theme<THEME_COUNT;theme++)for(unsigned dark=0;dark<2;dark++){
+    double min[8]={99,99,99,99,99,99,99,99};
+    for(unsigned m=0;m<MATERIAL_COUNT;m++)for(unsigned theme=0;theme<THEME_COUNT;theme++)for(unsigned dark=0;dark<2;dark++){
         const Palette *pal=appearance_material_palette(theme,dark||m==CC_SCROLL_MUSIC,m);
         for(unsigned axis=0;axis<2;axis++)for(unsigned held=0;held<2;held++){
             Rect track=axis?(Rect){50,100,92,5}:(Rect){70,50,5,92};
             Rect thumb=axis?(Rect){75,100-(held?4:0),36,held?13:5}:(Rect){70-(held?4:0),75,held?13:5,36};
             for(unsigned opt=0;opt<2;opt++){
                 unsigned style=cc_scroll_style(m,opt!=0);
-                assert(style==((m>=CC_SCROLL_PRINT&&opt)?CC_SCROLL_NEUTRAL:m));
+                assert(style==(((m==CC_SCROLL_PRINT||m==CC_SCROLL_MUSIC)&&opt)?CC_SCROLL_NEUTRAL:m));
                 CcScrollPlan plan=cc_scroll_plan(m,opt!=0,pal->surface,pal->outline,pal->primary,pal->text,track,thumb,axis,held);
                 assert(plan.count>=2&&plan.count<=CC_SCROLL_LAYERS);
                 bool track_base=false,thumb_base=false;
@@ -76,7 +76,7 @@ int main(void){
             }
         }
     }
-    for(unsigned m=0;m<7;m++){printf("rail %u minimum core contrast %.2f\n",m,min[m]);assert(min[m]>=3.0);}
+    for(unsigned m=0;m<8;m++){printf("rail %u minimum core contrast %.2f\n",m,min[m]);assert(min[m]>=3.0);}
     return 0;
 }
 """
@@ -85,4 +85,4 @@ with tempfile.TemporaryDirectory() as tmp:
     exe="check.exe" if os.name=="nt" else "check"
     cmd=["cl","/nologo","/std:c11","/utf-8","/I"+str(root),"check.c"] if shutil.which("cl") else ["cc","-std=c11","-I",str(root),"check.c","-lm","-o",exe]
     subprocess.run(cmd,cwd=p,check=True);subprocess.run([str(p/exe)],cwd=p,check=True)
-print("Seven scrollbar paint modes: 672 palette/axis/grip/opt-out combinations with bounds and core contrast.")
+print("Eight scrollbar paint modes: 784 palette/axis/grip/opt-out combinations with bounds and core contrast.")

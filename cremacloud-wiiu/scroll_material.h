@@ -6,7 +6,7 @@
  * geometry supplied by scroll_viewport.inc; no material can change its hits,
  * extent, axis or drag math. Each layer is bounded by the original box. */
 enum { CC_SCROLL_AERO=0,CC_SCROLL_SOLID=1,CC_SCROLL_RETRO=2,CC_SCROLL_PENCIL=3,
-       CC_SCROLL_PRINT=4,CC_SCROLL_MUSIC=5,CC_SCROLL_NEUTRAL=6 };
+       CC_SCROLL_PRINT=4,CC_SCROLL_MUSIC=5,CC_SCROLL_GLASS=6,CC_SCROLL_NEUTRAL=7 };
 enum { CC_SCROLL_ROUND,CC_SCROLL_FLAT,CC_SCROLL_STEP,CC_SCROLL_GRAIN,CC_SCROLL_DOTS };
 enum { CC_SCROLL_LAYERS=10 };
 typedef struct { Rect box;uint32_t color;unsigned shape,radius; } CcScrollLayer;
@@ -14,7 +14,7 @@ typedef struct { CcScrollLayer layers[CC_SCROLL_LAYERS];unsigned count; } CcScro
 static inline unsigned cc_scroll_style(unsigned material,bool neutral_package){
     if(material==CC_SCROLL_PRINT||material==CC_SCROLL_MUSIC)
         return neutral_package?CC_SCROLL_NEUTRAL:material;
-    return material<=CC_SCROLL_PENCIL?material:CC_SCROLL_NEUTRAL;
+    return material==CC_SCROLL_GLASS||material<=CC_SCROLL_PENCIL?material:CC_SCROLL_NEUTRAL;
 }
 static inline uint32_t cc_scroll_mix(uint32_t a,uint32_t b,unsigned amount){
     uint32_t out=255;
@@ -96,6 +96,13 @@ static inline CcScrollPlan cc_scroll_plan(unsigned material,bool neutral_package
             cc_scroll_add(&p,thumb,cc_scroll_mix(black,primary,178),CC_SCROLL_ROUND,16);
             cc_scroll_add(&p,cc_scroll_inset(thumb,horizontal,1,1),primary,CC_SCROLL_ROUND,16);
             cc_scroll_add(&p,cc_scroll_highlight(thumb,horizontal,2,4),cc_scroll_mix(primary,white,142),CC_SCROLL_FLAT,1);
+            break;
+        case CC_SCROLL_GLASS:
+            /* Slim translucent-looking acrylic rail. The actual accent core
+             * stays high-contrast even on a five-pixel idle track. */
+            cc_scroll_add(&p,track,cc_scroll_mix(surface,outline,78),CC_SCROLL_ROUND,16);
+            cc_scroll_add(&p,thumb,primary,CC_SCROLL_ROUND,16);
+            cc_scroll_add(&p,cc_scroll_highlight(thumb,horizontal,0,3),cc_scroll_mix(primary,white,110),CC_SCROLL_FLAT,1);
             break;
         default:
             /* Opting out removes both special ink and package accent. Keep

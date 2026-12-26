@@ -280,7 +280,7 @@ static void shared_decor_intensity(Rect r,const Palette *p,bool focus,bool patte
     material_content_end(scope);
 }
 static CcTextId shared_package_info(unsigned material){
-    return material==MATERIAL_MUSICA?CC_TX_PACKAGE_MUSIC_NOTE:material==MATERIAL_SERIGRAFIA?CC_TX_PACKAGE_SERIGRAFIA_NOTE:CC_TX_PACKAGE_STYLE_NOTE;
+    return material==MATERIAL_LIQUID_GLASS?CC_TX_GLASS_STYLE_NOTE:material==MATERIAL_MUSICA?CC_TX_PACKAGE_MUSIC_NOTE:material==MATERIAL_SERIGRAFIA?CC_TX_PACKAGE_SERIGRAFIA_NOTE:CC_TX_PACKAGE_STYLE_NOTE;
 }
 static void shared_package_note(Rect r,const Palette *p,CcTextId text,CcLanguageMode locale,bool locked){
     settings_panel_row(r,p,false,true);

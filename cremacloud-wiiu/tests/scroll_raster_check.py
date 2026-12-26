@@ -21,7 +21,7 @@ static CcContentClip content_clip;
 static Rect music_preview_box;static const Palette *music_preview_palette;static bool music_preview_interaction;
 static uint32_t canvas[WIDTH*HEIGHT],reference[WIDTH*HEIGHT],accent=0xb3642aff,background=0xf4e9daff,beige=0xecd7c3ff,border=0x344658ff;
 
-static bool sc_frame_only,sc_partial_rows,dark_mode,material_shadow_skip;static unsigned solid_style,current_pattern,current_pattern_intensity;static uint8_t *capture;
+static bool sc_frame_only,sc_partial_rows,dark_mode,material_shadow_skip;static unsigned solid_style,current_pattern,current_pattern_intensity,current_glass_transparency;static uint8_t *capture;
 static unsigned writes;static Rect sc_clip;
 static unsigned sc_paint=1;
 static void music_input_rim_pixel(int x,int y,uint32_t tone){(void)x;(void)y;(void)tone;}
@@ -354,7 +354,7 @@ int main(int argc,char **argv){
         sc_clip=clips[k];sc_frame_only=fast;writes=0;card(cards[c],0x344658ff,0xdbbe83ff);
         assert(!memcmp(&sc_clip,&clips[k],sizeof(Rect)));
         if(!fast){old=writes;memcpy(reference,canvas,sizeof(canvas));}
-        else {assert(!memcmp(reference,canvas,sizeof(canvas)));assert(writes<=old);if((!c||c==5)&&!k&&solid_style!=MATERIAL_ENAMEL&&solid_style!=MATERIAL_GRAFITO&&solid_style!=MATERIAL_SERIGRAFIA&&solid_style!=MATERIAL_MUSICA)assert(writes<old*70/100);}
+        else {assert(!memcmp(reference,canvas,sizeof(canvas)));assert(writes<=old);if((!c||c==5)&&!k&&solid_style!=MATERIAL_ENAMEL&&solid_style!=MATERIAL_GRAFITO&&solid_style!=MATERIAL_SERIGRAFIA&&solid_style!=MATERIAL_MUSICA){if(solid_style==MATERIAL_LIQUID_GLASS)assert(writes==old);else assert(writes<old*70/100);}}
     }
  }
 }
@@ -397,4 +397,4 @@ with tempfile.TemporaryDirectory() as d:
                 draw.text((x,y),themes[th]+' / '+names[j%6]+(' · solo oscuro' if j%6==5 else (' · oscuro' if j>=6 else ' · claro')),font=small,fill='#e0e9de')
                 all_page.paste(frame,(x,y+label))
         all_page.save(proof.with_name(proof.stem+'-84-palettes.png'))
-print('360 normal/scroll raster pairs identical; 84 material/palette/mode pairs with clean graphite hatch gaps and retraced pressure contours, seamless rounded directional complementary soft casts, hard stepped Retro, all footer patterns confined to 16%, tinted headings/Inicio and exact patterned cache; Aero/Solid large-card writes reduced by at least 30%.')
+print('420 normal/scroll raster pairs identical; 98 material/palette/mode pairs with clean graphite hatch gaps and retraced pressure contours, seamless rounded directional complementary soft casts, hard stepped Retro, all footer patterns confined to 16%, tinted headings/Inicio and exact patterned cache; Aero/Solid large-card writes reduced by at least 30%; Glass skips opaque-body overdraw in both paths.')

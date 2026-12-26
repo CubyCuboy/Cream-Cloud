@@ -4,7 +4,7 @@
 #include "control_symbols.h"
 /* Backplate-only material treatment. The face legends never become pixel art,
  * the external Retro corners alone step, and all shadows remain in 22px bounds. */
-enum { CC_KEY_SOLID,CC_KEY_AERO,CC_KEY_RETRO,CC_KEY_GRAPHITE,CC_KEY_PRINT,CC_KEY_MUSIC,CC_KEY_MATERIALS };
+enum { CC_KEY_SOLID,CC_KEY_AERO,CC_KEY_RETRO,CC_KEY_GRAPHITE,CC_KEY_PRINT,CC_KEY_MUSIC,CC_KEY_GLASS,CC_KEY_MATERIALS };
 enum { CC_KEY_CLEAR,CC_KEY_SHADOW,CC_KEY_RIM,CC_KEY_FACE,CC_KEY_PARTS };
 static inline bool cc_key_stepped(int x,int y,int l,int t,int r,int b,int stair){
     if(x<l||x>=r||y<t||y>=b)return false;
@@ -24,7 +24,7 @@ static inline CcKeyFace cc_key_face(unsigned material,int w,int h,unsigned press
     const int sink=(int)(pressure*16u/255u); /* eighth pixels; actual visible face */
     CcKeyFace f={0,0,w*8,h*8};
     if(material==CC_KEY_SOLID||material==CC_KEY_PRINT){f.t=sink/2;f.l=sink/4;f.r-=sink/4;}
-    else if(material==CC_KEY_GRAPHITE||material==CC_KEY_MUSIC){f.t=sink/2;f.b-=8-sink/2;}
+    else if(material==CC_KEY_GRAPHITE||material==CC_KEY_MUSIC||material==CC_KEY_GLASS){f.t=sink/2;f.b-=8-sink/2;}
     else {f.t=sink;f.b-=16-sink;if(material==CC_KEY_RETRO){f.l=sink;f.r-=16-sink;}}
     return f;
 }
@@ -35,7 +35,7 @@ static inline unsigned cc_key_part_state(unsigned material,unsigned family,bool 
     if(material!=CC_KEY_SOLID&&material!=CC_KEY_PRINT){
         const CcKeyFace rest=cc_key_face(material,w,h,0);
         const int dx=material==CC_KEY_RETRO?16:0;
-        const int dy=(material==CC_KEY_GRAPHITE||material==CC_KEY_MUSIC)?8:16;
+        const int dy=(material==CC_KEY_GRAPHITE||material==CC_KEY_MUSIC||material==CC_KEY_GLASS)?8:16;
         if(cc_key_shape(material,family,round,x,y,rest.l+dx,rest.t+dy,rest.r+dx,rest.b+dy,0))return CC_KEY_SHADOW;
     }
     return CC_KEY_CLEAR;

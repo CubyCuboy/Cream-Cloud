@@ -78,6 +78,7 @@ typedef struct {int inset;unsigned opacity;unsigned highlight;} HcStroke;
  * Retro stays a crisp stepped accent with no fuzzy ripple. */
 static inline int hc_strokes(unsigned style,unsigned strength,unsigned phase,HcStroke s[4]){
  bool soft=strength==1;
+ if(style==6){s[0]=(HcStroke){0,soft?200:245,15};s[1]=(HcStroke){1,soft?100:170,155};return 2;}
  if(style==5){s[0]=(HcStroke){0,soft?200:255,0};s[1]=(HcStroke){1,soft?95:160,0};return 2;}
  if(style==4){s[0]=(HcStroke){0,soft?232:255,0};s[1]=(HcStroke){1,soft?100:192,96};return 2;}
  /* The painted graphite rim already has real irregular pressure. These

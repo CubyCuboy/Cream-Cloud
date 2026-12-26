@@ -69,7 +69,7 @@ static uint32_t core(const CcScrollPlan *p,int x,int y){uint32_t c=0;for(unsigne
 static void paint(uint32_t color){for(int i=0;i<WIDTH*HEIGHT;i++)canvas[i]=color;}
 static void checked(const CcScrollPlan *p,Rect allowed){assert(p->count<=CC_SCROLL_LAYERS);for(unsigned i=0;i<p->count;i++){assert(inside(p->layers[i].box,allowed));}}
 static void values(void){
- double min_ratio[6]={99,99,99,99,99,99};unsigned signatures[6];
+ double min_ratio[MATERIAL_COUNT];unsigned signatures[MATERIAL_COUNT];for(unsigned m=0;m<MATERIAL_COUNT;m++)min_ratio[m]=99;
  for(unsigned m=0;m<MATERIAL_COUNT;m++)for(unsigned theme=0;theme<THEME_COUNT;theme++)for(unsigned mode=0;mode<2;mode++){
   const Palette *p=appearance_material_palette(theme,mode!=0,m);solid_style=m;cream=p->surface;accent=p->primary;ink=p->text;border=p->outline;
   const Rect track={80,40,200,8};
@@ -151,7 +151,7 @@ static void word(int x,int y,const char *txt,uint32_t color,int scale){
 static void proof(const char *path){
  paint(0x14181fff);word(20,12,"CONTROLES + LAN / RENDER NATIVO",0xffffffffu,2);
  static const char *names[]={"AERO","SOLIDO","RETRO","GRAFITO","SERIGRAFIA","MUSICA"};
- for(unsigned m=0;m<6;m++)for(unsigned mode=0;mode<2;mode++){
+ for(unsigned m=0;m<MATERIAL_COUNT;m++)for(unsigned mode=0;mode<2;mode++){
   solid_style=m;const Palette *p=appearance_material_palette(2,mode!=0,m);cream=p->surface;accent=p->primary;border=p->outline;ink=p->text;
   int x=12+(int)mode*522,y=39+(int)m*107;
   pill((Rect){x,y,510,101},6,p->base);pill((Rect){x+4,y+4,502,93},4,cream);

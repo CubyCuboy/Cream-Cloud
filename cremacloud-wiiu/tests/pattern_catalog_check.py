@@ -5,6 +5,7 @@ import os, shutil, subprocess, tempfile, sys
 root=Path(__file__).resolve().parents[1]
 ui=(root/'ui.c').read_text(encoding='utf8')
 blend=ui[ui.index('static uint32_t shadow_over('):ui.index('/* Rounded silhouette distance bands')]
+radius=ui[ui.index('static int material_radius(Rect r,unsigned material,bool control)\n'):ui.index('static int rounded_opaque_inset(')]
 footer=ui[ui.index('static unsigned graphite_pattern_budget('):ui.index('static void card(Rect rect',ui.index('static unsigned graphite_pattern_budget('))]
 code=r'''
 #include "wallpaper_render.h"
@@ -21,7 +22,7 @@ static uint8_t *capture;
 static unsigned solid_style,current_pattern_intensity;
 static bool dark_mode;
 static bool large_surface(Rect r){return r.h>=100&&r.w>=145;}
-'''+blend+footer+r'''
+'''+blend+radius+footer+r'''
 _Static_assert(WALLPAPER_DECO==5&&WALLPAPER_LEAVES==10&&WALLPAPER_FOLDED_PAPER==11,"wallpaper preference IDs");
 _Static_assert(PANEL_PATTERN_SCANLINES==5&&PANEL_PATTERN_HERRINGBONE==6&&PANEL_PATTERN_FEATHERS==10,"pattern preference IDs");
 static void assert_lattice(void){

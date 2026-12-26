@@ -28,7 +28,7 @@ static inline void cc_lan_fx_mark(CcScrollPlan *p,unsigned material,Rect r,uint3
     if(style==CC_SCROLL_PRINT)cc_scroll_add(p,r,cc_scroll_mix(tone,paper,115),CC_SCROLL_DOTS,0);
     else if(style==CC_SCROLL_MUSIC&&r.w>=4&&r.h>=4)
         cc_scroll_add(p,cc_value_inset(r,1),cc_scroll_mix(tone,0xffffffffu,128),CC_SCROLL_ROUND,16);
-    else if(style==CC_SCROLL_AERO&&r.w>=5&&r.h>=5)
+    else if((style==CC_SCROLL_AERO||style==CC_SCROLL_GLASS)&&r.w>=5&&r.h>=5)
         cc_scroll_add(p,cc_scroll_highlight(r,true,1,2),cc_scroll_mix(tone,0xffffffffu,105),CC_SCROLL_FLAT,1);
 }
 static inline CcScrollPlan cc_lan_fx_packet(unsigned material,int x,int y,int t,uint32_t tone,uint32_t paper,uint32_t text){

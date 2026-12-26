@@ -1,4 +1,5 @@
 #pragma once
+#define CC_APPEARANCE_HAS_LIQUID_GLASS 1
 #include <ctype.h>
 #include <errno.h>
 #include <stdbool.h>
@@ -33,14 +34,16 @@ static const Palette themes_dark[]={
 enum { THEME_COUNT=sizeof(themes)/sizeof(themes[0]),
        APPEARANCE_SOLID=THEME_COUNT+1, APPEARANCE_AERO, APPEARANCE_LIGHT, APPEARANCE_DARK, APPEARANCE_SAVE_GRID, APPEARANCE_CLOCK, APPEARANCE_ENAMEL, APPEARANCE_DRAWER,
        APPEARANCE_WALLPAPER_FIRST, APPEARANCE_PATTERN_FIRST=APPEARANCE_WALLPAPER_FIRST+WALLPAPER_COUNT,
-       APPEARANCE_WALLPAPER_INTENSITY=APPEARANCE_PATTERN_FIRST+PANEL_PATTERN_COUNT, APPEARANCE_PATTERN_INTENSITY, APPEARANCE_GRAFITO, APPEARANCE_SERIGRAFIA, APPEARANCE_MUSICA, APPEARANCE_PACKAGE_SCROLL, APPEARANCE_MUSIC_CUSTOM, APPEARANCE_PROFILES, APPEARANCE_END };
+       APPEARANCE_WALLPAPER_INTENSITY=APPEARANCE_PATTERN_FIRST+PANEL_PATTERN_COUNT, APPEARANCE_PATTERN_INTENSITY, APPEARANCE_GRAFITO, APPEARANCE_SERIGRAFIA, APPEARANCE_MUSICA, APPEARANCE_PACKAGE_SCROLL, APPEARANCE_MUSIC_CUSTOM, APPEARANCE_LIQUID_GLASS, APPEARANCE_GLASS_TRANSPARENCY, APPEARANCE_PROFILES, APPEARANCE_END };
 enum { CLOCK_24H, CLOCK_12H, CLOCK_HIDDEN, CLOCK_MODE_COUNT };
 _Static_assert(sizeof(themes_dark)==sizeof(themes),"both modes must carry the same palettes");
 
 /* Keep the existing on-disk style slot compatible: 0 Aero, 1 Solid; 2 is Retro (legacy Enamel slot).
  * Palette and light/dark remain independent. */
-enum { MATERIAL_AERO, MATERIAL_SOLID, MATERIAL_ENAMEL, MATERIAL_GRAFITO, MATERIAL_SERIGRAFIA, MATERIAL_MUSICA, MATERIAL_COUNT };
-typedef struct { unsigned theme, notch, solid; bool dark, save_grid; unsigned clock; bool drawer; unsigned wallpaper, pattern, wallpaper_intensity, pattern_intensity, music_theme; bool neutral_package_scroll; } AppearancePrefs;
+enum { MATERIAL_AERO, MATERIAL_SOLID, MATERIAL_ENAMEL, MATERIAL_GRAFITO, MATERIAL_SERIGRAFIA, MATERIAL_MUSICA, MATERIAL_LIQUID_GLASS, MATERIAL_COUNT };
+typedef struct { unsigned theme, notch, solid; bool dark, save_grid; unsigned clock; bool drawer; unsigned wallpaper, pattern, wallpaper_intensity, pattern_intensity, music_theme; bool neutral_package_scroll; unsigned glass_transparency; } AppearancePrefs;
+/* Legacy preferences have no level field: 0 is balanced. Keep IDs stable. */
+enum { GLASS_BALANCED,GLASS_CLEAR,GLASS_FROSTED,GLASS_TRANSPARENCY_COUNT };
 
 static inline const Palette *appearance_palette(unsigned index,bool dark)
 {
@@ -155,6 +158,29 @@ static const Palette themes_musica[]={
  {CC_TX_SLATE_1267,0x000000FF,0xF2F6FAFF,0xBCCDD8FF,0xADDAEFFF,0x000000FF,0x000000FF,0x749BACFF,0xA7DFB9FF}
 };
 _Static_assert(sizeof(themes_musica)==sizeof(themes),"Music keeps every accent palette");
+/* Liquid Glass puts the seven accents on calm, almost neutral glass. Using
+ * bounded precomposited colors keeps opaque cache interiors and the full
+ * wallpaper free of a per-card readback, refraction shader or blur pass. */
+static const Palette themes_glass[]={
+ {CC_TX_COFFEE_0243,0xEDE4DEFF,0x30231DFF,0x55443BFF,0x663E27FF,0xFEF9F6FF,0xE3D4C8FF,0xC6ACA0FF,0x255438FF},
+ {CC_TX_GREEN_1054,0xE4EBE6FF,0x243427FF,0x38493EFF,0x294F3BFF,0xF8FDF9FF,0xD4E4D9FF,0xB2C8B9FF,0x2A5221FF},
+ {CC_TX_BLUE_0198,0xE0E9EFFF,0x243440FF,0x394C59FF,0x294E66FF,0xF7FBFFFF,0xD4E2EEFF,0xA9BDD0FF,0x075856FF},
+ {CC_TX_NEON_0627,0xEAE5F0FF,0x312745FF,0x4E445BFF,0x493266FF,0xFCF9FFFF,0xE1D9EDFF,0xC1B2D1FF,0x215449FF},
+ {CC_TX_PASTEL_1289,0xF0E4EBFF,0x402934FF,0x584551FF,0x62374DFF,0xFFF9FCFF,0xEDDCE5FF,0xC8A9BAFF,0x29513BFF},
+ {CC_TX_AMBER_1266,0xF1E7DAFF,0x362314FF,0x513E2FFF,0x6D3A11FF,0xFFFAF2FF,0xEEE0C9FF,0xCBB291FF,0x2E5239FF},
+ {CC_TX_SLATE_1267,0xE4EAEDFF,0x262E36FF,0x3B4954FF,0x324958FF,0xFAFCFEFF,0xD5E0E7FF,0xA5B9C8FF,0x224F3CFF}
+};
+static const Palette themes_glass_dark[]={
+ {CC_TX_COFFEE_0243,0x171619FF,0xF7EDE2FF,0xD5BEB0FF,0xF0B68CFF,0x282529FF,0x30292AFF,0x89766DFF,0xA4D8B0FF},
+ {CC_TX_GREEN_1054,0x121A18FF,0xECF5EAFF,0xBBD1BFFF,0xA7D5B1FF,0x1E2A27FF,0x27342FFF,0x80988AFF,0xB1DAA1FF},
+ {CC_TX_BLUE_0198,0x121B25FF,0xEAF5FCFF,0xBFD2E2FF,0xA6D3F4FF,0x202C39FF,0x293845FF,0x7C93A7FF,0xA0DFCFFF},
+ {CC_TX_NEON_0627,0x1A1724FF,0xF3EBFAFF,0xD2C1E2FF,0xDEBDF2FF,0x292437FF,0x362D45FF,0x91839FFF,0xA5E0C9FF},
+ {CC_TX_PASTEL_1289,0x211820FF,0xFAEDF2FF,0xE3C7D6FF,0xF3B8D5FF,0x2E2531FF,0x3B2E3BFF,0xA4879AFF,0xA8DEBAFF},
+ {CC_TX_AMBER_1266,0x20180FFF,0xFFF1DEFF,0xE7CDB1FF,0xF6C089FF,0x2B241EFF,0x382D25FF,0xA38B74FF,0xB8DDB3FF},
+ {CC_TX_SLATE_1267,0x151B22FF,0xECF3F8FF,0xC7D5E0FF,0xAFCDE5FF,0x252D38FF,0x303C49FF,0x8397A9FF,0xA8D9BEFF}
+};
+_Static_assert(sizeof(themes_glass)==sizeof(themes),"Glass keeps every palette");
+_Static_assert(sizeof(themes_glass_dark)==sizeof(themes),"Glass keeps both color modes");
 static inline bool appearance_music(unsigned material){return material==MATERIAL_MUSICA;}
 static inline bool appearance_patterns_locked(unsigned material){return material==MATERIAL_SERIGRAFIA||appearance_music(material);}
 static inline bool appearance_wallpaper_locked(unsigned material){return appearance_music(material);}
@@ -180,6 +206,7 @@ static inline unsigned appearance_effective_theme(unsigned material,unsigned the
 }
 static inline bool appearance_choice_enabled(unsigned material,size_t id){
     if(id==APPEARANCE_MUSIC_CUSTOM)return appearance_music(material);
+    if(id==APPEARANCE_GLASS_TRANSPARENCY)return material==MATERIAL_LIQUID_GLASS;
     if(id==APPEARANCE_LIGHT&&appearance_music(material))return false;
     if(appearance_wallpaper_locked(material)&&(id==APPEARANCE_WALLPAPER_INTENSITY||(id>=APPEARANCE_WALLPAPER_FIRST&&id<APPEARANCE_PATTERN_FIRST)))return false;
     if(appearance_patterns_locked(material)&&(id==APPEARANCE_PATTERN_INTENSITY||(id>=APPEARANCE_PATTERN_FIRST&&id<APPEARANCE_WALLPAPER_INTENSITY)))return false;
@@ -193,13 +220,14 @@ static inline bool appearance_choice_focusable(unsigned material,size_t id){
         (id>=APPEARANCE_WALLPAPER_FIRST&&id<=APPEARANCE_PATTERN_INTENSITY);
 }
 static inline CcTextId appearance_material_name(unsigned material){
-    static const CcTextId ids[]={CC_TX_FRUTIGER_AERO_1240,CC_TX_SOLID_1008,CC_TX_STYLE_ENAMEL,CC_TX_STYLE_GRAFITO,CC_TX_STYLE_SERIGRAFIA,CC_TX_MUSIC_0621};
+    static const CcTextId ids[]={CC_TX_FRUTIGER_AERO_1240,CC_TX_SOLID_1008,CC_TX_STYLE_ENAMEL,CC_TX_STYLE_GRAFITO,CC_TX_STYLE_SERIGRAFIA,CC_TX_MUSIC_0621,CC_TX_STYLE_LIQUID_GLASS};
     return ids[material<MATERIAL_COUNT?material:MATERIAL_AERO];
 }
 static inline const Palette *appearance_material_palette(unsigned index,bool dark,unsigned material)
 {
     if(index>=THEME_COUNT)index=0;
     if(material==MATERIAL_MUSICA)return &themes_musica[index];
+    if(material==MATERIAL_LIQUID_GLASS)return dark?&themes_glass_dark[index]:&themes_glass[index];
     if(material==MATERIAL_SERIGRAFIA)return dark?&themes_serigrafia_dark[index]:&themes_serigrafia[index];
     if(material==MATERIAL_GRAFITO)return dark?&themes_grafito_dark[index]:&themes_grafito[index];
     if(material==MATERIAL_ENAMEL)return dark?&themes_retro_dark[index]:&themes_retro[index];
@@ -232,6 +260,20 @@ static inline uint32_t appearance_mix_tone(uint32_t a,uint32_t b,unsigned amount
         value|=(((((a>>shift)&255u)*(255-amount)+((b>>shift)&255u)*amount)+127)/255)<<shift;
     return value;
 }
+/* A thin static transmission tint. The result is opaque so independent
+ * scroll tiles can reuse the face at another coordinate without carrying
+ * pixels of the former wallpaper. Never dilute a semantic accent fill. */
+typedef struct {uint32_t top,middle,bottom;} GlassFaceTones;
+static inline GlassFaceTones appearance_glass_face(uint32_t fill,uint32_t transmission,bool dark,unsigned glass){
+    if(glass>=GLASS_TRANSPARENCY_COUNT)glass=GLASS_BALANCED;
+    const unsigned tint[]={95,155,32};
+    const unsigned light=((fill>>24)*77u+((fill>>16)&255u)*150u+((fill>>8)&255u)*29u)/256u;
+    const bool inverse=dark?light>130u:light<140u;
+    uint32_t middle=inverse?fill:appearance_mix_tone(fill,transmission,tint[glass]);
+    uint32_t top=appearance_mix_tone(middle,0xffffffffu,dark||inverse?10:70);
+    uint32_t bottom=appearance_mix_tone(middle,inverse?0x000000ffu:transmission,inverse?12:18);
+    return (GlassFaceTones){top,middle,bottom};
+}
 /* Section names sit on a quieter tinted band while the same panel's interior
  * stays lighter. This is a flat internal fill, not another raised card. */
 static inline uint32_t appearance_section_fill(const Palette *p,uint32_t body)
@@ -249,8 +291,8 @@ static inline AppearancePrefs appearance_read(FILE *file)
     char line[128];
     if(!fgets(line,sizeof(line),file))return prefs;
     char *pos=line;
-    unsigned long value[13]={0};
-    for(unsigned i=0;i<13;++i) {
+    unsigned long value[14]={0};
+    for(unsigned i=0;i<14;++i) {
         while(isspace((unsigned char)*pos))++pos;
         if(!isdigit((unsigned char)*pos))break;
         char *end;
@@ -274,17 +316,18 @@ static inline AppearancePrefs appearance_read(FILE *file)
     prefs.clock=value[5]<CLOCK_MODE_COUNT?(unsigned)value[5]:CLOCK_24H;
     /* Missing/invalid opt-out fields leave package scrollbar style enabled. */
     prefs.neutral_package_scroll=value[12]==1;
+    prefs.glass_transparency=value[13]<GLASS_TRANSPARENCY_COUNT?(unsigned)value[13]:GLASS_BALANCED;
     return prefs;
 }
 static inline bool appearance_write(FILE *file,AppearancePrefs prefs)
 {
-    return file && fprintf(file,"%u %u %u %u %u %u %u %u %u %u %u %u %u\n",prefs.theme,prefs.solid<MATERIAL_COUNT?prefs.solid:MATERIAL_AERO,
+    return file && fprintf(file,"%u %u %u %u %u %u %u %u %u %u %u %u %u %u\n",prefs.theme,prefs.solid<MATERIAL_COUNT?prefs.solid:MATERIAL_AERO,
         prefs.notch&127u,(unsigned)prefs.dark,(unsigned)prefs.save_grid,
         prefs.clock<CLOCK_MODE_COUNT?prefs.clock:CLOCK_24H,(unsigned)prefs.drawer,prefs.wallpaper<WALLPAPER_COUNT?prefs.wallpaper:WALLPAPER_ORIGINAL,
         prefs.pattern<PANEL_PATTERN_COUNT?prefs.pattern:PANEL_PATTERN_NONE,
         prefs.wallpaper_intensity<DECOR_INTENSITY_COUNT?prefs.wallpaper_intensity:DECOR_NORMAL,
         prefs.pattern_intensity<DECOR_INTENSITY_COUNT?prefs.pattern_intensity:DECOR_NORMAL,prefs.music_theme<=THEME_COUNT?prefs.music_theme:0,
-        (unsigned)prefs.neutral_package_scroll)>0;
+        (unsigned)prefs.neutral_package_scroll,prefs.glass_transparency<GLASS_TRANSPARENCY_COUNT?prefs.glass_transparency:GLASS_BALANCED)>0;
 }
 
 /* Palette-relative placeholder tint, used by both the software canvas and

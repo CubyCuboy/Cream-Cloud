@@ -433,6 +433,7 @@ enum { NOTCH_HIDE=1u, NOTCH_COLLAPSED=2u, NOTCH_QUIET_BELL=4u, NOTCH_NO_DEVICES=
 static unsigned current_theme,preferred_theme,music_theme,notch_options,appearance_rev,clock_mode=CLOCK_24H,current_wallpaper=WALLPAPER_ORIGINAL,current_pattern=PANEL_PATTERN_NONE;
 static unsigned current_wallpaper_intensity=DECOR_NORMAL,current_pattern_intensity=DECOR_NORMAL;
 static unsigned solid_style;
+static unsigned current_glass_transparency=GLASS_BALANCED;
 static bool dark_mode,preferred_dark,save_grid_mode,material_shadow_skip,neutral_package_scroll;
 static InputPrefs control_prefs=INPUT_PREFS_DEFAULT;
 static uint32_t background, ink, muted, accent, cream, beige, border, green;
@@ -529,7 +530,7 @@ static bool write_appearance(const char *mount)
     FILE *file=fopen(part,"w");
     if(!file)return false;
     const bool ok=appearance_write(file,(AppearancePrefs){.theme=preferred_theme,.notch=notch_options,
-        .solid=solid_style,.dark=preferred_dark,.save_grid=save_grid_mode,.clock=clock_mode,.drawer=compact_drawer,.wallpaper=current_wallpaper,.pattern=current_pattern,.wallpaper_intensity=current_wallpaper_intensity,.pattern_intensity=current_pattern_intensity,.music_theme=music_theme,.neutral_package_scroll=neutral_package_scroll});
+        .solid=solid_style,.dark=preferred_dark,.save_grid=save_grid_mode,.clock=clock_mode,.drawer=compact_drawer,.wallpaper=current_wallpaper,.pattern=current_pattern,.wallpaper_intensity=current_wallpaper_intensity,.pattern_intensity=current_pattern_intensity,.music_theme=music_theme,.neutral_package_scroll=neutral_package_scroll,.glass_transparency=current_glass_transparency});
     return commit_preferences(file,path,part,previous,ok);
 }
 
@@ -828,6 +829,9 @@ bool ui_select_appearance_choice(const char *mount,size_t choice)
     if(!appearance_choice_enabled(solid_style,choice))return false;
     if(choice==APPEARANCE_DARK&&appearance_music(solid_style))return true;
     if(choice==APPEARANCE_PACKAGE_SCROLL){neutral_package_scroll=!neutral_package_scroll;++appearance_rev;return write_appearance(mount);}
+    if(choice==APPEARANCE_GLASS_TRANSPARENCY){
+        current_glass_transparency=(current_glass_transparency+1)%GLASS_TRANSPARENCY_COUNT;++appearance_rev;return write_appearance(mount);
+    }
     if(choice==APPEARANCE_WALLPAPER_INTENSITY||choice==APPEARANCE_PATTERN_INTENSITY){
         unsigned *level=choice==APPEARANCE_WALLPAPER_INTENSITY?&current_wallpaper_intensity:&current_pattern_intensity;
         *level=decor_next(*level);++appearance_rev;return write_appearance(mount);
@@ -847,6 +851,7 @@ bool ui_select_appearance_choice(const char *mount,size_t choice)
         return write_appearance(mount);
     }
     if(choice>=1 && choice<=THEME_COUNT)return ui_select_theme(mount,choice-1);
+    if(choice==APPEARANCE_LIQUID_GLASS)return ui_select_style(mount,MATERIAL_LIQUID_GLASS);
     if(choice==APPEARANCE_SOLID || choice==APPEARANCE_AERO || choice==APPEARANCE_ENAMEL || choice==APPEARANCE_GRAFITO || choice==APPEARANCE_SERIGRAFIA || choice==APPEARANCE_MUSICA)
         return ui_select_style(mount,choice==APPEARANCE_MUSICA?MATERIAL_MUSICA:choice==APPEARANCE_SERIGRAFIA?MATERIAL_SERIGRAFIA:choice==APPEARANCE_GRAFITO?MATERIAL_GRAFITO:choice==APPEARANCE_ENAMEL?MATERIAL_ENAMEL:choice==APPEARANCE_SOLID?MATERIAL_SOLID:MATERIAL_AERO);
     if(choice==APPEARANCE_LIGHT || choice==APPEARANCE_DARK) {
@@ -2009,6 +2014,7 @@ bool ui_init(const char *sd_mount)
     solid_style=appearance.solid;
     preferred_dark=appearance.dark;music_theme=appearance.music_theme;
     save_grid_mode=appearance.save_grid;neutral_package_scroll=appearance.neutral_package_scroll;
+    current_glass_transparency=appearance.glass_transparency;
     clock_mode=appearance.clock;compact_drawer=appearance.drawer;
     notch_options=appearance.notch;current_wallpaper=appearance.wallpaper;current_pattern=appearance.pattern;current_wallpaper_intensity=appearance.wallpaper_intensity;current_pattern_intensity=appearance.pattern_intensity;
     apply_theme(appearance.theme);music_custom_read(sd_mount);
@@ -2582,6 +2588,8 @@ static Rect theme_card(unsigned i)
 }
 static int appearance_pos;static size_t appearance_last=(size_t)-1;
 static const Rect appearance_resolution={180,APP_DISPLAY_TOP,210,APP_DISPLAY_H},appearance_style={508,APP_MATERIAL_TOP,320,APP_MATERIAL_H},appearance_aero={180,APP_MATERIAL_TOP,320,APP_MATERIAL_H},appearance_enamel={180,APP_MATERIAL_TOP+APP_MATERIAL_STEP,320,APP_MATERIAL_H},appearance_grafito={508,APP_MATERIAL_TOP+APP_MATERIAL_STEP,320,APP_MATERIAL_H},appearance_serigrafia={180,APP_MATERIAL_TOP+2*APP_MATERIAL_STEP,320,APP_MATERIAL_H},appearance_musica={508,APP_MATERIAL_TOP+2*APP_MATERIAL_STEP,320,APP_MATERIAL_H};
+static const Rect appearance_liquid_glass={180,APP_MATERIAL_TOP+3*APP_MATERIAL_STEP,320,APP_MATERIAL_H},
+                  appearance_glass_transparency={508,APP_MATERIAL_TOP+3*APP_MATERIAL_STEP,320,APP_MATERIAL_H};
 static const Rect appearance_save_grid={399,APP_DISPLAY_TOP,210,APP_DISPLAY_H};
 static const Rect appearance_package_scroll={180,APP_PACKAGE_SCROLL_TOP,648,APP_PACKAGE_SCROLL_H},appearance_music_custom={600,APP_PACKAGE_NOTE_TOP,228,APP_PACKAGE_NOTE_H};
 static const Rect appearance_menu={180,APP_NAV_TOP,648,APP_NAV_H};
@@ -2599,6 +2607,7 @@ static Rect app_choice(size_t id){
     if(id>=APPEARANCE_PATTERN_FIRST&&id<APPEARANCE_WALLPAPER_INTENSITY)return app_pattern_card_material((unsigned)(id-APPEARANCE_PATTERN_FIRST),solid_style);
     if(id>=APPEARANCE_WALLPAPER_FIRST&&id<APPEARANCE_PATTERN_FIRST)return app_wallpaper_card_material((unsigned)(id-APPEARANCE_WALLPAPER_FIRST),solid_style);
     switch(id){case APPEARANCE_AERO:return appearance_aero;case APPEARANCE_SOLID:return appearance_style;case APPEARANCE_ENAMEL:return appearance_enamel;case APPEARANCE_GRAFITO:return appearance_grafito;case APPEARANCE_SERIGRAFIA:return appearance_serigrafia;case APPEARANCE_MUSICA:return appearance_musica;
+    case APPEARANCE_LIQUID_GLASS:return appearance_liquid_glass;case APPEARANCE_GLASS_TRANSPARENCY:return appearance_glass_transparency;
     case APPEARANCE_PACKAGE_SCROLL:return appearance_package_scroll;case APPEARANCE_MUSIC_CUSTOM:return appearance_music_custom;
     case APPEARANCE_LIGHT:return appearance_light;case APPEARANCE_DARK:return appearance_dark;
     case APPEARANCE_SAVE_GRID:return appearance_save_grid;case APPEARANCE_CLOCK:return appearance_clock;
@@ -2949,16 +2958,25 @@ size_t ui_settings_move(unsigned page,size_t current,int dx,int dy)
         if(dx>0)return lower?APPEARANCE_GRAFITO:APPEARANCE_SOLID;
     } else if(current==APPEARANCE_SERIGRAFIA||current==APPEARANCE_MUSICA){
         if(dy<0)return current==APPEARANCE_MUSICA?APPEARANCE_GRAFITO:APPEARANCE_ENAMEL;
-        if(dy>0)return appearance_music(solid_style)?APPEARANCE_MUSIC_CUSTOM:(current==APPEARANCE_MUSICA?APPEARANCE_DARK:APPEARANCE_LIGHT);
+        if(dy>0)return current==APPEARANCE_MUSICA&&appearance_music(solid_style)?APPEARANCE_MUSIC_CUSTOM:
+            current==APPEARANCE_MUSICA&&solid_style==MATERIAL_LIQUID_GLASS?APPEARANCE_GLASS_TRANSPARENCY:APPEARANCE_LIQUID_GLASS;
         if(dx<0)return APPEARANCE_SERIGRAFIA;
         if(dx>0)return APPEARANCE_MUSICA;
+    } else if(current==APPEARANCE_LIQUID_GLASS){
+        if(dy<0)return APPEARANCE_SERIGRAFIA;
+        if(dy>0)return appearance_music(solid_style)?APPEARANCE_DARK:APPEARANCE_LIGHT;
+        if(dx>0&&solid_style==MATERIAL_LIQUID_GLASS)return APPEARANCE_GLASS_TRANSPARENCY;
+    } else if(current==APPEARANCE_GLASS_TRANSPARENCY){
+        if(dy<0)return APPEARANCE_MUSICA;
+        if(dy>0)return APPEARANCE_DARK;
+        if(dx<0)return APPEARANCE_LIQUID_GLASS;
     } else if(current==APPEARANCE_MUSIC_CUSTOM){
         if(dy<0)return APPEARANCE_MUSICA;if(dy>0)return APPEARANCE_DARK;
     } else if(current==APPEARANCE_PACKAGE_SCROLL){
         if(dy<0)return APPEARANCE_DRAWER;
         if(dy>0)return APPEARANCE_WALLPAPER_INTENSITY;
     } else if(current==APPEARANCE_LIGHT || current==APPEARANCE_DARK) {
-        if(dy<0)return appearance_music(solid_style)?APPEARANCE_MUSIC_CUSTOM:(current==APPEARANCE_LIGHT?APPEARANCE_SERIGRAFIA:APPEARANCE_MUSICA);
+        if(dy<0)return appearance_music(solid_style)?APPEARANCE_MUSIC_CUSTOM:(current==APPEARANCE_DARK&&solid_style==MATERIAL_LIQUID_GLASS?APPEARANCE_GLASS_TRANSPARENCY:APPEARANCE_LIQUID_GLASS);
         if(dy>0)return current==APPEARANCE_LIGHT?0:APPEARANCE_SAVE_GRID;
         if(dx<0)return appearance_music(solid_style)?APPEARANCE_DARK:APPEARANCE_LIGHT;
         if(dx>0)return APPEARANCE_DARK;
@@ -4160,7 +4178,7 @@ void ui_hover_sample(const UiView *view,bool valid,int x,int y,uint64_t ms){
     if(view->alerts_modal && hit<=UI_MODAL_ROW0 && hit>UI_MODAL_ROW0-(ISSUE_LIMIT+1))hit=UI_NONE;
     int rad=hc_radius(&hover_surfaces,r,-1);
     const bool stepped=hc_stepped(&hover_surfaces,r,solid_style==MATERIAL_ENAMEL);
-    if(rad<0)rad=solid_style==MATERIAL_ENAMEL?6:solid_style==MATERIAL_SOLID?5:solid_style==MATERIAL_GRAFITO?7:solid_style==MATERIAL_SERIGRAFIA?8:16;
+    if(rad<0)rad=solid_style==MATERIAL_ENAMEL?6:solid_style==MATERIAL_SOLID?5:solid_style==MATERIAL_GRAFITO?7:solid_style==MATERIAL_SERIGRAFIA?8:solid_style==MATERIAL_LIQUID_GLASS?20:16;
     hover_clip=(Rect){0,0,WIDTH,HEIGHT};
     const int hover_scope=sc_scope(view);
     if(hit!=UI_NONE && hover_scope>SC_NONE && hover_scope<SC_TOTAL){
@@ -4677,6 +4695,8 @@ static int ui_touch_at(int x,int y,const UiView *view)
             if(contains(appearance_grafito,x,y))return APPEARANCE_GRAFITO;
             if(contains(appearance_serigrafia,x,y))return APPEARANCE_SERIGRAFIA;
             if(contains(appearance_musica,x,y))return APPEARANCE_MUSICA;
+            if(contains(appearance_liquid_glass,x,y))return APPEARANCE_LIQUID_GLASS;
+            if(appearance_choice_enabled(solid_style,APPEARANCE_GLASS_TRANSPARENCY)&&contains(appearance_glass_transparency,x,y))return APPEARANCE_GLASS_TRANSPARENCY;
             if(contains(appearance_music_custom,x,y)&&appearance_music(solid_style))return APPEARANCE_MUSIC_CUSTOM;
             if(contains(appearance_package_scroll,x,y))return APPEARANCE_PACKAGE_SCROLL;
             if(contains(appearance_light,x,y))return appearance_choice_enabled(solid_style,APPEARANCE_LIGHT)?APPEARANCE_LIGHT:UI_NONE;
@@ -5032,7 +5052,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
  * pixels the cached list face can reuse. */
 static int material_radius(Rect r,unsigned material,bool control)
 {
-    int radius=material==MATERIAL_AERO?(control?16:20):material==MATERIAL_SOLID?5:material==MATERIAL_GRAFITO?(control?7:12):material==MATERIAL_SERIGRAFIA?(control?8:12):material==MATERIAL_MUSICA?(control?12:18):(control?6:9);
+    int radius=material==MATERIAL_AERO?(control?16:20):material==MATERIAL_SOLID?5:material==MATERIAL_GRAFITO?(control?7:12):material==MATERIAL_SERIGRAFIA?(control?8:12):material==MATERIAL_MUSICA?(control?12:18):material==MATERIAL_LIQUID_GLASS?(control?20:28):(control?6:9);
     if(radius>r.w/2)radius=r.w/2;if(radius>r.h/2)radius=r.h/2;
     return radius<0?0:radius;
 }
@@ -5399,7 +5419,7 @@ static void surface_shadow_profile(Rect rect,int radius,bool firm,bool dark,unsi
     const int feather=firm?9:6,shift=firm?2:1;
     const int right_fade=feather+3;
     const Rect moved={rect.x-shift,rect.y+1,rect.w,rect.h};
-    const uint8_t *aero_mask=material==MATERIAL_AERO?aero_corner_mask((firm?2u:0u)+(dark?1u:0u),radius,feather,alpha):NULL;
+    const uint8_t *aero_mask=(material==MATERIAL_AERO||material==MATERIAL_LIQUID_GLASS)?aero_corner_mask((firm?2u:0u)+(dark?1u:0u),radius,feather,alpha):NULL;
     int first=rect.y>sc_clip.y?rect.y:sc_clip.y,
         last=bottom+feather+1<sc_clip.y+sc_clip.h?bottom+feather+1:sc_clip.y+sc_clip.h;
     for(int y=first;y<last;++y){
@@ -5495,6 +5515,25 @@ static void material_face(Rect rect,uint32_t edge,uint32_t fill,uint32_t shine,u
         pill_shaded_mask(rect,radius,focused?accent:edge,focused?accent:edge,focused?accent:edge,body,inner);
         pill(body,inner,face);
         if(!control)music_stamp_rim(body,inner);
+        return;
+    }
+    if(material==MATERIAL_LIQUID_GLASS){
+        /* One static material tint, no frame capture/readback or per-card blur.
+         * Paint exactly the same pixels in clipped rows and the ordinary scene.
+         * The thin curved rim and two subdued reflections distinguish it from
+         * Aero's thicker glossy gradient while preserving focus/semantic color. */
+        const GlassFaceTones glass=appearance_glass_face(fill,shine,dark,current_glass_transparency);
+        const uint32_t rim_top=focused?edge:icon_mix(edge,0xffffffffu,dark?58:164);
+        const uint32_t rim_base=focused?edge:icon_mix(edge,glass.middle,dark?48:72);
+        const uint32_t rim_bottom=focused?edge:icon_mix(edge,glass.bottom,dark?27:42);
+        pill_shaded_mask(rect,radius,rim_top,rim_base,rim_bottom,body,inner);
+        pill_shaded(body,inner,glass.top,glass.middle,glass.bottom);
+        if(rect.w>2*radius+10&&rect.h>12){
+            horizontal(rect.x+radius,body.y+1,rect.w-2*radius,
+                icon_mix(glass.top,0xffffffffu,dark?18:106));
+            horizontal(rect.x+radius+3,body.y+body.h-2,rect.w-2*radius-6,
+                icon_mix(glass.bottom,edge,dark?18:12));
+        }
         return;
     }
     if(material==MATERIAL_SERIGRAFIA){
@@ -5620,7 +5659,8 @@ static void material_footer_pattern(Rect rect,unsigned pattern,uint32_t tone)
 {
     if(appearance_patterns_locked(solid_style)||pattern==PANEL_PATTERN_NONE||pattern>=PANEL_PATTERN_COUNT||current_pattern_intensity==DECOR_OFF||!large_surface(rect))return;
     const int h=rect.h*16/100,base=rect.y+rect.h-h;
-    const int left=rect.x+12,right=rect.x+rect.w-12,finish=rect.y+rect.h-5;
+    const int side=solid_style==MATERIAL_LIQUID_GLASS?material_radius(rect,solid_style,false):12;
+    const int left=rect.x+side,right=rect.x+rect.w-side,finish=rect.y+rect.h-5;
     /* The Strong setting spends extra contrast only when the actual
        palette and body color have room. Determine foreground luminance
        once per card, not per pattern pixel, including staged previews. */
@@ -5652,6 +5692,8 @@ static void material_footer_pattern(Rect rect,unsigned pattern,uint32_t tone)
         unsigned strength=decor_scale(standard,current_pattern_intensity);
         const uint32_t pigment=engraving?appearance_shadow_cast(tone,true):tone;
         if(solid_style==MATERIAL_GRAFITO&&strength>graphite_budget)strength=graphite_budget;
+        /* Glass reflections already create subtle contrast. Keep ornament subordinate to text. */
+        if(solid_style==MATERIAL_LIQUID_GLASS&&strength>14u)strength=14u;
         if((modern_motif||current_pattern_intensity==DECOR_STRONG)&&solid_style!=MATERIAL_GRAFITO){
             int lo=left>sc_clip.x?left:sc_clip.x,hi=right<sc_clip.x+sc_clip.w?right:sc_clip.x+sc_clip.w;
             if(lo<0)lo=0;if(hi>WIDTH)hi=WIDTH;
@@ -6277,6 +6319,20 @@ static void build_wallpaper(uint32_t *dst,int w,int h,const Palette *p,unsigned 
     }
     if(current_wallpaper_intensity==DECOR_OFF){for(int i=0;i<w*h;i++)dst[i]=p->base;return;}
     if(id!=WALLPAPER_ORIGINAL){wallpaper_raster_level(dst,w,h,id,p,(p->base>>24)<128,current_wallpaper_intensity);return;}
+    if(material==MATERIAL_LIQUID_GLASS){
+        const bool dark=(p->base>>24)<128;
+        uint32_t top=icon_mix(p->base,0xffffffffu,decor_scale(dark?6:74,current_wallpaper_intensity));
+        uint32_t bottom=icon_mix(p->base,p->primary,decor_scale(dark?8:17,current_wallpaper_intensity));
+        double fg[]={wallpaper_luminance(p->text),wallpaper_luminance(p->secondary),wallpaper_luminance(p->primary),wallpaper_luminance(p->success)};
+        if(!wallpaper_tone_safe(top,fg))top=p->base;
+        if(!wallpaper_tone_safe(bottom,fg))bottom=p->base;
+        for(int y=0;y<h;y++){
+            const unsigned t=h>1?(unsigned)y*255u/(unsigned)(h-1):0;
+            const uint32_t tone=icon_mix(top,bottom,t);
+            for(int x=0;x<w;x++)dst[y*w+x]=tone;
+        }
+        return;
+    }
     if(material!=MATERIAL_AERO||wizard){
         for(int i=0;i<w*h;i++)dst[i]=p->base;
         return;
@@ -6649,7 +6705,8 @@ static void draw_dpad_rows(int x,int y,PadButton direction,PadColors colors,Cont
         entry=&cache[style][dir][toggle[style][dir]++&1u];
         const uint32_t tint=icon_mix(icon_mix(colors.outline,colors.legend,132),colors.legend,pressure*10u);
         for(unsigned row=0;row<DPAD_SIDE;++row){
-            const unsigned gloss=solid_style==MATERIAL_AERO&&row<10?(10-row)*(dark_mode?24:66)/10:0;
+            const unsigned gloss=(solid_style==MATERIAL_AERO||solid_style==MATERIAL_LIQUID_GLASS)&&row<10?
+                (10-row)*(solid_style==MATERIAL_LIQUID_GLASS?(dark_mode?16:42):(dark_mode?24:66))/10:0;
             uint32_t roles[DPAD_PART_COUNT]={
                 0,colors.outline,icon_mix(colors.surface,0xffffffffu,gloss),
                 icon_mix(colors.surface,colors.outline,104),tint,colors.surface};
@@ -6692,7 +6749,7 @@ static unsigned stick_pressure(PadButton key){
     return !render_pad_preview&&render_stick_press&&(unsigned)key<CC_PRESS_KEYS?render_stick_press[key]:0;
 }
 typedef struct{int x,y;} KeyCenter;
-static unsigned key_material(void){return solid_style==MATERIAL_AERO?CC_KEY_AERO:solid_style==MATERIAL_ENAMEL?CC_KEY_RETRO:solid_style==MATERIAL_GRAFITO?CC_KEY_GRAPHITE:solid_style==MATERIAL_SERIGRAFIA?CC_KEY_PRINT:solid_style==MATERIAL_MUSICA?CC_KEY_MUSIC:CC_KEY_SOLID;}
+static unsigned key_material(void){return solid_style==MATERIAL_AERO?CC_KEY_AERO:solid_style==MATERIAL_ENAMEL?CC_KEY_RETRO:solid_style==MATERIAL_GRAFITO?CC_KEY_GRAPHITE:solid_style==MATERIAL_SERIGRAFIA?CC_KEY_PRINT:solid_style==MATERIAL_MUSICA?CC_KEY_MUSIC:solid_style==MATERIAL_LIQUID_GLASS?CC_KEY_GLASS:CC_KEY_SOLID;}
 static KeyCenter draw_keycap_state(int x,int y,int width,bool round,PadColors colors,ControllerStyle family,unsigned pressure)
 {
     const unsigned material=key_material();
@@ -6719,8 +6776,10 @@ static KeyCenter draw_keycap_state(int x,int y,int width,bool round,PadColors co
         grain_ready=true;
     }
     for(unsigned py=0;py<H;++py){
-        const unsigned gloss=material==CC_KEY_AERO&&py<12?(12-py)*(dark_mode?48:100)*(255u-pressure/2u)/(12u*255u):0;
-        uint32_t col[CC_KEY_PARTS]={0,shadow,material==CC_KEY_MUSIC?icon_mix(colors.outline,accent,170):colors.outline,icon_mix(face,0xffffffffu,gloss)};
+        const unsigned gloss=(material==CC_KEY_AERO||material==CC_KEY_GLASS)&&py<12?
+            (12-py)*(material==CC_KEY_GLASS?(dark_mode?28:68):(dark_mode?48:100))*(255u-pressure/2u)/(12u*255u):0;
+        uint32_t col[CC_KEY_PARTS]={0,shadow,material==CC_KEY_MUSIC?icon_mix(colors.outline,accent,170):
+            material==CC_KEY_GLASS?icon_mix(colors.outline,0xffffffffu,py<4?76:26):colors.outline,icon_mix(face,0xffffffffu,gloss)};
         for(unsigned px=0;px<(unsigned)width;++px){
             if(material==CC_KEY_GRAPHITE){
                 col[CC_KEY_FACE]=graphite_paper_tone(face,grain[0][py][px]);
@@ -9275,8 +9334,8 @@ static void draw_settings(const UiView *view)
                 fit_label(sample.x+119,sample.y+37,sample.w-130,2,p->text,cc_text(p->name));
             }
             appearance_heading(APP_MATERIAL_HEADING-appearance_pos,CC_TX_STYLE_MATERIAL);
-            const Rect materials[]={appearance_aero,appearance_style,appearance_enamel,appearance_grafito,appearance_serigrafia,appearance_musica};
-            const size_t material_ids[]={APPEARANCE_AERO,APPEARANCE_SOLID,APPEARANCE_ENAMEL,APPEARANCE_GRAFITO,APPEARANCE_SERIGRAFIA,APPEARANCE_MUSICA};
+            const Rect materials[]={appearance_aero,appearance_style,appearance_enamel,appearance_grafito,appearance_serigrafia,appearance_musica,appearance_liquid_glass};
+            const size_t material_ids[]={APPEARANCE_AERO,APPEARANCE_SOLID,APPEARANCE_ENAMEL,APPEARANCE_GRAFITO,APPEARANCE_SERIGRAFIA,APPEARANCE_MUSICA,APPEARANCE_LIQUID_GLASS};
                   for(unsigned i=0;i<MATERIAL_COUNT;i++){
                 Rect r=app_display(materials[i],appearance_pos);
                 if(!settings_document_visible(r,APP_DOC_TOP,APP_DOC_HEIGHT))continue;
@@ -9286,6 +9345,17 @@ static void draw_settings(const UiView *view)
                 shared_appearance_choice(pane_rect(pane_wide,r),appearance_material_palette(appearance_effective_theme(i,staged.theme,staged.music_theme),appearance_effective_dark(i,staged.dark!=0),i),view->settings_selected==material_ids[i],1,&staged,cc_language_mode());
                 solid_style=saved;
                 if(selected)action_icon(r.x+r.w-26,r.y+8,2,ICON_CHECK,accent);
+            }
+            if(solid_style==MATERIAL_LIQUID_GLASS){
+                Rect tr=app_display(appearance_glass_transparency,appearance_pos);
+                if(settings_document_visible(tr,APP_DOC_TOP,APP_DOC_HEIGHT)){
+                    const CcTextId levels[]={CC_TX_GLASS_BALANCED,CC_TX_GLASS_CLEAR,CC_TX_GLASS_FROSTED};
+                    const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
+                    const Rect row=pane_rect(pane_wide,tr);
+                    const bool chosen=view->settings_selected==APPEARANCE_GLASS_TRANSPARENCY;
+                    settings_panel_choice(row,p,chosen,false,true);
+                    settings_panel_tile_contents(row,p,ICON_PALETTE,cc_text(CC_TX_MC_TRANSPARENCY),cc_text(levels[current_glass_transparency]));
+                }
             }
             const Palette *package_palette=appearance_material_palette(current_theme,dark_mode,solid_style);
             Rect package_note=app_display((Rect){180,APP_PACKAGE_NOTE_TOP,appearance_music(solid_style)?410:648,APP_PACKAGE_NOTE_H},appearance_pos);

@@ -39,6 +39,7 @@ static AppearancePrefs parse(const char *text)
 int main(void)
 {
     assert(THEME_COUNT==7);
+    _Static_assert(MATERIAL_AERO==0&&MATERIAL_SOLID==1&&MATERIAL_ENAMEL==2&&MATERIAL_GRAFITO==3&&MATERIAL_SERIGRAFIA==4&&MATERIAL_MUSICA==5&&MATERIAL_LIQUID_GLASS==6,"stable IDs");
     for(unsigned theme=0;theme<THEME_COUNT;++theme){
         const Palette *day=appearance_palette(theme,false),*night=appearance_palette(theme,true);
         assert(day->name==night->name && light(day->base)>0.65 && light(night->base)<0.035);
@@ -81,6 +82,16 @@ int main(void)
             assert(contrast(rail_ink,rail)>=4.5);
             const unsigned alpha=mode?62:94;
             assert(contrast(appearance_mix_tone(rail_ink,print->primary,alpha),appearance_mix_tone(rail,print->primary,alpha))>=4.5);
+            const Palette *glass=appearance_material_palette(theme,mode!=0,MATERIAL_LIQUID_GLASS);
+            const uint32_t glass_inks[]={glass->text,glass->secondary,glass->primary,glass->success};
+            const uint32_t glass_fills[]={glass->base,glass->surface,glass->panel};
+            assert(glass->base!=p->base&&glass->surface!=p->surface);
+            for(unsigned i=0;i<4;i++)for(unsigned j=0;j<3;j++)for(unsigned level=0;level<GLASS_TRANSPARENCY_COUNT;level++){
+                const GlassFaceTones face=appearance_glass_face(glass_fills[j],glass->base,mode,level);
+                assert(contrast(glass_inks[i],face.top)>=4.5&&contrast(glass_inks[i],face.middle)>=4.5&&contrast(glass_inks[i],face.bottom)>=4.5);
+            }
+            assert(appearance_glass_face(glass->surface,glass->base,mode,GLASS_CLEAR).middle!=appearance_glass_face(glass->surface,glass->base,mode,GLASS_FROSTED).middle);
+            assert(appearance_glass_face(glass->primary,glass->base,mode,GLASS_CLEAR).middle==glass->primary);
             const uint32_t quiet=appearance_skeleton(p,0),shimmer=appearance_skeleton(p,500);
             assert(quiet!=p->surface && shimmer!=quiet && quiet==appearance_skeleton(p,1000));
             assert(contrast(shimmer,p->surface)>contrast(quiet,p->surface));
@@ -99,12 +110,12 @@ int main(void)
                 const uint32_t band=appearance_section_fill(style,style->surface);
                 assert((solid==MATERIAL_MUSICA?band==style->surface:light(band)<light(style->surface)) && contrast(band,style->text)>=4.5);
                 assert(contrast(band,style->primary)>=3.0);
-                AppearancePrefs desired={.theme=theme,.notch=53,.solid=solid,.dark=dark!=0,.music_theme=theme+1};
+                AppearancePrefs desired={.theme=theme,.notch=53,.solid=solid,.dark=dark!=0,.music_theme=theme+1,.glass_transparency=theme%GLASS_TRANSPARENCY_COUNT};
                 FILE *file=tmpfile();
                 assert(file && appearance_write(file,desired));
                 rewind(file);
                 AppearancePrefs saved=appearance_read(file);
-                assert(saved.theme==theme && saved.solid==desired.solid && saved.dark==desired.dark && saved.notch==53&&saved.music_theme==theme+1);
+                assert(saved.theme==theme && saved.solid==desired.solid && saved.dark==desired.dark && saved.notch==53&&saved.music_theme==theme+1&&saved.glass_transparency==desired.glass_transparency);
                 fclose(file);
             }
         }
@@ -125,7 +136,12 @@ int main(void)
     assert(!invalid.theme && invalid.solid && !invalid.notch && !invalid.dark);
     const AppearancePrefs malformed=parse("");
     assert(!malformed.theme && !malformed.solid && !malformed.notch && !malformed.dark);
-    puts("All Aero, Solid, Retro, Grafito, Serigrafía and Music palettes meet 4.5:1 on text, complementary casts and darker section bands, all 84 appearance combinations round-trip, and legacy preferences load.");
+    assert(legacy.glass_transparency==GLASS_BALANCED);
+    assert(parse("2 6 0 1 0 0 0 0 0 0 0 0 0 9").glass_transparency==GLASS_BALANCED);
+    assert(parse("2 6 0 1 0 0 0 0 0 0 0 0 0 2").glass_transparency==GLASS_FROSTED);
+    assert(appearance_choice_enabled(MATERIAL_LIQUID_GLASS,APPEARANCE_GLASS_TRANSPARENCY));
+    assert(!appearance_choice_enabled(MATERIAL_MUSICA,APPEARANCE_GLASS_TRANSPARENCY));
+    puts("All Aero, Solid, Retro, Grafito, Serigrafía Music and Liquid Glass palettes meet 4.5:1 on text, complementary casts and darker section bands, all 98 appearance combinations round-trip, and legacy preferences load.");
     return 0;
 }
 """

@@ -35,7 +35,7 @@ typedef struct{int x,y,w,h;}Rect;
 #define CREAM_CONFIG_DIR "/config"
 enum {UI_MUSIC_CUSTOM_PAGE=22,UI_NONE=-4,UI_BACK=-8,SOUND_BACK,SOUND_ACCEPT,SOUND_ERROR,SOUND_KEY};
 typedef struct{unsigned settings_page;size_t settings_selected;char settings_notice[256];bool settings_open,workspace_nav,music_exit_prompt;unsigned music_exit_focus,music_exit_target;}UiView;
-static unsigned current_theme,preferred_theme,music_theme,solid_style,appearance_rev,notch_options,clock_mode,current_wallpaper,current_pattern,current_wallpaper_intensity,current_pattern_intensity;
+static unsigned current_theme,preferred_theme,music_theme,solid_style,appearance_rev,notch_options,clock_mode,current_wallpaper,current_pattern,current_wallpaper_intensity,current_pattern_intensity,current_glass_transparency;
 static bool dark_mode,preferred_dark,save_grid_mode,compact_drawer,neutral_package_scroll;
 static void audio_play(int a){(void)a;}
 const char *cc_text(CcTextId id){(void)id;return "result";}

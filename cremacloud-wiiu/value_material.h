@@ -78,6 +78,14 @@ static inline CcValuePlan cc_value_plan(unsigned material,uint32_t surface,uint3
             cc_scroll_add(v,cc_value_inset(th,1),tone,CC_SCROLL_ROUND,16);
             cc_scroll_add(v,cc_value_inset(th,compact?2:3),cc_scroll_mix(tone,white,155),CC_SCROLL_ROUND,16);}
         break;
+    case CC_SCROLL_GLASS:
+        cc_scroll_add(r,rail,cc_scroll_mix(surface,outline,78),CC_SCROLL_ROUND,16);
+        cc_scroll_add(v,fill,tone,CC_SCROLL_ROUND,16);
+        cc_scroll_add(v,cc_scroll_highlight(fill,true,0,3),cc_scroll_mix(tone,white,110),CC_SCROLL_FLAT,1);
+        if(knob){cc_scroll_add(v,th,cc_scroll_mix(tone,text,52),CC_SCROLL_ROUND,16);
+            cc_scroll_add(v,cc_value_inset(th,1),tone,CC_SCROLL_ROUND,16);
+            cc_scroll_add(v,cc_scroll_highlight(th,true,1,3),cc_scroll_mix(tone,white,140),CC_SCROLL_FLAT,1);}
+        break;
     default:
         cc_scroll_add(r,rail,outline,CC_SCROLL_ROUND,16);
         cc_scroll_add(v,fill,tone,CC_SCROLL_ROUND,16);

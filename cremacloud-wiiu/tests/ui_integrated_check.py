@@ -366,10 +366,10 @@ assert(disjoint(controller_option_rect(CONTROL_POWER_SETTINGS),controller_option
     assert(ui_settings_move(1,APPEARANCE_SOLID,1,0)==APPEARANCE_SOLID);
     assert(ui_settings_move(1,APPEARANCE_ENAMEL,1,0)==APPEARANCE_GRAFITO);
     assert(ui_settings_move(1,APPEARANCE_GRAFITO,-1,0)==APPEARANCE_ENAMEL);
-    assert(ui_settings_move(1,APPEARANCE_DARK,0,-1)==APPEARANCE_MUSICA);
+    assert(ui_settings_move(1,APPEARANCE_DARK,0,-1)==APPEARANCE_LIQUID_GLASS);
     assert(ui_settings_move(1,APPEARANCE_MUSICA,-1,0)==APPEARANCE_SERIGRAFIA&&ui_settings_move(1,APPEARANCE_MUSICA,0,-1)==APPEARANCE_GRAFITO);
     solid_style=MATERIAL_MUSICA;
-    assert(ui_settings_move(1,APPEARANCE_SERIGRAFIA,0,1)==APPEARANCE_MUSIC_CUSTOM&&ui_settings_move(1,APPEARANCE_MUSICA,0,1)==APPEARANCE_MUSIC_CUSTOM);
+    assert(ui_settings_move(1,APPEARANCE_SERIGRAFIA,0,1)==APPEARANCE_LIQUID_GLASS&&ui_settings_move(1,APPEARANCE_MUSICA,0,1)==APPEARANCE_MUSIC_CUSTOM);
     assert(ui_settings_move(1,APPEARANCE_MUSIC_CUSTOM,0,1)==APPEARANCE_DARK&&ui_settings_move(1,APPEARANCE_DARK,0,-1)==APPEARANCE_MUSIC_CUSTOM);
     assert(ui_settings_move(1,APPEARANCE_PACKAGE_SCROLL,0,1)==APPEARANCE_WALLPAPER_INTENSITY&&ui_settings_move(1,APPEARANCE_PACKAGE_SCROLL,0,-1)==APPEARANCE_DRAWER);
     assert(ui_settings_move(1,APPEARANCE_DARK,-1,0)==APPEARANCE_DARK&&ui_settings_move(1,APPEARANCE_DRAWER,0,1)==APPEARANCE_PACKAGE_SCROLL);
@@ -377,11 +377,11 @@ assert(disjoint(controller_option_rect(CONTROL_POWER_SETTINGS),controller_option
     assert(disjoint(appearance_style,appearance_enamel)&&disjoint(appearance_aero,appearance_enamel));
     assert(ui_settings_move(1,APPEARANCE_AERO,0,1)==APPEARANCE_ENAMEL);
     assert(ui_settings_move(1,APPEARANCE_ENAMEL,0,1)==APPEARANCE_SERIGRAFIA);
-    assert(ui_settings_move(1,APPEARANCE_SERIGRAFIA,0,1)==APPEARANCE_LIGHT);
+    assert(ui_settings_move(1,APPEARANCE_SERIGRAFIA,0,1)==APPEARANCE_LIQUID_GLASS);
     assert(ui_settings_move(1,APPEARANCE_PACKAGE_SCROLL,0,1)==APPEARANCE_WALLPAPER_INTENSITY);
     assert(ui_settings_move(1,APPEARANCE_PACKAGE_SCROLL,0,-1)==APPEARANCE_DRAWER);
     assert(ui_settings_move(1,APPEARANCE_DARK,-1,0)==APPEARANCE_LIGHT);
-    assert(ui_settings_move(1,APPEARANCE_LIGHT,0,-1)==APPEARANCE_SERIGRAFIA);
+    assert(ui_settings_move(1,APPEARANCE_LIGHT,0,-1)==APPEARANCE_LIQUID_GLASS);
     assert(ui_settings_move(1,APPEARANCE_DARK,0,1)==APPEARANCE_SAVE_GRID);
     assert(ui_settings_move(1,0,1,0)==APPEARANCE_SAVE_GRID && ui_settings_move(1,APPEARANCE_SAVE_GRID,0,-1)==APPEARANCE_DARK);
     assert(ui_settings_move(1,APPEARANCE_LIGHT,0,1)==0 && ui_settings_move(1,0,0,-1)==APPEARANCE_LIGHT);

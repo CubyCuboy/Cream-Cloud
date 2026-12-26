@@ -27,7 +27,7 @@ enum{WIDTH=854,HEIGHT=480,CAPTURE_STRIDE=WIDTH*3};
 static uint32_t canvas[WIDTH*HEIGHT];static uint8_t *capture;static Rect sc_clip;static CcContentClip content_clip;
 #include "appearance_document.h"
 #include "setup_layout.h"
-static unsigned current_wallpaper,current_pattern,current_theme,notch_options,appearance_rev,clock_mode,solid_style,current_wallpaper_intensity,current_pattern_intensity;
+static unsigned current_wallpaper,current_pattern,current_theme,notch_options,appearance_rev,clock_mode,solid_style,current_wallpaper_intensity,current_pattern_intensity,current_glass_transparency;
 static bool compact_drawer,dark_mode,preferred_dark,neutral_package_scroll;static unsigned preferred_theme,music_theme;static const Palette *active_palette;
 static unsigned writes;
 static bool write_appearance(const char *mount){(void)mount;writes++;return true;}
