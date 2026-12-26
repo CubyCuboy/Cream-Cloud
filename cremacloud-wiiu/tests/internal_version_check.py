@@ -13,7 +13,7 @@ typedef struct { char version[32]; } UpdateOffer;
 typedef struct { unsigned part[4]; } Version;
 '''+fn+r'''
 int main(void){
- Version old,base,installed,newer,public11,public12,public13,rejected;
+ Version old,base,installed,newer,public11,public12,public13,public14,rejected;
  assert(parse_version("0.10.0-fix2",&old));
  assert(parse_version("0.10.0-fix3",&base));
  assert(parse_installed_version(&installed));
@@ -21,7 +21,8 @@ int main(void){
  assert(parse_version("1.1.0",&public11));
  assert(parse_version("1.2.0",&public12));
  assert(parse_version("1.3.0",&public13));
- assert(compare_version(newer,public11)<0&&compare_version(public11,public12)<0&&compare_version(public12,public13)<0);
+ assert(parse_version("1.4.0",&public14));
+ assert(compare_version(newer,public11)<0&&compare_version(public11,public12)<0&&compare_version(public12,public13)<0&&compare_version(public13,public14)<0);
  assert(!parse_version("1.3.0-i1",&rejected));
  assert(compare_version(old,installed)<0);
  assert(!parse_version("0.10.0-fix3-i1",&rejected));
@@ -33,7 +34,7 @@ int main(void){
  assert(compare_version(installed,newer)<0&&compare_version(installed,public11)<0);
  assert(compare_version(base,installed)<0);
  #else
- assert(compare_version(base,installed)<0&&compare_version(newer,installed)<0&&compare_version(public11,installed)<0&&compare_version(public12,installed)<0&&compare_version(public13,installed)==0);
+ assert(compare_version(base,installed)<0&&compare_version(newer,installed)<0&&compare_version(public11,installed)<0&&compare_version(public12,installed)<0&&compare_version(public13,installed)<0&&compare_version(public14,installed)==0);
  #endif
  return 0;
 }

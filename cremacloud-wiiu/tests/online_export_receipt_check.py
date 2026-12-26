@@ -19,7 +19,7 @@ assert 'online_visual_presented(' in present
 assert present.count('draw_online_motion(')==3 # both GPU outputs and software
 scope_start=ui.index('static int sc_scope(const UiView *v){')
 scope_guard=ui[scope_start:ui.index('\n}',scope_start)]
-assert 'if(update_view()->phase==UPDATE_READY||v->online_exporting||' in scope_guard
+assert 'if(update_ready_fence()||v->online_exporting||' in scope_guard
 assert 'if(v->now_playing||v->online_plan_stage||v->rest_controller_menu||v->rest_sleep_prompt)return SC_NONE;' in scope_guard
 screen_start=ui.index('static void draw_screen_base(const UiView *view)')
 base=ui[screen_start:ui.index('\n}',screen_start)]

@@ -43,9 +43,13 @@ typedef struct{bool notch_demo,lan_incoming,lan_private_ips;size_t connection_co
 }UiView;
 static unsigned notch_options;enum{NOTCH_NO_DEVICES=8};
 static DriveView drive;
+static bool background,ready,fenced;
+static bool update_background_active(void){return background;}
+static bool update_ready_available(void){return ready;}
+static bool update_ready_fence(void){return fenced;}
 static const DriveView *notch_drive(const UiView *v){return &drive;}
 #define OSTicksToMilliseconds(t) (t)
-""" + cut('unsigned ui_dock_tabs(', 'static const Rect delete_cancel') + cut('enum { DOCK_TRANSFER_ROWS=2 }','static Rect dock_peer_ip_button') + cut('bool ui_dock_peer_ip(', 'static int dock_scroll_touch') + r"""
+""" + cut('static bool notch_app_update(','static const char *notch_update_status(') + cut('unsigned ui_dock_tabs(', 'static const Rect delete_cancel') + cut('enum { DOCK_TRANSFER_ROWS=2 }','static Rect dock_peer_ip_button') + cut('bool ui_dock_peer_ip(', 'static int dock_scroll_touch') + r"""
 int main(void){
  QueueView q={.pending=1};UiView v={.queue=&q,.lan_incoming=true,.connection_count=2};
  unsigned tabs[3];assert(ui_dock_tabs(&v,tabs)==3);
@@ -55,6 +59,8 @@ int main(void){
  assert(ui_dock_step(&v,DOCK_LINKS,1)==DOCK_DOWNLOADS);
  assert(ui_dock_step(&v,DOCK_DOWNLOADS,-1)==DOCK_LINKS);
  assert(ui_dock_step(&v,DOCK_ALERTS,1)==DOCK_DOWNLOADS);
+ v.lan_incoming=false;background=true;assert(notch_app_update(&v)&&ui_dock_tabs(&v,tabs)==3);
+ v.notch_demo=true;assert(!notch_app_update(&v));v.notch_demo=false;background=false;ready=true;fenced=true;assert(!notch_app_update(&v));fenced=false;assert(notch_app_update(&v));ready=false;v.lan_incoming=true;
  for(unsigned i=0;i<DOCK_TRANSFER_ROWS;++i){
   Rect r=dock_transfer_row(i);
   assert(r.y>=100&&r.y+r.h<=449);

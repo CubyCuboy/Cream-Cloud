@@ -17,6 +17,8 @@ static UpdateView up;static DriveView d;static BrowserView f;static BrowserEntry
 static char cloud_id[64]="id_1";static size_t selected_media,selected_cloud;static unsigned chosen_bank,previews;static bool rename_ok=true,trash_ok=true,game_favorite=false,game_loading=false,game_filter_busy=false;
 uint64_t OSGetSystemTime(void){return 12345;}
 const UpdateView *update_view(void){return &up;}
+static bool up_parked=false;
+bool update_ready_fence(void){return up.phase==UPDATE_READY&&!up_parked;}
 const DriveView *drive_view(void){return &d;}
 const BrowserView *file_browser_view(void){return &f;}
 bool file_browser_entry_openable(const BrowserEntry *e){return e->folder||e->size>0;}
@@ -68,7 +70,7 @@ static CcFocusTarget open_target(unsigned kind){CcFocusTarget t=concentration_ta
 int main(void){
  int hit=UI_NONE;strcpy(media.path,"sd:/fixture/photo.png");strcpy(media.name,"photo.png");d.linked=true;
  strcpy(f.path,"sd:/fixtures");f.entries=&file;f.count=1;file.removable=true;file.folder=true;strcpy(file.name,"test-folder");
- v.files_open=true;CcFocusTarget t=open_target(CC_FOCUS_FILE);assert(find(t,UI_FILES_DELETE)>=0);
+ v.files_open=true;up.phase=UPDATE_READY;assert(concentration_target(&v,0,false).kind==0);up_parked=true;assert(concentration_target(&v,0,false).kind==CC_FOCUS_FILE);up.phase=UPDATE_IDLE;up_parked=false;CcFocusTarget t=open_target(CC_FOCUS_FILE);assert(find(t,UI_FILES_DELETE)>=0);
  file.removable=false;assert(!concentration_execute(&v,find(t,UI_FILES_DELETE),&hit)&&hit==UI_NONE);
  file.removable=true;assert(concentration_execute(&v,find(t,UI_FILES_DELETE),&hit)&&hit==UI_FILES_DELETE&&!v.concentration.target.kind);
  v=(UiView){.gallery=true};t=open_target(CC_FOCUS_MEDIA);assert(concentration_execute(&v,find(t,UI_MEDIA_INFO),&hit)&&hit==UI_MEDIA_INFO&&selected_media==0);

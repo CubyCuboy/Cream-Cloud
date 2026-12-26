@@ -38,7 +38,7 @@ stub=r"""
 typedef struct{int x,y,w,h;} Rect;
 typedef struct{unsigned settings_top;size_t settings_selected;}UiView;
 static bool compact_drawer=false;
-enum{UI_NONE=-1,UI_UP_ACTION0=-3101,UPDATE_LAYER_OFFER=1,UPDATE_LAYER_DIAGNOSTICS=2,UPDATE_LAYER_RECOVERY=3};
+enum{UI_NONE=-1,UI_UP_ACTION0=-3101,UPDATE_LAYER_OFFER=1,UPDATE_LAYER_DIAGNOSTICS=2,UPDATE_LAYER_RECOVERY=3,UPDATE_LAYER_READY=4};
 static bool contains(Rect r,int x,int y){return x>=r.x&&y>=r.y&&x<r.x+r.w&&y<r.y+r.h;}
 static UpdateView u;static bool recover,legacy;
 const UpdateView *update_view(void){return &u;}
@@ -115,6 +115,7 @@ int main(void){
         assert(up_layer_hit(UPDATE_LAYER_DIAGNOSTICS,b.x+b.w/2,b.y+b.h/2)==UI_UP_ACTION0-(int)i);
         for(unsigned j=0;j<i;j++)assert(!overlap(b,up_action_rect(UPDATE_LAYER_DIAGNOSTICS,j)));
     }
+    for(unsigned i=0;i<2;i++){Rect r=up_action_rect(UPDATE_LAYER_READY,i);assert(up_layer_hit(UPDATE_LAYER_READY,r.x+r.w/2,r.y+r.h/2)==UI_UP_ACTION0-(int)i);}
     assert(up_layer_hit(UPDATE_LAYER_DIAGNOSTICS,150,145)==UI_NONE);
     assert(up_layer_hit(UPDATE_LAYER_DIAGNOSTICS,150,274)==UI_NONE);
     for(unsigned i=0;i<4;i++){
