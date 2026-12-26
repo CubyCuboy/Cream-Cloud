@@ -3598,7 +3598,31 @@ int main(int argc, char **argv)
         bool fresh_touch=false;
         WiiPointerCursor ir;
         controller_notice_quiet=view.setup.active||view.update_layer||update_view()->phase==UPDATE_READY||rest_lcd_owned;
-        const uint32_t external_buttons=controller_buttons(&ir,&view);
+        const CcAsymMode split_drawn=ui_asym_presented_mode();
+        uint32_t external_buttons=controller_buttons(&ir,&view);
+        static bool asym_external_fence;
+        bool external_held=ir.held||ir.grabbing||wiimote_plus_held;
+        for(unsigned ch=0;ch<4;++ch)external_held|=external_visual_held[ch]!=0||external_visual_stick[ch]!=0;
+        if(split_drawn==CC_ASYM_TV_STATUS||asym_external_fence){
+            if(split_drawn==CC_ASYM_TV_STATUS){
+                if(external_buttons&VPAD_BUTTON_LEFT)dirty|=ui_asym_status_nav(-1);
+                else if(external_buttons&VPAD_BUTTON_RIGHT)dirty|=ui_asym_status_nav(1);
+                if(ir.visible&&ir.clicked&&!ir.grab_block)dirty|=ui_asym_status_touch(ir.x,ir.y);
+            }
+            // Never deliver a contact that began on the read-only screen to
+            // a primary modal or newly mirrored screen.
+            asym_external_fence=external_held;
+            external_buttons=0;ir=(WiiPointerCursor){0};remote_drawer=(WiiDrawerContact){0};
+            if(external_plus_channel>=0)external_plus_lost(external_plus_channel);
+            wiimote_plus_held=wiimote_plus_pressed=wiimote_plus_released=wiimote_button_activity=false;
+            external_action_channel=external_pointer_channel=-1;
+            external_nunchuk_notch=external_lcd_request=false;
+            for(unsigned ch=0;ch<4;++ch){
+                external_note_held[ch]=external_slider_held[ch]=concentration_external_confirm[ch]=0;
+                remote_plus_taps[ch].eligible=false;
+            }
+            ui_scroll_abort(2);
+        }
         bool gamepad_action=false,remote_current=false,gamepad_focus_contact=false;
         uint32_t buttons=external_buttons,gamepad_stick=0;
 #ifdef CREAM_PERF
@@ -3622,6 +3646,26 @@ int main(int argc, char **argv)
             gamepad_note_held=(pad.hold&~pad.release)&(VPAD_BUTTON_UP|VPAD_BUTTON_DOWN);
             gamepad_slider_held=(pad.hold&~pad.release)&(VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT);}
         else if(!gamepad_seen||scroll_now-gamepad_seen>=REST_INPUT_STALE_MS)gamepad_note_held=gamepad_slider_held=gamepad_visual_held=0;
+        dirty|=ui_asym_gamepad_seen(pad_sample||(gamepad_seen&&scroll_now>=gamepad_seen&&scroll_now-gamepad_seen<=2500));
+        static bool asym_pad_touch_fence,asym_pad_down;
+        if(pad_sample){
+            const bool raw=pad.tpNormal.touched!=0;
+            if(split_drawn==CC_ASYM_PAD_STATUS){
+                if(raw&&!asym_pad_down&&graphics&&ui_touch_enabled()){
+                    VPADTouchData point={0};
+                    VPADGetTPCalibratedPointEx(VPAD_CHAN_0,VPAD_TP_854X480,&point,&pad.tpNormal);
+                    dirty|=ui_asym_status_touch(point.x,point.y);
+                }
+                asym_pad_down=raw;
+                if(raw)asym_pad_touch_fence=true;
+            }else if(!raw){asym_pad_down=false;asym_pad_touch_fence=false;}
+            if(split_drawn==CC_ASYM_PAD_STATUS||asym_pad_touch_fence){
+                pad.tpNormal.touched=0;
+                touched=touch_started_in_saves=long_touch=false;
+                touch_fx_suspend(&view.touch_fx);ui_scroll_abort(1);
+            }
+        }
+
         /* Wizard and terminal updater intercept the normal controller-selection
            block; still update physical display source before they can return. */
         if(view.setup.active||update_ready_fence()||view.update_layer){
@@ -6553,7 +6597,8 @@ concentration_dispatch:
             }
             if(hit>=0){
                 const bool valid=!view.cache_page&&!view.settings_page?
-                    ui_settings_root_action((size_t)hit):(size_t)hit<elements;
+                    ui_settings_root_action((size_t)hit):((size_t)hit<elements||
+                        (view.settings_page==1&&hit==UI_ASYM_CHOICE&&ui_experimental_enabled()));
                 if(valid)view.settings_selected=(size_t)hit;
                 else hit=UI_NONE;
             }
@@ -6595,7 +6640,7 @@ concentration_dispatch:
                 view.settings_notice[0] = 0;
                 audio_play(SOUND_KEY);
             }
-            const bool connection_back=(view.settings_page==UI_LANGUAGE_PAGE || view.settings_page==5 || view.settings_page==12 || view.settings_page==13) &&
+            const bool connection_back=(view.settings_page==UI_EXPERIMENTAL_PAGE || view.settings_page==UI_LANGUAGE_PAGE || view.settings_page==5 || view.settings_page==12 || view.settings_page==13) &&
                 (hit==UI_BACK || (buttons&VPAD_BUTTON_B));
             if (elements && !connection_back && !(view.settings_page==2 && (view.settings_selected<4 || view.settings_selected==8) && (!audio_has_tracks() || !audio_music_output_available())) &&
                 (hit >= 0 || (buttons & VPAD_BUTTON_A) || ((level||remote_level||music_order||effect_page) && (buttons & (VPAD_BUTTON_LEFT|VPAD_BUTTON_RIGHT))))) {
@@ -6626,6 +6671,13 @@ concentration_dispatch:
                     view.cache_page=2;view.settings_selected=0;audio_play(SOUND_BACK);
                 } else if(view.cache_page==3 && index==1 && view.cache.ready && view.cache_expected){
                     home_menu_protect();cache_begin(true);audio_play(SOUND_START);
+                } else if(!view.settings_page && index==UI_EXPERIMENTAL_TILE) {
+                    view.settings_page=UI_EXPERIMENTAL_PAGE;view.settings_selected=0;
+                    view.settings_notice[0]=0;audio_play(SOUND_OPEN);dirty=true;
+                } else if(view.settings_page==UI_EXPERIMENTAL_PAGE) {
+                    const bool ok=ui_experimental_toggle(sd?WHBGetSdCardMountPath():NULL);
+                    snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(ok?CC_TX_PREFERENCE_SAVED_0775:CC_TX_APPLIED_FOR_THIS_SESSION_ONLY_COULD_NO_0172));
+                    audio_play(ok?SOUND_ACCEPT:SOUND_KEY);dirty=true;
                 } else if(!view.settings_page && index==UI_SETUP_SETTINGS_TILE) {
                     setup_nav_repeat=(NavRepeat){0};setup_stick=0;ui_scroll_abort(1);ui_scroll_abort(2);
                     view.setup=(SetupWizard){.active=true,.contact=touched,
@@ -6798,6 +6850,13 @@ concentration_dispatch:
                     view.saved_preview_grid=ui_saved_grid_preference();
                     view.saved_preview_cursor=0;view.settings_notice[0]=0;
                     audio_play(SOUND_OPEN);
+                } else if(view.settings_page==1 && index==UI_ASYM_CHOICE) {
+                    if(ui_experimental_enabled()){
+                        const bool ok=ui_select_appearance_choice(sd?WHBGetSdCardMountPath():NULL,index);
+                        snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",cc_text(!ok?CC_TX_APPLIED_FOR_THIS_SESSION_ONLY_COULD_NO_0172:
+                            ui_asym_needs_restart()?CC_TX_ASYM_RESTART:CC_TX_PREFERENCE_SAVED_0775));
+                        audio_play(ok?SOUND_ACCEPT:SOUND_KEY);dirty=true;
+                    }
                 } else if (view.settings_page==1 && ui_appearance_locked_hint(index)) {
                     snprintf(view.settings_notice,sizeof(view.settings_notice),"%s",ui_appearance_locked_hint(index));
                     audio_play(SOUND_KEY); /* read-only package preview; never save */
@@ -6857,7 +6916,7 @@ concentration_dispatch:
                     if(previous==12)speed_cancel();
                     if(previous==13)view.lan_rules_show_ip=false;
                     view.settings_page=previous==12&&view.diagnostics.speed_return?UI_DIAGNOSTICS_PAGE:previous==3 || previous==4 || previous==UI_EFFECTS_PAGE ? 2 : previous==12 || previous==13 ? 5 : 0;
-                    view.settings_selected=previous==UI_MOVEMENT_PAGE?UI_MOVEMENT_TILE:previous==UI_LANGUAGE_PAGE ? UI_LANGUAGE_SETTINGS_TILE :previous==UI_INPUT_SETTINGS_PAGE ? UI_INPUT_SETTINGS_TILE :
+                    view.settings_selected=previous==UI_EXPERIMENTAL_PAGE?UI_EXPERIMENTAL_TILE:previous==UI_MOVEMENT_PAGE?UI_MOVEMENT_TILE:previous==UI_LANGUAGE_PAGE ? UI_LANGUAGE_SETTINGS_TILE :previous==UI_INPUT_SETTINGS_PAGE ? UI_INPUT_SETTINGS_TILE :
                         previous==UI_EFFECTS_PAGE?9:previous==12 ? 3 : previous==13 ? 4 : previous==3 ? 7 : previous==4 ? 6 : previous==5 ? 3 :
                         previous==2 ? 2 : previous==6 ? 4 : previous==11 ? 6 : (previous>=7 && previous<=10) ? 5 : 0;
                     if(previous==12&&view.diagnostics.speed_return){view.diagnostics.speed_return=false;view.settings_selected=CC_DIAG_NETWORK;}

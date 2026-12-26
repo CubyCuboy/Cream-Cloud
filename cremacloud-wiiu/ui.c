@@ -439,6 +439,9 @@ static unsigned solid_style;
 static unsigned current_glass_transparency=GLASS_BALANCED;
 static bool dark_mode,preferred_dark,save_grid_mode,material_shadow_skip,neutral_package_scroll;
 static InputPrefs control_prefs=INPUT_PREFS_DEFAULT;
+static CcExperimentalPrefs experimental_prefs;
+static CcAsymMode asym_presented=CC_ASYM_MIRROR;
+static unsigned asym_status_tab;
 static uint32_t background, ink, muted, accent, cream, beige, border, green;
 enum { REST_ART_COLS=6,REST_ART_ROWS=3,REST_ART_SIDE=160,REST_ART_FRAME_MS=37,REST_HINT_MS=12000 };
 static uint8_t *rest_art;
@@ -524,6 +527,58 @@ static bool commit_preferences(FILE *file,const char *path,const char *part,cons
     }
     remove(part);
     return false;
+}
+
+static void experimental_read(const char *mount)
+{
+    char path[320],part[320],previous[320];
+    FILE *file=NULL;
+    if(preference_paths(mount,"experimental.cfg",path,part,previous)) {
+        file=fopen(path,"r");
+        if(!file)file=fopen(previous,"r");
+    }
+    experimental_prefs=cc_experimental_read(file);
+    if(file)fclose(file);
+    asym_presented=CC_ASYM_MIRROR;
+    asym_status_tab=0;
+}
+
+static bool experimental_write(const char *mount)
+{
+    char path[320],part[320],previous[320];
+    if(!preference_paths(mount,"experimental.cfg",path,part,previous))return false;
+    FILE *file=fopen(part,"w");
+    if(!file)return false;
+    return commit_preferences(file,path,part,previous,cc_experimental_write(file,experimental_prefs));
+}
+
+bool ui_experimental_enabled(void){return experimental_prefs.enabled;}
+bool ui_experimental_toggle(const char *mount)
+{
+    cc_experimental_toggle(&experimental_prefs);
+    ++appearance_rev;
+    return experimental_write(mount);
+}
+CcAsymMode ui_asym_presented_mode(void){return asym_presented;}
+bool ui_asym_status_nav(int direction)
+{
+    const unsigned next=cc_asym_tab(asym_status_tab,direction);
+    if(next==asym_status_tab)return false;
+    asym_status_tab=next;
+    return true;
+}
+bool ui_asym_status_touch(int x,int y)
+{
+    if(x<24||x>=406||y<96||y>=142)return false;
+    const unsigned next=x<215?0u:1u;
+    if(next==asym_status_tab)return false;
+    asym_status_tab=next;
+    return true;
+}
+static CcTextId asym_mode_label(void)
+{
+    return experimental_prefs.mode==CC_ASYM_TV_STATUS?CC_TX_ASYM_TV_STATUS:
+        experimental_prefs.mode==CC_ASYM_PAD_STATUS?CC_TX_ASYM_PAD_STATUS:CC_TX_ASYM_MIRROR;
 }
 
 static bool write_appearance(const char *mount)
@@ -837,6 +892,11 @@ bool ui_select_style(const char *mount,unsigned material)
 
 bool ui_select_appearance_choice(const char *mount,size_t choice)
 {
+    if(choice==UI_ASYM_CHOICE){
+        if(!cc_asym_cycle(&experimental_prefs))return false;
+        ++appearance_rev;
+        return experimental_write(mount);
+    }
     if(!appearance_choice_enabled(solid_style,choice))return false;
     if(choice==APPEARANCE_DARK&&appearance_music(solid_style))return true;
     if(choice==APPEARANCE_PACKAGE_SCROLL){neutral_package_scroll=!neutral_package_scroll;++appearance_rev;return write_appearance(mount);}
@@ -1277,12 +1337,15 @@ static bool ui_set_tv_resolution(const char *mount,unsigned next)
 bool ui_toggle_tv_hd(const char *mount){return ui_set_tv_resolution(mount,tv_height==HEIGHT?720:tv_height==720?1080:HEIGHT);}
 
 static void np_release(SDL_Renderer *out);
+static void asym_release_output(SDL_Renderer *out);
+static CcAsymMode asym_route(const UiView *v);
+static void asym_dashboard(SDL_Renderer *out,const UiView *view,CcAsymMode route);
 static void focus_gpu_release_output(SDL_Renderer *out);
 static void focus_gpu_draw(SDL_Renderer *,const UiView *,OSTime);
 static void np_draw_overlay(SDL_Renderer *,const UiView *,OSTime);
 static void release_output(SDL_Window **output, SDL_Renderer **gpu, SDL_Texture **scene)
 {
-    if (*gpu) {np_release(*gpu);focus_gpu_release_output(*gpu);music_visual_release(*gpu);SDL_DestroyRenderer(*gpu);}
+    if (*gpu) {np_release(*gpu);focus_gpu_release_output(*gpu);music_visual_release(*gpu);asym_release_output(*gpu);SDL_DestroyRenderer(*gpu);}
     if (*output) SDL_DestroyWindow(*output);
     *scene = NULL;
     *gpu = NULL;
@@ -1310,14 +1373,22 @@ static bool create_output(SDL_Window **output, SDL_Renderer **gpu, SDL_Texture *
 static bool start_renderer(unsigned height)
 {
     unsigned width = height == 1080 ? 1920 : height == 720 ? 1280 : WIDTH;
-    if (height == HEIGHT) return create_output(&window,&renderer,&texture,width,height,0);
+    if (height == HEIGHT && (!experimental_prefs.enabled || experimental_prefs.mode==CC_ASYM_MIRROR))
+        return create_output(&window,&renderer,&texture,width,height,0);
     if (!create_output(&window,&renderer,&texture,width,height,
-                       SDL_WINDOW_WIIU_TV_ONLY | SDL_WINDOW_WIIU_PREVENT_SWAP)) return false;
+                       SDL_WINDOW_WIIU_TV_ONLY | SDL_WINDOW_WIIU_PREVENT_SWAP))
+        return height==HEIGHT?create_output(&window,&renderer,&texture,width,height,0):false;
     /* The TV queues its scan buffer first. GamePad presentation swaps both outputs. */
     if (create_output(&pad_window,&pad_renderer,&pad_texture,WIDTH,HEIGHT,SDL_WINDOW_WIIU_GAMEPAD_ONLY))
         return true;
     release_output(&window,&renderer,&texture);
-    return false;
+    return height==HEIGHT?create_output(&window,&renderer,&texture,width,height,0):false;
+}
+
+bool ui_asym_needs_restart(void)
+{
+    return experimental_prefs.enabled && experimental_prefs.mode!=CC_ASYM_MIRROR &&
+           (!renderer||!pad_renderer);
 }
 
 /* Native art is composited into the scene, not separate SDL textures.
@@ -1997,6 +2068,8 @@ static void present_flat(const UiView *view)
     np_draw_overlay(renderer,view,now);
     music_pending_overlay(renderer,view,now);
     draw_controller_pointer(renderer,view);
+    const CcAsymMode split=asym_route(view);
+    if(split==CC_ASYM_TV_STATUS)asym_dashboard(renderer,view,split);
     SDL_RenderPresent(renderer);
     if (pad_renderer) {
         clear_output(pad_renderer);
@@ -2012,13 +2085,16 @@ static void present_flat(const UiView *view)
         np_draw_overlay(pad_renderer,view,now);
         music_pending_overlay(pad_renderer,view,now);
         draw_controller_pointer(pad_renderer,view);
+        if(split==CC_ASYM_PAD_STATUS)asym_dashboard(pad_renderer,view,split);
         SDL_RenderPresent(pad_renderer);
     }
+    asym_presented=split;
 }
 
 bool ui_init(const char *sd_mount)
 {
     load_rest_art();
+    experimental_read(sd_mount);
     control_prefs=read_input_preferences(sd_mount);
     char perf_path[320],perf_part[320],perf_previous[320];
     performance_mode=false;
@@ -2618,7 +2694,31 @@ static const Rect saved_layout_frame={168,139,672,253};
 static const Rect saved_layout_prev={169,402,43,31},saved_layout_next={796,402,43,31};
 static const Rect saved_layout_apply={613,440,226,34};
 static const Rect appearance_light={180,APP_MODE_TOP,320,APP_MODE_H},appearance_dark={508,APP_MODE_TOP,320,APP_MODE_H};
+/* Keep the experimental choice out of the stable material/palette IDs.
+ * Appending a document row after the ordinary controls means the disabled
+ * master leaves both focus and scroll extents exactly as before. */
+static Rect asym_appearance_row(void)
+{
+    return (Rect){180,app_document_end(solid_style),648,86};
+}
+static int asym_document_end(void)
+{
+    return app_document_end(solid_style)+(experimental_prefs.enabled?86+SETTINGS_PAD:0);
+}
+static int asym_document_range(void){return asym_document_end()-APP_DOC_TOP-APP_DOC_HEIGHT;}
+static bool asym_appearance_focusable(size_t id)
+{
+    return id==UI_ASYM_CHOICE?experimental_prefs.enabled:appearance_choice_focusable(solid_style,id);
+}
+static int asym_appearance_reveal(int pos,Rect r)
+{
+    int lo=r.y-APP_DOC_TOP-SETTINGS_PAD,hi=r.y+r.h-APP_DOC_TOP-APP_DOC_HEIGHT+SETTINGS_PAD;
+    if(pos>lo)pos=lo;
+    if(pos<hi)pos=hi;
+    return pos<0?0:pos>asym_document_range()?asym_document_range():pos;
+}
 static Rect app_choice(size_t id){
+    if(id==UI_ASYM_CHOICE&&experimental_prefs.enabled)return asym_appearance_row();
     if(id>=1&&id<=THEME_COUNT)return theme_card((unsigned)id-1);
     if(id==APPEARANCE_WALLPAPER_INTENSITY||id==APPEARANCE_PATTERN_INTENSITY)return app_intensity_card_material(id==APPEARANCE_PATTERN_INTENSITY,solid_style);
     if(id>=APPEARANCE_PATTERN_FIRST&&id<APPEARANCE_WALLPAPER_INTENSITY)return app_pattern_card_material((unsigned)(id-APPEARANCE_PATTERN_FIRST),solid_style);
@@ -2654,6 +2754,7 @@ static const Rect about_back={168,442,101,32},about_next={533,442,305,32};
 static const Rect about_qr={683,187,143,143},about_link={182,370,486,40};
 static const Rect about_support={282,442,235,32};
 static const Rect settings_help={558,84,280,46};
+static const Rect experimental_toggle_row={180,155,648,64};
 static const Rect credit_prev={182,342,156,38},credit_next={348,342,156,38},credit_qr={685,174,138,138};
 
 #include "setup_layout.h"
@@ -2823,7 +2924,7 @@ static const Rect demo_play={280,385,447,39},demo_back={168,439,115,34};
 static const Rect demo_tab_prev={292,439,145,34},demo_tab_next={444,439,145,34},demo_pin={597,439,242,34};
 /* Grouped in reading order, action IDs remain identical to all previous releases.
  * Two columns in every section keep directional navigation predictable. */
-static const unsigned proto_settings_order[]={0,6,2,UI_INPUT_SETTINGS_TILE,3,1,4,UI_UPDATE_SETTINGS_TILE,UI_LANGUAGE_SETTINGS_TILE,5,UI_DEBUG_SETTINGS_TILE,UI_SETUP_SETTINGS_TILE,UI_DIAGNOSTICS_SETTINGS_TILE};
+static const unsigned proto_settings_order[]={0,6,2,UI_INPUT_SETTINGS_TILE,3,1,4,UI_UPDATE_SETTINGS_TILE,UI_LANGUAGE_SETTINGS_TILE,5,UI_DEBUG_SETTINGS_TILE,UI_SETUP_SETTINGS_TILE,UI_EXPERIMENTAL_TILE,UI_DIAGNOSTICS_SETTINGS_TILE};
 enum { SETTINGS_TILES=sizeof(proto_settings_order)/sizeof(*proto_settings_order) };
 bool ui_settings_root_action(size_t id){
     if(id==UI_HELP_SETTINGS_TILE)return true;
@@ -2959,8 +3060,10 @@ size_t ui_settings_move(unsigned page,size_t current,int dx,int dy)
         if(dy>0 && current+1<CONNECTION_OPTIONS)return current+1;
         return current;
     }
+    if(page==UI_EXPERIMENTAL_PAGE)return 0;
     if(page!=1)return current;
-    if(!appearance_choice_focusable(solid_style,current))return appearance_music(solid_style)?APPEARANCE_DARK:APPEARANCE_DRAWER;
+    if(current==UI_ASYM_CHOICE)return !experimental_prefs.enabled||dy<0?APPEARANCE_PROFILES:current;
+    if(!asym_appearance_focusable(current))return appearance_music(solid_style)?APPEARANCE_DARK:APPEARANCE_DRAWER;
     if(current>=1 && current<=THEME_COUNT) {
         if(dy<0&&current>3)return current-3;
         if(dy>0&&current+3<=THEME_COUNT)return current+3;
@@ -3022,6 +3125,7 @@ size_t ui_settings_move(unsigned page,size_t current,int dx,int dy)
         if(dx>0 && i%3!=2 && i+1<WALLPAPER_COUNT)return current+1;
     }else if(current==APPEARANCE_PROFILES){
         if(dy<0)return APPEARANCE_PATTERN_FIRST+PANEL_PATTERN_COUNT-1;
+        if(dy>0&&experimental_prefs.enabled)return UI_ASYM_CHOICE;
     }else if(current>=APPEARANCE_PATTERN_FIRST && current<APPEARANCE_WALLPAPER_INTENSITY){
         unsigned i=(unsigned)(current-APPEARANCE_PATTERN_FIRST);
         if(dy<0){if(i>=3)return current-3;return APPEARANCE_PATTERN_INTENSITY;}
@@ -3875,7 +3979,7 @@ int ui_workspace_section(const UiView *view)
     if(view->settings_open && (view->cache_page==1 || view->cache_page==2))return 7;
     if(view->settings_open)return !view->cache_page && !view->update_confirm &&
         (!view->settings_page || view->settings_page==1 || view->settings_page==11 ||
-         view->settings_page==UI_INPUT_SETTINGS_PAGE || view->settings_page==UI_DEBUG_PAGE || view->settings_page==UI_DIAGNOSTICS_PAGE || view->settings_page==UI_LANGUAGE_PAGE || view->settings_page==UI_SAVE_LAYOUT_PAGE ||
+         view->settings_page==UI_EXPERIMENTAL_PAGE || view->settings_page==UI_INPUT_SETTINGS_PAGE || view->settings_page==UI_DEBUG_PAGE || view->settings_page==UI_DIAGNOSTICS_PAGE || view->settings_page==UI_LANGUAGE_PAGE || view->settings_page==UI_SAVE_LAYOUT_PAGE ||
          view->settings_page==UI_UPDATE_PAGE || view->settings_page==5 || view->settings_page==6 || view->settings_page==13 ||
          (view->settings_page==12 && !connection_speed_testing()))?7:-1;
     if(view->home)return 0;
@@ -3912,7 +4016,7 @@ static bool legacy_pane(const UiView *v){
     unsigned p=v->settings_page;
     return v->cache_page || p==1 || p==2 || p==5 || p==6 || p==11 || p==12 || p==13 || p==UI_LANGUAGE_PAGE ||
        p==UI_INPUT_SETTINGS_PAGE || p==UI_MOVEMENT_PAGE || p==UI_DEBUG_PAGE || p==UI_DIAGNOSTICS_PAGE || p==UI_EFFECTS_PAGE || p==UI_MUSIC_CUSTOM_PAGE ||
-       p==UI_NOTCH_PREVIEW_PAGE || p==UI_UPDATE_PAGE || (p>=7 && p<=10);
+       p==UI_EXPERIMENTAL_PAGE || p==UI_NOTCH_PREVIEW_PAGE || p==UI_UPDATE_PAGE || (p>=7 && p<=10);
 }
 static bool drawer_available(const UiView *v){
     if(v->concentration.target.kind||v->now_playing||v->diagnostics.capture)return false;
@@ -4662,6 +4766,10 @@ static int ui_touch_at(int x,int y,const UiView *view)
             return UI_NONE;
         }
         if(!view->cache_page && view->settings_page==UI_LANGUAGE_PAGE)return language_touch(x,y);
+        if(!view->cache_page && view->settings_page==UI_EXPERIMENTAL_PAGE){
+            if(contains(proto_settings_back,x,y))return UI_BACK;
+            return contains(experimental_toggle_row,x,y)?0:UI_NONE;
+        }
         if(!view->cache_page && view->settings_page==UI_UPDATE_PAGE)return update_page_touch(view,x,y);
         if(!view->cache_page&&view->settings_page==UI_APPEARANCE_PROFILES_PAGE)return appearance_profiles_touch(view,x,y);
         if(!view->cache_page && view->settings_page==UI_SAVE_LAYOUT_PAGE)
@@ -4734,6 +4842,7 @@ static int ui_touch_at(int x,int y,const UiView *view)
             if(y<APP_DOC_TOP||y>=APP_DOC_TOP+APP_DOC_HEIGHT)return UI_NONE;
             y+=appearance_pos;
             if(contains(app_profiles_card(solid_style),x,y))return APPEARANCE_PROFILES;
+            if(experimental_prefs.enabled && contains(asym_appearance_row(),x,y))return UI_ASYM_CHOICE;
             for (unsigned i=0;i<THEME_COUNT;++i)
                 if (contains(theme_card(i),x,y)) return (int)i+1;
             if(contains(appearance_style,x,y))return APPEARANCE_SOLID;
@@ -7563,6 +7672,7 @@ static void draw_cache_settings(const UiView *v)
 
 size_t ui_settings_count(const UiView *v)
 {
+    if(v->settings_page==UI_EXPERIMENTAL_PAGE)return 1;
     if(v->settings_page==UI_MUSIC_CUSTOM_PAGE)return MC_FIELDS;
     if (v->settings_page==1) return APPEARANCE_END;
     if (v->settings_page==UI_APPEARANCE_PROFILES_PAGE)return 2*AP_PROFILE_COUNT;
@@ -9318,6 +9428,41 @@ static void draw_appearance_profiles(const UiView *view)
 #include "workspace_end.inc"
 }
 
+static void experimental_badge(Rect b)
+{
+    /* The requested green badge is semantic and must not follow the
+       active palette into a red or low-contrast experiment indicator. */
+    pill(b,8,0xD0F2D8FFu);
+    fit_label(b.x+8,b.y+4,b.w-16,1,0x175532FFu,cc_text(CC_TX_EXPERIMENTAL));
+}
+static void draw_experimental_settings(const UiView *view)
+{
+#include "workspace_begin.inc"
+    draw_proto_shell(view,7);draw_notch(view);
+    fit_label(168,78,670,1,muted,cc_text(CC_TX_SETTINGS_0154));
+    fit_label(168,98,670,3,ink,cc_text(CC_TX_EXPERIMENTAL));
+    const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
+    card((Rect){168,139,672,288},border,cream);
+    const Rect row=pane_rect(pane_wide,experimental_toggle_row);
+    settings_panel_choice(row,p,view->settings_selected==0&&!view->workspace_nav,false,true);
+    const unsigned clip=material_content_begin(row,solid_style,true,view->settings_selected==0,1);
+    setup_copy((Rect){row.x+13,row.y+5,row.w-86,28},2,p->text,cc_text(CC_TX_EXPERIMENTAL_ENABLE),false);
+    setup_copy((Rect){row.x+13,row.y+33,row.w-86,25},1,p->secondary,cc_text(CC_TX_EXPERIMENTAL_ENABLE_HINT),false);
+    setting_switch_keyed((Rect){row.x+row.w-64,row.y+18,52,28},p,experimental_prefs.enabled,true,0);
+    material_content_end(clip);
+    fit_label(182,234,632,2,ink,cc_text(CC_TX_EXPERIMENTAL_LIST));
+    /* Only the master is interactive here. The list has no hit targets. */
+    card((Rect){180,262,648,111},border,beige);
+    fit_label(194,271,420,2,ink,cc_text(CC_TX_ASYM_TITLE));
+    experimental_badge(pane_rect(pane_wide,(Rect){676,270,139,27}));
+    fit_label(194,306,617,1,muted,cc_text(CC_TX_ASYM_LOCATION));
+    cloud_wrap(194,329,617,1,muted,cc_text(CC_TX_ASYM_LIMIT),2);
+    fit_label(182,385,634,1,muted,cc_text(experimental_prefs.enabled?asym_mode_label():CC_TX_ASYM_OFF_DETAIL));
+    shortcut_id(proto_settings_back,CC_TX_B_BACK_0208);
+    if(view->settings_notice[0])fit_label(284,453,550,1,muted,cc_tr(view->settings_notice));
+#include "workspace_end.inc"
+}
+
 static void draw_settings(const UiView *view)
 {
 #include "workspace_begin.inc"
@@ -9333,6 +9478,7 @@ static void draw_settings(const UiView *view)
     if(page==UI_DEBUG_PAGE){draw_debug(view);return;}
     if(page==UI_DIAGNOSTICS_PAGE){draw_diagnostics(view);return;}
     if(page==UI_LANGUAGE_PAGE){draw_language_settings(view);return;}
+    if(page==UI_EXPERIMENTAL_PAGE){draw_experimental_settings(view);return;}
     if(page==UI_INPUT_SETTINGS_PAGE){draw_controller_settings(view);return;}
     if(page==UI_SAVE_LAYOUT_PAGE){draw_saved_layout(view);return;}
     if(page==UI_APPEARANCE_PROFILES_PAGE){draw_appearance_profiles(view);return;}
@@ -9353,12 +9499,12 @@ static void draw_settings(const UiView *view)
         }
         if(!page) {
             const char *titles[]={cc_text(CC_TX_APPEARANCE_0170),cc_text(CC_TX_CACHE_AND_STORAGE_0241),cc_text(CC_TX_SOUND_AND_VIBRATION_0992),cc_text(CC_TX_CONNECTION_SETTINGS_0302),
-                cc_text(CC_TX_ONLINE_FILES_0189),cc_text(CC_TX_ABOUT_CREAMCLOUD_0134),cc_text(CC_TX_NOTCH_1221),cc_text(CC_TX_CONTROLS_0314),cc_text(CC_TX_UPDATES_0142),cc_text(CC_TX_LANGUAGE_0502),cc_text(CC_TX_MOVEMENTS),cc_text(1800),cc_text(2000),[UI_DIAGNOSTICS_SETTINGS_TILE]=cc_text(CC_TX_DIAG_TITLE)};
+                cc_text(CC_TX_ONLINE_FILES_0189),cc_text(CC_TX_ABOUT_CREAMCLOUD_0134),cc_text(CC_TX_NOTCH_1221),cc_text(CC_TX_CONTROLS_0314),cc_text(CC_TX_UPDATES_0142),cc_text(CC_TX_LANGUAGE_0502),cc_text(CC_TX_MOVEMENTS),cc_text(1800),cc_text(2000),[UI_EXPERIMENTAL_TILE]=cc_text(CC_TX_EXPERIMENTAL),[UI_DIAGNOSTICS_SETTINGS_TILE]=cc_text(CC_TX_DIAG_TITLE)};
             const char *sub[]={cc_text(CC_TX_PALETTES_FINISH_AND_TV_FORMAT_0740),cc_text(CC_TX_SD_DATA_COVER_ART_AND_ACCOUNT_0345),
                 cc_text(CC_TX_VOLUME_EFFECTS_AND_MUSIC_LIBRARY_1087),cc_text(CC_TX_LAN_RECEPTION_PERMISSIONS_0763),
                 cc_text(CC_TX_CONSOLE_TOOLS_0493),cc_text(CC_TX_CREDITS_LICENSES_AND_TERMS_0328),cc_text(CC_TX_STAGES_INDICATORS_AND_DEVICES_0453),cc_text(CC_TX_ICON_STYLE_AND_TOUCHSCREEN_0452),
-                cc_text(CC_TX_SETTINGS_BUILD_NOTES),cc_language_caption(),cc_text(CC_TX_MOVEMENT_OLD),cc_text(1801),cc_text(2001),[UI_DIAGNOSTICS_SETTINGS_TILE]=cc_text(CC_TX_DIAG_DESC)};
-            const Icon icons[]={ICON_PALETTE,ICON_SAVE,ICON_SPEAKER,ICON_LAN,ICON_NETWORK,ICON_INFO,ICON_NOTCH,ICON_CONTROLLER,ICON_UPDATE,ICON_LANGUAGE,ICON_TRAY,ICON_INFO,ICON_CHECK,[UI_DIAGNOSTICS_SETTINGS_TILE]=ICON_CONTROLLER};
+                cc_text(CC_TX_SETTINGS_BUILD_NOTES),cc_language_caption(),cc_text(CC_TX_MOVEMENT_OLD),cc_text(1801),cc_text(2001),[UI_EXPERIMENTAL_TILE]=cc_text(CC_TX_EXPERIMENTAL_SUB),[UI_DIAGNOSTICS_SETTINGS_TILE]=cc_text(CC_TX_DIAG_DESC)};
+            const Icon icons[]={ICON_PALETTE,ICON_SAVE,ICON_SPEAKER,ICON_LAN,ICON_NETWORK,ICON_INFO,ICON_NOTCH,ICON_CONTROLLER,ICON_UPDATE,ICON_LANGUAGE,ICON_TRAY,ICON_INFO,ICON_CHECK,[UI_EXPERIMENTAL_TILE]=ICON_INFO,[UI_DIAGNOSTICS_SETTINGS_TILE]=ICON_CONTROLLER};
             const Rect panel=settings_root_viewport();
             const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
             if(!sc_partial_rows)card(panel,border,cream); /* one parent for all three groups */
@@ -9385,13 +9531,13 @@ static void draw_settings(const UiView *view)
         } else if(page==1) {
 /* Scroll only the document. Fixed heading, sidebar handle and footer stay interactive. */
             if(appearance_last!=view->settings_selected){
-                if(view->settings_selected<APPEARANCE_END)appearance_pos=app_reveal_material(appearance_pos,app_choice(view->settings_selected),solid_style);
+                if(asym_appearance_focusable(view->settings_selected))appearance_pos=asym_appearance_reveal(appearance_pos,app_choice(view->settings_selected));
                 appearance_last=view->settings_selected;
             }
             const Rect viewport={168,APP_DOC_TOP,672,APP_DOC_HEIGHT};
             if(!sc_partial_rows)card(viewport,border,cream); /* one scrolling appearance document */
-            if(appearance_pos>app_document_range(solid_style))appearance_pos=app_document_range(solid_style);
-            appearance_pos=(int)sc_open(SC_APPEARANCE,viewport,1,1,APP_DOC_HEIGHT,0,app_document_end(solid_style)-APP_DOC_TOP,(size_t)appearance_pos);
+            if(appearance_pos>asym_document_range())appearance_pos=asym_document_range();
+            appearance_pos=(int)sc_open(SC_APPEARANCE,viewport,1,1,APP_DOC_HEIGHT,0,asym_document_end()-APP_DOC_TOP,(size_t)appearance_pos);
             if(!sc_paint)sc_clip=pane_rect(pane_wide,viewport);
             const unsigned panel_clip=material_content_begin(pane_rect(pane_wide,viewport),solid_style,false,false,0);
             appearance_heading(APP_COLOR_HEADING-appearance_pos,CC_TX_STYLE_COLORS);
@@ -9519,6 +9665,22 @@ static void draw_settings(const UiView *view)
             const Rect profiles=app_display(app_profiles_card(solid_style),appearance_pos);
             if(settings_document_visible(profiles,APP_DOC_TOP,APP_DOC_HEIGHT))
                 settings_panel_tile(pane_rect(pane_wide,profiles),wall_palette,view->settings_selected==APPEARANCE_PROFILES,ICON_PALETTE,cc_text(CC_TX_AP_PROFILES),cc_text(CC_TX_AP_PROFILES_HINT));
+            if(experimental_prefs.enabled){
+                const Rect opt=app_display(asym_appearance_row(),appearance_pos);
+                if(settings_document_visible(opt,APP_DOC_TOP,APP_DOC_HEIGHT)){
+                    const Rect row=pane_rect(pane_wide,opt);
+                    const Palette *p=appearance_material_palette(current_theme,dark_mode,solid_style);
+                    const bool chosen=view->settings_selected==UI_ASYM_CHOICE;
+                    settings_panel_choice(row,p,chosen,false,true);
+                    const unsigned clip=material_content_begin(row,solid_style,true,chosen,1);
+                    setup_copy((Rect){row.x+15,row.y+5,row.w-165,27},2,p->text,cc_text(CC_TX_ASYM_TITLE),false);
+                    experimental_badge((Rect){row.x+row.w-151,row.y+6,137,25});
+                    setup_copy((Rect){row.x+15,row.y+34,row.w-30,23},1,p->primary,cc_text(asym_mode_label()),false);
+                    setup_copy((Rect){row.x+15,row.y+58,row.w-30,21},1,p->secondary,
+                        cc_text(ui_asym_needs_restart()?CC_TX_ASYM_RESTART:CC_TX_ASYM_SELECT_CYCLE),false);
+                    material_content_end(clip);
+                }
+            }
             material_content_end(panel_clip);
             sc_close();
             if(sc_partial_rows)return;
@@ -16619,6 +16781,7 @@ void ui_exit_screen(bool finalizing,bool restarting)
     centered_notch_label(WIDTH/2,140,714,315,1,muted,cc_text(CC_TX_EXIT_WAIT));
     if(renderer){
         update_scene();
+        asym_presented=CC_ASYM_MIRROR;
         clear_output(renderer);SDL_RenderCopy(renderer,texture,NULL,NULL);SDL_RenderPresent(renderer);
         if(pad_renderer){
             clear_output(pad_renderer);SDL_RenderCopy(pad_renderer,pad_texture,NULL,NULL);SDL_RenderPresent(pad_renderer);
@@ -18241,6 +18404,7 @@ static bool media_grid_page_id(int page){return page>=90 && page<90+3*MEDIA_FILT
 static int page_id(const UiView *view)
 {
     if(view->resting)return 80;
+    if(view->settings_open&&view->settings_page==UI_EXPERIMENTAL_PAGE)return 166;
     if(view->settings_open&&view->settings_page==UI_SUPPORT_PAGE)return 161;
     if(view->settings_open&&view->settings_page==UI_HELP_PAGE)return view->help.keyboard?164:view->help.qr?165:view->help.article?163:162;
     if (view->settings_open) return view->cache_page?79:
@@ -18282,6 +18446,8 @@ static int workspace_scene_route(const UiView *v)
     if(v->cloud_workspace&&v->cloud)return 2;
     return -1;
 }
+
+#include "experimental_display_ui.inc"
 
 static bool cloud_entrance_safe(const UiView *v)
 {
@@ -18704,6 +18870,7 @@ static bool present_online_modal(const UiView *view,bool redraw)
     const uint64_t now=OSTicksToMilliseconds(OSGetSystemTime());
     const bool reduce=(notch_options&NOTCH_REDUCE_MOTION)!=0;
     online_visual_begin(&online_visual,view->online_export_phase,now);
+    asym_presented=CC_ASYM_MIRROR;
     if(renderer){
         clear_output(renderer);SDL_RenderCopy(renderer,texture,NULL,NULL);
         draw_online_motion(renderer,view,now,reduce);
@@ -20643,6 +20810,8 @@ static void gpu_frame(const UiView *view, bool redraw)
     music_pending_overlay(renderer,view,start);
     draws += draw_controller_pointer(renderer,view);
     unsigned tv_swap=0,pad_swap=0;
+    const CcAsymMode split=asym_route(view);
+    if(split==CC_ASYM_TV_STATUS)asym_dashboard(renderer,view,split);
     if (pad_renderer) {
         const OSTime tv_submit=OSGetSystemTime();
         SDL_RenderPresent(renderer);
@@ -20673,9 +20842,11 @@ static void gpu_frame(const UiView *view, bool redraw)
         np_draw_overlay(pad_renderer,view,start);
         music_pending_overlay(pad_renderer,view,start);
         draws += draw_controller_pointer(pad_renderer,view);
+        if(split==CC_ASYM_PAD_STATUS)asym_dashboard(pad_renderer,view,split);
     }
     OSTime before_present = OSGetSystemTime();
     SDL_RenderPresent(pad_renderer ? pad_renderer : renderer);
+    asym_presented=split;
     const OSTime submitted=OSGetSystemTime();
     if(pad_renderer)pad_swap=(unsigned)OSTicksToMicroseconds(submitted-before_present);
     else tv_swap=(unsigned)OSTicksToMicroseconds(submitted-before_present);
@@ -20880,7 +21051,7 @@ static int sc_scope(const UiView *v){
    case UI_INPUT_SETTINGS_PAGE:return SC_INPUT_SETTINGS;
    case UI_DEBUG_PAGE:return !v->debug.detail&&!v->debug.state?SC_DEBUG:SC_NONE;
    case 2:case 11:return SC_SETTINGS_OTHER;case UI_SAVE_LAYOUT_PAGE:return SC_SAVE_PREVIEW;
-   case 7:case 8:case 9:case 10:case 12:case UI_SUPPORT_PAGE:case UI_HELP_PAGE:return SC_NONE;
+   case 7:case 8:case 9:case 10:case 12:case UI_SUPPORT_PAGE:case UI_HELP_PAGE:case UI_EXPERIMENTAL_PAGE:return SC_NONE;
    default:return SC_SETTINGS_OTHER;
   }
  }
@@ -20996,9 +21167,12 @@ bool ui_scroll_frame(UiView *v,uint64_t ms,bool controller){
      else if(v->notch_preview_tab==DOCK_LINKS){SC_SYNC(v->notch_preview_peer);v->notch_preview_focus=-1;}else{SC_SYNC(v->notch_preview_transfer);}break;
     case SC_APPEARANCE:{
          appearance_pos=sc_pos();
-         if(!appearance_choice_focusable(solid_style,v->settings_selected) || !settings_document_fully_visible(app_choice(v->settings_selected),APP_DOC_TOP,APP_DOC_HEIGHT,appearance_pos)){
+         if(!asym_appearance_focusable(v->settings_selected) || !settings_document_fully_visible(app_choice(v->settings_selected),APP_DOC_TOP,APP_DOC_HEIGHT,appearance_pos)){
              v->settings_selected=APPEARANCE_END;
-             for(unsigned i=0;i<APPEARANCE_END;i++)if(appearance_choice_focusable(solid_style,i)&&settings_document_fully_visible(app_choice(i),APP_DOC_TOP,APP_DOC_HEIGHT,appearance_pos)){v->settings_selected=i;break;}
+             for(unsigned i=0;i<APPEARANCE_END;i++)if(asym_appearance_focusable(i)&&settings_document_fully_visible(app_choice(i),APP_DOC_TOP,APP_DOC_HEIGHT,appearance_pos)){v->settings_selected=i;break;}
+             if(v->settings_selected==APPEARANCE_END&&experimental_prefs.enabled&&
+                settings_document_fully_visible(asym_appearance_row(),APP_DOC_TOP,APP_DOC_HEIGHT,appearance_pos))
+                 v->settings_selected=UI_ASYM_CHOICE;
          }
          appearance_last=v->settings_selected;break;
      }

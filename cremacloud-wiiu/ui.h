@@ -1,6 +1,7 @@
 #pragma once
 #include "debug_view.h"
 #include "diagnostics.h"
+#include "experimental_display.h"
 #include "concentration.h"
 #include "setup_wizard.h"
 #include "online_export_state.h"
@@ -392,6 +393,15 @@ enum { GALLERY_TV,GALLERY_DRC,GALLERY_TOGETHER,GALLERY_DUAL };
 bool ui_gallery_dual_outputs(void);
 enum { UI_LANGUAGE_PAGE=18, UI_MOVEMENT_PAGE=20, UI_MOVEMENT_TILE=10, UI_EFFECTS_PAGE=21,UI_MUSIC_CUSTOM_PAGE=22 };
 enum { UI_SUPPORT_PAGE=23, UI_HELP_PAGE=24, UI_HELP_SETTINGS_TILE=13 };
+/* Experimental is a distinct root page. The actual display mode lives in Appearance. */
+enum { UI_EXPERIMENTAL_PAGE=26, UI_EXPERIMENTAL_TILE=14, UI_ASYM_CHOICE=1000 };
+bool ui_experimental_enabled(void);
+bool ui_experimental_toggle(const char *mount);
+bool ui_asym_needs_restart(void);
+bool ui_asym_gamepad_seen(bool available);
+CcAsymMode ui_asym_presented_mode(void);
+bool ui_asym_status_nav(int direction);
+bool ui_asym_status_touch(int x,int y);
 enum { UI_SUPPORT_OPEN=-580, UI_HELP_OPEN=-581, UI_HELP_SEARCH=-582, UI_HELP_CAT_PREV=-583,
     UI_HELP_CAT_NEXT=-584, UI_HELP_PREV=-585, UI_HELP_NEXT=-586, UI_HELP_QR=-587, UI_HELP_SCOPE=-588, UI_HELP_ROW0=-590 };
 bool ui_music_custom_open(UiView *v);
