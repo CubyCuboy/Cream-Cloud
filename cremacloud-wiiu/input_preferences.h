@@ -12,13 +12,14 @@ typedef enum {
 enum { CONTROL_TOUCH_OPTION=CONTROL_STYLE_COUNT,
        CONTROL_POINTER_SIZE,CONTROL_POINTER_TRAIL,CONTROL_POINTER_LIGHT,
        CONTROL_TOUCH_TRAIL,CONTROL_TOUCH_CLICK,CONTROL_TOUCH_HOLD,
-       CONTROL_TOUCH_VIBRATION,CONTROL_REDUCE_MOTION,CONTROL_OPTION_COUNT };
+       CONTROL_TOUCH_VIBRATION,CONTROL_REDUCE_MOTION,CONTROL_HOVER,CONTROL_OPTION_COUNT };
+enum { CONTROL_POWER_SETTINGS=CONTROL_OPTION_COUNT,CONTROL_SENSOR_BAR,CONTROL_SETTINGS_COUNT };
 typedef struct {
     ControllerStyle style;
     bool touch_enabled;
-    unsigned pointer_size,pointer_trail,pointer_light,touch_trail,touch_click,touch_hold,touch_vibration;
+    unsigned pointer_size,pointer_trail,pointer_light,touch_trail,touch_click,touch_hold,touch_vibration,hover;
 } InputPrefs;
-#define INPUT_PREFS_DEFAULT {CONTROL_WIIU,true,1,2,2,2,2,2,1}
+#define INPUT_PREFS_DEFAULT {CONTROL_WIIU,true,1,2,2,2,2,2,1,1}
 enum { INPUT_EFFECT_LEVELS=4, INPUT_POINTER_SIZES=3 };
 
 static inline InputPrefs input_defaults(void)
@@ -32,7 +33,7 @@ static inline bool input_prefs_valid(InputPrefs p)
         p.pointer_size<INPUT_POINTER_SIZES && p.pointer_trail<INPUT_EFFECT_LEVELS &&
         p.pointer_light<INPUT_EFFECT_LEVELS && p.touch_trail<INPUT_EFFECT_LEVELS &&
         p.touch_click<INPUT_EFFECT_LEVELS && p.touch_hold<INPUT_EFFECT_LEVELS &&
-        p.touch_vibration<INPUT_EFFECT_LEVELS;
+        p.touch_vibration<INPUT_EFFECT_LEVELS && p.hover<3;
 }
 
 static inline bool input_line_end(const char *end)
@@ -56,12 +57,16 @@ static inline InputPrefs input_read(FILE *file)
     unsigned style,touch;
     int consumed=0;
     InputPrefs candidate=defaults;
-    if(strncmp(text,"CC-INPUT-2 ",11) ||
+    const bool modern=!strncmp(text,"CC-INPUT-3 ",11);
+    if((!modern && strncmp(text,"CC-INPUT-2 ",11)) ||
        sscanf(text+11,"%u %u %u %u %u %u %u %u %u%n",&style,&touch,&candidate.pointer_size,
            &candidate.pointer_trail,&candidate.pointer_light,&candidate.touch_trail,&candidate.touch_click,
            &candidate.touch_hold,&candidate.touch_vibration,&consumed)!=9 ||
-       !consumed || !input_line_end(text+11+consumed) || touch>1 || style>=CONTROL_STYLE_COUNT)
+       !consumed || touch>1 || style>=CONTROL_STYLE_COUNT)
         return defaults;
+    const char *tail=text+11+consumed;
+    if(modern){int n=0;if(*tail!=' ' || sscanf(tail," %u%n",&candidate.hover,&n)!=1 || !n)return defaults;tail+=n;}
+    if(!input_line_end(tail))return defaults;
     candidate.style=(ControllerStyle)style;candidate.touch_enabled=touch!=0;
     return input_prefs_valid(candidate)?candidate:defaults;
 }
@@ -69,9 +74,9 @@ static inline InputPrefs input_read(FILE *file)
 static inline bool input_write(FILE *file,InputPrefs prefs)
 {
     return file && input_prefs_valid(prefs) &&
-        fprintf(file,"CC-INPUT-2 %u %u %u %u %u %u %u %u %u\n",(unsigned)prefs.style,
+        fprintf(file,"CC-INPUT-3 %u %u %u %u %u %u %u %u %u %u\n",(unsigned)prefs.style,
             (unsigned)prefs.touch_enabled,prefs.pointer_size,prefs.pointer_trail,prefs.pointer_light,
-            prefs.touch_trail,prefs.touch_click,prefs.touch_hold,prefs.touch_vibration)>0;
+            prefs.touch_trail,prefs.touch_click,prefs.touch_hold,prefs.touch_vibration,prefs.hover)>0;
 }
 
 static inline bool input_choose(InputPrefs *prefs,unsigned option)
@@ -85,6 +90,7 @@ static inline bool input_choose(InputPrefs *prefs,unsigned option)
     else if(option==CONTROL_TOUCH_CLICK)prefs->touch_click=(prefs->touch_click+1)%INPUT_EFFECT_LEVELS;
     else if(option==CONTROL_TOUCH_HOLD)prefs->touch_hold=(prefs->touch_hold+1)%INPUT_EFFECT_LEVELS;
     else if(option==CONTROL_TOUCH_VIBRATION)prefs->touch_vibration=(prefs->touch_vibration+1)%INPUT_EFFECT_LEVELS;
+    else if(option==CONTROL_HOVER)prefs->hover=(prefs->hover+1)%3;
     else return false;
     return true;
 }
@@ -124,7 +130,7 @@ static inline size_t input_remote_shortcut(PadButton buttons[2],size_t count,cha
 }
 
 typedef enum { CONTROL_TEXT, CONTROL_CROSS, CONTROL_CIRCLE, CONTROL_SQUARE, CONTROL_TRIANGLE,
-    CONTROL_MENU, CONTROL_VIEW, CONTROL_SHARE } ControlSymbol;
+    CONTROL_MENU, CONTROL_VIEW, CONTROL_SHARE, CONTROL_GUIDE } ControlSymbol;
 static inline ControlSymbol input_symbol(ControllerStyle style,PadButton button)
 {
     if(style==CONTROL_PS4) {
@@ -132,6 +138,7 @@ static inline ControlSymbol input_symbol(ControllerStyle style,PadButton button)
         if(button==PAD_PLUS)return CONTROL_MENU;
         if(button==PAD_MINUS)return CONTROL_SHARE;
     } else if(style==CONTROL_XBOX) {
+        if(button==PAD_HOME)return CONTROL_GUIDE;
         if(button==PAD_PLUS)return CONTROL_MENU;
         if(button==PAD_MINUS)return CONTROL_VIEW;
     }

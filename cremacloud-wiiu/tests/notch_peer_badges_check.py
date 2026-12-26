@@ -12,8 +12,8 @@ assert "notch_badge_text((Rect){x+22" in u and "notch_badge_text(pct,ink,text)" 
 sim=m[m.index('/* Dedicated preview consumes every interaction'):m.index('int rail=ui_workspace_section')]
 assert "demo_drop_open(id);" in sim and "view.notch_preview_probe_peer=id;" in sim
 confirm=m[m.index("if(p->sim){"):m.index('#include "notice_input.inc"')]
-assert "view.notch_preview_disconnected|=1u<<id;" in confirm
-assert confirm.index("view.notch_preview_disconnected|=1u<<id;")<confirm.index("connection_finish_drop(pool,")
+assert "view.notch_preview_disconnected|=mask;" in confirm
+assert confirm.index("view.notch_preview_disconnected|=mask;")<confirm.index("connection_finish_drop(pool,")
 assert "view.notch_preview_ips^=1u<<id" in sim and "if(!view.lan_private_ips)" in sim
 assert "connection_request_drop" not in sim and "send_queue_" not in sim and "buttons=0;hit=UI_NONE;" in sim
 assert m.count('view.notch_preview_ips=view.notch_preview_disconnected=0')==2
@@ -27,6 +27,7 @@ source=r"""
 #include <stdio.h>
 #include "preview_peers.h"
 typedef struct{int x,y,w,h;}Rect;
+static bool hover_probe;static Rect hover_probe_box;static int hover_x,hover_y;
 typedef struct{bool notch_demo,lan_private_ips,hosting;size_t connection_count;}UiView;
 enum{DOCK_PEER_TEST,DOCK_PEER_IP,DOCK_PEER_DROP,DOCK_SESSION_IP,DOCK_SESSION_CLOSE,DOCK_SESSION_STOP,DOCK_LINK_ACTION_COUNT};
 enum{UI_NONE=-1,UI_TEST_LINK=-20,UI_DOCK_PEER_IP=-30,UI_DROP_LINK=-40,UI_LAN_SHOW_IP=-50,UI_ALL=-60,UI_STOP=-70,UI_DOCK_CARD_TEST0=-360,UI_DOCK_PEER_IP_ROW0=-292,UI_DOCK_CARD_DROP0=-364,WIDTH=854};
@@ -45,12 +46,13 @@ static void SDL_FreeSurface(SDL_Surface*s){}
 static Rect sc_clip={0,0,WIDTH,HEIGHT};
 static uint32_t over_text(uint32_t dst,uint32_t val,unsigned a){return val;}
 static void centered_notch_label(int c,int l,int r,int y,int s,uint32_t color,const char*t){assert(0);}
-""" + cut('enum { BADGE_MASK_SLOTS','static TTF_Font *body_font;') + cut('static bool contains(Rect rect, int x, int y)\n{','static const Rect player_card') + cut('static Rect dock_card_action(','enum { DOCK_SUMMARY_ROWS') + cut('int ui_dock_link_action(','static const Rect dismiss_notice') + cut('static int dock_peer_card_touch(','static int ui_touch_at(int x,int y,const UiView *view);') + cut('static Rect badge_content_box(','static void notch_count_pill(') +r"""
+""" + cut('enum { BADGE_MASK_SLOTS','static TTF_Font *body_font;') + cut('static bool contains(Rect rect, int x, int y)\n{','static const Rect sound_viewport') + cut('static Rect dock_card_action(','enum { DOCK_SUMMARY_ROWS') + cut('int ui_dock_link_action(','static const Rect dismiss_notice') + cut('static int dock_peer_card_touch(','static int ui_touch_at(int x,int y,const UiView *view);') + cut('static Rect badge_content_box(','static void notch_count_pill(') +r"""
 int main(void){
     UiView v={.connection_count=3};
     for(int mode=0;mode<2;++mode){
       v.notch_demo=mode;
-      if(mode)assert(ui_dock_link_action(&v,DOCK_SESSION_CLOSE)==UI_NONE);
+      assert(ui_dock_link_action(&v,DOCK_SESSION_CLOSE)==UI_ALL);
+      if(mode){v.hosting=true;assert(ui_dock_link_action(&v,DOCK_SESSION_STOP)==UI_NONE);v.hosting=false;}
       for(unsigned row=0;row<2;++row){
         Rect r={37,106+132*(int)row,775,125},drop=dock_card_action(r,DOCK_PEER_DROP),test=dock_card_action(r,DOCK_PEER_TEST),ip=dock_card_action(r,DOCK_PEER_IP);
         assert(test.x+test.w<drop.x);

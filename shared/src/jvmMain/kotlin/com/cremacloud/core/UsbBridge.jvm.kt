@@ -13,7 +13,7 @@ class DesktopAdbUsbBridge : UsbBridge {
     private val _state = MutableStateFlow(
         UsbBridgeState(
             isSupported = true,
-            statusMessage = "Conecta tu Android por cable USB (Depuración USB activa) y pulsa 'Detectar USB'."
+            statusMessage = tr("desktop_usb_connect")
         )
     )
     override val state: StateFlow<UsbBridgeState> = _state.asStateFlow()
@@ -26,7 +26,7 @@ class DesktopAdbUsbBridge : UsbBridge {
                 isSupported = true,
                 adbAvailable = false,
                 adbPath = null,
-                statusMessage = "No se encontró adb.exe. Asegúrate de tener Android SDK Platform-Tools instalado.",
+                statusMessage = tr("desktop_usb_adb_install"),
                 isBusy = false
             )
             return@withContext
@@ -39,7 +39,7 @@ class DesktopAdbUsbBridge : UsbBridge {
                     adbAvailable = true,
                     adbPath = adbExe,
                     devices = emptyList(),
-                    statusMessage = "Error ejecutando adb: ${result.output}",
+                    statusMessage = tr("desktop_usb_adb_error", result.output),
                     isBusy = false
                 )
             }
@@ -48,10 +48,10 @@ class DesktopAdbUsbBridge : UsbBridge {
 
         val parsed = parseAdbDevices(result.output)
         val summary = when {
-            parsed.isEmpty() -> "No hay dispositivos Android conectados por USB."
+            parsed.isEmpty() -> tr("desktop_usb_none")
             parsed.any { it.state == "unauthorized" } ->
-                "Dispositivo detectado sin autorización: acepta el diálogo '¿Permitir depuración USB?' en el celular."
-            else -> "Detectado(s) ${parsed.size} dispositivo(s) Android por USB."
+                tr("desktop_usb_unauthorized")
+            else -> tr("desktop_usb_detected", parsed.size)
         }
         _state.update {
             it.copy(
@@ -67,11 +67,11 @@ class DesktopAdbUsbBridge : UsbBridge {
     override suspend fun setupReverseTunnel(serial: String, port: Int, devicePort: Int): Result<String> =
         withContext(Dispatchers.IO) {
             val adbExe = findAdbExecutable()
-                ?: return@withContext Result.failure(IllegalStateException("No se encontró adb.exe"))
+                ?: return@withContext Result.failure(IllegalStateException(tr("desktop_usb_adb_missing")))
             _state.update { it.copy(isBusy = true) }
             val res = runAdb(adbExe, listOf("-s", serial, "reverse", "tcp:$devicePort", "tcp:$port"))
             if (res.exitCode == 0) {
-                val msg = "Túnel USB activo (Android → PC): en Android usa 127.0.0.1:$devicePort"
+                val msg = tr("desktop_usb_reverse", devicePort)
                 _state.update {
                     it.copy(
                         activeReversePort = devicePort,
@@ -82,7 +82,7 @@ class DesktopAdbUsbBridge : UsbBridge {
                 }
                 Result.success(msg)
             } else {
-                val err = "Falló adb reverse: ${res.output}"
+                val err = tr("desktop_usb_reverse_failed", res.output)
                 _state.update { it.copy(statusMessage = err, isBusy = false) }
                 Result.failure(IllegalStateException(err))
             }
@@ -94,11 +94,11 @@ class DesktopAdbUsbBridge : UsbBridge {
         remotePort: Int
     ): Result<String> = withContext(Dispatchers.IO) {
         val adbExe = findAdbExecutable()
-            ?: return@withContext Result.failure(IllegalStateException("No se encontró adb.exe"))
+            ?: return@withContext Result.failure(IllegalStateException(tr("desktop_usb_adb_missing")))
         _state.update { it.copy(isBusy = true) }
         val res = runAdb(adbExe, listOf("-s", serial, "forward", "tcp:$localPort", "tcp:$remotePort"))
         if (res.exitCode == 0) {
-            val msg = "Túnel USB activo (PC → Android): conecta PC a 127.0.0.1:$localPort (reenvía al puerto $remotePort de Android)"
+            val msg = tr("desktop_usb_forward", localPort, remotePort)
             _state.update {
                 it.copy(
                     activeForwardLocalPort = localPort,
@@ -110,7 +110,7 @@ class DesktopAdbUsbBridge : UsbBridge {
             }
             Result.success(msg)
         } else {
-            val err = "Falló adb forward: ${res.output}"
+            val err = tr("desktop_usb_forward_failed", res.output)
             _state.update { it.copy(statusMessage = err, isBusy = false) }
             Result.failure(IllegalStateException(err))
         }
@@ -118,14 +118,14 @@ class DesktopAdbUsbBridge : UsbBridge {
 
     override suspend fun clearTunnels(serial: String): Result<String> = withContext(Dispatchers.IO) {
         val adbExe = findAdbExecutable()
-            ?: return@withContext Result.failure(IllegalStateException("No se encontró adb.exe"))
+            ?: return@withContext Result.failure(IllegalStateException(tr("desktop_usb_adb_missing")))
         _state.update { it.copy(isBusy = true) }
         val before = _state.value
         val reverse = before.activeReversePort.takeIf { before.activeReverseSerial == serial }
         val forward = before.activeForwardLocalPort.takeIf { before.activeForwardSerial == serial }
         if (reverse != null) runAdb(adbExe, listOf("-s", serial, "reverse", "--remove", "tcp:$reverse"))
         if (forward != null) runAdb(adbExe, listOf("-s", serial, "forward", "--remove", "tcp:$forward"))
-        val msg = "Túneles USB cerrados."
+        val msg = tr("desktop_usb_closed")
         _state.update {
             val removeReverse = reverse != null && it.activeReverseSerial == serial && it.activeReversePort == reverse
             val removeForward = forward != null && it.activeForwardSerial == serial && it.activeForwardLocalPort == forward
@@ -207,12 +207,12 @@ class DesktopAdbUsbBridge : UsbBridge {
             val finished = process.waitFor(5, TimeUnit.SECONDS)
             if (!finished) {
                 process.destroyForcibly()
-                return CommandOutput(-1, "Timeout ejecutando adb ${args.joinToString(" ")}")
+                return CommandOutput(-1, tr("desktop_usb_timeout", args.joinToString(" ")))
             }
             val text = process.inputStream.bufferedReader().readText().trim()
             CommandOutput(process.exitValue(), text)
         } catch (t: Throwable) {
-            CommandOutput(-1, t.message ?: t::class.simpleName ?: "Error")
+            CommandOutput(-1, t.message ?: t::class.simpleName ?: tr("desktop_usb_error"))
         }
     }
 }

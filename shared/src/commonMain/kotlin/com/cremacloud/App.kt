@@ -1,6 +1,15 @@
 package com.cremacloud
 
+import com.cremacloud.core.tr
+
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import com.cremacloud.ui.WorkspaceNotice
+import com.cremacloud.ui.WorkspaceNoticeAction
+import com.cremacloud.ui.WorkspaceNoticeActionKind
+import com.cremacloud.testtransfer.canOpenSavedFile
+import com.cremacloud.testtransfer.openSavedFile
 import com.cremacloud.ui.workspaceClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,10 +57,9 @@ import com.cremacloud.ui.transferCategory
 import com.cremacloud.ui.formatByteSize
 import com.cremacloud.ui.workspaceNavPreferences
 import com.cremacloud.ui.WorkspaceRouteSound
-import com.cremacloud.ui.workspaceGain
+import com.cremacloud.ui.playConfiguredWorkspaceCue
 import com.cremacloud.ui.workspaceSoundPreferences
 import kotlinx.coroutines.flow.first
-import com.cremacloud.core.playWorkspaceReadyEffect
 import com.cremacloud.ui.resolveFirstRun
 import com.cremacloud.core.getConfiguredStorageFolderLabel
 import com.cremacloud.ui.persistFirstRun
@@ -93,6 +101,8 @@ import androidx.compose.material3.Text
 import com.cremacloud.ui.TextButton
 import com.cremacloud.ui.GlassSurface
 import androidx.compose.runtime.Composable
+import com.cremacloud.core.AppLocalization
+import com.cremacloud.core.LocalizationStartup
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -149,6 +159,7 @@ import com.cremacloud.ui.ReceivedBackupCard
 import com.cremacloud.ui.ReceivedAccountCard
 import com.cremacloud.core.ReceivedBackup
 import com.cremacloud.testtransfer.PickedTestFile
+import com.cremacloud.ui.WiiUVideoConversionDialog
 import com.cremacloud.ui.DriveIncidentDetails
 import com.cremacloud.ui.rememberDriveConnection
 import androidx.compose.ui.geometry.CornerRadius
@@ -169,6 +180,11 @@ import androidx.compose.ui.window.DialogProperties
 import com.cremacloud.ui.NoticeTone
 import com.cremacloud.ui.WorkspaceTransitionSound
 import com.cremacloud.ui.noticeDepartureCue
+import com.cremacloud.core.WorkspaceFileEntry
+import com.cremacloud.core.asWorkspaceFile
+import com.cremacloud.core.mediaCarousel
+import com.cremacloud.ui.WorkspaceFilesDialog
+import com.cremacloud.ui.WorkspaceMediaViewer
 import com.cremacloud.ui.WorkspaceCueProvider
 import com.cremacloud.ui.LocalWorkspaceCue
 import com.cremacloud.core.WorkspaceCue
@@ -189,10 +205,14 @@ import com.cremacloud.core.VerifiedPeer
 import com.cremacloud.core.setConnectionCloseHandler
 import com.cremacloud.core.updateConnectionNotification
 import com.cremacloud.core.notifyAndroid
+import com.cremacloud.core.showDesktopNotification
 import com.cremacloud.testtransfer.OutboxFileSummary
 import com.cremacloud.testtransfer.PeerTransport
 import com.cremacloud.testtransfer.TransferredFileRecord
 import com.cremacloud.testtransfer.TransferDirection
+import com.cremacloud.testtransfer.ControlledTransfer
+import com.cremacloud.testtransfer.TransferControlAction
+import com.cremacloud.ui.ControlledTransferCard
 import com.cremacloud.ui.InteriorGlyph
 import com.cremacloud.ui.InteriorIcon
 import com.cremacloud.ui.LanPage
@@ -285,24 +305,24 @@ private fun ConnectionGuideCard(kind: TransportKind) {
     when (kind) {
         TransportKind.CABLE -> {
             icon = ThemeIconKind.USB
-            title = "Conexión por cable USB (ADB)"
-            subtitle = "Une tu celular a la PC con un cable USB y depuración activada."
+            title = tr("ui_conexion_por_cable_usb_28c9a0e2")
+            subtitle = tr("ui_une_tu_celular_a_e4b0ba49")
             details = listOf(
-                "1. Conecta el celular por USB y activa Depuración USB en Opciones de desarrollador.",
-                "2. En la app de PC pulsa Detectar USB y crea el túnel correspondiente.",
-                "3. En este dispositivo define la dirección 127.0.0.1:8765.",
-                "4. Pulsa Iniciar prueba para verificar la conexión automáticamente."
+                tr("ui_conecta_el_celular_por_d7ea961c"),
+                tr("ui_en_la_app_de_2d62582c"),
+                tr("ui_en_este_dispositivo_define_d7822d95"),
+                tr("ui_pulsa_iniciar_prueba_para_31f94502")
             )
         }
         TransportKind.LAN -> {
             icon = ThemeIconKind.LAN
-            title = "Conexión por servidor local (LAN)"
-            subtitle = "Conecta dispositivos dentro de la misma red Wi-Fi / Ethernet."
+            title = tr("ui_conexion_por_servidor_local_e869471f")
+            subtitle = tr("ui_conecta_dispositivos_dentro_de_a7d701d0")
             details = listOf(
-                "1. Asegúrate de que ambos dispositivos estén en la misma red.",
-                "2. En uno de ellos inicia el servidor local (botón Iniciar servidor).",
-                "3. En el otro, escribe la IP del servidor (o búscala con Buscar LAN).",
-                "4. Pulsa Iniciar prueba para verificar la conexión automáticamente."
+                tr("ui_asegurate_de_que_ambos_05832f99"),
+                tr("ui_en_uno_de_ellos_54365e08"),
+                tr("ui_en_el_otro_escribe_d92bdd68"),
+                tr("ui_pulsa_iniciar_prueba_para_31f94502")
             )
         }
     }
@@ -373,8 +393,20 @@ private fun ConnectionGuideCard(kind: TransportKind) {
 fun App(
     welcomeGeneration: Int = 0,
     onBottomBarSurface: ((Boolean?) -> Unit)? = null,
-    launcherIconSettings: (@Composable () -> Unit)? = null
+    launcherIconSettings: (@Composable () -> Unit)? = null,
+    onSystemBarAppearance: ((Boolean) -> Unit)? = null
 ) {
+    LaunchedEffect(Unit) { AppLocalization.initialize() }
+    when (AppLocalization.startup) {
+        LocalizationStartup.LOADING -> return
+        LocalizationStartup.FAILED -> {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("CreamCloud no pudo cargar los idiomas. / CreamCloud could not load its languages.")
+            }
+            return
+        }
+        LocalizationStartup.READY -> Unit
+    }
     val vm: CremaCloudViewModel = viewModel { CremaCloudViewModel() }
     val appearanceReady by vm.appearanceReady.collectAsState()
     var lastWelcome by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(-1) }
@@ -386,32 +418,40 @@ fun App(
             lastWelcome = welcomeGeneration
         }
     }
+    androidx.compose.runtime.CompositionLocalProvider(
+        com.cremacloud.ui.LocalSystemBarAppearance provides onSystemBarAppearance
+    ) {
     Box(Modifier.fillMaxSize()) {
         WorkspaceCueProvider {
-            CreamCloudWorkspace(vm, launcherIconSettings, onBottomBarSurface, onReady = { ready = true })
+            com.cremacloud.ui.UpdateSessionProvider(vm.platformInfo.deviceType.isAndroid) {
+                CreamCloudWorkspace(vm, launcherIconSettings, onBottomBarSurface, onReady = { ready = true })
+            }
         }
         AnimatedVisibility(showingWelcome && appearanceReady, enter = fadeIn(tween(90)), exit = fadeOut(tween(170))) {
             val theme by vm.currentTheme.collectAsState()
             val style by vm.buttonStyle.collectAsState()
-            com.cremacloud.ui.CoffeeWelcome(replay = welcomeGeneration, theme = theme, buttonStyle = style)
+            com.cremacloud.ui.CoffeeWelcome(replay = welcomeGeneration, theme = theme, buttonStyle = style, appearanceMode = vm.appearanceMode.collectAsState().value)
         }
+    }
     }
 }
 
 @Composable
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 private fun CreamCloudWorkspace(
     vm: CremaCloudViewModel, launcherIconSettings: (@Composable () -> Unit)?,
     onBottomBarSurface: ((Boolean?) -> Unit)?, onReady: () -> Unit
 ) {
     val appearanceReady by vm.appearanceReady.collectAsState()
     if (!appearanceReady) return
+    val updateSession = com.cremacloud.ui.LocalUpdateSession.current
     var setupComplete by remember { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(Unit) {
         setupComplete = resolveFirstRun(getConfiguredStorageFolderLabel() != null, needsLocalFirstRunConfirmation())
     }
     val theme by vm.currentTheme.collectAsState()
     val style by vm.buttonStyle.collectAsState()
+    val appearanceMode by vm.appearanceMode.collectAsState()
     if (setupComplete == null) return
     LaunchedEffect(Unit) { onReady() }
     var replaySetup by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
@@ -426,9 +466,14 @@ private fun CreamCloudWorkspace(
             FirstRunScreen(
                 android = vm.platformInfo.deviceType.isAndroid, initialTheme = theme, initialStyle = style,
                 initialFolder = remember { firstRunStoragePath() },
-                initialSound = saved.first, initialNotch = saved.second,
+                initialSound = saved.first, initialNotch = saved.second, initialAppearanceMode = appearanceMode,
                 onExitPreview = { replaySetup = false }
-            ) { replaySetup = false }
+            ) { choices ->
+                persistFirstRun(choices, updateSession.automaticPreferenceKey)
+                AppLocalization.applyPersistedPreference(choices.language)
+                vm.applyCompletedSetup(choices)
+                replaySetup = false
+            }
         }
         return
     }
@@ -438,13 +483,15 @@ private fun CreamCloudWorkspace(
             android = vm.platformInfo.deviceType.isAndroid,
             initialTheme = theme,
             initialStyle = style,
+            initialAppearanceMode = appearanceMode,
             initialFolder = initialFolder
         ) { choices ->
             prepareFirstRunStorage()
-            persistFirstRun(choices)
+            persistFirstRun(choices, updateSession.automaticPreferenceKey)
+            AppLocalization.applyPersistedPreference(choices.language)
             markLocalFirstRunConfirmed()
             vm.applyCompletedSetup(choices)
-            if (choices.effects) playWorkspaceReadyEffect(workspaceGain(workspaceSoundPreferences.first().masterVolume, choices.effectsVolume))
+            playConfiguredWorkspaceCue(workspaceSoundPreferences.first().copy(effects=choices.effects,effectsVolume=choices.effectsVolume),WorkspaceCue.START)
             kotlinx.coroutines.delay(520)
             setupComplete = true
         }
@@ -452,15 +499,20 @@ private fun CreamCloudWorkspace(
     }
     WorkspaceSoundPlayer()
     val driveConnection = rememberDriveConnection()
+    val decoration by com.cremacloud.ui.decorationPreferences.collectAsState(com.cremacloud.ui.DecorationPrefs())
+    val reducedMotion by com.cremacloud.ui.reducedMotionPreference.collectAsState(false)
     CremaAppTheme(
         theme = theme,
-        buttonStyle = vm.buttonStyle.collectAsState().value
+        buttonStyle = style,
+        appearanceMode = appearanceMode, decoration=decoration, reducedMotion=reducedMotion
     ) {
         val serverState by vm.serverState.collectAsState()
         val receivedPackets by vm.receivedPackets.collectAsState()
         val verifiedPeers by vm.verifiedPeers.collectAsState()
         val usbState by vm.usbState.collectAsState()
         val clientState by vm.clientState.collectAsState()
+        val videoConversion by vm.videoConversionPrompt.collectAsState()
+        videoConversion?.let { WiiUVideoConversionDialog(it, vm::resolveVideoConversion) }
         val connectionRecovery by vm.connectionRecovery.collectAsState()
         val deviceName by vm.deviceNameInput.collectAsState()
         val portInput by vm.portInput.collectAsState()
@@ -475,9 +527,11 @@ private fun CreamCloudWorkspace(
         }
         val screen by vm.screen.collectAsState()
         WorkspaceRouteSound(screen, returning = screen == Screen.MODE_SELECT)
+        var openReceivedAccounts by remember { mutableStateOf(false) }
         var openEmulatorSettings by remember { mutableStateOf(false) }
         LaunchedEffect(screen) {
             if (screen != Screen.EMULATOR && screen != Screen.CONFIG) openEmulatorSettings = false
+            if (screen != Screen.EMULATOR && screen != Screen.TRANSFER) openReceivedAccounts = false
         }
         val autoTest by vm.autoTest.collectAsState()
         val mobileWorkspace = vm.platformInfo.deviceType.isAndroid
@@ -488,6 +542,8 @@ private fun CreamCloudWorkspace(
         val needsSettings = WorkspaceDestination.SETTINGS !in displayedNav && screen != Screen.CONFIG
         val notchSettings by com.cremacloud.ui.notchPreferences.collectAsState(com.cremacloud.ui.NotchPreferences())
         var showIncidents by remember { mutableStateOf(false) }
+        var showLocalFiles by remember{mutableStateOf(false)}
+        if(showLocalFiles) WorkspaceFilesDialog{showLocalFiles=false}
         val currentIssues = listOfNotNull(
             serverState.lastError,
             autoTest.error,
@@ -508,7 +564,7 @@ private fun CreamCloudWorkspace(
         }
         val errorNotices = listOfNotNull(
             driveConnection.incident?.reason, driveConnection.lanIssue,
-            autoTest.error?.takeIf { autoTest.noticeEligible }?.let { "Conexión con equipo detectado: $it" },
+            autoTest.error?.takeIf { autoTest.noticeEligible }?.let { tr("ui_conexion_con_equipo_detectado_7f5cd624", it) },
             clientState.statusBanner.takeIf { clientState.isErrorBanner && clientState.remoteDeviceType != null }
                 ?.takeUnless { it == autoTest.error }
         ).distinct()
@@ -526,7 +582,13 @@ private fun CreamCloudWorkspace(
         val driveDownloadSample by driveConnection.downloadingSample.collectAsState()
         val lanDownloadSample by vm.lanDownloadSample.collectAsState()
         val lanUploadActivity by vm.lanUploadActivity.collectAsState()
+        val controlledTransfers by vm.controlledTransfers.collectAsState()
         val activeDriveUpload = driveUpload?.takeIf { it.status == com.cremacloud.ui.DriveUploadStatus.UPLOADING }
+        com.cremacloud.ui.StartupUpdateHost(home = screen == Screen.MODE_SELECT,
+            idle = !showIncidents && videoConversion == null && connectionRecovery == null &&
+            !clientState.isTransferringFile && controlledTransfers.isEmpty() &&
+            activeDriveUpload == null && driveDownloadSample == null && lanDownloadSample == null &&
+            lanUploadActivity == null && !driveConnection.busy)
         val incidentCount = noticeHistory.count { !it.read }
         val showNoticeAddresses by com.cremacloud.ui.showLanAddressesPreference.collectAsState(initial = false)
         fun noticeText(message: String) = if (showNoticeAddresses) message else com.cremacloud.ui.hideLanAddresses(message)
@@ -537,9 +599,10 @@ private fun CreamCloudWorkspace(
                 activeTransferNotice = null
             }
         }
-        suspend fun showTransferNotice(message: String, tone: NoticeTone) {
-            val saved = com.cremacloud.ui.recordWorkspaceNotices(listOf(message), tone)
-            if (saved != null) activeTransferNotice = FloatingWorkspaceNotice(saved, null, tone)
+        suspend fun showTransferNotice(message: String, tone: NoticeTone, action: WorkspaceNoticeAction? = null) {
+            val saved = com.cremacloud.ui.recordWorkspaceNotices(listOf(message), tone, action = action)
+            if (saved != null) activeTransferNotice = FloatingWorkspaceNotice(saved, null, tone,
+                WorkspaceNotice(saved, false, tone = tone, action = action).key)
         }
         val playCue = LocalWorkspaceCue.current
         fun dismissNoticeBubble(message: String? = null) {
@@ -567,11 +630,11 @@ private fun CreamCloudWorkspace(
                             InteriorGlyph(InteriorIcon.AVISOS, Modifier.size(20.dp), colors.onSecondaryContainer)
                         }
                         Column(Modifier.weight(1f)) {
-                            Text("Avisos", style = MaterialTheme.typography.titleLarge)
-                            if (incidentCount > 0) Text("$incidentCount sin leer", style = MaterialTheme.typography.bodySmall)
+                            Text(tr("ui_avisos_1af940fa"), style = MaterialTheme.typography.titleLarge)
+                            if (incidentCount > 0) Text(tr("ui_sin_leer_a90a8d4f", incidentCount), style = MaterialTheme.typography.bodySmall)
                         }
                         IconButton(onClick = { showIncidents = false }, modifier = Modifier.size(42.dp).semantics {
-                            contentDescription = "Cerrar avisos"
+                            contentDescription = tr("ui_cerrar_avisos_14e5494a")
                         }) { Text("×", style = MaterialTheme.typography.titleLarge) }
                     }
                     AnimatedVisibility(
@@ -581,7 +644,7 @@ private fun CreamCloudWorkspace(
                     ) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                             TextButton(onClick = { confirmClearNotices = true }) {
-                                Text("Eliminar todas las notificaciones", color = MaterialTheme.colorScheme.error)
+                                Text(tr("ui_eliminar_todas_las_notificaciones_55137f15"), color = MaterialTheme.colorScheme.error)
                             }
                         }
                     }
@@ -593,15 +656,18 @@ private fun CreamCloudWorkspace(
                         if (noticeHistory.isEmpty()) item(key = "workspace-notice-empty") {
                             Box(Modifier.animateItem(fadeInSpec = tween(220, delayMillis = 110))) {
                                 com.cremacloud.ui.WorkspaceEmptyState(
-                                    "Sin avisos por ahora", "Aquí aparecerán las novedades de tus conexiones y transferencias.", InteriorIcon.AVISOS
+                                    tr("ui_sin_avisos_por_ahora_e33df159"), tr("ui_aqui_apareceran_las_novedades_f4c28615"), InteriorIcon.AVISOS
                                 )
                             }
                         }
-                        items(noticeHistory.filter { selectedNotice == null || it.message == selectedNotice }, key = { it.message }) { notice ->
+                        items(noticeHistory.filter { selectedNotice == null || it.key == selectedNotice }, key = { it.key }) { notice ->
                             val colors = MaterialTheme.colorScheme
                             Surface(
                                 Modifier.fillMaxWidth().animateItem(
                                     fadeInSpec = tween(150), fadeOutSpec = tween(210)
+                                ).combinedClickable(
+                                    onClick = { selectedNotice = notice.key },
+                                    onLongClick = { playCue(WorkspaceCue.KEY); selectedNotice = notice.key }
                                 ), shape = RoundedCornerShape(14.dp),
                                 color = if (notice.read) colors.surfaceContainerLow else colors.secondaryContainer,
                                 contentColor = if (notice.read) colors.onSurface else colors.onSecondaryContainer,
@@ -617,39 +683,89 @@ private fun CreamCloudWorkspace(
                                             else InteriorGlyph(noticeIcon(notice.tone), Modifier.size(19.dp), accentInk)
                                         }
                                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                            val category = if (notice.deviceType == null) notice.tone.label else "Desconexión"
-                                            Text(category + if (notice.read) " · Leído" else " · Sin leer", style = MaterialTheme.typography.labelSmall)
+                                            val category = if (notice.deviceType == null) notice.tone.label else tr("ui_desconexion_23c4a447")
+                                            Text(category + if (notice.read) tr("ui_leido_cfb4db5e") else tr("ui_sin_leer_dda0da55"), style = MaterialTheme.typography.labelSmall)
                                             Text(noticeText(notice.message), style = MaterialTheme.typography.bodyMedium)
                                         }
                                         IconButton(cue = null, onClick = {
                                             noticeScope.launch {
-                                                if (com.cremacloud.ui.deleteWorkspaceNotice(notice.message)) {
+                                                if (com.cremacloud.ui.deleteWorkspaceNoticeByKey(notice.key)) {
                                                     dismissNoticeBubble(notice.message)
                                                     playCue(WorkspaceCue.NOTICE_DELETE)
-                                                    if (selectedNotice == notice.message) {
+                                                    if (selectedNotice == notice.key) {
                                                         delay(220)
-                                                        if (selectedNotice == notice.message) selectedNotice = null
+                                                        if (selectedNotice == notice.key) selectedNotice = null
                                                     }
                                                 }
                                             }
-                                        }, modifier = Modifier.semantics { contentDescription = "Eliminar aviso" }) {
+                                        }, modifier = Modifier.semantics { contentDescription = tr("ui_eliminar_aviso_6d19cd49") }) {
                                             InteriorGlyph(InteriorIcon.PAPELERA, Modifier.size(19.dp), colors.error)
                                         }
                                     }
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        if (selectedNotice == null) OutlinedButton(onClick = { selectedNotice = notice.message }) {
-                                            Text("Ver detalles")
+                                        if (selectedNotice == null) OutlinedButton(onClick = { selectedNotice = notice.key }) {
+                                            Text(tr("ui_ver_detalles_3eb6d473"))
                                         }
                                         if (!notice.read) TextButton(cue = WorkspaceCue.MARK, onClick = {
-                                            noticeScope.launch { com.cremacloud.ui.markWorkspaceNoticeRead(notice.message) }
-                                        }) { Text("Marcar leído") }
+                                            noticeScope.launch { com.cremacloud.ui.markWorkspaceNoticeReadByKey(notice.key) }
+                                        }) { Text(tr("ui_marcar_leido_02e1d92e")) }
+                                    }
+                                    val action = notice.action
+                                    if (selectedNotice == notice.key && action != null) {
+                                        when (action.kind) {
+                                            WorkspaceNoticeActionKind.RECEIVED -> {
+                                                val record = (serverReceivedFiles + clientState.clientTransferredFiles + transferHistory)
+                                                    .firstOrNull { it.id == action.id && it.id !in hiddenHistory &&
+                                                        it.sha256Valid && (it.direction == TransferDirection.DOWNLOADED_FROM_SERVER ||
+                                                        it.direction == TransferDirection.RECEIVED_FROM_CLIENT) }
+                                                if (record != null) {
+                                                    Text(tr("ui_origen_90ae39c7", noticeText(record.peerDeviceName ?: record.peerName)),
+                                                        style = MaterialTheme.typography.bodySmall)
+                                                    val safeMedia = record.filename.substringAfterLast('.', "").lowercase() in
+                                                        setOf("png","jpg","jpeg","webp","gif","bmp","mp4","mkv","mov","avi","webm",
+                                                            "mp3","wav","aac","m4a","flac","ogg","opus")
+                                                    val path = record.savedPath
+                                                    if (safeMedia && path != null && canOpenSavedFile()) {
+                                                        OutlinedButton(onClick = {
+                                                            if (!openSavedFile(path)) {
+                                                                val message = tr("ui_no_hay_una_aplicacion_4b0095a7", record.filename, record.mimeType)
+                                                                notifyAndroid(tr("ui_no_se_pudo_abrir_03ce783e"), message)
+                                                                showDesktopNotification(tr("ui_no_se_pudo_abrir_03ce783e"), message, null)
+                                                            }
+                                                        }) { Text(tr("ui_abrir_archivo_45c91715")) }
+                                                    }
+                                                    // Non-media (including saves/accounts) stays in the
+                                                    // existing reviewed transfer/restore route, never executed.
+                                                    OutlinedButton(onClick = { showIncidents = false; vm.openTransfer() }) {
+                                                        Text(tr("ui_ver_archivos_c93776d9"))
+                                                    }
+                                                }
+                                            }
+                                            WorkspaceNoticeActionKind.OUTBOUND -> Unit // evidence only; never replay an old upload
+                                            WorkspaceNoticeActionKind.INCOMING -> {
+                                                val item = clientState.serverOutbox.firstOrNull {
+                                                    it.id == action.id && action.peer == clientState.targetAddress &&
+                                                        clientState.canTransferFiles
+                                                }
+                                                if (item != null) OutlinedButton(onClick = {
+                                                    val live = vm.clientState.value
+                                                    val exact = live.serverOutbox.firstOrNull {
+                                                        it.id == action.id && action.peer == live.targetAddress && live.canTransferFiles
+                                                    }
+                                                    if (exact != null) {
+                                                        showIncidents = false
+                                                        vm.requestDownload(exact)
+                                                    }
+                                                }) { Text(tr("ui_ver_detalles_3eb6d473") + " · " + tr("ui_descargar_8b98cb1d")) }
+                                            }
+                                        }
                                     }
                                     if (driveConnection.incident?.reason == notice.message) DriveIncidentDetails(driveConnection)
                                 }
                             }
                         }
                     }
-                    if (selectedNotice != null) TextButton(onClick = { selectedNotice = null }) { Text("Volver al historial") }
+                    if (selectedNotice != null) TextButton(onClick = { selectedNotice = null }) { Text(tr("ui_volver_al_historial_41a7967f")) }
                     }
                     }
                 }
@@ -657,9 +773,9 @@ private fun CreamCloudWorkspace(
         }
         if (confirmClearNotices) AlertDialog(
             onDismissRequest = { confirmClearNotices = false },
-            title = { Text("¿Eliminar todas las notificaciones?") },
-            text = { Text("Solo se borrarán los avisos de este dispositivo. Tus archivos y conexiones no cambiarán.") },
-            dismissButton = { TextButton(onClick = { confirmClearNotices = false }) { Text("Cancelar") } },
+            title = { Text(tr("ui_eliminar_todas_las_notificaciones_d1c323c8")) },
+            text = { Text(tr("ui_solo_se_borraran_los_f55db97b")) },
+            dismissButton = { TextButton(onClick = { confirmClearNotices = false }) { Text(tr("ui_cancelar_c111e0ab")) } },
             confirmButton = { Button(cue = null, onClick = {
                 confirmClearNotices = false
                 noticeScope.launch {
@@ -669,7 +785,7 @@ private fun CreamCloudWorkspace(
                         playCue(WorkspaceCue.NOTICE_CLEAR)
                     }
                 }
-            }) { Text("Eliminar todas") } }
+            }) { Text(tr("ui_eliminar_todas_e60e19db")) } }
         )
         val uiMode by vm.uiMode.collectAsState()
         val pendingReceive by vm.pendingReceive.collectAsState()
@@ -705,7 +821,7 @@ private fun CreamCloudWorkspace(
         val incomingQueue by vm.incomingFiles.collectAsState()
         LaunchedEffect(clientState.isConnectionVerified) {
             if (clientState.isConnectionVerified && !wasVerified) {
-                snackbarHostState.showSnackbar("✓ Conexión exitosa — listo para pasar imágenes y archivos")
+                snackbarHostState.showSnackbar(tr("ui_conexion_exitosa_listo_para_4233e08d"))
             }
             wasVerified = clientState.isConnectionVerified
         }
@@ -726,7 +842,7 @@ private fun CreamCloudWorkspace(
         val notification = if (hasActiveConnection) {
             ConnectionNotificationInfo(
                 visible = true,
-                transportLabel = if (usbLink) "USB (ADB)" else "LAN",
+                transportLabel = if (usbLink) tr("ui_usb_adb_862833d2") else "LAN",
                 targetAddress = if (hasClientLink) clientState.targetAddress else activePeer?.peerIp.orEmpty(),
                 verified = true,
                 serverLabel = if (hasClientLink) clientState.verifiedServerLabel else activePeer?.peerName,
@@ -760,10 +876,11 @@ private fun CreamCloudWorkspace(
             val newest = clientState.clientTransferredFiles.firstOrNull()
             if (newest != null && newest.id != lastDownloadedFileId && newest.direction == TransferDirection.DOWNLOADED_FROM_SERVER) {
                 lastDownloadedFileId = newest.id
-                showTransferNotice("Archivo recibido · ${newest.filename}", NoticeTone.SUCCESS)
+                showTransferNotice(tr("ui_archivo_recibido_2f594bf7", newest.filename), NoticeTone.SUCCESS,
+                    WorkspaceNoticeAction(WorkspaceNoticeActionKind.RECEIVED, newest.id))
                 notifyAndroid(
-                    title = "Archivo recibido",
-                    message = "${newest.filename} · descargado desde ${newest.peerDeviceName ?: "el servidor"} (${newest.transport?.labelEs ?: "local"})"
+                    title = tr("ui_archivo_recibido_a78ce29f"),
+                    message = tr("ui_descargado_desde_c7bca352", newest.filename, newest.peerDeviceName ?: tr("ui_el_servidor_8b26d439"), newest.transport?.labelEs ?: "local")
                 )
             }
         }
@@ -776,16 +893,17 @@ private fun CreamCloudWorkspace(
                 delay(if (screen == Screen.TRANSFER) 2000 else 5000)
             }
         }
-        val seenPendingIds = remember { mutableStateListOf<String>() }
-        LaunchedEffect(clientState.serverOutbox, screen) {
-            if (screen == Screen.TRANSFER) return@LaunchedEffect
+        val seenPendingIds = remember(clientState.targetAddress) { mutableStateListOf<String>() }
+        LaunchedEffect(clientState.serverOutbox, screen, clientState.targetAddress, clientState.canTransferFiles) {
+            if (screen == Screen.TRANSFER || !clientState.canTransferFiles) return@LaunchedEffect
             clientState.serverOutbox.forEach { item ->
                 if (item.id !in seenPendingIds) {
                     seenPendingIds.add(item.id)
-                    showTransferNotice("Archivo pendiente · ${item.filename}", NoticeTone.INFO)
+                    showTransferNotice(tr("ui_archivo_pendiente_b0cc0486", item.filename), NoticeTone.INFO,
+                        WorkspaceNoticeAction(WorkspaceNoticeActionKind.INCOMING, item.id, peer = clientState.targetAddress))
                     notifyAndroid(
-                        title = "Archivo pendiente",
-                        message = "${item.filename} · pendiente por aceptar (${formatSizeForDialog(item.sizeBytes)}). Toca para abrir Enviar/Recibir."
+                        title = tr("ui_archivo_pendiente_b8a3a6fa"),
+                        message = tr("ui_pendiente_por_aceptar_toca_811bb46b", item.filename, formatSizeForDialog(item.sizeBytes))
                     )
                 }
             }
@@ -812,33 +930,33 @@ private fun CreamCloudWorkspace(
                 val name = if (visibleClientLink) visibleClient.verifiedServerLabel
                     else visiblePeer?.let { it.peerDeviceType.displayName(it.peerName) }
                 NotchConnection(
-                    title = name?.takeIf { it.isNotBlank() } ?: "Dispositivo conectado",
-                    detail = if (usbRoute) "USB · $target" else "LAN · IP oculta · Calidad sin datos",
+                    title = name?.takeIf { it.isNotBlank() } ?: tr("ui_dispositivo_conectado_870755af"),
+                    detail = if (usbRoute) tr("ui_usb_a586506a", target) else lan.linked.firstOrNull { (it.probeTarget==target || it.displayAddress==target) }?.let { branch -> "LAN · ${lan.checks[branch.key]?.quality?.label ?: tr("ui_sin_medir_4c58d8f9")}" } ?: tr("ui_lan_ip_oculta_calidad_fe3a0c00"),
                     state = NotchConnectionState.CONNECTED
                 )
             }
             recovery != null -> NotchConnection(
-                title = if (recovery.retrying) "Reconectando…" else "Conexión interrumpida",
-                detail = listOfNotNull(if (usbRoute) "USB" else "LAN", recovery.peerName, if (usbRoute) recovery.target else "IP oculta")
+                title = if (recovery.retrying) tr("ui_reconectando_540671d0") else tr("ui_conexion_interrumpida_38c65dea"),
+                detail = listOfNotNull(if (usbRoute) "USB" else "LAN", recovery.peerName, if (usbRoute) recovery.target else tr("ui_ip_oculta_c476b4d2"))
                     .distinct().joinToString(" · "),
                 state = NotchConnectionState.LOST
             )
             serverState.isRunning -> NotchConnection(
-                "Servidor local disponible",
-                "${if (usbRoute) "USB" else "LAN"} · Puerto ${serverState.port}",
+                tr("ui_servidor_local_disponible_0d400275"),
+                tr("ui_puerto_0bf84c21", if (usbRoute) "USB" else "LAN", serverState.port),
                 NotchConnectionState.WAITING
             )
             driveAccount != null && screen in setOf(Screen.CLOUD, Screen.GOOGLE_DRIVE) -> NotchConnection(
-                "Google Drive",
+                tr("ui_google_drive_07c2964c"),
                 driveAccount.email,
                 NotchConnectionState.CLOUD
             )
             screen == Screen.LOCAL_USB || screen == Screen.LOCAL_LAN -> NotchConnection(
-                "${if (usbRoute) "USB" else "LAN"} · Sin conexión",
-                if (usbRoute) visibleClient.targetAddress else "IP oculta",
+                tr("ui_sin_conexion_f144d6e6", if (usbRoute) "USB" else "LAN"),
+                if (usbRoute) visibleClient.targetAddress else tr("ui_ip_oculta_c476b4d2"),
                 NotchConnectionState.WAITING
             )
-            else -> NotchConnection("Sin conexión local", "USB o LAN", NotchConnectionState.IDLE)
+            else -> NotchConnection(tr("ui_sin_conexion_local_32d5ba2d"), tr("ui_usb_o_lan_7c41cd40"), NotchConnectionState.IDLE)
         }
 
         val canCloseAllLan = workspaceDevices.any { !it.usb }
@@ -877,7 +995,7 @@ private fun CreamCloudWorkspace(
             )
             val palette = MaterialTheme.colorScheme
             val wallpaper = Modifier.workspaceWallpaper(palette.background, palette.primary,
-                aero = LocalButtonStyle.current == ButtonStyle.FRUTIGER)
+                aero = LocalButtonStyle.current == ButtonStyle.FRUTIGER, artwork=com.cremacloud.ui.LocalDecoration.current.wallpaper)
             Surface(
                 modifier = Modifier.fillMaxSize(),
                 color = palette.background
@@ -914,16 +1032,18 @@ private fun CreamCloudWorkspace(
                         localDownload = clientState.downloadingFilename,
                         driveDownload = driveConnection.downloadingFilename,
                         localUploadActivity = lanUploadActivity,
+                        controlledTransfers = controlledTransfers,
+                        onTransferControl = vm::controlTransfer,
                         localDownloadActivity = clientState.downloadingFilename?.let { filename ->
                             com.cremacloud.ui.DockTransferActivity(
                                 filename,
-                                com.cremacloud.ui.hideLanAddresses(clientState.verifiedServerLabel ?: clientState.remoteDeviceName ?: "Equipo conectado"),
-                                "Este dispositivo",
+                                com.cremacloud.ui.hideLanAddresses(clientState.verifiedServerLabel ?: clientState.remoteDeviceName ?: tr("ui_equipo_conectado_bdff3d44")),
+                                tr("ui_este_dispositivo_2ec91ac1"),
                                 if (usbRoute) "USB" else "LAN",
                                 when {
-                                    !clientState.canTransferFiles -> "Conexión no verificada"
-                                    lanDownloadSample?.fraction == 1f -> "Verificando y guardando"
-                                    else -> "Recibiendo"
+                                    !clientState.canTransferFiles -> tr("ui_conexion_no_verificada_6e2367fa")
+                                    lanDownloadSample?.fraction == 1f -> tr("ui_verificando_y_guardando_9a2b6b86")
+                                    else -> tr("ui_recibiendo_9323a495")
                                 },
                                 lanDownloadSample
                             )
@@ -1002,7 +1122,8 @@ private fun CreamCloudWorkspace(
                             val toSettings = targetState == Screen.CONFIG
                             val fromSettingsChild = initialState in setOf(Screen.SETTINGS, Screen.COVERS, Screen.EMULATOR)
                             val toSettingsChild = targetState in setOf(Screen.SETTINGS, Screen.COVERS, Screen.EMULATOR)
-                            if ((fromSettings && toSettingsChild) || (toSettings && fromSettingsChild)) {
+                            if (reducedMotion) fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                            else if ((fromSettings && toSettingsChild) || (toSettings && fromSettingsChild)) {
                                 val direction = if (fromSettings) 1 else -1
                                 com.cremacloud.ui.workspacePanelMotion(direction * settingsReadingDirection, settingsTravel, settings = true)
                             } else if (initialState == Screen.LOCAL_LAN || targetState == Screen.LOCAL_LAN) {
@@ -1034,7 +1155,8 @@ private fun CreamCloudWorkspace(
                                     onLocal = vm::selectLocal,
                                     onCloud = vm::selectGoogleDrive,
                                     onSaves = vm::openEmulator,
-                                    onTransfers = vm::openTransfer
+                                    onTransfers = vm::openTransfer,
+                                    onFiles = { showLocalFiles=true }, onSettings = vm::openConfig
                                 )
 
                                 Screen.CONFIG -> ConfigScreen(
@@ -1072,6 +1194,7 @@ private fun CreamCloudWorkspace(
                                 Screen.EMULATOR -> EmulatorScreen(
                                     onGameIdentities = vm::downloadCoversForSaves,
                                     startInSettings = openEmulatorSettings,
+                                    startInAccounts = openReceivedAccounts,
                                     driveConnection = driveConnection,
                                     onSendBackup = if (clientState.canTransferFiles || (serverState.isRunning && verifiedPeers.any { it.isReady }))
                                         vm::sendReceivedBackup else null,
@@ -1177,10 +1300,12 @@ private fun CreamCloudWorkspace(
                                         {
                                             var showTools by remember { mutableStateOf(false) }
                                             TextButton(onClick = { showTools = !showTools }) {
-                                                Text(if (showTools) "Ocultar herramientas avanzadas" else "Herramientas avanzadas")
+                                                Text(if (showTools) tr("ui_ocultar_herramientas_avanzadas_75ca2f43") else tr("ui_herramientas_avanzadas_0abaad41"))
                                             }
                                             if (showTools) ServerClientWorkbench(
                                                 modifier = Modifier.fillMaxWidth().height(620.dp),
+                                                controlledTransfers = controlledTransfers.filter { it.link.equals("LAN",ignoreCase=true) },
+                                                onTransferControl = vm::controlTransfer,
                                                 serverState = serverState,
                                                 deviceName = deviceName,
                                                 portInput = portInput,
@@ -1214,6 +1339,8 @@ private fun CreamCloudWorkspace(
                                 )
                                 Screen.TRANSFER -> TransferScreen(
                                     centeredEmpty = !vm.platformInfo.deviceType.isAndroid,
+                                    controlledTransfers = controlledTransfers,
+                                    onTransferControl = vm::controlTransfer,
                                     modifier = Modifier.fillMaxSize(),
                                     clientState = clientState,
                                     history = (serverReceivedFiles + clientState.clientTransferredFiles + transferHistory)
@@ -1233,7 +1360,9 @@ private fun CreamCloudWorkspace(
                                     onRemoveFromHistory = vm::removeFromHistory,
                                     onDeleteFile = vm::deleteFileAndRemove,
                                     onOpenConnections = vm::selectLocal,
-                                    onOpenEmulator = vm::openEmulator,
+                                    onOpenLocalFiles={showLocalFiles=true},
+                                    onOpenErrors={selectedNotice=null;showIncidents=true}, errorCount=incidentCount,
+                                    onOpenEmulator = { openEmulatorSettings = false; openReceivedAccounts = true; vm.openEmulator() },
                                     advancedMode = uiMode == UiMode.ADVANCED
                                 )
                             }
@@ -1279,7 +1408,7 @@ private fun CreamCloudWorkspace(
                         androidx.compose.animation.scaleIn(tween(225), initialScale = .91f)) togetherWith
                         (fadeOut(tween(165)) + slideOutHorizontally(tween(190)) { it / 5 } +
                             androidx.compose.animation.scaleOut(tween(190), targetScale = .94f))).using(androidx.compose.animation.SizeTransform(clip = false))
-                }, label = "Burbuja de aviso"
+                }, label = tr("ui_burbuja_de_aviso_cf8588b9")
             ) { bubble ->
                 if (bubble != null) {
                     val (background, foreground) = noticeColors(bubble.tone, palette)
@@ -1289,7 +1418,7 @@ private fun CreamCloudWorkspace(
                             activeNotice == bubble.message -> activeNotice = null
                             activeTransferNotice == bubble -> activeTransferNotice = null
                         }
-                        selectedNotice = bubble.message
+                        selectedNotice = bubble.key
                         showIncidents = true
                     }, shape = RoundedCornerShape(12.dp), color = background, contentColor = foreground) {
                         Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically,
@@ -1315,14 +1444,14 @@ private fun CreamCloudWorkspace(
                 AlertDialog(
                     onDismissRequest = { showEndConnectionDialog = false; closeDevice = null; closeAllUsb = null },
                     title = { Text(when (closeAllUsb) {
-                        true -> "Cerrar todos los túneles USB"
-                        false -> "Cerrar todas las conexiones LAN"
-                        null -> "Finalizar conexión"
+                        true -> tr("ui_cerrar_todos_los_tuneles_468b0b1d")
+                        false -> tr("ui_cerrar_todas_las_conexiones_c3d0cdf3")
+                        null -> tr("ui_finalizar_conexion_dc157d37")
                     }) },
                     text = {
-                        Text(closeDevice?.let { "Se cerrará el enlace " + it.transport + " con " + it.name + "." }
-                            ?: if (closeAllUsb == true) "Se cerrarán los túneles USB de CreamCloud. Los equipos de LAN seguirán conectados."
-                            else "Se cerrarán los enlaces LAN. Los túneles USB seguirán conectados.")
+                        Text(closeDevice?.let { tr("ui_se_cerrara_el_enlace_a27f937f") + it.transport + tr("ui_con_810451e7") + it.name + "." }
+                            ?: if (closeAllUsb == true) tr("ui_se_cerraran_los_tuneles_fc52e122")
+                            else tr("ui_se_cerraran_los_enlaces_daa882a2"))
                     },
                     confirmButton = {
                         TextButton(onClick = {
@@ -1335,12 +1464,12 @@ private fun CreamCloudWorkspace(
                             else if (device?.usb == true) vm.closeDockConnection(device.address)
                             else device?.let { lanActions.disconnect(it.address) }
                         }) {
-                            Text("Finalizar", color = MaterialTheme.colorScheme.error)
+                            Text(tr("ui_finalizar_e9de3306"), color = MaterialTheme.colorScheme.error)
                         }
                     },
                     dismissButton = {
                         TextButton(onClick = { showEndConnectionDialog = false; closeDevice = null; closeAllUsb = null }) {
-                            Text("Cancelar")
+                            Text(tr("ui_cancelar_c111e0ab"))
                         }
                     }
                 )
@@ -1349,7 +1478,7 @@ private fun CreamCloudWorkspace(
     }
 }
 
-private data class FloatingWorkspaceNotice(val message: String, val type: DeviceType?, val tone: NoticeTone)
+private data class FloatingWorkspaceNotice(val message: String, val type: DeviceType?, val tone: NoticeTone, val key: String = "text:" + message)
 
 private fun noticeColors(tone: NoticeTone, colors: androidx.compose.material3.ColorScheme): Pair<Color, Color> = when (tone) {
     NoticeTone.SUCCESS -> colors.tertiaryContainer to colors.onTertiaryContainer
@@ -1431,7 +1560,7 @@ private fun FileConsentDialog(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "Archivo",
+                            text = tr("ui_archivo_6a2262aa"),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1505,16 +1634,16 @@ private fun IncomingFileConsentDialog(
 ) {
     FileConsentDialog(
         badgeIcon = ThemeIconKind.SERVER,
-        title = "Solicitud de archivo",
-        subtitle = "El otro dispositivo quiere enviarte este archivo",
+        title = tr("ui_solicitud_de_archivo_45a52bb1"),
+        subtitle = tr("ui_el_otro_dispositivo_quiere_bf34ccb2"),
         filename = item.filename,
-        meta = "Pendiente por aceptar · ${formatSizeForDialog(item.sizeBytes)}",
+        meta = tr("ui_pendiente_por_aceptar_8917ecb5", formatSizeForDialog(item.sizeBytes)),
         onDismissRequest = onDeny
     ) {
-        ConsentActionButton("Aceptar esta vez", onAcceptOnce, filled = true)
-        ConsentActionButton("Aceptar siempre en esta sesión", onAcceptSession)
-        ConsentActionButton("Aceptar siempre", onAcceptAlways)
-        ConsentActionButton("Denegar", onDeny, danger = true)
+        ConsentActionButton(tr("ui_aceptar_esta_vez_01fd7861"), onAcceptOnce, filled = true)
+        ConsentActionButton(tr("ui_aceptar_siempre_en_esta_0925b177"), onAcceptSession)
+        ConsentActionButton(tr("ui_aceptar_siempre_2cf940b1"), onAcceptAlways)
+        ConsentActionButton(tr("ui_denegar_6ffc33e8"), onDeny, danger = true)
     }
 }
 
@@ -1527,15 +1656,15 @@ private fun ArrivedFileDialog(
 ) {
     FileConsentDialog(
         badgeIcon = if (item.transport == PeerTransport.USB) ThemeIconKind.USB else ThemeIconKind.SERVER,
-        title = "Archivo entrante",
-        subtitle = "Recibido de ${item.peerDeviceName ?: "otro dispositivo"}",
+        title = tr("ui_archivo_entrante_09e3e2a0"),
+        subtitle = tr("ui_recibido_de_27dc782d", item.peerDeviceName ?: tr("ui_otro_dispositivo_2dea0795")),
         filename = item.filename,
-        meta = "${item.transport?.labelEs ?: "Conexión local"} · ${formatSizeForDialog(item.sizeBytes)}",
+        meta = "${item.transport?.labelEs ?: tr("ui_conexion_local_c2ceb762")} · ${formatSizeForDialog(item.sizeBytes)}",
         onDismissRequest = onReject
     ) {
-        ConsentActionButton("Aceptar este", onAcceptOne, filled = true)
-        ConsentActionButton("Aceptar todos", onAcceptAll)
-        ConsentActionButton("Rechazar", onReject, danger = true)
+        ConsentActionButton(tr("ui_aceptar_este_27dfbbab"), onAcceptOne, filled = true)
+        ConsentActionButton(tr("ui_aceptar_todos_bee9b198"), onAcceptAll)
+        ConsentActionButton(tr("ui_rechazar_2b004c12"), onReject, danger = true)
     }
 }
 
@@ -1612,7 +1741,7 @@ private fun WorkspacePageFrame(screen: Screen, mobile: Boolean, showBack: Boolea
             WorkspaceSectionHeader(page.title, page.subtitle, selected?.icon ?: InteriorIcon.INICIO,
                 Modifier.padding(top = 13.dp, bottom = 9.dp), onBack = onBack.takeIf { showBack },
                 actionIcon = InteriorIcon.GALERIA.takeIf { screen == Screen.EMULATOR },
-                actionLabel = "Abrir carátulas", onAction = onOpenCovers.takeIf { screen == Screen.EMULATOR })
+                actionLabel = tr("ui_abrir_caratulas_3321b2d8"), onAction = onOpenCovers.takeIf { screen == Screen.EMULATOR })
         }
         Box(Modifier.weight(1f).fillMaxWidth()) { body() }
     }
@@ -1735,7 +1864,7 @@ private fun LocalTransportMenu(
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
-                DeviceConnectionHeader("Conexiones", "Vincula tus dispositivos por LAN o USB.",
+                DeviceConnectionHeader(tr("ui_conexiones_bf843eaa"), tr("ui_vincula_tus_dispositivos_por_f07645ae"),
                     InteriorIcon.LAN, onBack)
             }
             if (wide) item {
@@ -1793,7 +1922,7 @@ private fun DeviceTransportCard(usb: Boolean, count: Int, onOpen: () -> Unit, mo
                             Modifier.padding(8.dp).size(20.dp), ink)
                     }
                     Surface(color = ink.copy(alpha = .09f), shape = RoundedCornerShape(8.dp)) {
-                        Text(if (usb) "CABLE DE DATOS" else "RED LOCAL",
+                        Text(if (usb) tr("ui_cable_de_datos_c08ce1cc") else tr("ui_red_local_c9878d5a"),
                             Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             style = MaterialTheme.typography.labelSmall, color = ink)
                     }
@@ -1802,17 +1931,17 @@ private fun DeviceTransportCard(usb: Boolean, count: Int, onOpen: () -> Unit, mo
                     Modifier.fillMaxWidth().height(84.dp).clip(RoundedCornerShape(13.dp))
                         .background(ink.copy(alpha = .05f)))
                 Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text(if (usb) "Prueba y revisa cada conexión directa." else "Busca equipos y revisa su conexión en el mapa.",
+                Text(if (usb) tr("ui_prueba_y_revisa_cada_d512dafe") else tr("ui_busca_equipos_y_revisa_07261c8c"),
                     style = MaterialTheme.typography.bodySmall)
                 HorizontalDivider(color = ink.copy(alpha = .19f))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (count == 1) "1 equipo conectado" else "$count equipos conectados",
+                    Text(if (count == 1) tr("ui_equipo_conectado_ebabaa71") else tr("ui_equipos_conectados_ea49c19d", count),
                         Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
                     Box(Modifier.clip(RoundedCornerShape(10.dp)).background(actionFill)
                         .then(if (aero) Modifier.background(Brush.verticalGradient(
                             listOf(Color.White.copy(alpha = .16f), Color.Transparent))) else Modifier)
                         .padding(horizontal = 10.dp, vertical = 7.dp)) {
-                        Text("Abrir $title ›", color = actionInk,
+                        Text(tr("ui_abrir_b1a8e993", title), color = actionInk,
                             style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                     }
                 }
@@ -1879,7 +2008,7 @@ private fun CloudMenu(onDrive: () -> Unit, onFiles: () -> Unit, onSaves: () -> U
     if (decorated) {
         ConnectionMenu {
             item {
-                ConnectionCard("Google Drive", "Sube y recupera tus respaldos",
+                ConnectionCard(tr("ui_google_drive_07c2964c"), tr("ui_sube_y_recupera_tus_e33cc0d5"),
                     ThemeIconKind.DRIVE, onDrive, Modifier.fillMaxWidth())
             }
             item { TransferShortcut(onFiles) }
@@ -1889,8 +2018,8 @@ private fun CloudMenu(onDrive: () -> Unit, onFiles: () -> Unit, onSaves: () -> U
     }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Nube", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        WorkspaceTile("Google Drive", "Sube y recupera tus respaldos",
+        Text(tr("ui_nube_236ab8ed"), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        WorkspaceTile(tr("ui_google_drive_07c2964c"), tr("ui_sube_y_recupera_tus_e33cc0d5"),
             ThemeIconKind.DRIVE, onDrive, Modifier.fillMaxWidth(), primary = true)
     }
 }
@@ -1907,12 +2036,12 @@ private fun ConnectionMenu(content: androidx.compose.foundation.lazy.LazyListSco
 
 @Composable
 private fun TransferShortcut(onClick: () -> Unit) {
-    MenuShortcut("Transferencias", "Envíos y recibidos", ThemeIconKind.DRIVE, onClick)
+    MenuShortcut(tr("ui_transferencias_89c62623"), tr("ui_envios_y_recibidos_b243d96a"), ThemeIconKind.DRIVE, onClick)
 }
 
 @Composable
 private fun SavesShortcut(onClick: () -> Unit) {
-    MenuShortcut("Partidas", "Partidas guardadas en emuladores", ThemeIconKind.PLAY, onClick)
+    MenuShortcut(tr("ui_partidas_64f94394"), tr("ui_partidas_guardadas_en_emuladores_d257f432"), ThemeIconKind.PLAY, onClick)
 }
 
 @Composable
@@ -1958,7 +2087,7 @@ private fun TwoWayHandshakeVisualizer(
         else -> DeviceType.WINDOWS_CEMU
     }
 
-    val displayRemote = remoteDeviceName.ifBlank { "Dispositivo remoto" }
+    val displayRemote = remoteDeviceName.ifBlank { tr("ui_dispositivo_remoto_fdd5e5b1") }
 
     val infiniteTransition = rememberInfiniteTransition(label = "handshake")
 
@@ -2005,7 +2134,7 @@ private fun TwoWayHandshakeVisualizer(
                 DeviceEndpointColumn(
                     deviceName = localDeviceName,
                     deviceType = localDeviceType,
-                    badge = "Este dispositivo",
+                    badge = tr("ui_este_dispositivo_2ec91ac1"),
                     badgeEmphasized = true
                 )
 
@@ -2062,7 +2191,7 @@ private fun TwoWayHandshakeVisualizer(
                 DeviceEndpointColumn(
                     deviceName = displayRemote,
                     deviceType = actualRemoteType,
-                    badge = "Destino",
+                    badge = tr("ui_destino_bd2fd927"),
                     badgeEmphasized = false
                 )
             }
@@ -2085,9 +2214,9 @@ private fun TwoWayHandshakeVisualizer(
                 ) {
                     Text(
                         text = when {
-                            isConnectionVerified -> "✓ Enlace bidireccional verificado: $localDeviceName ⇄ $displayRemote"
-                            isTesting -> "🔄 1. $localDeviceName envía → 2. $displayRemote verifica y responde..."
-                            else -> "Prueba de enlace bidireccional lista"
+                            isConnectionVerified -> tr("ui_enlace_bidireccional_verificado_9678ba2a", localDeviceName, displayRemote)
+                            isTesting -> tr("ui_envia_verifica_y_responde_a15fab41", localDeviceName, displayRemote)
+                            else -> tr("ui_prueba_de_enlace_bidireccional_cf11ccb0")
                         },
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
@@ -2163,7 +2292,7 @@ private fun SimpleConnectionDashboard(
     canTest: Boolean = true,
     diagnostics: (@Composable () -> Unit)? = null
 ) {
-    val safeRemote = connectedDeviceLabel?.takeIf { it.isNotBlank() } ?: "Dispositivo remoto"
+    val safeRemote = connectedDeviceLabel?.takeIf { it.isNotBlank() } ?: tr("ui_dispositivo_remoto_fdd5e5b1")
     Card(
         colors = CardDefaults.cardColors(
             containerColor = if (isConnected) {
@@ -2222,9 +2351,9 @@ private fun SimpleConnectionDashboard(
                         )
                         Text(
                             text = when {
-                                isTesting -> "Verificando conexión…"
-                                isConnected -> "✓ Conectado · $safeRemote"
-                                else -> "Listo para conectar"
+                                isTesting -> tr("ui_verificando_conexion_7ba73318")
+                                isConnected -> tr("ui_conectado_dccab218", safeRemote)
+                                else -> tr("ui_listo_para_conectar_dfdfbc59")
                             },
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
@@ -2265,7 +2394,7 @@ private fun SimpleConnectionDashboard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         ShareGlyph(modifier = Modifier.size(18.dp), tint = LocalContentColor.current)
-                        Text("Enviar y recibir", fontWeight = FontWeight.Bold)
+                        Text(tr("ui_enviar_y_recibir_fca86f81"), fontWeight = FontWeight.Bold)
                     }
                 }
                 Button(
@@ -2279,7 +2408,7 @@ private fun SimpleConnectionDashboard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        ActionLabel(ThemeIconKind.CHECK, if (isTesting) "Probando…" else "Probar conexión")
+                        ActionLabel(ThemeIconKind.CHECK, if (isTesting) tr("ui_probando_f0842ce3") else tr("ui_probar_conexion_9567522c"))
                     }
                 }
             }
@@ -2328,32 +2457,32 @@ private fun SimpleLan(
         color = palette.primaryContainer
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            Text("Red local", style = MaterialTheme.typography.headlineSmall,
+            Text(tr("ui_red_local_7496a620"), style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold, color = palette.onPrimaryContainer)
             Text(
                 server.lastError ?: if (server.isRunning)
-                    server.localAddresses.firstOrNull()?.let { "Escuchando en $it:${server.port}" } ?: "Servidor en escucha"
-                else "Servidor local detenido",
+                    server.localAddresses.firstOrNull()?.let { tr("ui_escuchando_en_3c48089c", it, server.port) } ?: tr("ui_servidor_en_escucha_6da58ce6")
+                else tr("ui_servidor_local_detenido_ea82b435"),
                 style = MaterialTheme.typography.bodyMedium,
                 color = if (server.lastError != null) palette.error else palette.onPrimaryContainer
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Button(onClick = toggleServer) {
                     ActionLabel(if (server.isRunning) ThemeIconKind.STOP else ThemeIconKind.PLAY,
-                        if (server.isRunning) "Detener servidor" else "Iniciar servidor")
+                        if (server.isRunning) tr("ui_detener_servidor_db00b7d1") else tr("ui_iniciar_servidor_31babc63"))
                 }
-                OutlinedButton(onClick = transfer) { Text("Transferencias") }
+                OutlinedButton(onClick = transfer) { Text(tr("ui_transferencias_89c62623")) }
             }
         }
     }
     val connection: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             SimpleConnectionDashboard(
-                title = "Conexión LAN",
+                title = tr("ui_conexion_lan_e08d1d99"),
                 subtitle = client.targetAddress.takeIf { it.isNotBlank() }?.let { addr ->
                     val isSelf = server.localAddresses.any { addr.startsWith(it) } || addr.startsWith("127.0.0.1")
-                    "Destino LAN: ${if (isSelf) "IP del dispositivo" else addr}"
-                } ?: "Conecta equipos en la misma red Wi-Fi o Ethernet.",
+                    tr("ui_destino_lan_59ed9fe9", if (isSelf) tr("ui_ip_del_dispositivo_bd0410d6") else addr)
+                } ?: tr("ui_conecta_equipos_en_la_b4148cb0"),
                 isConnected = connected,
                 connectedDeviceLabel = remote,
                 connectedDeviceType = remoteType,
@@ -2374,7 +2503,7 @@ private fun SimpleLan(
     }
     val discovery: @Composable () -> Unit = {
         LanDevices(client, discover, connect) {
-            TextButton(onClick = { address = client.targetAddress; manual = true }) { Text("Conectar por IP") }
+            TextButton(onClick = { address = client.targetAddress; manual = true }) { Text(tr("ui_conectar_por_ip_f083c823")) }
         }
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -2406,12 +2535,12 @@ internal fun ManualLanConnection(
     var address by remember { mutableStateOf(initialAddress) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Conectar por IP") },
+        title = { Text(tr("ui_conectar_por_ip_f083c823")) },
         text = {
             OutlinedTextField(
                 value = address,
                 onValueChange = { address = it },
-                label = { Text("IP o IP:puerto") },
+                label = { Text(tr("ui_ip_o_ip_puerto_8b4ad497")) },
                 placeholder = { Text("192.168.1.20") },
                 singleLine = true
             )
@@ -2420,9 +2549,9 @@ internal fun ManualLanConnection(
             Button(enabled = address.isNotBlank() && !isConnecting, onClick = {
                 onDismiss()
                 onConnect(address.trim())
-            }) { Text("Conectar") }
+            }) { Text(tr("ui_conectar_7765ef2d")) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } }
+        dismissButton = { TextButton(onClick = onDismiss) { Text(tr("ui_cancelar_c111e0ab")) } }
     )
 }
 
@@ -2436,20 +2565,20 @@ private fun LanDevices(
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Dispositivos cercanos", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+            Text(tr("ui_dispositivos_cercanos_4b7e3c07"), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
             Text(client.discoveredServers.size.toString(), style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary)
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = onDiscover, enabled = !client.isDiscovering) {
-                ActionLabel(ThemeIconKind.SEARCH, if (client.isDiscovering) "Buscando…" else "Buscar")
+                ActionLabel(ThemeIconKind.SEARCH, if (client.isDiscovering) tr("ui_buscando_9870b9e5") else tr("ui_buscar_a62405e2"))
             }
             manualConnection?.invoke()
         }
         if (client.discoveredServers.isEmpty() && !client.isDiscovering) {
             Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .45f)) {
-                Text("Busca dispositivos en la misma red o conecta por IP.",
+                Text(tr("ui_busca_dispositivos_en_la_4f47a40c"),
                     Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
             }
         }
@@ -2474,7 +2603,7 @@ private fun LanDevices(
                         Text(device.deviceType.displayName(device.deviceName), style = MaterialTheme.typography.titleSmall)
                         Text(endpoint, style = MaterialTheme.typography.bodySmall)
                     }
-                    Text(if (selected) "Conectado" else "Conectar", style = MaterialTheme.typography.labelLarge)
+                    Text(if (selected) tr("ui_conectado_ef40dbe4") else tr("ui_conectar_7765ef2d"), style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
@@ -2487,6 +2616,8 @@ private fun LanDevices(
 @Composable
 private fun ServerClientWorkbench(
     modifier: Modifier = Modifier,
+    controlledTransfers: List<ControlledTransfer> = emptyList(),
+    onTransferControl: (String,TransferControlAction) -> Unit = { _, _ -> },
     serverState: LocalServerState,
     deviceName: String,
     portInput: String,
@@ -2522,7 +2653,7 @@ private fun ServerClientWorkbench(
     ) {
         if (advancedMode && serverState.isRunning && serverState.port != CremaProtocol.DEFAULT_HTTP_PORT) {
             Text(
-                "Usa el puerto ${CremaProtocol.DEFAULT_HTTP_PORT} para que la Wii U pueda encontrar este servidor por IP.",
+                tr("ui_usa_el_puerto_para_c1543996", CremaProtocol.DEFAULT_HTTP_PORT),
                 style = MaterialTheme.typography.bodySmall
             )
         }
@@ -2542,14 +2673,24 @@ private fun ServerClientWorkbench(
                 Button(onClick = onOpenTransfer) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         ShareGlyph(Modifier.size(18.dp), LocalContentColor.current)
-                        Text("Enviar y recibir")
+                        Text(tr("ui_enviar_y_recibir_fca86f81"))
                     }
                 }
                 Text(
-                    if (clientState.isConnectionVerified) "Conexión verificada" else "Conexión pendiente",
+                    if (clientState.isConnectionVerified) tr("ui_conexion_verificada_370748fe") else tr("ui_conexion_pendiente_eeeeb66a"),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+            if(controlledTransfers.isNotEmpty()) {
+                Column(Modifier.fillMaxWidth().heightIn(max=180.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                    controlledTransfers.forEach { transfer ->
+                        androidx.compose.runtime.key(transfer.id) {
+                            ControlledTransferCard(transfer,onTransferControl,detailed=false)
+                        }
+                    }
+                }
             }
             BoxWithConstraints(modifier = Modifier.fillMaxWidth().weight(1f)) {
                 val isWide = maxWidth >= 860.dp
@@ -2597,7 +2738,7 @@ private fun ServerClientWorkbench(
                                 onClick = { selectedTab = 0 },
                                 text = {
                                     val badge = if (receivedPackets.isNotEmpty()) " (${receivedPackets.size})" else ""
-                                    Text("Servidor$badge")
+                                    Text(tr("ui_servidor_c4593caa", badge))
                                 }
                             )
                             Tab(
@@ -2605,7 +2746,7 @@ private fun ServerClientWorkbench(
                                 onClick = { selectedTab = 1 },
                                 text = {
                                     val okMark = if (clientState.isConnectionVerified) " ✓" else ""
-                                    Text("Dispositivos$okMark")
+                                    Text(tr("ui_dispositivos_57121d79", okMark))
                                 }
                             )
                         }
@@ -2686,7 +2827,7 @@ private fun UsbCableScreen(
         modifier = modifier.verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        DeviceConnectionHeader("USB", "Conecta y revisa tus equipos por cable.", InteriorIcon.USB, onBack)
+        DeviceConnectionHeader("USB", tr("ui_conecta_y_revisa_tus_247a9520"), InteriorIcon.USB, onBack)
         UsbConnectionDiagram(
             localDeviceName, localDeviceType, remoteName, remoteType, attached,
             usbState.devices.filter { it.state == "device" && isPhysicalUsbSerial(it.serial) },
@@ -2696,12 +2837,12 @@ private fun UsbCableScreen(
         if (test?.running == true) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Verificando conexión USB…", style = MaterialTheme.typography.labelMedium,
+                Text(tr("ui_verificando_conexion_usb_6e0e8d9c"), style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 LinearProgressIndicator(Modifier.weight(1f))
             }
         } else if (test?.visible == true && test.error != null && test.noticeEligible && !attached) {
-            Text("No se pudo verificar el equipo. Revisa el cable e inténtalo otra vez.",
+            Text(tr("ui_no_se_pudo_verificar_fabee379"),
                 Modifier.padding(horizontal = 6.dp), style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.error)
         }
@@ -2737,12 +2878,12 @@ private fun UsbCableScreen(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "Conexión por Cable USB (ADB)",
+                            text = tr("ui_conexion_por_cable_usb_beaa85cf"),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Este dispositivo no puede crear el túnel USB por sí mismo. Configúralo desde la app de PC (Detectar USB → Túnel PC → Android) y luego prueba aquí con 127.0.0.1:8765.",
+                            text = tr("ui_este_dispositivo_no_puede_917ed94c"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -2751,7 +2892,7 @@ private fun UsbCableScreen(
             }
 
             ConnectionTestModule(
-                targetLabel = "Dirección USB (127.0.0.1:8765)",
+                targetLabel = tr("ui_direccion_usb_3bfd938b"),
                 clientState = clientState,
                 onRunAutoTest = onRunAutoTest,
                 onTargetChange = onTargetChange,
@@ -2779,8 +2920,8 @@ private fun UsbConnectionDiagram(
 ) {
     val colors = MaterialTheme.colorScheme
     val choices = if (detected.isNotEmpty()) detected.distinctBy { it.serial }.mapIndexed { index, device ->
-        UsbMapChoice("device:${device.serial}", device.description.takeIf { it.isNotBlank() } ?: "Equipo USB ${index + 1}", null, device.serial)
-    } else if (connected) listOf(UsbMapChoice("verified", remote?.takeIf { it.isNotBlank() } ?: "Equipo USB", remoteType, null))
+        UsbMapChoice("device:${device.serial}", device.description.takeIf { it.isNotBlank() } ?: tr("ui_equipo_usb_88587f35", index + 1), null, device.serial)
+    } else if (connected) listOf(UsbMapChoice("verified", remote?.takeIf { it.isNotBlank() } ?: tr("ui_equipo_usb_cf3270c4"), remoteType, null))
     else emptyList()
     var selectedKey by remember { mutableStateOf<String?>(null) }
     val selected = choices.firstOrNull { it.key == selectedKey } ?: choices.firstOrNull()
@@ -2788,18 +2929,18 @@ private fun UsbConnectionDiagram(
     Surface(Modifier.fillMaxWidth(), shape = shape, color = colors.surfaceContainerLow,
         border = androidx.compose.foundation.BorderStroke(1.dp, colors.outlineVariant), contentColor = colors.onSurface) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("CONEXIÓN DIRECTA", style = MaterialTheme.typography.labelSmall, color = colors.primary)
-            Text("Equipos por cable", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Text(when (choices.size) { 0 -> "Sin equipos detectados"; 1 -> "1 equipo detectado"; else -> "${choices.size} equipos detectados" },
+            Text(tr("ui_conexion_directa_cf4228f6"), style = MaterialTheme.typography.labelSmall, color = colors.primary)
+            Text(tr("ui_equipos_por_cable_ce0462bd"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(when (choices.size) { 0 -> tr("ui_sin_equipos_detectados_c39a970a"); 1 -> tr("ui_equipo_detectado_eed51a05"); else -> tr("ui_equipos_detectados_b2ab8750", choices.size) },
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             BoxWithConstraints(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
                 .background(colors.secondaryContainer.copy(alpha = .22f))
                 .border(1.dp, colors.outlineVariant, RoundedCornerShape(12.dp))) {
                 val cols = if (maxWidth >= 550.dp) 3 else 2
                 val pulse = if (checking) {
-                    val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "Prueba USB")
+                    val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = tr("ui_prueba_usb_9483e6c2"))
                     transition.animateFloat(0f, 1f, androidx.compose.animation.core.infiniteRepeatable(
-                        tween(700), androidx.compose.animation.core.RepeatMode.Reverse), label = "Pulso USB").value
+                        tween(700), androidx.compose.animation.core.RepeatMode.Reverse), label = tr("ui_pulso_usb_ca958aa3")).value
                 } else 0f
                 Canvas(Modifier.matchParentSize()) {
                     val gap = 12.dp.toPx()
@@ -2814,12 +2955,12 @@ private fun UsbConnectionDiagram(
                             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             DeviceGlyph(localType, Modifier.size(24.dp), colors.onPrimary)
                             Text(local, style = MaterialTheme.typography.labelLarge, maxLines = 2, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                            Text("Equipo local", style = MaterialTheme.typography.labelSmall)
+                            Text(tr("ui_equipo_local_7cf2d425"), style = MaterialTheme.typography.labelSmall)
                         }
                     }
                     if (choices.isEmpty()) {
                         InteriorGlyph(InteriorIcon.USB, Modifier.padding(top = 8.dp).size(23.dp), colors.outline)
-                        Text("Conecta un cable de datos", Modifier.padding(bottom = 6.dp),
+                        Text(tr("ui_conecta_un_cable_de_75b5e375"), Modifier.padding(bottom = 6.dp),
                             style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     } else choices.chunked(cols).forEach { row ->
                         Canvas(Modifier.fillMaxWidth().height(30.dp)) {
@@ -2847,7 +2988,7 @@ private fun UsbConnectionDiagram(
                                         if (choice.deviceType == null) InteriorGlyph(InteriorIcon.CELULAR, Modifier.size(20.dp), tone)
                                         else DeviceGlyph(choice.deviceType, Modifier.size(20.dp), tone)
                                         Text(choice.name, style = MaterialTheme.typography.labelMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                        Text(if (choice.serial == null) "Conexión verificada" else "Detectado por USB",
+                                        Text(if (choice.serial == null) tr("ui_conexion_verificada_370748fe") else tr("ui_detectado_por_usb_78cb45db"),
                                             style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
@@ -2856,16 +2997,16 @@ private fun UsbConnectionDiagram(
                     }
                 }
             }
-            Text(if (choices.isEmpty()) "Conecta el otro equipo antes de probar el enlace."
-                else "Selecciona un equipo del mapa para probar su cable.",
+            Text(if (choices.isEmpty()) tr("ui_conecta_el_otro_equipo_049ae778")
+                else tr("ui_selecciona_un_equipo_del_ea618ba3"),
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             val measured = testResult as? com.cremacloud.ui.DockDeviceTestResult.Measured
             if (measured?.latencyMs != null && !checking) Text(
-                "Enlace medido: ${measured.latencyMs} ms", style = MaterialTheme.typography.labelMedium
+                tr("ui_enlace_medido_ms_880d80ce", measured.latencyMs), style = MaterialTheme.typography.labelMedium
             )
             Button(enabled = !checking, onClick = { selected?.serial?.let(onTestDetected) ?: onTest() },
                 modifier = Modifier.align(Alignment.CenterHorizontally)) {
-                Text(if (checking) "Probando…" else "Probar conexión USB")
+                Text(if (checking) tr("ui_probando_f0842ce3") else tr("ui_probar_conexion_usb_db09a8ec"))
             }
         }
     }
@@ -2896,7 +3037,7 @@ private fun ConnectionTestModule(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = "Pruebas de conexión",
+                text = tr("ui_pruebas_de_conexion_e90f6bd5"),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
@@ -2910,9 +3051,9 @@ private fun ConnectionTestModule(
             )
 
             PrimaryTabRow(selectedTabIndex = mode) {
-                Tab(selected = mode == 0, onClick = { mode = 0 }, text = { Text("Automática") })
+                Tab(selected = mode == 0, onClick = { mode = 0 }, text = { Text(tr("ui_automatica_20ec175d")) })
                 if (showHistory) {
-                    Tab(selected = mode == 1, onClick = { mode = 1 }, text = { Text("Avanzada") })
+                    Tab(selected = mode == 1, onClick = { mode = 1 }, text = { Text(tr("ui_avanzada_134ca9ee")) })
                 }
             }
 
@@ -2922,10 +3063,10 @@ private fun ConnectionTestModule(
                     enabled = !clientState.isSending,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    ActionLabel(ThemeIconKind.CHECK, if (clientState.isSending) "Probando…" else "Probar conexión")
+                    ActionLabel(ThemeIconKind.CHECK, if (clientState.isSending) tr("ui_probando_f0842ce3") else tr("ui_probar_conexion_9567522c"))
                 }
                 Text(
-                    text = "La prueba automática envía 2 pings y paquetes de verificación de 64 B, 4 KB y 64 KB, y verifica la conexión.",
+                    text = tr("ui_la_prueba_automatica_envia_34e3a35c"),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -2933,7 +3074,7 @@ private fun ConnectionTestModule(
                 OutlinedTextField(
                     value = clientState.packetMessage,
                     onValueChange = onMessageChange,
-                    label = { Text("Mensaje del paquete") },
+                    label = { Text(tr("ui_mensaje_del_paquete_fc9de303")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -2943,8 +3084,8 @@ private fun ConnectionTestModule(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Tamaño:", style = MaterialTheme.typography.labelMedium)
-                    listOf(64 to "64 B", 4096 to "4 KB", 65536 to "64 KB").forEach { (bytes, label) ->
+                    Text(tr("ui_tamano_0568cdbf"), style = MaterialTheme.typography.labelMedium)
+                    listOf(64 to tr("ui_b_d1b38b47"), 4096 to tr("ui_kb_ac30cbef"), 65536 to tr("ui_kb_91ab9552")).forEach { (bytes, label) ->
                         FilterChip(
                             selected = clientState.selectedSizeBytes == bytes,
                             onClick = { onSizeSelect(bytes) },
@@ -2962,14 +3103,14 @@ private fun ConnectionTestModule(
                         enabled = !clientState.isSending,
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text(if (clientState.pingPassed) "Ping ✓" else "1. Ping")
+                        Text(if (clientState.pingPassed) tr("ui_ping_f75b61cb") else tr("ui_ping_e4be044c"))
                     }
                     Button(
                         onClick = onSendPacket,
                         enabled = !clientState.isSending,
                         modifier = Modifier.weight(1.4f)
                     ) {
-                        Text(if (clientState.packetPassed) "2. Paquete ✓ (Reenviar)" else "2. Enviar paquete")
+                        Text(if (clientState.packetPassed) tr("ui_paquete_reenviar_95f06327") else tr("ui_enviar_paquete_41e65848"))
                     }
                 }
             }
@@ -2985,9 +3126,9 @@ private fun ConnectionTestModule(
             ) {
                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     val title = if (clientState.isConnectionVerified) {
-                        "✓ Conexión exitosa con ${clientState.verifiedServerLabel ?: "servidor"}"
+                        tr("ui_conexion_exitosa_con_1a62b1e7", clientState.verifiedServerLabel ?: tr("ui_servidor_2a10462a"))
                     } else {
-                        "Verificación local requerida"
+                        tr("ui_verificacion_local_requerida_81db2de1")
                     }
                     Text(
                         text = title,
@@ -3000,7 +3141,7 @@ private fun ConnectionTestModule(
                         }
                     )
                     Text(
-                        text = "Ping: ${if (clientState.pingPassed) "OK ✓" else "Pendiente"} · Paquete SHA-256: ${if (clientState.packetPassed) "OK ✓" else "Pendiente"}",
+                        text = tr("ui_ping_paquete_sha_7875feb7", if (clientState.pingPassed) tr("ui_ok_7ce17ef4") else tr("ui_pendiente_7d63af37"), if (clientState.packetPassed) tr("ui_ok_7ce17ef4") else tr("ui_pendiente_7d63af37")),
                         style = MaterialTheme.typography.bodySmall,
                         color = if (clientState.isConnectionVerified) {
                             MaterialTheme.colorScheme.onTertiaryContainer
@@ -3038,14 +3179,14 @@ private fun ConnectionTestModule(
                 HorizontalDivider()
 
                 Text(
-                    text = "Historial de envíos (${clientState.sentHistory.size})",
+                    text = tr("ui_historial_de_envios_d1e3c426", clientState.sentHistory.size),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold
                 )
 
                 if (clientState.sentHistory.isEmpty()) {
                     Text(
-                        text = "Ejecuta una prueba automática o avanzada para verificar la conexión.",
+                        text = tr("ui_ejecuta_una_prueba_automatica_94adb847"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -3065,7 +3206,7 @@ private fun BackButton(onBack: () -> Unit) {
     val shape = RoundedCornerShape(11.dp)
     Surface(
         onClick = onBack, modifier = Modifier.padding(start = 3.dp).size(42.dp)
-            .semantics { contentDescription = "Volver" },
+            .semantics { contentDescription = tr("ui_volver_84a715a7") },
         shape = shape, color = ink.copy(alpha = .10f), contentColor = ink,
         border = androidx.compose.foundation.BorderStroke(1.dp, ink.copy(alpha = .32f))
     ) {
@@ -3084,17 +3225,17 @@ private fun ShareGlyph(
 }
 
 private fun Screen.notchPage(): NotchPage = when (this) {
-    Screen.MODE_SELECT -> NotchPage("Inicio", "Elige dónde quieres trabajar.")
-    Screen.CLOUD -> NotchPage("Nube", "Copias de seguridad")
-    Screen.GOOGLE_DRIVE -> NotchPage("Google Drive", "Archivos y respaldos")
-    Screen.LOCAL_TRANSPORT -> NotchPage("Conexión de dispositivos", "Conecta tus equipos por red local o por cable.")
-    Screen.LOCAL_USB -> NotchPage("Conexión USB", "Vinculación por cable")
-    Screen.LOCAL_LAN -> NotchPage("Conexión LAN", "Dispositivos en tu red local")
-    Screen.TRANSFER -> NotchPage("Transferencias", "Envía archivos y revisa tu historial.")
-    Screen.CONFIG -> NotchPage("Ajustes", "Preferencias y almacenamiento")
-    Screen.COVERS -> NotchPage("Carátulas", "Catálogo y descargas")
-    Screen.SETTINGS -> NotchPage("Apariencia", "Temas y estilos")
-    Screen.EMULATOR -> NotchPage("Biblioteca", "Tus partidas y cuentas")
+    Screen.MODE_SELECT -> NotchPage(tr("ui_inicio_4f70d8c3"), tr("ui_elige_donde_quieres_trabajar_6d9fd058"))
+    Screen.CLOUD -> NotchPage(tr("ui_nube_236ab8ed"), tr("ui_copias_de_seguridad_085c1bb6"))
+    Screen.GOOGLE_DRIVE -> NotchPage(tr("ui_google_drive_07c2964c"), tr("ui_archivos_y_respaldos_211506d4"))
+    Screen.LOCAL_TRANSPORT -> NotchPage(tr("ui_conexion_de_dispositivos_6a777d41"), tr("ui_conecta_tus_equipos_por_118a1ade"))
+    Screen.LOCAL_USB -> NotchPage(tr("ui_conexion_usb_8bf79360"), tr("ui_vinculacion_por_cable_239c0ba9"))
+    Screen.LOCAL_LAN -> NotchPage(tr("ui_conexion_lan_e08d1d99"), tr("ui_dispositivos_en_tu_red_39c5fd0b"))
+    Screen.TRANSFER -> NotchPage(tr("ui_transferencias_89c62623"), tr("ui_envia_archivos_y_revisa_7bc0126d"))
+    Screen.CONFIG -> NotchPage(tr("ui_ajustes_9751f876"), tr("ui_preferencias_y_almacenamiento_cc403eb2"))
+    Screen.COVERS -> NotchPage(tr("ui_caratulas_b5f86887"), tr("ui_catalogo_y_descargas_c2d8cdb8"))
+    Screen.SETTINGS -> NotchPage(tr("ui_apariencia_4b819e3f"), tr("ui_temas_y_estilos_dc637eb7"))
+    Screen.EMULATOR -> NotchPage(tr("ui_biblioteca_497ac5c1"), tr("ui_tus_partidas_y_cuentas_ea87ee6d"))
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -3102,6 +3243,8 @@ private fun Screen.notchPage(): NotchPage = when (this) {
 private fun TransferScreen(
     modifier: Modifier = Modifier,
     centeredEmpty: Boolean = false,
+    controlledTransfers: List<ControlledTransfer> = emptyList(),
+    onTransferControl: (String,TransferControlAction) -> Unit = { _, _ -> },
     clientState: ClientUiState,
     history: List<TransferredFileRecord>,
     hiddenHistory: Set<String>,
@@ -3119,16 +3262,20 @@ private fun TransferScreen(
     onDeleteFile: (TransferredFileRecord) -> Unit,
     onOpenEmulator: () -> Unit,
     onOpenConnections: () -> Unit,
+    onOpenLocalFiles:()->Unit, onOpenErrors:()->Unit,errorCount:Int,
     advancedMode: Boolean
 ) {
     val direct = clientState.canTransferFiles
     val canShare = serverRunning && hostPeer != null
     val remoteType = if (direct) clientState.remoteDeviceType else hostPeer?.peerDeviceType
     val remoteName = if (direct) clientState.verifiedServerLabel else hostPeer?.let { it.peerDeviceType.displayName(it.peerName) }
-    var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Recibidos") }
+    var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
+    var newestFirst by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
+    var viewer by remember { mutableStateOf<Pair<List<WorkspaceFileEntry>,Int>?>(null) }
     var kind by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(TransferFilter.ALL) }
     var technical by remember { mutableStateOf(false) }
     var opened by remember { mutableStateOf<ReceivedBackup?>(null) }
+    var accountImport by remember { mutableStateOf<com.cremacloud.core.AccountBackupSummary?>(null) }
     var delete by remember { mutableStateOf<ReceivedBackup?>(null) }
     val received = history.filter {
         it.direction == TransferDirection.RECEIVED_FROM_CLIENT || it.direction == TransferDirection.DOWNLOADED_FROM_SERVER
@@ -3143,20 +3290,21 @@ private fun TransferScreen(
     val receivedItems = (
         received.filterNot { it.id in hiddenHistory || it.sha256.lowercase() in backupIds }.map { ReceivedHistoryItem.File(it) } +
         backups.filterNot { "backup:${it.id}" in hiddenHistory }.map { ReceivedHistoryItem.Backup(it, accountsByBackup[it.id]) }
-    ).sortedByDescending { it.timestamp }
+    ).let { if(newestFirst) it.sortedByDescending { row->row.timestamp } else it.sortedBy { row->row.timestamp } }
     val delivered = history.filter {
         it.id !in hiddenHistory && (it.direction == TransferDirection.SENT_TO_SERVER || it.direction == TransferDirection.STAGED_ON_SERVER)
-    }.sortedByDescending { it.timestamp }
+    }.let { if(newestFirst) it.sortedByDescending { row->row.timestamp } else it.sortedBy { row->row.timestamp } }
     val dismissed = remember(clientState.targetAddress) { mutableStateListOf<String>() }
     val pending = if (direct) clientState.serverOutbox.filter { item ->
-        item.id !in dismissed && received.none { it.id == item.id }
+        item.id !in dismissed && received.none { it.id == item.id } &&
+            controlledTransfers.none { it.download && it.sourceId == item.id }
     } else emptyList()
     val colors = MaterialTheme.colorScheme
     val canSend = direct || canShare
     val accent = remoteType?.let { deviceAccent(it) } ?: colors.primary
     val listState = rememberLazyListState()
-    val tabNames = listOf("Recibidos", "Enviados", "Pendientes")
-    val counts = listOf(receivedItems.size, delivered.size, pending.size)
+    val tabNames = listOf(tr("ui_recibidos_79e752e3"), tr("ui_enviados_e370be5f"), tr("ui_pendientes_eaf186d9"))
+    val counts = listOf(receivedItems.size, delivered.size, pending.size + controlledTransfers.size)
     val tabIcons = listOf(InteriorIcon.RECIBIDOS, InteriorIcon.ENVIADOS, InteriorIcon.TRANSFERENCIAS)
     LazyColumn(modifier, state = listState, contentPadding = PaddingValues(bottom = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -3173,10 +3321,10 @@ private fun TransferScreen(
                                 workspaceReadableInk(accent, colors.secondaryContainer))
                         }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(remoteName ?: if (serverRunning) "Esperando otro equipo" else "Sin equipo conectado",
+                            Text(remoteName ?: if (serverRunning) tr("ui_esperando_otro_equipo_c4face37") else tr("ui_sin_equipo_conectado_e7c2e329"),
                                 style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text(if (canSend) "Puedes enviar archivos desde este equipo."
-                                else "El historial y los archivos recibidos siguen disponibles.",
+                            Text(if (canSend) tr("ui_puedes_enviar_archivos_desde_510c1942")
+                                else tr("ui_el_historial_y_los_d55af4ce"),
                                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                         }
                         if (canSend) CollectionLabel(if (isUsbConnectionTarget(clientState.targetAddress) ||
@@ -3185,20 +3333,30 @@ private fun TransferScreen(
                     if (canSend) FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                         Button(
                             onClick = if (direct) onPickAndUploadFile else onShareFileForClients,
-                            enabled = !clientState.isTransferringFile
+                            enabled = direct || !clientState.isTransferringFile
                         ) {
                             ShareGlyph(Modifier.size(16.dp), LocalContentColor.current)
                             Spacer(Modifier.width(7.dp))
-                            Text(if (direct) "Enviar archivo" else "Compartir archivo")
+                            Text(if (direct) tr("ui_enviar_archivo_f1f2dc37") else tr("ui_compartir_archivo_d12908bd"))
                         }
                         if (direct) OutlinedButton(onClick = onRefreshOutbox, enabled = !clientState.isTransferringFile) {
-                            Text("Actualizar")
+                            Text(tr("ui_actualizar_c725f8bf"))
                         }
                     } else OutlinedButton(onClick = onOpenConnections) {
                         InteriorGlyph(InteriorIcon.LAN, Modifier.size(16.dp), LocalContentColor.current)
-                        Text("Abrir Conexiones", Modifier.padding(start = 6.dp))
+                        Text(tr("ui_abrir_conexiones_d62b4f7c"), Modifier.padding(start = 6.dp))
                     }
-                    if (clientState.isTransferringFile) LinearProgressIndicator(
+                    FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        OutlinedButton(onClick=onOpenLocalFiles){
+                            InteriorGlyph(InteriorIcon.ARCHIVOS,Modifier.size(18.dp),LocalContentColor.current)
+                            Spacer(Modifier.width(5.dp));Text(tr("workspace_files_title"))
+                        }
+                        OutlinedButton(onClick=onOpenErrors){
+                            InteriorGlyph(InteriorIcon.AVISOS,Modifier.size(18.dp),LocalContentColor.current)
+                            Spacer(Modifier.width(5.dp));Text(tr("history_errors",errorCount))
+                        }
+                    }
+                    if (clientState.isTransferringFile && controlledTransfers.none { it.active }) LinearProgressIndicator(
                         progress = { clientState.transferProgress }, modifier = Modifier.fillMaxWidth())
                     clientState.transferBanner?.let {
                         Text(it, style = MaterialTheme.typography.bodySmall, color = colors.primary)
@@ -3206,15 +3364,36 @@ private fun TransferScreen(
                 }
             }
         }
+        if (direct && clientState.peerRecentActivity.isNotEmpty()) {
+            item(key = "peer-recent") {
+                Surface(color=colors.surface, shape=RoundedCornerShape(18.dp),
+                    border=androidx.compose.foundation.BorderStroke(1.dp, colors.outlineVariant),
+                    modifier=Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                        Text(tr("core_peer_recent_activity"), style=MaterialTheme.typography.titleSmall, fontWeight=FontWeight.Bold)
+                        clientState.peerRecentActivity.forEach { entry ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically) {
+                                Text(entry.name,modifier=Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium)
+                                val label = when(entry.state) {
+                                    "received" -> tr("core_peer_received")
+                                    "delivered" -> tr("core_peer_delivered")
+                                    else -> tr("core_peer_pending", ((entry.bytes.coerceAtLeast(0) * 100 / entry.total.coerceAtLeast(1)).coerceIn(0,100)).toInt())
+                                }
+                                Text(label, style=MaterialTheme.typography.bodySmall, color=colors.primary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
         item(key = "transfer-tabs") {
-            CollectionTabs(tabNames.zip(tabIcons), tabNames.indexOf(tab).coerceAtLeast(0), counts) {
-                tab = tabNames[it]
+            CollectionTabs(tabNames.zip(tabIcons), tab.coerceIn(0,tabNames.lastIndex), counts) {
+                tab = it
             }
         }
 
-        when (tab) {
-            "Recibidos" -> {
-                item(key = "receive-filters") {
+        if(tab!=2) {
+                item(key = "history-filters") {
                     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                         TransferFilter.entries.forEach { filter ->
@@ -3224,9 +3403,13 @@ private fun TransferScreen(
                                     InteriorGlyph(icon, Modifier.size(16.dp), LocalContentColor.current)
                                 } })
                         }
-                        OutlinedButton(enabled = !driveConnection.busy, onClick = driveConnection::importBackup) { Text("Importar ZIP") }
+                        FilterChip(selected=newestFirst,onClick={newestFirst=!newestFirst},label={Text(tr(if(newestFirst)"history_newest" else "history_oldest"))})
+                        if(tab==0) OutlinedButton(enabled = !driveConnection.busy, onClick = driveConnection::importBackup) { Text(tr("ui_importar_zip_1c5d938b")) }
                     }
                 }
+        }
+        when(tab){
+            0 -> {
                 if (driveConnection.busy) {
                     item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                 }
@@ -3242,8 +3425,8 @@ private fun TransferScreen(
                 val visible = receivedItems.filter { kind == TransferFilter.ALL || it.category == kind }
                 if (visible.isEmpty()) {
                     item(key = "transfer-empty") {
-                        if (centeredEmpty) CenteredTransferEmpty(listState, "Sin archivos recibidos", "Los archivos de esta categoría aparecerán aquí.")
-                        else com.cremacloud.ui.EmptyState("Sin archivos recibidos", "Los archivos de esta categoría aparecerán aquí.")
+                        if (centeredEmpty) CenteredTransferEmpty(listState, tr("ui_sin_archivos_recibidos_4dfc0ac4"), tr("ui_los_archivos_de_esta_2563d76e"))
+                        else com.cremacloud.ui.EmptyState(tr("ui_sin_archivos_recibidos_4dfc0ac4"), tr("ui_los_archivos_de_esta_2563d76e"))
                     }
                 }
                 items(visible, key = { it.id }) { item ->
@@ -3251,7 +3434,8 @@ private fun TransferScreen(
                         is ReceivedHistoryItem.File -> TransferredFileCard(
                             item.record, showTechnical = advancedMode,
                             onRemoveFromHistory = { onRemoveFromHistory(item.id) },
-                            onDeleteFile = { onDeleteFile(item.record) }
+                            onDeleteFile = { onDeleteFile(item.record) },
+                            onOpenMedia = mediaCarousel(visible.mapNotNull { row -> (row as? ReceivedHistoryItem.File)?.record?.asWorkspaceFile() },item.record.asWorkspaceFile())?.let { carousel -> { viewer=carousel } }
                         )
                         is ReceivedHistoryItem.Backup -> {
                             val account = item.account
@@ -3259,7 +3443,7 @@ private fun TransferScreen(
                                 ReceivedAccountCard(
                                     backup = item.backup,
                                     account = account,
-                                    onOpenEmulator = onOpenEmulator,
+                                    onOpenEmulator = { accountImport=account },
                                     onHide = { onRemoveFromHistory(item.id) },
                                     onDelete = { delete = item.backup }
                                 )
@@ -3274,31 +3458,37 @@ private fun TransferScreen(
                     }
                 }
             }
-            "Enviados" -> {
-                if (delivered.isEmpty()) {
+            1 -> {
+                val visibleDelivered=delivered.filter { kind==TransferFilter.ALL||transferCategory(it.storageCategory)==kind }
+                if (visibleDelivered.isEmpty()) {
                     item(key = "transfer-empty") {
-                        if (centeredEmpty) CenteredTransferEmpty(listState, "Sin archivos enviados", "Aquí aparecerán tus envíos.")
-                        else com.cremacloud.ui.EmptyState("Sin archivos enviados", "Aquí aparecerán tus envíos.")
+                        if (centeredEmpty) CenteredTransferEmpty(listState, tr("ui_sin_archivos_enviados_cdbbac07"), tr("ui_aqui_apareceran_tus_envios_feaca6a7"))
+                        else com.cremacloud.ui.EmptyState(tr("ui_sin_archivos_enviados_cdbbac07"), tr("ui_aqui_apareceran_tus_envios_feaca6a7"))
                     }
                 }
-                items(delivered, key = { it.id }) { record ->
+                items(visibleDelivered, key = { it.id }) { record ->
                     TransferredFileCard(
                         record, showTechnical = advancedMode,
-                        onRemoveFromHistory = { onRemoveFromHistory(record.id) }
+                        onRemoveFromHistory = { onRemoveFromHistory(record.id) },
+                        onOpenMedia=mediaCarousel(visibleDelivered.map{it.asWorkspaceFile()},record.asWorkspaceFile())?.let{ carousel->{viewer=carousel} }
                     )
                 }
             }
             else -> {
-                if (pending.isEmpty()) {
+                items(controlledTransfers,key={ "controlled:${it.id}" }) { transfer ->
+                    ControlledTransferCard(transfer,onTransferControl)
+                }
+                if (pending.isEmpty() && controlledTransfers.isEmpty()) {
                     item(key = "transfer-empty") {
-                        if (centeredEmpty) CenteredTransferEmpty(listState, "Sin archivos pendientes", "Los archivos que puedas recibir aparecerán aquí.")
-                        else com.cremacloud.ui.EmptyState("Sin archivos pendientes", "Los archivos que puedas recibir aparecerán aquí.")
+                        if (centeredEmpty) CenteredTransferEmpty(listState, tr("ui_sin_archivos_pendientes_03b16bad"), tr("ui_los_archivos_que_puedas_2b42be93"))
+                        else com.cremacloud.ui.EmptyState(tr("ui_sin_archivos_pendientes_03b16bad"), tr("ui_los_archivos_que_puedas_2b42be93"))
                     }
                 }
                 items(pending, key = { it.id }) { item ->
                     OutboxPendingRow(
                         item = item,
                         onDownload = onDownloadOutbox,
+                        origin = remoteName?.let { com.cremacloud.ui.hideLanAddresses(it) },
                         onReject = { dismissed.add(item.id) }
                     )
                 }
@@ -3320,12 +3510,12 @@ private fun TransferScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                "Diagnóstico técnico de red",
+                                tr("ui_diagnostico_tecnico_de_red_52056f4b"),
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold
                             )
                             TextButton(onClick = { technical = !technical }) {
-                                Text(if (technical) "Ocultar" else "Ver (${clientState.sentHistory.size})")
+                                Text(if (technical) tr("ui_ocultar_4f58415a") else tr("ui_ver_ec9ca213", clientState.sentHistory.size))
                             }
                         }
                         if (technical) {
@@ -3338,16 +3528,20 @@ private fun TransferScreen(
             }
         }
     }
+    viewer?.let{ WorkspaceMediaViewer(it.first,it.second){viewer=null} }
+    accountImport?.let { account ->
+        com.cremacloud.ui.DirectAccountImportDialog(account,onClose={accountImport=null},onOpenLibrary=onOpenEmulator)
+    }
     opened?.let { BackupDetails(driveConnection, it, deviceName, onSendBackup) { opened = null } }
     delete?.let { backup ->
         AlertDialog(
             onDismissRequest = { delete = null },
-            title = { Text("¿Eliminar esta copia local?") },
+            title = { Text(tr("ui_eliminar_esta_copia_local_501a5813")) },
             text = { Text(backup.name) },
             confirmButton = {
-                TextButton(onClick = { delete = null; driveConnection.deleteBackup(backup) }) { Text("Eliminar") }
+                TextButton(onClick = { delete = null; driveConnection.deleteBackup(backup) }) { Text(tr("ui_eliminar_54e140f9")) }
             },
-            dismissButton = { TextButton(onClick = { delete = null }) { Text("Cancelar") } }
+            dismissButton = { TextButton(onClick = { delete = null }) { Text(tr("ui_cancelar_c111e0ab")) } }
         )
     }
 }
@@ -3374,9 +3568,11 @@ private sealed interface ReceivedHistoryItem {
 private fun OutboxPendingRow(
     item: OutboxFileSummary,
     onDownload: (OutboxFileSummary) -> Unit,
+    origin:String? = null,
     onReject: () -> Unit = {}
 ) {
     val colors = MaterialTheme.colorScheme
+    val recoverable=item.confirmedBytes in 1 until item.sizeBytes
     Surface(color = colors.surface, shape = RoundedCornerShape(14.dp),
         border = androidx.compose.foundation.BorderStroke(1.dp, colors.outlineVariant), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3388,13 +3584,23 @@ private fun OutboxPendingRow(
                     Text(item.filename, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     Text(formatByteSize(item.sizeBytes), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 }
-                CollectionLabel("Por aceptar")
+                CollectionLabel(tr(if(recoverable)"transfer_download_interrupted" else "ui_por_aceptar_bcde01f9"))
+            }
+            if(recoverable) {
+                origin?.let { Text("${tr("ui_origen_0285f6d3")}: $it",
+                    style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant) }
+                LinearProgressIndicator(progress={item.confirmedBytes.toFloat()/item.sizeBytes},modifier=Modifier.fillMaxWidth())
+                Text(tr("transfer_download_verified_missing",formatByteSize(item.confirmedBytes),
+                    formatByteSize(item.sizeBytes-item.confirmedBytes)),style=MaterialTheme.typography.bodySmall,
+                    color=colors.onSurfaceVariant)
             }
             HorizontalDivider(color = colors.outlineVariant.copy(alpha = .65f))
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Button(onClick = { onDownload(item); onReject() }) { Text("Aceptar y descargar") }
-                TextButton(onClick = onReject) { Text("Rechazar", color = colors.error) }
+                Button(onClick = { onDownload(item) }) {
+                    Text(tr(if(recoverable)"transfer_download_continue" else "ui_aceptar_y_descargar_838acc68"))
+                }
+                TextButton(onClick = onReject) { Text(tr("ui_rechazar_2b004c12"), color = colors.error) }
             }
         }
     }
@@ -3413,17 +3619,17 @@ private fun TestShareDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Cerrar") }
+            TextButton(onClick = onDismiss) { Text(tr("ui_cerrar_4b0816bb")) }
         },
         dismissButton = {},
-        title = { Text("Enviar y recibir") },
+        title = { Text(tr("ui_enviar_y_recibir_fca86f81")) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Destino",
+                    text = tr("ui_destino_bd2fd927"),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )
@@ -3439,18 +3645,18 @@ private fun TestShareDialog(
                     Column(modifier = Modifier.padding(10.dp)) {
                         Text(
                             text = if (isUsbTarget) {
-                                "Cable USB · ${clientState.targetAddress}"
+                                tr("ui_cable_usb_02fa2b02", clientState.targetAddress)
                             } else {
-                                "LAN · ${clientState.targetAddress}"
+                                tr("ui_lan_7e35e4f7", clientState.targetAddress)
                             },
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
                             text = when {
-                                clientState.canTransferFiles -> "✓ Listo para enviar/recibir"
-                                clientState.isConnectionVerified -> "⏳ Esperando verificación mutua…"
-                                else -> "Primero pasa la prueba de conexión."
+                                clientState.canTransferFiles -> tr("ui_listo_para_enviar_recibir_e05d1cb8")
+                                clientState.isConnectionVerified -> tr("ui_esperando_verificacion_mutua_63887f26")
+                                else -> tr("ui_primero_pasa_la_prueba_e065856e")
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -3459,7 +3665,7 @@ private fun TestShareDialog(
                 }
                 if (clientState.discoveredServers.isNotEmpty()) {
                     Text(
-                        text = "Otras opciones descubiertas (LAN)",
+                        text = tr("ui_otras_opciones_descubiertas_lan_62725a08"),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -3528,7 +3734,7 @@ private fun UsbTunnelCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Conexión por Cable USB (ADB)",
+                        text = tr("ui_conexion_por_cable_usb_beaa85cf"),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
                     )
@@ -3539,7 +3745,7 @@ private fun UsbTunnelCard(
                     )
                 }
                 OutlinedButton(onClick = onReconnect, enabled = !usbState.isBusy) {
-                    Text(if (usbState.isBusy) "Buscando..." else "Reconectar USB")
+                    Text(if (usbState.isBusy) "Buscando..." else tr("ui_reconectar_usb_ec890f6c"))
                 }
             }
 
@@ -3550,7 +3756,7 @@ private fun UsbTunnelCard(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "✓ USB listo — dispositivo autorizado detectado.",
+                        text = tr("ui_usb_listo_dispositivo_autorizado_b244a2b2"),
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onTertiaryContainer,
@@ -3574,17 +3780,17 @@ private fun UsbTunnelCard(
                         onClick = { onSetupAndroidToPc(dev.serial) },
                         enabled = isAuthorized && !usbState.isBusy
                     ) {
-                        Text("Túnel Android → PC")
+                        Text(tr("ui_tunel_android_pc_efe9aa52"))
                     }
                     OutlinedButton(
                         onClick = { onSetupPcToAndroid(dev.serial) },
                         enabled = isAuthorized && !usbState.isBusy
                     ) {
-                        Text("Túnel PC → Android")
+                        Text(tr("ui_tunel_pc_android_c379ac26"))
                     }
                     if (usbState.activeReversePort != null || usbState.activeForwardLocalPort != null) {
                         TextButton(onClick = { onClearTunnels(dev.serial) }, enabled = !usbState.isBusy) {
-                            Text("Cerrar túnel")
+                            Text(tr("ui_cerrar_tunel_0476b471"))
                         }
                     }
                 }
@@ -3619,7 +3825,7 @@ private fun ServerPanel(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = "Modo Servidor Local",
+                text = tr("ui_modo_servidor_local_8a0b67ad"),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
@@ -3639,10 +3845,10 @@ private fun ServerPanel(
                     modifier = Modifier.weight(1f)
                 ) {
                     ActionLabel(if (serverState.isRunning) ThemeIconKind.STOP else ThemeIconKind.PLAY,
-                        if (serverState.isRunning) "Detener servidor" else "Iniciar servidor")
+                        if (serverState.isRunning) tr("ui_detener_servidor_db00b7d1") else tr("ui_iniciar_servidor_31babc63"))
                 }
                 OutlinedButton(onClick = onRefreshIps) {
-                    Text("Actualizar IP")
+                    Text(tr("ui_actualizar_ip_7237ee26"))
                 }
             }
 
@@ -3654,7 +3860,7 @@ private fun ServerPanel(
                 OutlinedTextField(
                     value = deviceName,
                     onValueChange = onDeviceNameChange,
-                    label = { Text("Nombre del dispositivo") },
+                    label = { Text(tr("ui_nombre_del_dispositivo_274d50f9")) },
                     singleLine = true,
                     enabled = !serverState.isRunning,
                     modifier = Modifier.weight(1f)
@@ -3662,7 +3868,7 @@ private fun ServerPanel(
                 OutlinedTextField(
                     value = portInput,
                     onValueChange = onPortChange,
-                    label = { Text("Puerto") },
+                    label = { Text(tr("ui_puerto_095508ba")) },
                     singleLine = true,
                     enabled = !serverState.isRunning,
                     modifier = Modifier.width(104.dp)
@@ -3693,7 +3899,7 @@ private fun ServerPanel(
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             if (serverState.localAddresses.isEmpty()) {
                                 Text(
-                                    text = "Sin IP LAN (puedes conectar por USB con 127.0.0.1:${serverState.port})",
+                                    text = tr("ui_sin_ip_lan_puedes_1aa268f5", serverState.port),
                                     style = MaterialTheme.typography.bodySmall
                                 )
                             } else {
@@ -3720,14 +3926,14 @@ private fun ServerPanel(
                 ) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = "Conexión exitosa — Preparado para imágenes y archivos",
+                            text = tr("ui_conexion_exitosa_preparado_para_d646fd10"),
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onTertiaryContainer
                         )
                         readyPeers.forEach { peer ->
                             Text(
-                                text = "✓ ${peer.peerName} (${peer.peerDeviceType.labelEs} · ${peer.peerIp}) pasó Ping + Paquete",
+                                text = tr("ui_paso_ping_paquete_0047168b", peer.peerName, peer.peerDeviceType.labelEs, peer.peerIp),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onTertiaryContainer
                             )
@@ -3744,20 +3950,20 @@ private fun ServerPanel(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Paquetes de prueba recibidos (${receivedPackets.size})",
+                    text = tr("ui_paquetes_de_prueba_recibidos_174d94ad", receivedPackets.size),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold
                 )
                 if (receivedPackets.isNotEmpty()) {
                     TextButton(onClick = onClearPackets) {
-                        Text("Limpiar todo")
+                        Text(tr("ui_limpiar_todo_c8fa7375"))
                     }
                 }
             }
 
             if (receivedPackets.isEmpty()) {
                 Text(
-                    text = "Aún no llegan paquetes de prueba.",
+                    text = tr("ui_aun_no_llegan_paquetes_4f79ec37"),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -3785,7 +3991,7 @@ private fun ReceivedPacketCard(pkt: ReceivedTestPacket) {
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = if (pkt.sha256Valid) "SHA-256 OK" else "SHA-256 ERROR",
+                    text = if (pkt.sha256Valid) tr("ui_sha_ok_7b29a42e") else tr("ui_sha_error_d206ff8c"),
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
                     color = if (pkt.sha256Valid) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error
@@ -3793,7 +3999,7 @@ private fun ReceivedPacketCard(pkt: ReceivedTestPacket) {
             }
             Text(text = pkt.message, style = MaterialTheme.typography.bodyMedium)
             Text(
-                text = "IP: ${pkt.senderAddress} · ${pkt.payloadSizeBytes} B · ${pkt.receivedAt}",
+                text = tr("ui_ip_b_68626ed3", pkt.senderAddress, pkt.payloadSizeBytes, pkt.receivedAt),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -3831,12 +4037,12 @@ private fun ClientPanel(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             LanDevices(clientState, onDiscover, onSelectDiscovered) {
-                TextButton(onClick = { manual = true }) { Text("Conectar por IP") }
+                TextButton(onClick = { manual = true }) { Text(tr("ui_conectar_por_ip_f083c823")) }
             }
             ConnectionGuideCard(TransportKind.LAN)
 
             ConnectionTestModule(
-                targetLabel = "IP:Puerto del servidor",
+                targetLabel = tr("ui_ip_puerto_del_servidor_1961161c"),
                 clientState = clientState,
                 onRunAutoTest = onRunAutoTest,
                 onTargetChange = onTargetChange,
@@ -3877,7 +4083,7 @@ private fun SentPacketCard(item: SentPacketRecord) {
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = if (item.success) "${item.roundTripMs} ms" else "FALLÓ",
+                    text = if (item.success) "${item.roundTripMs} ms" else tr("ui_fallo_7b57229d"),
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
                     color = if (item.success) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error
@@ -3885,7 +4091,7 @@ private fun SentPacketCard(item: SentPacketRecord) {
             }
             Text(text = item.message, style = MaterialTheme.typography.bodyMedium)
             Text(
-                text = "${item.summary} · ${item.payloadSizeBytes} B · ${item.sha256}",
+                text = tr("ui_b_45d54dca", item.summary, item.payloadSizeBytes, item.sha256),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

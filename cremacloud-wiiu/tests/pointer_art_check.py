@@ -7,8 +7,8 @@ ui=(root/'ui.c').read_text(encoding='utf-8')
 cmake=(root/'CMakeLists.txt').read_text(encoding='utf-8')
 assert 'wiimote-original.png' in ui and 'load_private_hand(sd_mount)' in ui
 assert 'png_image_begin_read_from_stdio' in ui and 'finish_private_hand(&image,1)' in ui
-assert 'pointer_art_tint(private_hand_rgba+' in ui and 'hand_pixel(wii_hand_mask' in ui
-assert 'pointer_palm_offset' in ui and 'a->x+ox,a->y+oy,b->x+ox,b->y+oy,opacity' in ui
+assert 'pointer_art_tint(private_hand_rgba+' in ui and 'pointer_art_tint(cc_point_rgba+' in ui
+assert 'pointer_palm_offset' in ui and 'a->x+ax,a->y+ay,b->x+bx,b->y+by,cc_music_input_alpha(opacity,trail_live)' in ui
 assert 'dark_mode && control_prefs.pointer_light' in ui and 'hold_progress_segments(age' in ui
 assert 'CREAM_LOCAL_WII_POINTER "" CACHE FILEPATH' in cmake
 assert 'input_effect_card' in ui and 'draw_input_hand_preview' in ui
@@ -41,7 +41,20 @@ int main(void)
     assert(mapped>>24>((mapped>>8)&255));assert((mapped&255)==255);
     const uint8_t invisible[]={8,33,190,0};
     assert(!pointer_art_tint(invisible,0xa26840ff));
-    puts("Private cursor bounds, inferred tip and neutral-preserving chroma tint passed.");
+    uint8_t original[12*12*4]={0},derived[36*36*4];
+    for(unsigned y=2;y<10;y++)for(unsigned x=3;x<9;x++){
+        uint8_t *p=original+4*(y*12+x);
+        p[0]=(uint8_t)(x*20);p[1]=(uint8_t)(y*16);p[2]=210;p[3]=(x==3||x==8)?140:255;
+    }
+    PointerArtBounds crop={0,0,12,12,5,2};
+    assert(pointer_art_upscale(original,12,crop,3,derived));
+    for(unsigned y=0;y<12;y++)for(unsigned x=0;x<12;x++){
+        const uint8_t *a=original+4*(y*12+x),*b=derived+4*((3*y+1)*36+3*x+1);
+        assert(a[3]==b[3]&&(!a[3]||!memcmp(a,b,4)));
+    }
+    for(unsigned y=0;y<3;y++)for(unsigned x=0;x<36;x++)assert(!derived[4*(y*36+x)+3]);
+    assert(!pointer_art_upscale(original,12,crop,0,derived));
+    puts("Private cursor bounds, inferred tip, neutral tint and exact center-preserving premultiplied upscaling passed.");
 }
 """
 with tempfile.TemporaryDirectory() as d:

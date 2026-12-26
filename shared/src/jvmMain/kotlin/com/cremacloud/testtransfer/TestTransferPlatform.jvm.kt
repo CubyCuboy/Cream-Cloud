@@ -1,5 +1,6 @@
 package com.cremacloud.testtransfer
 
+import com.cremacloud.core.tr
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import com.cremacloud.core.LocalServerEngine
@@ -22,7 +23,7 @@ actual suspend fun pickLocalTestFile(): PickedTestFile? = withContext(Dispatcher
     val selectedFile = suspendCancellableCoroutine<File?> { cont ->
         SwingUtilities.invokeLater {
             try {
-                val dialog = FileDialog(null as Frame?, "Elegir imagen o archivo de prueba", FileDialog.LOAD)
+                val dialog = FileDialog(null as Frame?, tr("desktop_test_file_choose"), FileDialog.LOAD)
                 dialog.isVisible = true
                 val dir = dialog.directory
                 val file = dialog.file
@@ -102,14 +103,14 @@ actual fun scanExistingTransferFiles(directoryOrHint: String): List<TransferredF
                     id = "scan-file-${f.absolutePath.hashCode()}",
                     filename = safe,
                     mimeType = TestTransferServerStore.guessMimeType(safe),
-                    sizeBytes = f.length().toInt().coerceAtMost(Int.MAX_VALUE),
+                    sizeBytes = f.length().coerceIn(0,Int.MAX_VALUE.toLong()).toInt(),
                     sha256 = "",
                     sha256Valid = false,
                     direction = TransferDirection.DOWNLOADED_FROM_SERVER,
                     peerName = if (dir.name == "Drive") "Google Drive" else "local",
                     transport = PeerTransport.DRIVE.takeIf { dir.name == "Drive" },
                     savedPath = f.absolutePath,
-                    storageCategory = f.parentFile?.name?.takeIf { it == MULTIMEDIA_FOLDER || it == SAVES_FOLDER },
+                    storageCategory = if (f.parentFile?.parentFile?.name=="Debug") "Debug/${f.parentFile.name}" else f.parentFile?.name?.takeIf { it == MULTIMEDIA_FOLDER || it == SAVES_FOLDER },
                     previewBytes = null,
                     timestamp = java.time.Instant.ofEpochMilli(f.lastModified()).toString()
                 )

@@ -20,8 +20,8 @@ private fun ensureDataFolder(): File {
         val created = dir.mkdirs()
         if (!created) {
             showDesktopNotification(
-                "Error",
-                "No se pudo crear la carpeta de datos: ${dir.absolutePath}",
+                tr("desktop_error"),
+                tr("desktop_data_folder", dir.absolutePath),
                 null
             )
         }
@@ -199,7 +199,7 @@ actual fun pickStorageFolderForApp(onResult: (ok: Boolean, label: String?) -> Un
     try {
         val chooser = javax.swing.JFileChooser().apply {
             fileSelectionMode = javax.swing.JFileChooser.DIRECTORIES_ONLY
-            dialogTitle = "Selecciona carpeta de almacenamiento para CremaCloud"
+            dialogTitle = tr("desktop_storage_select")
         }
         val result = chooser.showOpenDialog(null)
         if (result == javax.swing.JFileChooser.APPROVE_OPTION) {
@@ -244,10 +244,10 @@ internal actual suspend fun prepareFirstRunStorage(): String =
     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val root = File(checkNotNull(firstRunStoragePath()))
         fun ensure(dir: File) = check(dir.isDirectory || dir.mkdirs() || dir.isDirectory) {
-            "No se pudo preparar la carpeta ${dir.name}."
+            tr("desktop_storage_prepare", dir.name)
         }
         ensure(root)
-        listOf("Recibidos", "Enviados", "Saves", "Cuentas", "Multimedia").forEach { ensure(root.resolve(it)) }
+        listOf("Recibidos", "Enviados", "Saves", "Cuentas", "Multimedia", "Debug").forEach { ensure(root.resolve(it)) }
         File(ensureDataFolder(), CONFIGURED_FOLDER_FILE).writeText(root.absolutePath)
         root.absolutePath
     }

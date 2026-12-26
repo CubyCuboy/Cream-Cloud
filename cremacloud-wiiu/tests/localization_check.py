@@ -12,7 +12,8 @@ for line in lines[1:]:
 pairs=[(k,v) for _,_,k,v in entries]
 assert len({name for name,_,_,_ in entries})==len(entries)
 ids=[number for _,number,_,_ in entries]
-assert len(set(ids))==len(ids) and all(0 < number < 1700 for number in ids)
+limit=int(re.search(r"CC_TX_COUNT\s*=\s*(\d+)", (root / "localization.h").read_text(encoding="utf-8")).group(1))
+assert len(set(ids))==len(ids) and all(0 < number < limit for number in ids)
 keys=[k for k,v in pairs]
 assert keys==sorted(set(keys),key=lambda k:k.encode("utf8"))
 fmt=re.compile(r'%(?:[%]|(?:\d+\$)?[-+#0 ]*\d*(?:\.\*|\.\d+)?(?:hh|ll|h|l|z|t|j|L)?[diuoxXfFeEgGaAcspn]|[dmYHM])')
@@ -93,7 +94,7 @@ ui=(root/'ui.c').read_text(encoding='utf8')
 main=(root/'main.c').read_text(encoding='utf8')
 assert 'cc_language_init(sd ? WHBGetSdCardMountPath() : NULL);' in main
 assert 'index==UI_LANGUAGE_SETTINGS_TILE' in main and 'cc_language_set(mode)' in main
-assert 'proto_settings_order[i+top*2]' in ui and 'CC_TX_LANGUAGE_0502' in ui and 'cc_language_caption()' in ui
+assert 'const unsigned id=proto_settings_order[i]' in ui and 'CC_TX_ROOT_NETWORK_DATA' in ui and 'CC_TX_LANGUAGE_0502' in ui and 'cc_language_caption()' in ui
 assert 'shortcut_icon(text)' in ui and 'shortcut_state_resolved(rect,cc_source(id),cc_text(id),focused)' in ui
 for file in ("ui.c","main.c","update.c"):
     source=(root/file).read_text(encoding="utf8")
@@ -102,5 +103,5 @@ assert 'static const CcTextId about_lines[]' in ui and 'CcTextId kind,text' in u
 assert 'CcTextId name;' in (root/'appearance_theme.h').read_text(encoding='utf8')
 assert 'CcTextId music_picker_kind_text' in (root/'music_picker.h').read_text(encoding='utf8')
 assert 'strcmp(link->status,"Desconectado")' in ui
-assert 'label(244,423,565,2,muted,cc_text(' in ui
+assert 'CC_TX_CREDIT_PAGES' in ui and 'contains(about_next,x,y)' in ui
 print(f"Locale: {len(pairs)} sorted ES/EN keys, format safety, system detection, manual persistence, fallback and controller/touch entry passed.")

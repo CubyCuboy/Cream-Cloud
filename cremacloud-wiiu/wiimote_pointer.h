@@ -6,6 +6,21 @@ enum { WIIMOTE_POINTER_WIDTH=854, WIIMOTE_POINTER_HEIGHT=480,
        WIIMOTE_POINTER_STALE_MS=125, WIIMOTE_OWNER_TIMEOUT_MS=1200 };
 
 typedef struct { bool visible,clicked,held; int x,y; uint64_t pressed_ms; bool grabbing,grab_block; } WiiPointerCursor;
+typedef struct { unsigned previous; bool consumed; } WiiRestChord;
+typedef struct { bool pressed,held,released,plus_tap,minus_tap; } WiiRestKeys;
+static inline WiiRestKeys wii_rest_keys(WiiRestChord *chord,bool plus,bool minus)
+{
+    const unsigned held=(plus?1u:0u)|(minus?2u:0u);
+    const unsigned released=chord->previous&~held;
+    WiiRestKeys keys={.pressed=held==3&&chord->previous!=3,.held=held==3,
+        .released=held!=3&&chord->previous==3};
+    if(keys.pressed)chord->consumed=true;
+    keys.plus_tap=!chord->consumed&&(released&1);
+    keys.minus_tap=!chord->consumed&&(released&2);
+    chord->previous=held;
+    if(!held)chord->consumed=false;
+    return keys;
+}
 /* A+B owns both until both buttons have been released. In a scrollable
  * viewport defer B (Back) until release, so B-first and A-first both work. */
 typedef struct { bool waiting_b,blocked,grabbing; } WiiScrollChord;
@@ -28,7 +43,8 @@ static inline bool wiimote_scroll_chord(WiiScrollChord *g,bool point,bool zone,
 typedef struct {
     WiiPointerCursor cursor;
     WiiScrollChord grab;
-    bool armed,seen;
+    WiiRestChord rest;
+    bool armed,seen,clean_up;
     uint64_t last_track_ms;
 } WiiPointerTrack;
 
@@ -69,15 +85,15 @@ static inline void wiimote_pointer_idle(WiiPointerTrack *track,uint64_t now)
         track->cursor.grabbing=false;track->grab.waiting_b=false;track->grab.grabbing=false;
         track->cursor.held=false;
         track->cursor.pressed_ms=0;
-        track->armed=false;
+        track->armed=false;track->clean_up=false;
     }
 }
 
 /* Returns true when A is owned by pointer input. A lost IR point cannot
  * activate the old D-pad focus; explicit D-pad navigation can release ownership.
  * A press held during acquisition/re-acquisition cannot dispatch a click. */
-static inline bool wiimote_pointer_read(WiiPointerTrack *track,uint64_t now,bool valid,
-    float x,float y,bool trigger,bool held)
+static inline bool wiimote_pointer_sample(WiiPointerTrack *track,uint64_t now,bool valid,
+    float x,float y,bool trigger,bool held,bool released)
 {
     wiimote_pointer_idle(track,now);
     int px,py;
@@ -86,17 +102,35 @@ static inline bool wiimote_pointer_read(WiiPointerTrack *track,uint64_t now,bool
         track->cursor.grabbing=false;track->grab.waiting_b=false;track->grab.grabbing=false;
         track->cursor.held=false;
         track->cursor.pressed_ms=0;
-        track->armed=false;
+        track->armed=false;track->clean_up=false;
         return track->seen;
     }
-    const bool accepted=trigger && track->armed;
-    const bool held_accepted=held && (accepted || track->cursor.held);
-    const uint64_t press=accepted?now:track->cursor.pressed_ms;
+    /* Release wins over a stale hold bit. Recover missed trigger only after
+       an observed clean up packet, never on acquisition/lost IR or after a
+       contradictory release+hold packet. Keep timestamp for release dispatch. */
+    const bool clean_up=!held&&!trigger;
+    const bool accepted=!released && track->armed && (trigger || (held && track->clean_up));
+    const bool held_accepted=!released && (held||accepted) && (accepted || track->cursor.held);
+    const uint64_t press=accepted?(now?now:1):track->cursor.pressed_ms;
     track->cursor=(WiiPointerCursor){.visible=true,.x=px,.y=py,.clicked=accepted,
                                      .held=held_accepted,.pressed_ms=press};
     track->seen=true;
     track->last_track_ms=now;
-    if(track->cursor.clicked || held)track->armed=false;
-    else if(!trigger)track->armed=true;
+    if(released){track->armed=true;track->clean_up=clean_up;}
+    else if(track->cursor.clicked || held){track->armed=false;track->clean_up=false;}
+    else if(!trigger){track->armed=true;track->clean_up=true;}
     return true;
+}
+
+
+/* Explicit non-pointing navigation releases old IR ownership. This is
+ * also used for a Nunchuk stick edge; mere IR loss or a simultaneous A
+ * cannot reinterpret a pointer tap as focused confirmation. */
+static inline bool wiimote_focus_navigation(WiiPointerTrack *track,bool nav,bool a_trigger,bool blocked){
+    if(track->cursor.visible||!nav||a_trigger||blocked)return false;
+    track->seen=false;return true;
+}
+static inline bool wiimote_pointer_read(WiiPointerTrack *track,uint64_t now,bool valid,
+    float x,float y,bool trigger,bool held){
+    return wiimote_pointer_sample(track,now,valid,x,y,trigger,held,false);
 }

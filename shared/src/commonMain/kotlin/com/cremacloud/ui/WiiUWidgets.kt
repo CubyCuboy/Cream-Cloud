@@ -1,5 +1,7 @@
 package com.cremacloud.ui
 
+import com.cremacloud.core.tr
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
@@ -49,9 +51,12 @@ import com.cremacloud.core.WorkspaceCue
  *   `frutiger-aero-design`: vidrio Aero, botones gel con reflejo al 50%,
  *   resplandor exterior acuático y bordes luminosos.
  */
-enum class ButtonStyle(val displayName: String, val storageValue: String) {
-    SOLIDO("Sólido", "solido"),
-    FRUTIGER("Frutiger Aero", "frutiger");
+enum class ButtonStyle(private val displayNameKey: String, val storageValue: String) {
+    SOLIDO("ui_solido_b93e1ba5", "solido"),
+    FRUTIGER("ui_frutiger_aero_02de380f", "frutiger"), RETRO("decor_retro", "retro");
+
+    val displayName: String get() = tr(displayNameKey)
+
 
     companion object {
         fun fromStored(value: String?): ButtonStyle =
@@ -128,15 +133,15 @@ private fun FrutigerFilledButton(
     shape: Shape,
     content: @Composable RowScope.() -> Unit
 ) {
-    val primary = lerp(MaterialTheme.colorScheme.primary, Color(0xFF00325A), 0.68f)
+    val primary = lerp(MaterialTheme.colorScheme.primary, Color(0xFF111820), 0.66f)
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val bodyGradient = Brush.verticalGradient(
         colorStops = arrayOf(
-            0.00f to lerp(primary, AquaDeep, 0.35f),
+            0.00f to lerp(primary, MaterialTheme.colorScheme.primary, 0.13f),
             0.48f to primary,
-            0.50f to lerp(primary, Color(0xFF001D35), 0.40f),
-            1.00f to lerp(primary, Color(0xFF007C93), 0.35f)
+            0.50f to lerp(primary, Color.Black, 0.30f),
+            1.00f to lerp(primary, MaterialTheme.colorScheme.primary, 0.16f)
         )
     )
     Box(
@@ -207,7 +212,7 @@ private fun FrutigerOutlinedButton(
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        lerp(surface, Color(0xFF48DBFB), if (dark) 0.16f else 0.10f).copy(alpha = 0.88f),
+                        lerp(surface, primary, if (dark) 0.12f else 0.09f).copy(alpha = 0.88f),
                         surface.copy(alpha = 0.40f)
                     )
                 )
@@ -289,19 +294,23 @@ fun GlassSurface(
     containerColor: Color = MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
     borderColor: Color = MaterialTheme.colorScheme.outlineVariant,
     elevation: Dp = 8.dp,
-    effectTint: Color = AquaDeep,
+    effectTint: Color = MaterialTheme.colorScheme.primary,
     content: @Composable () -> Unit
 ) {
-    if (LocalButtonStyle.current == ButtonStyle.SOLIDO) {
+    val style = LocalButtonStyle.current
+    val actualShape = materialShape(shape)
+    val pattern = LocalDecoration.current.panel
+    if (style != ButtonStyle.FRUTIGER) {
         // Estética sólida: contenedor opaco estilo Material, sin brillos ni vidrio.
         val solidColor = containerColor.compositeOver(MaterialTheme.colorScheme.background)
         Box(
             modifier = modifier
-                .shadow(elevation = 2.dp, shape = shape)
-                .clip(shape)
+                .directionalDepth(actualShape,effectTint,style == ButtonStyle.RETRO,elevation>=4.dp)
+                .clip(actualShape)
                 .background(solidColor)
-                .border(BorderStroke(1.dp, borderColor), shape)
+                .border(BorderStroke(if(style==ButtonStyle.RETRO) 2.dp else 1.dp, borderColor), actualShape)
         ) {
+            Box(Modifier.matchParentSize().panelFooter(pattern,effectTint))
             content()
         }
     } else {
@@ -309,12 +318,7 @@ fun GlassSurface(
         val gloss = if (base.luminance() < 0.35f) 0.22f else 1f
         Box(
             modifier = modifier
-                .shadow(
-                    elevation = elevation,
-                    shape = shape,
-                    ambientColor = effectTint.copy(alpha = 0.22f),
-                    spotColor = effectTint.copy(alpha = 0.18f)
-                )
+                .directionalDepth(actualShape,effectTint,false,elevation>=4.dp)
                 .clip(shape)
                 .background(
                     Brush.verticalGradient(
@@ -341,6 +345,7 @@ fun GlassSurface(
                     )
             )
             InnerTopHighlight(shape, alpha = 0.28f * gloss)
+            Box(Modifier.matchParentSize().panelFooter(pattern,effectTint))
             content()
         }
     }
@@ -362,14 +367,14 @@ internal fun Button(
 ) {
     val action = workspaceSoundAction(cue, onClick)
     val style = LocalButtonStyle.current
-    val effectiveShape = shape ?: when (style) {
-        ButtonStyle.SOLIDO -> CremaShapes.medium
+    val effectiveShape = if(style == ButtonStyle.RETRO) RetroStepShape else shape ?: when(style) {
         ButtonStyle.FRUTIGER -> CremaShapes.extraLarge
+        else -> CremaShapes.medium
     }
     when (style) {
-        ButtonStyle.SOLIDO -> FeedbackMaterialButton(
+        ButtonStyle.SOLIDO, ButtonStyle.RETRO -> FeedbackMaterialButton(
             cue = null, onClick = action,
-            modifier = modifier,
+            modifier = if(style==ButtonStyle.RETRO) modifier.directionalDepth(effectiveShape,MaterialTheme.colorScheme.primary,true,false) else modifier,
             enabled = enabled,
             shape = effectiveShape,
             colors = colors,
@@ -393,14 +398,14 @@ internal fun OutlinedButton(
 ) {
     val action = workspaceSoundAction(cue, onClick)
     val style = LocalButtonStyle.current
-    val effectiveShape = shape ?: when (style) {
-        ButtonStyle.SOLIDO -> CremaShapes.medium
+    val effectiveShape = if(style==ButtonStyle.RETRO) RetroStepShape else shape ?: when(style){
         ButtonStyle.FRUTIGER -> CremaShapes.large
+        else -> CremaShapes.medium
     }
     when (style) {
-        ButtonStyle.SOLIDO -> FeedbackMaterialOutlinedButton(
+        ButtonStyle.SOLIDO, ButtonStyle.RETRO -> FeedbackMaterialOutlinedButton(
             cue = null, onClick = action,
-            modifier = modifier,
+            modifier = if(style==ButtonStyle.RETRO) modifier.directionalDepth(effectiveShape,MaterialTheme.colorScheme.primary,true,false) else modifier,
             enabled = enabled,
             shape = effectiveShape,
             content = content
@@ -422,7 +427,7 @@ internal fun TextButton(
 ) {
     val action = workspaceSoundAction(cue, onClick)
     when (LocalButtonStyle.current) {
-        ButtonStyle.SOLIDO -> FeedbackMaterialTextButton(
+        ButtonStyle.SOLIDO, ButtonStyle.RETRO -> FeedbackMaterialTextButton(
             cue = null, onClick = action,
             modifier = modifier,
             enabled = enabled,

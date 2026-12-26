@@ -17,7 +17,7 @@ object CremaProtocol {
     fun normalizeTitleId(titleId: String): String {
         val cleaned = titleId.trim().uppercase()
         require(TITLE_ID_REGEX.matches(cleaned)) {
-            "Title ID inválido: '$titleId' (se esperan 16 dígitos hexadecimales)"
+            tr("core_profile_title_id_invalid", titleId)
         }
         return cleaned
     }
@@ -25,13 +25,13 @@ object CremaProtocol {
     fun normalizePersistentId(persistentId: String): String {
         val cleaned = persistentId.trim().lowercase()
         require(PERSISTENT_ID_REGEX.matches(cleaned)) {
-            "PersistentId inválido: '$persistentId' (se esperan 8 dígitos hexadecimales)"
+            tr("core_persistent_id_invalid", persistentId)
         }
         return cleaned
     }
 
     fun validateSlot(slot: Int): Int {
-        require(slot in VALID_SLOTS) { "Slot inválido: $slot (debe ser 1, 2 o 3)" }
+        require(slot in VALID_SLOTS) { tr("core_slot_invalid", slot) }
         return slot
     }
 
@@ -43,12 +43,14 @@ object CremaProtocol {
     }
 }
 
-enum class DeviceType(val wireValue: String, val labelEs: String) {
-    WIIU_PLUGIN("wiiu_plugin", "Wii U"),
-    WIIU_APP("wiiu_app", "Wii U"),
-    WINDOWS_CEMU("windows_cemu", "PC / Desktop"),
-    ANDROID_CEMU("android_cemu", "Celular"),
-    ANDROID_TABLET("android_tablet", "Tablet");
+enum class DeviceType(val wireValue: String, private val labelKey: String) {
+    WIIU_PLUGIN("wiiu_plugin", "core_device_wiiu_plugin"),
+    WIIU_APP("wiiu_app", "core_device_wiiu_app"),
+    WINDOWS_CEMU("windows_cemu", "core_device_windows_cemu"),
+    ANDROID_CEMU("android_cemu", "core_device_android_cemu"),
+    ANDROID_TABLET("android_tablet", "core_device_android_tablet");
+
+    val labelEs: String get() = tr(labelKey)
 
     val isAndroid: Boolean get() = this == ANDROID_CEMU || this == ANDROID_TABLET
 
@@ -150,9 +152,17 @@ data class LocalServerState(
     val deviceName: String = "",
     val storageRoot: String = "",
     val localAddresses: List<String> = emptyList(),
-    val statusMessage: String = "Servidor detenido",
-    val lastError: String? = null
-)
+    val statusKey: String = "core_server_stopped",
+    val lastError: String? = null,
+    val boundDiscoveryPort: Int? = null
+) {
+    /** Compute the UI label on read so a running connection changes language without restart. */
+    val statusMessage: String get() = if (statusKey == "core_server_active_port") {
+        val note = boundDiscoveryPort?.let { tr("core_udp_note", it) }
+            ?: if (discoveryPort >= 0) tr("core_udp_direct_note", discoveryPort) else ""
+        tr(statusKey, port, note)
+    } else tr(statusKey)
+}
 
 data class SentPacketRecord(
     val id: String,
@@ -188,7 +198,8 @@ data class VerifiedPeer(
     val pingVerified: Boolean,
     val packetVerified: Boolean,
     val verifiedAt: String,
-    val dockProbe: DockProbeStatus? = null
+    val dockProbe: DockProbeStatus? = null,
+    val liveLatencyMs:Long? = null
 ) {
     val isReady: Boolean get() = pingVerified && packetVerified
 }
@@ -230,6 +241,16 @@ interface LocalClientTransport {
         message: String,
         payloadSizeBytes: Int
     ): TestPacketAck
+
+    /** Only used after the person expressly requests a new connection. */
+    suspend fun connectTestPacket(
+        baseUrl: String,
+        senderName: String,
+        senderDeviceType: DeviceType,
+        message: String,
+        payloadSizeBytes: Int,
+        reconnectChallenge: String
+    ): TestPacketAck = sendTestPacket(baseUrl, senderName, senderDeviceType, message, payloadSizeBytes)
 
     suspend fun discoverServers(
         discoveryPort: Int = CremaProtocol.DEFAULT_DISCOVERY_PORT,

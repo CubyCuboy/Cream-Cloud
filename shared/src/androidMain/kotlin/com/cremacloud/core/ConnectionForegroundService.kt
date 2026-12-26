@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import androidx.compose.runtime.snapshotFlow
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.cremacloud.testtransfer.OutboxFileSummary
@@ -17,6 +18,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -32,13 +34,31 @@ class ConnectionForegroundService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var pollJob: Job? = null
+    private var localizationJob: Job? = null
     private val seenPendingIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Android can restart a sticky service without launching the Activity.
+        // Publish a safe foreground notification immediately; localized resources
+        // are loaded asynchronously and the notification is refreshed afterwards.
+        if (CremaAndroidContext.appContext() == null) CremaAndroidContext.init(applicationContext)
         startForegroundCompat()
-        if (pollJob?.isActive != true) pollJob = scope.launch { pollPendingFiles() }
+        if (localizationJob?.isActive != true) localizationJob = scope.launch(Dispatchers.Main.immediate) {
+            AppLocalization.initialize()
+            snapshotFlow { AppLocalization.startup to AppLocalization.language }.collect { (startup, _) ->
+                if (startup == LocalizationStartup.READY) {
+                    ensurePendingChannel()
+                    startForegroundCompat()
+                    ConnectionNotificationController.refreshLast(applicationContext)
+                }
+            }
+        }
+        if (pollJob?.isActive != true) pollJob = scope.launch {
+            AppLocalization.initialize()
+            pollPendingFiles()
+        }
         return START_STICKY
     }
 
@@ -67,12 +87,15 @@ class ConnectionForegroundService : Service() {
     }
 
     private suspend fun pollPendingFiles() {
+        var countedTarget="";var missed=0
         while (currentCoroutineContext().isActive) {
             val target = SharedServerBridge.lastTargetUrl
             if (target.isNotBlank()) {
-                val verified = runCatching {
-                    SharedServerBridge.testTransferClient.checkMutualVerification(target).mutualVerified
-                }.getOrDefault(false)
+                if(countedTarget!=target){countedTarget=target;missed=0}
+                val status=runCatching { SharedServerBridge.testTransferClient.checkMutualVerification(target) }.getOrNull()
+                if(status==null && ++missed<4){delay(1800);continue}
+                if(status!=null)missed=0
+                val verified=status?.mutualVerified==true && !status.closedByServer
                 if (SharedServerBridge.lastTargetUrl != target) continue
                 if (!verified) {
                     SharedServerBridge.lastTargetUrl = ""
@@ -98,8 +121,15 @@ class ConnectionForegroundService : Service() {
         }
     }
 
+    private fun localized(key: String, fallback: String, vararg args: Any?): String =
+        if (AppLocalization.startup == LocalizationStartup.READY) tr(key, *args) else fallback
+
+    private fun appLabel(): String = applicationInfo.loadLabel(packageManager).toString()
+
     private fun notifyPendingFile(item: OutboxFileSummary) {
         ensurePendingChannel()
+        val size = formatPendingSize(item.sizeBytes)
+        val fallback = "${item.filename} ($size)"
         val launch = packageManager.getLaunchIntentForPackage(packageName)
         val contentPi = launch?.let {
             PendingIntent.getActivity(
@@ -111,9 +141,9 @@ class ConnectionForegroundService : Service() {
         }
         val notification = NotificationCompat.Builder(this, PENDING_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("Archivo pendiente — Crema Cloud")
-            .setContentText("${item.filename} · pendiente por aceptar (${formatPendingSize(item.sizeBytes)})")
-            .setStyle(NotificationCompat.BigTextStyle().bigText("${item.filename} · pendiente por aceptar (${formatPendingSize(item.sizeBytes)}). Toca para abrir Enviar/Recibir."))
+            .setContentTitle(localized("android_pending_file_title", appLabel()))
+            .setContentText(localized("android_pending_file_text", fallback, item.filename, size))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(localized("android_pending_file_expanded", fallback, item.filename, size)))
             .setAutoCancel(true)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .apply { if (contentPi != null) setContentIntent(contentPi) }
@@ -135,10 +165,10 @@ class ConnectionForegroundService : Service() {
         }
         return NotificationCompat.Builder(this, CHANNEL_ID_BACKGROUND)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("Crema Cloud")
+            .setContentTitle(localized("android_app_brand", appLabel()))
             .setContentText(
                 SharedServerBridge.lastTargetUrl.takeIf { it.isNotBlank() }
-                    ?.let { "Conexión activa en segundo plano · $it" } ?: "Servidor local disponible"
+                    ?.let { localized("android_background_active", it, it) } ?: localized("android_local_server_ready", appLabel())
             )
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -152,10 +182,10 @@ class ConnectionForegroundService : Service() {
             val nm = getSystemService(NOTIFICATION_SERVICE) as android.app.NotificationManager
             val channel = android.app.NotificationChannel(
                 PENDING_CHANNEL_ID,
-                "Archivos pendientes",
+                localized("android_pending_channel_name", appLabel()),
                 android.app.NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Avisa cuando otro dispositivo te envía un archivo pendiente."
+                description = localized("android_pending_channel_description", "")
             }
             nm.createNotificationChannel(channel)
         }
@@ -166,10 +196,10 @@ class ConnectionForegroundService : Service() {
             val nm = getSystemService(NOTIFICATION_SERVICE) as android.app.NotificationManager
             val channel = android.app.NotificationChannel(
                 CHANNEL_ID_BACKGROUND,
-                "Servicio en segundo plano",
+                localized("android_background_channel_name", appLabel()),
                 android.app.NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Mantiene la conexión de Crema Cloud activa en segundo plano."
+                description = localized("android_background_channel_description", "")
                 setShowBadge(false)
             }
             nm.createNotificationChannel(channel)

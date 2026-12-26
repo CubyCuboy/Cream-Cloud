@@ -1,5 +1,6 @@
 package com.cremacloud
 
+import com.cremacloud.core.tr
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
@@ -14,12 +15,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 
-private enum class LauncherIcon(val label: String, val drawable: Int) {
-    Blue("Azul", R.drawable.cream_icon_blue),
-    Coffee("Café", R.drawable.cream_icon_coffee),
-    Yellow("Amarillo", R.drawable.cream_icon_yellow),
-    Green("Verde", R.drawable.cream_icon_green),
-    Red("Rojo", R.drawable.cream_icon_red);
+private enum class LauncherIcon(private val labelKey: String, val drawable: Int) {
+    Blue("android_launcher_blue", R.drawable.cream_icon_blue),
+    Coffee("android_launcher_coffee", R.drawable.cream_icon_coffee),
+    Yellow("android_launcher_yellow", R.drawable.cream_icon_yellow),
+    Green("android_launcher_green", R.drawable.cream_icon_green),
+    Red("android_launcher_red", R.drawable.cream_icon_red);
+
+    val label: String get() = tr(labelKey)
 
     fun component(context: Context) = ComponentName(context.packageName, "com.cremacloud.Launcher$name")
 }
@@ -45,8 +48,8 @@ internal fun LauncherIconSettings() {
     var failed by remember { mutableStateOf(false) }
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
-            Text("Icono de la app", style = MaterialTheme.typography.titleMedium)
-            Text("Elige el color del icono de inicio.", style = MaterialTheme.typography.bodyMedium)
+            Text(tr("android_launcher_icon_title"), style = MaterialTheme.typography.titleMedium)
+            Text(tr("android_launcher_color_description"), style = MaterialTheme.typography.bodyMedium)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (icon in (available + LauncherIcon.Blue).distinct()) {
                     FilterChip(
@@ -64,7 +67,7 @@ internal fun LauncherIconSettings() {
                     )
                 }
             }
-            if (failed) Text("No se pudo cambiar el icono.", color = MaterialTheme.colorScheme.error)
+            if (failed) Text(tr("android_launcher_change_failed"), color = MaterialTheme.colorScheme.error)
         }
     }
 }

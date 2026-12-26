@@ -10,6 +10,9 @@
 #include <errno.h>
 #include <sys/stat.h>
 
+#ifndef TD_MAGIC_FOR
+#define TD_MAGIC_FOR(path) "CCTHMB02"
+#endif
 enum { TD_SLOTS=256, TD_MAX_W=132, TD_MAX_H=70, TD_PATH_MAX=599, TD_HEADER=56 };
 static uint64_t td_hash(const void *data,size_t size)
 {
@@ -57,7 +60,7 @@ static bool td_decode_info(const char *dir,const char *source,uint64_t bytes,int
     if(!file)return false;
     uint8_t header[TD_HEADER],payload[TD_MAX_W*TD_MAX_H*4];
     bool ok=fread(header,1,sizeof(header),file)==sizeof(header) &&
-        !memcmp(header,"CCTHMB02",8) &&
+        !memcmp(header,TD_MAGIC_FOR(source),8) &&
         td_get(header+8,8)==bytes && td_get(header+16,8)==(uint64_t)date;
     const size_t n=ok?(size_t)td_get(header+24,4):0;
     const unsigned iw=ok?(unsigned)td_get(header+28,4):0,ih=ok?(unsigned)td_get(header+32,4):0;
@@ -83,7 +86,7 @@ static bool td_encode_info(const char *dir,const char *source,uint64_t bytes,int
        !td_key_path(dir,source,path) || !td_part_path(dir,part))return false;
     const size_t n=strlen(source),count=(size_t)w*h;
     uint8_t header[TD_HEADER],payload[TD_MAX_W*TD_MAX_H*4];
-    memcpy(header,"CCTHMB02",8);
+    memcpy(header,TD_MAGIC_FOR(source),8);
     td_put(header+8,bytes,8);td_put(header+16,(uint64_t)date,8);
     td_put(header+24,n,4);td_put(header+28,w,4);td_put(header+32,h,4);
     for(size_t i=0;i<count;++i)td_put(payload+i*4,pixels[i],4);

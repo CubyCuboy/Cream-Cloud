@@ -68,6 +68,13 @@ int main(void)
     assert(input_choose(&restored,CONTROL_POINTER_SIZE) && restored.pointer_size==0);
     assert(input_choose(&restored,CONTROL_POINTER_TRAIL) && restored.pointer_trail==0);
     assert(!input_choose(&restored,CONTROL_REDUCE_MOTION));
+    assert(restored.hover==1);
+    assert(input_choose(&restored,CONTROL_HOVER) && restored.hover==2);
+    assert(input_choose(&restored,CONTROL_HOVER) && restored.hover==0);
+    FILE *v3=tmpfile();assert(v3&&input_write(v3,restored));rewind(v3);
+    assert(input_read(v3).hover==0);fclose(v3);
+    FILE *legacy2=tmpfile();assert(legacy2);fputs("CC-INPUT-2 1 1 1 2 2 2 2 2 1\n",legacy2);rewind(legacy2);
+    restored=input_read(legacy2);fclose(legacy2);assert(restored.hover==1 && restored.style==CONTROL_XBOX);
     FILE *malformed=tmpfile();assert(malformed);
     assert(fputs("CC-INPUT-2 0 1 3 0 0 0 0 0 0\n",malformed)>=0);
     rewind(malformed);restored=input_read(malformed);fclose(malformed);

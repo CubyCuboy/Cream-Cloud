@@ -1,5 +1,7 @@
 package com.cremacloud.network
 
+import com.cremacloud.core.tr
+
 import com.cremacloud.core.CremaProtocol
 import java.net.Inet4Address
 import java.net.InetAddress
@@ -103,7 +105,7 @@ object NetworkHelpers {
 
     fun normalizeBaseUrl(rawInput: String, defaultPort: Int = CremaProtocol.DEFAULT_HTTP_PORT): String {
         val trimmed = rawInput.trim().removeSuffix("/")
-        require(trimmed.isNotEmpty()) { "La dirección del servidor no puede estar vacía" }
+        require(trimmed.isNotEmpty()) { tr("core_server_address_empty") }
         val withScheme = if (trimmed.startsWith("http://", ignoreCase = true) ||
             trimmed.startsWith("https://", ignoreCase = true)
         ) {
@@ -112,7 +114,7 @@ object NetworkHelpers {
             "http://$trimmed"
         }
         val uri = java.net.URI(withScheme)
-        val host = uri.host ?: throw IllegalArgumentException("Host inválido: '$rawInput'")
+        val host = uri.host ?: throw IllegalArgumentException(tr("core_host_invalid", rawInput))
         val port = if (uri.port != -1) uri.port else defaultPort
         return "${uri.scheme.lowercase()}://$host:$port"
     }

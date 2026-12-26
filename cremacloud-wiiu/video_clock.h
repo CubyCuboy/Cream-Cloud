@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 /* The demuxer and both decoders share this absolute, pause-aware media timeline. */
-enum { VIDEO_PCM_PER_MS=48, VIDEO_OUTPUT_LEAD_MS=33, VIDEO_AUDIO_BUFFER_MS=240 };
+enum { VIDEO_PCM_PER_MS=48, VIDEO_OUTPUT_LEAD_MS=33, VIDEO_AUDIO_BUFFER_MS=240, VIDEO_PREROLL_MS=180, VIDEO_READY_DEPTH=6 };
 typedef struct { uint32_t last; int elapsed; bool moving; } ClipClock;
 
 static inline void clip_clock_start(ClipClock *clock,uint32_t ticks,int position,int lead,bool playing)
@@ -59,6 +59,16 @@ static inline unsigned clip_nominal_step(int numerator,int denominator)
     return ms>=1 && ms<=1000?(unsigned)ms:33u;
 }
 
+/* A hidden fullscreen player has no static labels to refresh. Timer text in
+ * visible controls changes by whole seconds; the moving progress bar,
+ * pointer and actual picture are independent GPU layers. */
+static inline bool clip_defer_static_scene(bool fullscreen,bool controls,bool transient,unsigned age_ms)
+{
+    if(transient)return age_ms<250;
+    if(fullscreen && !controls)return true;
+    return age_ms<800;
+}
+
 /* Presentation of a cached scene is separate from media decoding. Gallery
  * and a selected Wii Remote retain 30Hz even with an unchanged picture. */
 static inline unsigned clip_ui_target(bool gallery,bool remote,bool ir,bool playing,unsigned source)
@@ -87,14 +97,15 @@ static inline void clip_pacer_presented(ClipPacer *p,uint64_t start,unsigned fps
     /* At 60 this leaves a ~1ms lead for scan-out submission after polling.
      * Advance from prior phase where possible. */
     const uint64_t period=1000000u/fps;
-    if(!p->deadline || p->fps!=fps || start+period/2<p->deadline)
-        p->deadline=start+period;
-    else {
-        if(start>=p->deadline) {
-            const uint64_t missed=(start-p->deadline)/period;
-            p->deadline+=(missed+1)*period;
-            if(p->deadline-start<period/2)p->deadline+=period;
-        } else p->deadline+=period;
+    if(!p->deadline || p->fps!=fps) p->deadline=start+period;
+    else if(clip_pacer_due(p,start,fps)) {
+        /* Touch, Wiimote and other UI redraws between video deadlines are
+         * extra presents, not extra media slots. A long UI paint must not
+         * move a second healthy future slot another whole period away. */
+        const uint64_t missed=start>=p->deadline?(start-p->deadline)/period:0;
+        p->deadline+=(missed+1)*period;
+        /* Don't resubmit in this same polling instant at the edge. */
+        if(p->deadline-start<2000u)p->deadline=start+2000u;
     }
     p->fps=fps;
 }
@@ -117,9 +128,25 @@ static inline bool clip_render_due(uint32_t now,uint32_t due,unsigned fps)
 }
 static inline bool clip_skip_queued(uint32_t now,uint32_t oldest,uint32_t next,unsigned fps)
 {
-    /* Preserve a near-due picture through phase jitter. Skip only when
-       genuinely behind by > one full frame plus lead, and successor is due. */
-    return (int32_t)(now-oldest)>(fps==60?24:48) && clip_render_due(now,next,fps);
+    /* Real Wii U output occasionally stalls for 50–65ms. A frame just one
+       render late must survive instead of causing a chain of needless skips.
+       The larger window is bounded; genuinely stale pictures still catch up. */
+    return (int32_t)(now-oldest)>(fps==60?65:100) && clip_render_due(now,next,fps);
+}
+/* Sustained smaller A/V skew needs correction too. Four consecutive late
+ * presents distinguish backlog from a single 60ms scene rebuild. A hard
+ * threshold lets the renderer recover after a much longer system stall. */
+static inline bool clip_catchup_queued(uint32_t now,uint32_t oldest,uint32_t next,
+                                      unsigned fps,unsigned *late_run)
+{
+    if((int32_t)(now-oldest)>(fps==60?24:42)) {
+        if(*late_run<4)++*late_run;
+    }else *late_run=0;
+    return *late_run>=4 && clip_render_due(now,next,fps);
+}
+static inline bool clip_expired_queued(uint32_t now,uint32_t oldest,uint32_t next,unsigned fps)
+{
+    return (int32_t)(now-oldest)>(fps==60?120:200) && clip_render_due(now,next,fps);
 }
 /* Collapse source rates above the display cadence before scaling/upload. Use
  * one millisecond of tolerance for timestamps rounded down at exact cadence. */

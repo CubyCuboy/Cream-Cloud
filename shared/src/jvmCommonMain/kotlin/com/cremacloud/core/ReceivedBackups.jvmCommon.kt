@@ -29,7 +29,7 @@ internal actual object ReceivedBackups {
     private const val MaxInflated = 128L * 1024 * 1024
     private const val MaxEntries = 8192
     private val titlePath = Regex("([^/]+)/([^/]+)/mlc01/usr/save/([0-9a-fA-F]{8})/([0-9a-fA-F]{8})/user/(common|[0-9a-fA-F]{8})(?:/.*)?")
-    private val suffix = Regex("""\s+\[[0-9a-fA-F]{8}]$""")
+    private val suffix = Regex("""\s+\[[0-9a-fA-F]{8}\]$""")
     private val idPattern = Regex("[0-9a-f]{64}")
 
     private fun root() = File(getClientDownloadsDirectory(), "CreamCloud-Recibidos")
@@ -56,9 +56,15 @@ internal actual object ReceivedBackups {
     actual suspend fun ingestLan(record: TransferredFileRecord): Boolean = withContext(Dispatchers.IO) {
         val path = record.savedPath ?: return@withContext false
         val key = record.sha256.lowercase()
-        if (record.mimeType == LanSaveTree.MIME) return@withContext folder(key).isDirectory
-        if (!record.sha256Valid || !idPattern.matches(key) || !record.filename.endsWith(".zip", true) ||
+        if (!record.sha256Valid || !idPattern.matches(key) ||
             record.sizeBytes <= 0 || record.sizeBytes > MAX_DRIVE_FILE_BYTES) return@withContext false
+        if (record.mimeType == LanSaveTree.MIME) return@withContext folder(key).isDirectory
+        // An account received by upload OR download has already been indexed. Its path
+        // is a receipt DIRECTORY, not a media file/SAF URI. Signal a live library refresh.
+        if (record.storageCategory == com.cremacloud.testtransfer.ACCOUNTS_FOLDER &&
+            File(folder(key), "receipt.properties").isFile && archiveFile(key).length() == record.sizeBytes.toLong())
+            return@withContext true
+        if (!record.filename.endsWith(".zip",true)) return@withContext false
         val marker = File(root(), ".seen-$key")
         if (marker.exists()) return@withContext false
         val source = openReceivedInput(path) ?: return@withContext false
@@ -76,7 +82,7 @@ internal actual object ReceivedBackups {
         val actual = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
         if (actual != key || (!AccountBackups.isAccountZip(bytes) && inspectZip(bytes).isEmpty())) return@withContext false
         add(record.filename, bytes, record.peerDeviceName ?: record.peerName,
-            record.transport?.labelEs ?: "Red local", record.timestamp)
+            record.transport?.storageLabel ?: "Red local", record.timestamp)
         marker.createNewFile()
         true
     }
@@ -114,7 +120,8 @@ internal actual object ReceivedBackups {
 
     // Offline profiles stream directly to the receipt, independently of the LAN packet limit.
     internal fun receiveProfile(
-        name: String, source: String, items: List<SaveItem>, receiptRoot: File = root()
+        name: String, source: String, items: List<SaveItem>, receiptRoot: File = root(),
+        transport: String = "Extraído del emulador", expectedSnapshot: Map<String, String>? = null
     ): ReceivedBackup = synchronized(folderWrites) {
         check(receiptRoot.isDirectory || receiptRoot.mkdirs())
         val temp = Files.createTempDirectory(receiptRoot.toPath(), ".receiving-").toFile()
@@ -123,7 +130,7 @@ internal actual object ReceivedBackups {
             val hashes = sortedMapOf<String, String>()
             val names = hashSetOf<String>()
             for (entry in items) {
-                check(names.add(entry.path.lowercase())) { "Ruta de partida repetida." }
+                check(names.add(entry.path.lowercase())) { tr("core_save_repeated_path") }
                 val file = File(files, entry.path)
                 check(file.canonicalPath.startsWith(files.canonicalPath + File.separator))
                 if (entry.directory) {
@@ -136,21 +143,52 @@ internal actual object ReceivedBackups {
                 }
             }
             check(hashes.isNotEmpty())
+            if (expectedSnapshot != null) {
+                fun shape(values: List<SaveItem>, digests: Map<String, String>) = values.associate {
+                    it.path.split('/').drop(9).joinToString("/") to
+                        if (it.directory) "" else checkNotNull(digests[it.path])
+                }.filterKeys { it.isNotEmpty() }
+                // The archive must match the exact live snapshot captured before the restore.
+                check(shape(items, hashes) == expectedSnapshot) { tr("core_previous_copy_verify_failed") }
+                val observed = localItems(files)
+                val observedHashes = observed.filterNot { it.directory }
+                    .associate { it.path to checkNotNull(it.open).invoke().saveDigest() }
+                check(shape(observed, observedHashes) == expectedSnapshot) { tr("core_previous_copy_verify_failed") }
+            }
             val id = profileDigest(hashes)
-            check(profileDigest(localItems(files)) == id) { "No se pudo verificar el respaldo de partidas." }
+            check(profileDigest(localItems(files)) == id) { tr("core_save_backup_verify") }
             val target = File(receiptRoot, id)
             if (target.isDirectory) {
-                check(profileDigest(localItems(File(target, "files"))) == id) { "La copia guardada ha cambiado." }
+                val storedItems = localItems(File(target, "files"))
+                check(profileDigest(storedItems) == id) { tr("core_saved_copy_changed") }
+                if (expectedSnapshot != null) {
+                    val storedShape = storedItems.associate {
+                        it.path.split('/').drop(9).joinToString("/") to
+                            if (it.directory) "" else checkNotNull(it.open).invoke().saveDigest()
+                    }.filterKeys { it.isNotEmpty() }
+                    check(storedShape == expectedSnapshot) { tr("core_previous_copy_verify_failed") }
+                }
             } else {
                 File(temp, "profile.sha256").writeText(id)
                 writeReceipt(temp, items.filterNot { it.directory }.map { it.path }, name, source,
-                    "Extraído del emulador", null)
+                    transport, null)
                 Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
             }
             read(target)
         } finally {
             temp.deleteRecursively()
         }
+    }
+
+    internal fun receiveSafetyProfile(
+        user: CemuEntry, game: CemuTitle, profile: String, label: String,
+        source: String, expected: Map<String, String>, receiptRoot: File = root()
+    ): ReceivedBackup {
+        val items = gatherProfile(user, game, profile, includeCommon = false, label = label)
+        return receiveProfile(
+            "${game.name}.zip", source, items, receiptRoot,
+            transport = "Antes de restaurar", expectedSnapshot = expected
+        )
     }
 
     private fun profileDigest(hashes: Map<String, String>): String {
@@ -185,7 +223,7 @@ internal actual object ReceivedBackups {
         if (!files.isDirectory) return LanSaveTree.decode(tree(id, null, emptySet())).map { it.saveItem() }
         val items = localItems(files)
         if (File(target, "profile.sha256").isFile) {
-            check(profileDigest(items) == id) { "El contenido del respaldo ha cambiado." }
+            check(profileDigest(items) == id) { tr("core_backup_contents_changed") }
         }
         return items
     }
@@ -198,7 +236,7 @@ internal actual object ReceivedBackups {
         val contents = File(target, "files")
         return synchronized(folderWrites) {
             if (!target.isDirectory) {
-                check(receiptRoot.isDirectory || receiptRoot.mkdirs()) { "No se pudo crear Recibidos." }
+                check(receiptRoot.isDirectory || receiptRoot.mkdirs()) { tr("core_received_folder_failed") }
                 val temp = Files.createTempDirectory(receiptRoot.toPath(), ".receiving-").toFile()
                 try {
                     LanSaveTree.writeFolder(entries, File(temp, "files"))
@@ -218,7 +256,7 @@ internal actual object ReceivedBackups {
 
     private fun writeDecoration(id: String, name: String, bytes: ByteArray) {
         val dir = folder(id)
-        check(dir.isDirectory) { "No se encontró el respaldo." }
+        check(dir.isDirectory) { tr("core_backup_not_found") }
         val temporary = Files.createTempFile(dir.toPath(), ".detalle-", ".tmp")
         try {
             Files.write(temporary, bytes)
@@ -241,20 +279,38 @@ internal actual object ReceivedBackups {
 
     actual suspend fun add(
         name: String, bytes: ByteArray, source: String, transport: String, originalAt: String?
+    ): ReceivedBackup = addZip(name,bytes,source,transport,originalAt,root())
+
+    internal suspend fun receiveAccount(name: String, bytes: ByteArray, source: String, transport: String,
+                                        at: String? = null, receiptRoot: File = root()): ReceivedBackup {
+        require(AccountBackups.isTransferAccountZip(bytes)) { tr("core_account_zip_missing") }
+        return addZip(name,bytes,source,transport,at,receiptRoot,true)
+    }
+
+    internal fun accountReceiptPath(id: String, receiptRoot: File = root()): String {
+        require(idPattern.matches(id))
+        return File(receiptRoot,id).absolutePath
+    }
+
+    private suspend fun addZip(
+        name: String, bytes: ByteArray, source: String, transport: String, originalAt: String?,
+        receiptRoot: File, accountTransfer: Boolean = false
     ): ReceivedBackup = withContext(Dispatchers.IO) {
-        check(bytes.isNotEmpty() && bytes.size <= MAX_DRIVE_FILE_BYTES) { "El archivo supera el límite o está vacío." }
-        val tree = LanSaveTree.forTransfer(PickedTestFile(name, "application/zip", bytes))
-        if (tree.mimeType == LanSaveTree.MIME)
-            return@withContext receiveTree(tree.filename, tree.bytes, source, transport, originalAt).first
+        check(bytes.isNotEmpty() && bytes.size <= MAX_DRIVE_FILE_BYTES) { tr("core_file_empty_or_limit") }
+        if (!accountTransfer) {
+            val tree = LanSaveTree.forTransfer(PickedTestFile(name, "application/zip", bytes))
+            if (tree.mimeType == LanSaveTree.MIME)
+                return@withContext receiveTree(tree.filename, tree.bytes, source, transport, originalAt).first
+        }
         val id = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-        val isAccount = AccountBackups.isAccountZip(bytes)
+        val isAccount = accountTransfer || AccountBackups.isAccountZip(bytes)
         val backup = lock.withLock {
-            val target = folder(id)
+            val target = File(receiptRoot,id)
             if (target.isDirectory) return@withLock read(target)
             val result = runCatching { if (isAccount) emptyList() else inspectZip(bytes) }
             val games = result.getOrDefault(emptyList())
-            check(root().isDirectory || root().mkdirs()) { "No se pudo crear Recibidos." }
-            val temp = Files.createTempDirectory(root().toPath(), ".receiving-").toFile()
+            check(receiptRoot.isDirectory || receiptRoot.mkdirs()) { tr("core_received_folder_failed") }
+            val temp = Files.createTempDirectory(receiptRoot.toPath(), ".receiving-").toFile()
             try {
                 File(temp, "backup.zip").writeBytes(bytes)
                 val meta = Properties().apply {
@@ -264,7 +320,7 @@ internal actual object ReceivedBackups {
                     setProperty("receivedAt", Instant.now().toString())
                     originalAt?.let { setProperty("originalAt", it) }
                     if (!isAccount) {
-                        (result.exceptionOrNull()?.message ?: if (games.isEmpty()) "ZIP sin partidas Wii U identificables." else null)
+                        (result.exceptionOrNull()?.message ?: if (games.isEmpty()) tr("core_zip_no_wiiu_saves") else null)
                             ?.let { setProperty("issue", it) }
                     }
                     setProperty("games", games.size.toString())
@@ -293,7 +349,7 @@ internal actual object ReceivedBackups {
             val dir = folder(id)
             if (dir.exists()) {
                 val discarded = File(dir.parentFile, ".discarded-$id")
-                if (discarded.exists()) check(discarded.deleteRecursively()) { "No se pudo limpiar el archivo anterior." }
+                if (discarded.exists()) check(discarded.deleteRecursively()) { tr("core_old_file_cleanup_failed") }
                 Files.move(dir.toPath(), discarded.toPath(), StandardCopyOption.ATOMIC_MOVE)
                 discarded.deleteRecursively()
                 onlineCacheRoot()?.resolve(id)?.deleteRecursively()
@@ -375,7 +431,7 @@ internal actual object ReceivedBackups {
 
     actual suspend fun select(bytes: ByteArray, game: BackupGame, profiles: Set<String>): ByteArray =
         withContext(Dispatchers.IO) {
-            check(profiles.isNotEmpty()) { "Selecciona al menos un perfil." }
+            check(profiles.isNotEmpty()) { tr("core_select_one_profile") }
             writeFiltered { output, names ->
                 append(bytes, output, names, game.id, profiles::contains)
             }
@@ -385,7 +441,7 @@ internal actual object ReceivedBackups {
         withContext(Dispatchers.IO) {
             val legacy = LanSaveTree.toLegacyZip(base)
             val original = inspectZip(legacy).singleOrNull()
-            check(original?.id == game.id) { "El slot pertenece a otro juego o su contenido no es válido." }
+            check(original?.id == game.id) { tr("core_slot_other_game") }
             val selected = game.profiles.map { it.id }.toSet()
             writeFiltered { output, names ->
                 append(legacy, output, names, game.id) { it !in selected }
@@ -396,7 +452,7 @@ internal actual object ReceivedBackups {
     private fun writeFiltered(write: (ZipOutputStream, MutableSet<String>) -> Unit): ByteArray {
         val bytes = object : ByteArrayOutputStream() {
             override fun write(buffer: ByteArray, offset: Int, length: Int) {
-                check(count + length <= MAX_DRIVE_FILE_BYTES) { "El respaldo supera el límite de 32 MiB." }
+                check(count + length <= MAX_DRIVE_FILE_BYTES) { tr("core_backup_over_32") }
                 super.write(buffer, offset, length)
             }
         }
@@ -423,7 +479,7 @@ internal actual object ReceivedBackups {
         bytes: ByteArray,
         visitor: (ZipEntry, ((ByteArray, Int) -> Unit) -> Unit, MatchResult?) -> Unit
     ) {
-        check(bytes.size >= 22 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4b.toByte()) { "El archivo no es ZIP." }
+        check(bytes.size >= 22 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4b.toByte()) { tr("core_not_zip") }
         var inflated = 0L
         var count = 0
         val names = hashSetOf<String>()
@@ -435,13 +491,13 @@ internal actual object ReceivedBackups {
                 check(++count <= MaxEntries && name.length <= 1024 &&
                     !name.contains('\\') && !name.contains(':') &&
                     name.trimEnd('/').split('/').none { it.isEmpty() || it == "." || it == ".." } &&
-                    names.add(name)) { "El ZIP contiene rutas inválidas o demasiados archivos." }
+                    names.add(name)) { tr("core_zip_invalid_paths") }
                 val read: ((ByteArray, Int) -> Unit) -> Unit = { write ->
                     while (true) {
                         val n = zip.read(buffer)
                         if (n < 0) break
                         inflated += n
-                        check(inflated <= MaxInflated) { "El contenido descomprimido supera el límite de 128 MiB." }
+                        check(inflated <= MaxInflated) { tr("core_zip_uncompressed_limit") }
                         write(buffer, n)
                     }
                 }
@@ -450,6 +506,6 @@ internal actual object ReceivedBackups {
                 zip.closeEntry()
             }
         }
-        check(count > 0) { "El ZIP está vacío o no se pudo leer." }
+        check(count > 0) { tr("core_zip_empty_or_unreadable") }
     }
 }

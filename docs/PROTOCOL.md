@@ -163,6 +163,15 @@ Tanto la app de Windows como la de Android pueden operar como servidor HTTP/1.1 
 
 ---
 
+### Prueba LAN desde Wii U
+
+- Inicia el servidor LAN de Cream Cloud en Windows o Android. La Wii U busca al abrir la app y al pulsar **X**. Usa la cruceta para escoger un servidor y **A** para verificarlo.
+- La app de Wii U comprueba `/api/v1/ping`, envía `/api/v1/test-packet` con el tipo `wiiu_app` y valida el identificador, el eco y el SHA-256 del ACK. El servidor muestra la Wii U como un dispositivo verificado.
+- La Wii U consulta `/api/v1/verify-status` cada 5 segundos mientras la conexión esté activa. **B** cierra la conexión y **+** sale de la app.
+- La IPv4 de `sd:/wiiu/apps/Cream_Cloud/confi/host.txt` ofrece un destino manual en el puerto 8765. **Y** permite repetir el envío anterior de `prueba.txt` tras verificar la conexión.
+
+---
+
 ## 7. Puente USB ADB (v1)
 
 La app de PC puede actuar como puente entre un dispositivo Android conectado por cable USB y el protocolo HTTP de Crema Cloud. No se requiere internet ni router.
@@ -196,3 +205,10 @@ Mientras no exista la sincronización real de guardados, la app usa un flujo gen
 - El servidor verifica SHA-256 y rechaza archivos con hash inválido (`400`).
 - Los previews de imágenes se limitan a 1 MB en memoria para evitar OOM; el archivo completo se persiste en disco.
 - Los archivos descargados se abren con el visor del sistema (`Desktop.open` en JVM, `Intent.ACTION_VIEW` + FileProvider en Android).
+
+### Aprobación diferida y lectura de calidad LAN
+
+- Mientras un cliente Android o PC mantenga el enlace y consulte estado o bandeja, la oferta privada de Wii U permanece disponible. El plazo de limpieza solo afecta ofertas abandonadas; **desconectar** o **retirar la oferta** sigue siendo explícito. Denegar en el cliente usa `POST /api/v1/test-files/outbox-deny/{id}` con el identificador, SHA-256 y enlace verificado. No es una confirmación de entrega.
+- Para una subida que requiere aprobación en Wii U, los clientes compatibles envían `X-Crema-Consent-Id` (32 dígitos hexadecimales aleatorios por transferencia). Después de verificar el contenido, Wii U puede responder `202 {"status":"awaiting_consent"}`. El cliente consulta `GET /api/v1/test-files/consent/{id}` sin reenviar el archivo y sin mantener abierta la petición original. La espera humana no caduca mientras el cliente renueve su solicitud. Si la abandona durante tres minutos, se libera el temporal. `POST` al mismo recurso retira la solicitud. La respuesta final confirma almacenamiento o rechazo: un 202 no equivale a instalación, importación ni aceptación.
+- La calidad de LAN en el celular y PC deriva del tiempo de ida y vuelta de `verify-status`, no de dBm ni de barras Wi-Fi del sistema. Un cliente puede comunicar la última muestra válida mediante `X-Crema-Live-Rtt-Ms` en su siguiente consulta; el servidor solo la aplica al equipo ya verificado que hace la consulta. Una medición automática no termina una prueba manual.
+- Clientes antiguos que no negocian la aprobación diferida conservan sus propios tiempos de espera; una desconexión real, un cierre explícito o una pérdida prolongada de conectividad no se confunden con una aceptación.

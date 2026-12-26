@@ -1,7 +1,5 @@
 package com.cremacloud.updates
 
-import com.cremacloud.core.JsonCodec
-import com.cremacloud.core.JsonValue
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
@@ -19,28 +17,10 @@ import java.util.concurrent.TimeUnit
 
 internal object ReleaseFeed {
     private const val maxManifest = 32768
-    private const val releasesApi = "https://api.github.com/repos/CubyCuboy/Cream-Cloud/releases?per_page=20"
-    private const val manifestName = "creamcloud-updates.properties"
-    private val androidTag = Regex("android-v([0-9]{1,4})[.]([0-9]{1,4})[.]([0-9]{1,4})-beta[.]([1-9][0-9]{0,3})")
+    // The old properties parser below is retained solely for legacy-format
+    // tests and is never consulted by the production updater.
+    private val sessions = mutableMapOf<String, SignedFeedSession>()
     private val allowedHosts = setOf("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com")
-
-    internal fun newestAndroidTag(releases: String): String? {
-        val list = (JsonCodec.parse(releases) as? JsonValue.Arr)?.items ?: error("Invalid releases list")
-        val compare = compareBy<MatchResult>({ it.groupValues[1].toInt() }, { it.groupValues[2].toInt() },
-            { it.groupValues[3].toInt() }, { it.groupValues[4].toInt() })
-        return list.asSequence().mapNotNull { it as? JsonValue.Obj }
-            .filter { it.boolOrNull("draft") == false && it.boolOrNull("prerelease") == true }
-            .filter { release -> release.arrayOrNull("assets")?.items?.any {
-                (it as? JsonValue.Obj)?.stringOrNull("name") == manifestName
-            } == true }
-            .mapNotNull { release -> release.stringOrNull("tag_name")?.let(androidTag::matchEntire) }
-            .maxWithOrNull(compare)?.value
-    }
-
-    private fun asset(tag: String, file: String): String {
-        require(androidTag.matches(tag))
-        return "$RELEASES_PAGE/download/$tag/$file"
-    }
 
     private val client by lazy {
         OkHttpClient.Builder()
@@ -54,6 +34,37 @@ internal object ReleaseFeed {
     private val packageClient by lazy {
         client.newBuilder().callTimeout(10, TimeUnit.MINUTES).readTimeout(20, TimeUnit.SECONDS).build()
     }
+
+    private fun fetchSignedFeed(etag: String?): SignedFeedResponse {
+        val builder = Request.Builder().url(STATIC_UPDATE_FEED)
+            .header("Accept", "application/json")
+        if (etag != null) builder.header("If-None-Match", etag)
+        // This fixed Firebase Hosting URL has no redirect fallback and no GitHub API
+        // token. The asset client below separately handles normal CDN redirects.
+        return client.newCall(builder.build()).execute().use { response ->
+            val envelope = if (response.code == 200) {
+                val body = response.body ?: throw IllegalArgumentException("Missing update manifest")
+                require(body.contentLength() <= SIGNED_FEED_MAX_BYTES)
+                body.byteStream().use(::readSignedEnvelope)
+            } else null
+            SignedFeedResponse(response.code, response.header("ETag"), response.header("Retry-After"), envelope)
+        }
+    }
+
+    @Synchronized
+    private fun session(directory: File): SignedFeedSession =
+        sessions.getOrPut(directory.canonicalPath) {
+            SignedFeedSession(productionManifestVerifier, directory.canonicalFile, ::fetchSignedFeed)
+        }
+
+    internal fun packageUrl(target: UpdateTarget, release: UpdateRelease): String {
+        require(validUpdateRelease(release, target))
+        return RELEASES_PAGE + "/download/" + release.tag + "/" + release.file
+    }
+
+    internal fun authorizedCachedRelease(directory: File, target: UpdateTarget, release: UpdateRelease,
+        legacyTag: Boolean = false): UpdateRelease? =
+        try { session(directory).authorized(target, release, legacyTag) } catch (_: Exception) { null }
 
     private fun trusted(request: Request) {
         val url = request.url
@@ -84,21 +95,36 @@ internal object ReleaseFeed {
             hash.digest().joinToString("") { "%02x".format(it) } == release.sha256
     }
 
+    internal fun verifiedLocal(directory: File, target: UpdateTarget, release: UpdateRelease, chosen: File): Boolean {
+        if (!release.version.matches(Regex("[0-9]+[.][0-9]+([.][0-9]+)?")) ||
+            release.bytes !in 1..1_073_741_824L) return false
+        val root = directory.canonicalFile
+        val wanted = File(root, "CreamCloud-" + release.version + "-" + release.build + "." + target.extension)
+        if (chosen.canonicalFile != wanted || wanted.canonicalFile != wanted || !wanted.isFile ||
+            wanted.length() != release.bytes) return false
+        val sink = object : OutputStream() {
+            override fun write(b: Int) = Unit
+            override fun write(b: ByteArray, off: Int, len: Int) = Unit
+        }
+        return wanted.inputStream().use { copyChecked(it, sink, release) {} }
+    }
+
     suspend fun download(
-        directory: File, target: UpdateTarget, release: UpdateRelease, progress: (Long) -> Unit
+        directory: File, cacheDirectory: File, target: UpdateTarget, release: UpdateRelease, progress: (Long) -> Unit
     ): String? = withContext(Dispatchers.IO) {
         val context = currentCoroutineContext()
         var temporary: File? = null
         try {
-            require(release.file.matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,90}[.]" + target.extension)) &&
-                ".." !in release.file && release.bytes in 1..1_073_741_824L &&
-                release.version.length <= 32 && release.version.matches(Regex("[0-9]+[.][0-9]+([.][0-9]+)?")))
+            require(authorizedCachedRelease(cacheDirectory, target, release) != null)
+            val packageUrl = packageUrl(target, release)
             val folder = directory.canonicalFile
             if (!folder.isDirectory && !folder.mkdirs()) return@withContext null
-            val targetFile = File(folder, "CreamCloud-" + release.version + "." + target.extension)
+            val targetFile = File(folder, "CreamCloud-" + release.version + "-" + release.build + "." + target.extension)
             require(targetFile.canonicalFile.parentFile == folder)
-            if (targetFile.exists()) return@withContext null
-            var request = Request.Builder().url(asset(release.tag, release.file)).build()
+            if (targetFile.exists()) return@withContext targetFile.absolutePath.takeIf {
+                verifiedLocal(folder, target, release, targetFile)
+            }
+            var request = Request.Builder().url(packageUrl).build()
             repeat(4) {
                 context.ensureActive()
                 trusted(request)
@@ -140,13 +166,13 @@ internal object ReleaseFeed {
         }
     }
 
-    fun readManifest(input: InputStream, limit: Int = maxManifest): String {
+    fun readManifest(input: InputStream): String {
         val bytes = ByteArrayOutputStream()
         val buffer = ByteArray(2048)
         while (true) {
             val size = input.read(buffer)
             if (size == -1) break
-            require(bytes.size() + size <= limit)
+            require(bytes.size() + size <= maxManifest)
             bytes.write(buffer, 0, size)
         }
         return bytes.toString(Charsets.UTF_8.name())
@@ -161,7 +187,23 @@ internal object ReleaseFeed {
             ?: return if (data.stringPropertyNames().none { it.startsWith(prefix) }) UpdateCheck.NoChannel
                       else UpdateCheck.Failed
         require(build > 0)
-        if (build <= installed) return UpdateCheck.Current
+        val current = parseEntry(data, prefix, target, build)
+        val count = data.getProperty(prefix + "history.count")?.let {
+            val n = it.toIntOrNull(); require(n != null && n in 0..20); n
+        } ?: 0
+        val history = (1..count).map { index ->
+            val entry = prefix + "history." + index + "."
+            val historicBuild = data.getProperty(entry + "build")?.toIntOrNull()
+            require(historicBuild != null && historicBuild in 1 until build)
+            parseEntry(data, entry, target, historicBuild)
+        }
+        require(history.map { it.build }.distinct().size == history.size)
+        val catalog = (history + current).sortedBy { it.build }
+        if (build <= installed) return if (count == 0) UpdateCheck.Current else UpdateCheck.CatalogCurrent(catalog)
+        return UpdateCheck.Available(current, catalog)
+    }
+
+    private fun parseEntry(data: Properties, prefix: String, target: UpdateTarget, build: Int): UpdateRelease {
         val version = data.getProperty(prefix + "version").orEmpty()
         val file = data.getProperty(prefix + "file").orEmpty()
         val sha = data.getProperty(prefix + "sha256").orEmpty()
@@ -171,51 +213,15 @@ internal object ReleaseFeed {
         require(file.matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,90}[.]" + target.extension)) && ".." !in file)
         require(sha.matches(Regex("[0-9a-fA-F]{64}")) && bytes in 1..1_073_741_824L)
         require(notes.length <= 4000)
-        return UpdateCheck.Available(UpdateRelease(version, build, notes, file, bytes, sha.lowercase()))
+        val label = data.getProperty(prefix + "label", version)
+        require(label.length in 1..48 && label.matches(Regex("[A-Za-z0-9 ._-]+")))
+        return UpdateRelease(version, build, notes, file, bytes, sha.lowercase(), label)
     }
 
-    suspend fun check(target: UpdateTarget, installed: Int?): UpdateCheck = withContext(Dispatchers.IO) {
+    suspend fun check(directory: File, target: UpdateTarget, installed: Int?): UpdateCheck = withContext(Dispatchers.IO) {
         if (installed == null) return@withContext UpdateCheck.Unsupported
-        try {
-            val listRequest = Request.Builder().url(releasesApi)
-                .header("Accept", "application/vnd.github+json").build()
-            val tag = client.newCall(listRequest).execute().use { response ->
-                if (!response.isSuccessful) return@withContext UpdateCheck.Failed
-                val body = response.body ?: return@withContext UpdateCheck.Failed
-                body.byteStream().use { newestAndroidTag(readManifest(it, 524288)) }
-            } ?: return@withContext UpdateCheck.NoChannel
-            var request = Request.Builder().url(asset(tag, manifestName)).build()
-            repeat(4) {
-                val url = request.url
-                trusted(request)
-                client.newCall(request).execute().use { response ->
-                    when {
-                        response.code == 404 -> return@withContext UpdateCheck.NoChannel
-                        response.isRedirect -> {
-                            val next = response.header("Location")?.let(url::resolve) ?: error("Missing redirect")
-                            request = Request.Builder().url(next).build()
-                        }
-                        response.isSuccessful -> {
-                            val body = response.body ?: error("Missing manifest")
-                            val result = body.byteStream().use { parse(readManifest(it), target, installed) }
-                            if (result is UpdateCheck.Available) {
-                                val prefix = tag.removePrefix("android-v").substringBefore("-beta.")
-                                require(prefix == result.release.version)
-                                return@withContext UpdateCheck.Available(result.release.copy(tag = tag))
-                            }
-                            return@withContext result
-                        }
-                        else -> return@withContext UpdateCheck.Failed
-                    }
-                }
-            }
-            UpdateCheck.Failed
-        } catch (_: java.io.IOException) {
-            UpdateCheck.Failed
-        } catch (_: IllegalArgumentException) {
-            UpdateCheck.Failed
-        } catch (_: IllegalStateException) {
-            UpdateCheck.Failed
-        }
+        try { session(directory).check(target, installed) }
+        catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+        catch (_: Exception) { UpdateCheck.Problem(UpdateProblem.MANIFEST) }
     }
 }

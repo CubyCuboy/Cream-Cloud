@@ -1,4 +1,4 @@
-"""Steam plume shares cup geometry and disappears proportionally as it empties."""
+"""Steam shape stays tied to the filled Rest cup; idle workspace has no vapor."""
 from pathlib import Path
 from locale_fixture import tx, spanish_c, EN
 import os
@@ -10,15 +10,16 @@ root=Path(__file__).resolve().parents[1]
 ui=(root/"ui.c").read_text(encoding="utf-8")
 main=(root/"main.c").read_text(encoding="utf-8")
 assert "edge=y<10?0:rest_cup_outline[i]" in ui
-idx=ui.index("    if(view->resting || fill==100)rest_steam(")
-assert ui.index("rest_cup_draw(out,rest_hold_button",idx)>idx
+idx=ui.index("rest_cup_draw(out,rest_hold_button")
+assert ui.index("if(view->resting && fill==100u)rest_steam(out,rest_hold_button,100u,ms)",idx)>idx
+assert "const bool steam_due=view->resting && !view->rest_progress" in ui
 assert "if(notch_options&NOTCH_REDUCE_MOTION)ms=0;" in ui
 assert "SDL_DestroyTexture(rest_steam_layers[output])" in ui
 panel=ui[ui.index("static void draw_rest_lcd_control("):ui.index("static void rest_hint_button(")]
-assert "draw_pad_button" not in panel and "\"zZ\"" not in panel
-assert tx("Pulsa Y en el GamePad para encenderlo.") in panel
+assert "draw_pad_button_as" in panel and "PAD_L3" in panel and "PAD_R3" in panel and "\"zZ\"" not in panel
+assert "CC_TX_LCD_CHORD_WAKE" in panel and "CC_TX_GAMEPAD_1246" in panel and "r.y+REST_LCD_EYE_H+3" in panel
 assert "REST_DISPLAY_ASLEEP" in panel
-assert "rest_display_update_wake_hint(display,view.resting,vpad_plus_held || wiimote_plus_held || (ir_cup && ir.held),display_now)" in main
+assert "rest_display_update_wake_hint(display,view.resting,vpad_plus_held || wiimote_plus_held,display_now)" in main
 
 source=r"""
 #include "rest_steam.h"

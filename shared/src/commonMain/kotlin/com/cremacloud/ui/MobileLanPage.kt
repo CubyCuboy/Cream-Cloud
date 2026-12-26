@@ -1,5 +1,7 @@
 package com.cremacloud.ui
 
+import com.cremacloud.core.tr
+
 import com.cremacloud.core.WorkspaceCue
 
 import com.cremacloud.WorkspaceTransferShortcut
@@ -71,11 +73,11 @@ internal fun LanPage(
         val controls: @Composable () -> Unit = {
             val colors = MaterialTheme.colorScheme
             Column(Modifier.fillMaxWidth().testTag("lan-controls"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("RED LOCAL", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-                Text("Servidor y conexiones", style = MaterialTheme.typography.titleMedium)
-                androidx.compose.animation.AnimatedContent(targetState = server.isRunning, label = "Rol LAN") { isServer ->
+                Text(tr("ui_red_local_c9878d5a"), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                Text(tr("ui_servidor_y_conexiones_1afc63c6"), style = MaterialTheme.typography.titleMedium)
+                androidx.compose.animation.AnimatedContent(targetState = server.isRunning, label = tr("ui_rol_lan_f4656fa2")) { isServer ->
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(if (isServer) "Este equipo actúa como servidor." else "Este equipo está en modo cliente.",
+                        Text(if (isServer) tr("ui_este_equipo_actua_como_a2365325") else tr("ui_este_equipo_esta_en_a9962d53"),
                             style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                         androidx.compose.material3.Surface(
                             shape = androidx.compose.foundation.shape.RoundedCornerShape(7.dp),
@@ -85,17 +87,17 @@ internal fun LanPage(
                             Row(Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                                 horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                                 InteriorGlyph(InteriorIcon.SERVIDOR, Modifier.size(12.dp), androidx.compose.material3.LocalContentColor.current)
-                                Text(if (isServer) "Servidor" else "Cliente", style = MaterialTheme.typography.labelSmall)
+                                Text(if (isServer) tr("ui_servidor_07728991") else tr("ui_cliente_c5c7d5ee"), style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }
                 }
-                val serverName = if (server.isRunning) "Detener servidor" else "Iniciar servidor"
+                val serverName = if (server.isRunning) tr("ui_detener_servidor_db00b7d1") else tr("ui_iniciar_servidor_31babc63")
                 val serverGlyph = if (server.isRunning) InteriorIcon.DETENER else InteriorIcon.SERVIDOR
                 val searchCaption = when {
-                    client.isDiscovering -> "Buscando…"
-                    searchOpen -> "Buscar otra vez"
-                    else -> "Buscar dispositivos"
+                    client.isDiscovering -> tr("ui_buscando_9870b9e5")
+                    searchOpen -> tr("ui_buscar_otra_vez_a8439119")
+                    else -> tr("ui_buscar_dispositivos_63721f21")
                 }
                 val waiting = client.isSending || client.isDiscovering
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -116,7 +118,7 @@ internal fun LanPage(
         }
         val network: @Composable () -> Unit = {
             Box(Modifier.fillMaxWidth().testTag("lan-network")) {
-                LanTopology(localName, localType, map, lan.checks, actions.probeMany, actions.cancelProbes, heading = "Equipos conectados",
+                LanTopology(localName, localType, map, lan.checks, actions.probeMany, actions.cancelProbes, heading = tr("ui_equipos_conectados_c7ef9c12"),
                     status = statement?.let { if (showLanAddresses) it else hideLanAddresses(it) },
                     connecting = client.isSending, server = server.isRunning,
                     localAddress = server.localAddresses.firstOrNull(), onDisconnect = onDisconnect,
@@ -127,7 +129,7 @@ internal fun LanPage(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 4.dp, end = 4.dp, top = 18.dp, bottom = 13.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            WorkspaceSectionHeader("Conexión LAN", "Vincula equipos y revisa el estado de cada enlace.",
+            WorkspaceSectionHeader(tr("ui_conexion_lan_e08d1d99"), tr("ui_vincula_equipos_y_revisa_50fbacc1"),
                 InteriorIcon.LAN, onBack = onBack)
             val colors = MaterialTheme.colorScheme
             androidx.compose.material3.Surface(
@@ -151,11 +153,11 @@ internal fun LanPage(
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                     Text(when {
-                                        client.isDiscovering -> "Buscando dispositivos…"
-                                        map.none { it.discovered != null } -> "No se encontraron equipos nuevos."
-                                        else -> "${map.count { it.discovered != null }} equipos disponibles"
+                                        client.isDiscovering -> tr("ui_buscando_dispositivos_fff30dec")
+                                        map.none { it.discovered != null } -> tr("ui_no_se_encontraron_equipos_45e81294")
+                                        else -> tr("ui_equipos_disponibles_dfd8b432", map.count { it.discovered != null })
                                     }, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                                    TextButton(cue = WorkspaceCue.BACK, onClick = ::closeSearch) { Text("Cerrar búsqueda") }
+                                    TextButton(cue = WorkspaceCue.BACK, onClick = ::closeSearch) { Text(tr("ui_cerrar_busqueda_26202a1a")) }
                                 }
                             }
                         }
@@ -181,7 +183,7 @@ private fun LanActionLabel(icon: InteriorIcon, caption: String) {
 private fun LanIpControl(enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     FeedbackMaterialOutlinedButton(cue = WorkspaceCue.OPEN, onClick = onClick, enabled = enabled, modifier = modifier,
         shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp), contentPadding = PaddingValues(horizontal = 10.dp)) {
-        LanActionLabel(InteriorIcon.LAN, "Conectar por IP")
+        LanActionLabel(InteriorIcon.LAN, tr("ui_conectar_por_ip_f083c823"))
     }
 }
 
@@ -215,19 +217,19 @@ private fun LanManualIpDialog(onDismiss: () -> Unit, onConnect: (String) -> Unit
             border = androidx.compose.foundation.BorderStroke(1.dp, colors.outlineVariant)
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
-                Text("CONEXIÓN MANUAL", style = MaterialTheme.typography.labelSmall, color = colors.primary)
+                Text(tr("ui_conexion_manual_678f84c8"), style = MaterialTheme.typography.labelSmall, color = colors.primary)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     InteriorGlyph(InteriorIcon.LAN, Modifier.size(21.dp), colors.primary)
-                    Text("Conectar por IP", style = MaterialTheme.typography.titleLarge)
+                    Text(tr("ui_conectar_por_ip_f083c823"), style = MaterialTheme.typography.titleLarge)
                 }
-                Text("Escribe la dirección IPv4 del equipo. Si usa otro puerto, puedes añadirlo después de dos puntos.",
+                Text(tr("ui_escribe_la_direccion_ipv_cc3b11ac"),
                     style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 androidx.compose.material3.OutlinedTextField(
                     value = address, onValueChange = { address = it; attempted = false },
-                    label = { Text("Dirección IPv4") }, placeholder = { Text("192.168.1.20") },
+                    label = { Text(tr("ui_direccion_ipv_9b07a721")) }, placeholder = { Text("192.168.1.20") },
                     singleLine = true, isError = attempted && valid == null,
                     supportingText = {
-                        if (attempted && valid == null) Text("Revisa la dirección IPv4 y el puerto.")
+                        if (attempted && valid == null) Text(tr("ui_revisa_la_direccion_ipv_5d5dfc2f"))
                     },
                     modifier = Modifier.fillMaxWidth(),
                     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Go),
@@ -235,8 +237,8 @@ private fun LanManualIpDialog(onDismiss: () -> Unit, onConnect: (String) -> Unit
                 )
                 HorizontalDivider()
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)) {
-                    FeedbackMaterialOutlinedButton(onClick = onDismiss) { Text("Cancelar") }
-                    FeedbackMaterialButton(cue = WorkspaceCue.START, onClick = submit, enabled = address.isNotBlank()) { Text("Vincular por IP") }
+                    FeedbackMaterialOutlinedButton(onClick = onDismiss) { Text(tr("ui_cancelar_c111e0ab")) }
+                    FeedbackMaterialButton(cue = WorkspaceCue.START, onClick = submit, enabled = address.isNotBlank()) { Text(tr("ui_vincular_por_ip_062742da")) }
                 }
             }
         }
@@ -244,5 +246,5 @@ private fun LanManualIpDialog(onDismiss: () -> Unit, onConnect: (String) -> Unit
 }
 
 internal fun hideLanAddresses(message: String): String =
-    message.replace(Regex("""(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?![\d.])"""), "IP oculta")
-        .replace(Regex("""\[[0-9a-fA-F:%._-]*:[0-9a-fA-F:%._-]+](?::\d+)?"""), "IP oculta")
+    message.replace(Regex("""(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?![\d.])"""), tr("ui_ip_oculta_c476b4d2"))
+        .replace(Regex("""\[[0-9a-fA-F:%._-]*:[0-9a-fA-F:%._-]+\](?::\d+)?"""), tr("ui_ip_oculta_c476b4d2"))

@@ -1,5 +1,7 @@
 package com.cremacloud.network
 
+import com.cremacloud.core.tr
+
 import com.cremacloud.core.CremaProtocol
 import com.cremacloud.core.DeviceType
 import com.cremacloud.core.DiscoveredServer
@@ -40,7 +42,7 @@ class HttpLocalClient(
         val (code, bodyBytes) = executeHttp("GET", "$normalized/api/v1/ping", null, null)
         val elapsedMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(1L)
         if (code !in 200..299) {
-            throw IOException("HTTP $code al hacer ping: ${String(bodyBytes, StandardCharsets.UTF_8)}")
+            throw IOException(tr("core_http_ping", code, String(bodyBytes, StandardCharsets.UTF_8)))
         }
         val obj = JsonCodec.parseObject(String(bodyBytes, StandardCharsets.UTF_8))
         PingResponse(
@@ -54,11 +56,17 @@ class HttpLocalClient(
     }
 
     override suspend fun sendTestPacket(
-        baseUrl: String,
-        senderName: String,
-        senderDeviceType: DeviceType,
-        message: String,
-        payloadSizeBytes: Int
+        baseUrl: String, senderName: String, senderDeviceType: DeviceType, message: String, payloadSizeBytes: Int
+    ): TestPacketAck = sendPacket(baseUrl, senderName, senderDeviceType, message, payloadSizeBytes, null)
+
+    override suspend fun connectTestPacket(
+        baseUrl: String, senderName: String, senderDeviceType: DeviceType, message: String,
+        payloadSizeBytes: Int, reconnectChallenge: String
+    ): TestPacketAck = sendPacket(baseUrl, senderName, senderDeviceType, message, payloadSizeBytes, reconnectChallenge)
+
+    private suspend fun sendPacket(
+        baseUrl: String, senderName: String, senderDeviceType: DeviceType, message: String,
+        payloadSizeBytes: Int, reconnectChallenge: String?
     ): TestPacketAck = withContext(Dispatchers.IO) {
         val normalized = NetworkHelpers.normalizeBaseUrl(baseUrl)
         val safeSize = payloadSizeBytes.coerceIn(16, 1024 * 1024)
@@ -76,7 +84,8 @@ class HttpLocalClient(
                 "payload_base64" to NetworkHelpers.encodeBase64(payloadBytes),
                 "payload_size_bytes" to payloadBytes.size,
                 "sha256" to sha256,
-                "sent_at" to sentAt
+                "sent_at" to sentAt,
+                "reconnect_challenge" to reconnectChallenge
             )
         )
 
@@ -90,7 +99,7 @@ class HttpLocalClient(
         val elapsedMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(1L)
         val respText = String(respBytes, StandardCharsets.UTF_8)
         if (code !in 200..299) {
-            throw IOException("HTTP $code al enviar paquete: $respText")
+            throw IOException(tr("core_http_send_packet", code, respText))
         }
 
         val obj = JsonCodec.parseObject(respText)
@@ -280,7 +289,7 @@ class HttpStorageProvider(
     override suspend fun listTitles(): List<String> = withContext(Dispatchers.IO) {
         val (code, bytes) = client.executeHttp("GET", "$baseUrl/api/v1/storage/titles", null, null)
         if (code !in 200..299) {
-            throw IOException("HTTP $code listando títulos")
+            throw IOException(tr("core_http_titles", code))
         }
         val obj = JsonCodec.parseObject(String(bytes, StandardCharsets.UTF_8))
         val arr = obj.arrayOrNull("titles")?.items.orEmpty()
@@ -291,7 +300,7 @@ class HttpStorageProvider(
         val tid = CremaProtocol.normalizeTitleId(titleId)
         val (code, bytes) = client.executeHttp("GET", "$baseUrl/api/v1/storage/titles/$tid/slots", null, null)
         if (code !in 200..299) {
-            throw IOException("HTTP $code listando slots de $tid")
+            throw IOException(tr("core_http_slots", code, tid))
         }
         val obj = JsonCodec.parseObject(String(bytes, StandardCharsets.UTF_8))
         val arr = obj.arrayOrNull("slots")?.items.orEmpty()
@@ -303,7 +312,7 @@ class HttpStorageProvider(
         val (code, bytes) = client.executeHttp("GET", "$baseUrl$endpoint", null, null)
         if (code == 404) return@withContext null
         if (code !in 200..299) {
-            throw IOException("HTTP $code descargando $remotePath")
+            throw IOException(tr("core_http_download_path", code, remotePath))
         }
         bytes
     }
@@ -318,7 +327,7 @@ class HttpStorageProvider(
             }
             val (code, resp) = client.executeHttp("PUT", "$baseUrl$endpoint", contentType, bytes)
             if (code !in 200..299) {
-                throw IOException("HTTP $code subiendo $remotePath: ${String(resp, StandardCharsets.UTF_8)}")
+                throw IOException(tr("core_http_upload_path", code, remotePath, String(resp, StandardCharsets.UTF_8)))
             }
         }
     }
@@ -334,7 +343,7 @@ class HttpStorageProvider(
                 null
             )
             if (code !in 200..299) {
-                throw IOException("HTTP $code eliminando slot $validSlot de $tid: ${String(resp, StandardCharsets.UTF_8)}")
+                throw IOException(tr("core_http_delete_slot", code, validSlot, tid, String(resp, StandardCharsets.UTF_8)))
             }
         }
     }
@@ -348,7 +357,7 @@ class HttpStorageProvider(
                 parts[1] == "v${CremaProtocol.SCHEMA_VERSION}" &&
                 parts[3].startsWith("slot_")
         ) {
-            "Ruta remota inválida: '$remotePath'"
+            tr("core_remote_path_invalid", remotePath)
         }
         val tid = CremaProtocol.normalizeTitleId(parts[2])
         val slot = CremaProtocol.validateSlot(parts[3].removePrefix("slot_").toInt())

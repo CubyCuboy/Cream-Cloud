@@ -1,0 +1,10 @@
+# Cuenta con o sin archivos online (Wii U)
+
+Cada operación de cuenta (una o todas; SD, LAN o Drive) exige elegir de forma explícita **Sin online** o **Con online**. No hay opción seleccionada por defecto. Volver, cambiar de destino o iniciar otra operación vuelve a pedir la decisión. Las cuentas y los dispositivos del envío se vuelven a comprobar antes de empezar. Reintentar la misma transferencia mantiene el alcance elegido.
+
+- **Sin online**: ZIP de apariencia para un perfil local. Conserva la ruta interoperable `mlc01/usr/save/system/act/{id}/account.dat` pero escribe un registro mínimo validado desde el original: `PersistentId`, `MiiName` y `MiiData`. No copia el ACT original, identificadores de red, contraseñas, `common.dat`, OTP, SEEPROM, certificados ni otros archivos del sistema. Si hay un retrato decodificable, se vuelve a codificar a PNG sin los metadatos de la imagen de origen. El manifiesto v1 `creamcloud-account.json` indica que es una copia offline de apariencia y que no lleva dichos archivos online. No requiere acceso a OTP/SEEPROM y falla sin crear una copia válida cuando no puede comprobar la apariencia de todos los perfiles seleccionados. Los clientes existentes que importan apariencia local pueden reconocer el registro mínimo y el retrato.
+- **Con online**: se conserva la operación anterior, que incluye los datos privados necesarios para online. Usar solo un destino de confianza. El paso de elección no modifica ni inicia sesión en ninguna cuenta.
+- En Drive, el archivo de cuenta se llama `Profile.zip` sin online o `Online.zip` con online. `Partidas.zip` sigue siendo un archivo separado si se eligió incluir partidas. Descargar el perfil en Wii U guarda una copia en `confi/Profiles`, no la aplica.
+- En SD y LAN el ZIP de cuentas conserva su formato y alcance anterior (cuentas, sin partidas); las opciones de destino lo indican. El nombre distingue con/sin online.
+
+El punto de exportación de archivos online en Almacenamiento conserva su propio asistente deliberado de copia exclusivamente local. No se realizan restauraciones automáticas.

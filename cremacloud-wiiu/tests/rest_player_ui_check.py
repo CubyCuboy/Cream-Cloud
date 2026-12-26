@@ -8,13 +8,13 @@ start=main.index('                    if(view.rest_volume_tap &&')
 end=main.index('                } else if(view.rest_volume_open',start)
 button=main[start:end]
 tick_start=main.index('            if(view.rest_volume_tap && rest_now-view.rest_volume_tap>370)')
-tick_end=main.index('            if(view.rest_rockola)',tick_start)
+tick_end=main.index('            const bool order_toggle=',tick_start)
 tick=main[tick_start:tick_end]
 fixture=r'''
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
-static struct {uint64_t rest_volume_tap;bool rest_volume_open,rest_rockola;} view;
+static struct {uint64_t rest_volume_tap;bool rest_volume_open,rest_rockola,rest_seek_open;} view;
 static bool dirty;
 static bool audio_has_tracks(void){return true;}
 static bool audio_music_output_available(void){return true;}
@@ -51,9 +51,9 @@ def in_rect(a,b):
 for x in ('rockola_back','rockola_parent','rockola_library'):assert in_rect(boxes[x],boxes['rockola_frame'])
 for x in ('rest_volume_down','rest_volume_up'):assert in_rect(boxes[x],boxes['rest_volume_panel'])
 assert 'if(view.rest_rockola)' in main and 'audio_rockola_select(index)' in main
-assert 'audio_rockola_stop();view.rest_rockola=false' in main
-assert 'if(imported==1)view.rest_rockola=false' in main
+assert 'audio_rockola_stop();view.rest_rockola=false' not in main
+assert 'if(imported==1&&!automatic_rockola)view.rest_rockola=false' in main
 assert 'media_cache_slice(&maintenance,group)' in main and 'maintenance_group==4' in main
 assert 'view.media_cache_count=maintenance.files[4]' in main
-assert 'rest_steam(out,rest_hold_button,fill,ms)' in ui and 'steam_due || meter_due' in ui
+assert 'if(view->resting && fill==100u)rest_steam(out,rest_hold_button,100u,ms)' in ui and 'steam_due || meter_due' in ui
 print('Rest: single A opens volume, double tap mute, Rockola, persistent gallery cache controls and steam hook passed.')

@@ -176,3 +176,10 @@ La mano utiliza las rutas vectoriales ComicHandArt de [QuietPointer](https://git
 - Almacenamiento → Analizar SD muestra la fase real y las entradas revisadas, no un porcentaje estimado. Y o el botón Cancelar detienen el recorrido entre llamadas de lectura; si ya se está guardando un resultado completo, se termina ese guardado.
 - Mientras se mide, siguen visibles las cifras del último análisis. Cancelar o no poder completar la lectura no reemplaza esas cifras. Actualizar el explorador solo relee la carpeta actual y no dispara un análisis completo.
 - El recorrido y la lectura/escritura de sus resultados guardados se hacen en un hilo de baja prioridad, con pausas breves para no monopolizar la SD. No vuelve a recorrer la carpeta de cuentas dentro de Datos de CreamCloud. Pendiente comprobar en hardware la fluidez bajo carga y con música activa.
+
+## Copias del sistema y protección de la NAND
+
+- **Almacenamiento → Copias de seguridad del sistema** consulta los nombres y tamaños de copias conocidas en la raíz de la SD o en carpetas de respaldo admitidas. No lee su contenido, no detecta ni expone archivos de claves y no verifica que una imagen sea completa o restaurable. Las convenciones de nombres incluyen las del [Wii U NAND Dumper](https://github.com/wiiu-env/wiiu-nanddumper-payload).
+- Los paquetes guardados de la aplicación se muestran aparte, con su ruta y tamaño. **Versiones de CreamCloud** solo abre Actualizaciones; los controles y las confirmaciones del actualizador no cambian. Un paquete de CreamCloud no es una copia del sistema.
+- Por seguridad, CreamCloud no incluye navegación directa de la NAND. Almacenamiento y Archivos se limitan a la SD; la gestión controlada de partidas y sus respaldos no cambia.
+- El inventario de respaldos lee metadatos en segundo plano con límites de entradas y navegación por botones, pantalla táctil y puntero. No crean, borran, transfieren ni restauran copias.

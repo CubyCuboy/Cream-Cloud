@@ -1,5 +1,6 @@
 package com.cremacloud.ui
 
+import com.cremacloud.core.tr
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -60,12 +61,12 @@ private fun AndroidThemeSampleContent() {
             Spacer(Modifier.width(12.dp))
             Column {
                 Text(
-                    text = "Crema Cloud",
+                    text = tr("android_app_brand"),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "Samsung · Conectado",
+                    text = tr("android_preview_device_connected"),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -77,22 +78,22 @@ private fun AndroidThemeSampleContent() {
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(Modifier.padding(16.dp)) {
-                Text(text = "Tarjeta de ejemplo", style = MaterialTheme.typography.titleMedium)
+                Text(text = tr("android_preview_sample_card"), style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Así se ven las superficies y el texto con este tema.",
+                    text = tr("android_preview_surface_description"),
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Spacer(Modifier.height(10.dp))
                 Button(onClick = {}, modifier = Modifier.fillMaxWidth()) {
-                    Text("Botón principal")
+                    Text(tr("android_preview_primary_button"))
                 }
             }
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = true, onClick = {}, label = { Text("Activo") })
-            FilterChip(selected = false, onClick = {}, label = { Text("Inactivo") })
+            FilterChip(selected = true, onClick = {}, label = { Text(tr("android_preview_active")) })
+            FilterChip(selected = false, onClick = {}, label = { Text(tr("android_preview_inactive")) })
         }
 
         Surface(
@@ -112,7 +113,7 @@ private fun AndroidThemeSampleContent() {
                 )
                 Spacer(Modifier.width(12.dp))
                 Text(
-                    text = "Elemento secundario",
+                    text = tr("android_preview_secondary_item"),
                     color = MaterialTheme.colorScheme.onSecondaryContainer
                 )
             }
@@ -159,9 +160,9 @@ fun PreviewFrutigerButtonsAndroid() {
                 modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Button(onClick = {}, modifier = Modifier.fillMaxWidth()) { Text("Botón relleno glass") }
-                OutlinedButton(onClick = {}, modifier = Modifier.fillMaxWidth()) { Text("Botón contorneado glass") }
-                TextButton(onClick = {}, modifier = Modifier.fillMaxWidth()) { Text("Botón de texto glass") }
+                Button(onClick = {}, modifier = Modifier.fillMaxWidth()) { Text(tr("android_preview_filled_glass")) }
+                OutlinedButton(onClick = {}, modifier = Modifier.fillMaxWidth()) { Text(tr("android_preview_outlined_glass")) }
+                TextButton(onClick = {}, modifier = Modifier.fillMaxWidth()) { Text(tr("android_preview_text_glass")) }
             }
         }
     }

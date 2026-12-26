@@ -27,19 +27,19 @@ internal actual fun resolveCemuEntry(path: String, emulator: WiiUEmulator): Cemu
     val context = CremaAndroidContext.appContext() ?: return null
     val resolver = context.contentResolver
     val tree = Uri.parse(path)
-    val help = "Elige la carpeta de datos de ${emulator.label} o mlc01 en el selector de Android."
+    val help = tr("android_cemu_pick_folder", emulator.label)
     check(tree.scheme == ContentResolver.SCHEME_CONTENT && DocumentsContract.isTreeUri(tree)) { help }
     val id = DocumentsContract.getTreeDocumentId(tree)
     val grant = resolver.persistedUriPermissions.singleOrNull { it.uri == tree }
     check(emulator.acceptsTree(tree.authority, id, grant?.isReadPermission == true,
         grant?.isWritePermission == true, explicit = true)) {
         val owner = emulatorForProvider(tree.authority)
-        if (owner != null && owner != emulator) "Esta carpeta pertenece a ${owner.label}. $help"
-        else "Se necesita acceso persistente de lectura y escritura. $help"
+        if (owner != null && owner != emulator) tr("android_cemu_folder_owner", owner.label, help)
+        else tr("android_cemu_persistent_access", help)
     }
     if (emulatorForProvider(tree.authority) != null) {
         check(context.packageManager.resolveContentProvider(checkNotNull(tree.authority), 0)?.packageName ==
-            emulator.androidPackage) { "No se pudo confirmar el proveedor de ${emulator.label}. $help" }
+            emulator.androidPackage) { tr("android_cemu_provider_unconfirmed", emulator.label, help) }
     }
     val root = DocumentsContract.buildDocumentUriUsingTree(tree, id)
     return DocumentCemuEntry(resolver, tree, root, id.substringAfterLast(':').substringAfterLast('/')
@@ -102,11 +102,11 @@ private class DocumentCemuEntry(
         val uri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id)
         val fields = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE)
         return checkNotNull(resolver.query(uri, fields, null, null, null)) {
-            "No se pudo leer $location. Comprueba el permiso de la carpeta."
+            tr("android_cemu_read_failed", location)
         }.use { cursor ->
             check(!cursor.extras.getBoolean(DocumentsContract.EXTRA_LOADING) &&
                 cursor.extras.getString(DocumentsContract.EXTRA_ERROR) == null) {
-                "El proveedor devolvió una lista incompleta para $location. Inténtalo de nuevo."
+                tr("android_cemu_partial_list", location)
             }
             val seen = hashSetOf<String>()
             buildList {
@@ -114,10 +114,10 @@ private class DocumentCemuEntry(
                     val childId = checkNotNull(cursor.getString(0))
                     val childName = checkNotNull(cursor.getString(1))
                     check(childId != id && seen.add(childId) && validName(childName)) {
-                        "El proveedor devolvió entradas no válidas en $location."
+                        tr("android_cemu_invalid_entries", location)
                     }
                     if (emulatorForProvider(tree.authority) != null) {
-                        check(childId == "${id.trimEnd('/')}/$childName") { "Ruta inesperada en $location." }
+                        check(childId == "${id.trimEnd('/')}/$childName") { tr("android_cemu_unexpected_path", location) }
                     }
                     add(DocumentCemuEntry(resolver, tree, DocumentsContract.buildDocumentUriUsingTree(tree, childId),
                         childName, cursor.getString(2) == Document.MIME_TYPE_DIR, this@DocumentCemuEntry))
@@ -132,33 +132,33 @@ private class DocumentCemuEntry(
     override fun child(name: String): CemuEntry? {
         require(validName(name))
         val matches = children().filter { it.name.equals(name, true) }
-        check(matches.size <= 1) { "Hay varias entradas llamadas $name en $location." }
+        check(matches.size <= 1) { tr("android_cemu_duplicate_entry", name, location) }
         return matches.singleOrNull()
     }
 
     override fun input() = checkNotNull(resolver.openInputStream(document))
     override fun output() = checkNotNull(resolver.openOutputStream(document, "wt"))
     override fun create(name: String, directory: Boolean): CemuEntry {
-        check(child(name) == null) { "Ya existe $name." }
+        check(child(name) == null) { tr("android_cemu_exists", name) }
         val mime = if (directory) Document.MIME_TYPE_DIR else "application/octet-stream"
         val created = checkNotNull(DocumentsContract.createDocument(resolver, document, mime, name)) {
-            "No se pudo crear $name en $location."
+            tr("android_cemu_create_failed", name, location)
         }
-        val result = checkNotNull(child(name)) { "El proveedor cambió el nombre de $name." }
+        val result = checkNotNull(child(name)) { tr("android_cemu_renamed_unexpected", name) }
         check(result.directory == directory && result.name == name &&
             result.storageId == DocumentsContract.buildDocumentUri(checkNotNull(tree.authority),
-                DocumentsContract.getDocumentId(created)).toString()) { "No se pudo confirmar $name en $location." }
+                DocumentsContract.getDocumentId(created)).toString()) { tr("android_cemu_confirm_failed", name, location) }
         return result
     }
 
     override fun rename(name: String) {
-        check(checkNotNull(parent).child(name) == null) { "El destino cambió durante la restauración." }
+        check(checkNotNull(parent).child(name) == null) { tr("android_cemu_destination_changed") }
         checkNotNull(DocumentsContract.renameDocument(resolver, document, name)) {
-            "El proveedor de archivos no permitió cambiar el nombre de la carpeta."
+            tr("android_cemu_rename_failed")
         }
     }
 
     override fun delete() {
-        check(parent != null && DocumentsContract.deleteDocument(resolver, document)) { "No se pudo quitar $location." }
+        check(parent != null && DocumentsContract.deleteDocument(resolver, document)) { tr("android_cemu_delete_failed", location) }
     }
 }

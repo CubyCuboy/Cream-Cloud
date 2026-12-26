@@ -9,6 +9,7 @@ enum { FILE_EXTERNAL, FILE_MULTIMEDIA, FILE_RECEIVED, FILE_BACKUP, FILE_ONLINE, 
 typedef struct {
     char name[256];
     uint64_t size;
+    int64_t date;
     unsigned kind;
     bool folder, shortcut, removable;
 } BrowserEntry;
@@ -40,3 +41,7 @@ bool file_browser_cancel_analysis(void);
 uint64_t file_browser_entry_size(const BrowserEntry *entry);
 bool sd_free_space(const char *mount, uint64_t *bytes);
 void file_browser_size(char *out, size_t capacity, uint64_t bytes);
+
+/* Same admission used by rendering, hover and actual activation. */
+bool file_browser_entry_openable(const BrowserEntry *entry);
+bool file_browser_open_media(size_t index);

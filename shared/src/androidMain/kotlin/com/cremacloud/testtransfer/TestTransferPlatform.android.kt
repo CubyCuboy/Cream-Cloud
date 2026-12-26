@@ -1,5 +1,6 @@
 package com.cremacloud.testtransfer
 
+import com.cremacloud.core.tr
 import android.graphics.BitmapFactory
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -50,17 +51,18 @@ actual fun decodeImagePreviewOrNull(bytes: ByteArray, filename: String, mimeType
 
 actual fun canOpenSavedFile(): Boolean = true
 
-actual fun openSavedFile(path: String): Boolean {
-    val context = CremaAndroidContext.appContext() ?: return false
+actual fun openSavedFile(path: String): Boolean = runCatching {
+    val context = CremaAndroidContext.appContext() ?: return@runCatching false
 
     val baseIntent: android.content.Intent = if (path.startsWith("content://")) {
         android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
-            setData(android.net.Uri.parse(path))
+            val uri=android.net.Uri.parse(path)
+            setDataAndType(uri,context.contentResolver.getType(uri) ?: "application/octet-stream")
             addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     } else {
         val file = java.io.File(path)
-        if (!file.exists()) return false
+        if (!file.isFile) return@runCatching false
         val uri = androidx.core.content.FileProvider.getUriForFile(
             context,
             "${context.packageName}.fileprovider",
@@ -74,13 +76,11 @@ actual fun openSavedFile(path: String): Boolean {
 
     // Siempre muestra el selector "Abrir con…" para que el usuario elija la app
     // según el formato (video, documento, imagen, etc.).
-    val chooser = android.content.Intent.createChooser(baseIntent, "Abrir con…")
+    val chooser = android.content.Intent.createChooser(baseIntent, tr("android_open_with"))
     chooser.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-    return runCatching {
-        context.startActivity(chooser)
-        true
-    }.getOrDefault(false)
-}
+    context.startActivity(chooser)
+    true
+}.getOrDefault(false)
 
 actual fun publishDownloadedFile(filePath: String, filename: String, mimeType: String, category: String?): String? {
     val ctx = CremaAndroidContext.appContext() ?: return null
@@ -104,10 +104,10 @@ actual fun publishDownloadedFile(filePath: String, filename: String, mimeType: S
                 values
             ) ?: return@runCatching null
             try {
-                val out = resolver.openOutputStream(uri) ?: error("No se pudo abrir el archivo de Descargas.")
+                val out = resolver.openOutputStream(uri) ?: error(tr("android_download_file_open_failed"))
                 out.use { os -> src.inputStream().use { it.copyTo(os) } }
                 val ready = android.content.ContentValues().apply { put(android.provider.MediaStore.Downloads.IS_PENDING, 0) }
-                check(resolver.update(uri, ready, null, null) == 1) { "No se pudo publicar la descarga." }
+                check(resolver.update(uri, ready, null, null) == 1) { tr("android_download_publish_failed") }
                 uri.toString()
             } catch (failure: Exception) {
                 runCatching { resolver.delete(uri, null, null) }
@@ -151,7 +151,11 @@ actual fun saveDownloadedFileToConfiguredFolder(bytes: ByteArray, filename: Stri
         val treeUri = android.net.Uri.parse(configuredUri)
         val docId = com.cremacloud.core.configuredWorkspaceDocumentId() ?: android.provider.DocumentsContract.getTreeDocumentId(treeUri)
         val root = android.provider.DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-        val parentDoc = category?.let { transferSubfolder(ctx, treeUri, root, it) ?: return@runCatching null } ?: root
+        var parentDoc = root
+        category?.split('/')?.forEach { part ->
+            if (part.isBlank() || part == "." || part == ".." || '\\' in part) return@runCatching null
+            parentDoc = transferSubfolder(ctx, treeUri, parentDoc, part) ?: return@runCatching null
+        }
         val createdUri = android.provider.DocumentsContract.createDocument(
             ctx.contentResolver,
             parentDoc,
@@ -159,7 +163,7 @@ actual fun saveDownloadedFileToConfiguredFolder(bytes: ByteArray, filename: Stri
             filename
         ) ?: return@runCatching null
         try {
-            val output = ctx.contentResolver.openOutputStream(createdUri) ?: error("No se pudo abrir la carpeta elegida.")
+            val output = ctx.contentResolver.openOutputStream(createdUri) ?: error(tr("android_selected_folder_open_failed"))
             output.use { out -> out.write(bytes) }
             createdUri.toString()
         } catch (failure: Exception) {
@@ -245,7 +249,7 @@ actual fun scanExistingTransferFiles(directoryOrHint: String): List<TransferredF
                     val id = cursor.getLong(idCol)
                     val name = cursor.getString(nameCol) ?: continue
                     val mime = cursor.getString(mimeCol) ?: "application/octet-stream"
-                    val size = cursor.getLong(sizeCol).toInt().coerceAtLeast(0)
+                    val size = cursor.getLong(sizeCol).coerceIn(0,Int.MAX_VALUE.toLong()).toInt()
                     val uri = android.content.ContentUris.withAppendedId(
                         android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
                         id
@@ -282,13 +286,13 @@ actual fun scanExistingTransferFiles(directoryOrHint: String): List<TransferredF
                         id = "scan-file-${f.absolutePath.hashCode()}",
                         filename = safe,
                         mimeType = TestTransferServerStore.guessMimeType(safe),
-                        sizeBytes = f.length().toInt().coerceAtMost(Int.MAX_VALUE),
+                        sizeBytes = f.length().coerceIn(0,Int.MAX_VALUE.toLong()).toInt(),
                         sha256 = "",
                         sha256Valid = false,
                         direction = TransferDirection.DOWNLOADED_FROM_SERVER,
                         peerName = "local",
                         savedPath = f.absolutePath,
-                        storageCategory = f.parentFile?.name?.takeIf { it == MULTIMEDIA_FOLDER || it == SAVES_FOLDER },
+                        storageCategory = if (f.parentFile?.parentFile?.name=="Debug") "Debug/${f.parentFile.name}" else f.parentFile?.name?.takeIf { it == MULTIMEDIA_FOLDER || it == SAVES_FOLDER },
                         previewBytes = null,
                         timestamp = java.time.Instant.ofEpochMilli(f.lastModified()).toString()
                     )
@@ -309,7 +313,7 @@ actual fun scanExistingTransferFiles(directoryOrHint: String): List<TransferredF
                         id = "scan-recv-${f.absolutePath.hashCode()}",
                         filename = safe,
                         mimeType = TestTransferServerStore.guessMimeType(safe),
-                        sizeBytes = f.length().toInt().coerceAtMost(Int.MAX_VALUE),
+                        sizeBytes = f.length().coerceIn(0,Int.MAX_VALUE.toLong()).toInt(),
                         sha256 = "",
                         sha256Valid = false,
                         direction = TransferDirection.RECEIVED_FROM_CLIENT,
@@ -357,10 +361,11 @@ private fun scanConfiguredStorageFolder(): List<TransferredFileRecord> {
                     val mime = cursor.getString(mimeCol) ?: "application/octet-stream"
                     val name = cursor.getString(nameCol) ?: docIdChild.substringAfterLast("/")
                     if (mime == android.provider.DocumentsContract.Document.MIME_TYPE_DIR) {
-                        if (category == null && (name == SAVES_FOLDER || name == MULTIMEDIA_FOLDER)) scan(docIdChild, name)
+                        if (category == null && (name == SAVES_FOLDER || name == MULTIMEDIA_FOLDER || name == "Debug")) scan(docIdChild, name)
+                        else if (category=="Debug" && name.matches(Regex("""\d{4}-\d{2}-\d{2}"""))) scan(docIdChild,"Debug/$name")
                         continue
                     }
-                    val size = cursor.getLong(sizeCol).toInt().coerceAtLeast(0)
+                    val size = cursor.getLong(sizeCol).coerceIn(0,Int.MAX_VALUE.toLong()).toInt()
                     val docUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(treeUri, docIdChild)
                     out.add(
                         TransferredFileRecord(
@@ -396,10 +401,10 @@ internal fun prepareAndroidWorkspace(ctx: android.content.Context, tree: android
     val contractId = android.provider.DocumentsContract.getTreeDocumentId(tree)
     val selected = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, contractId)
     val root = if (selectedWorkspace) selected else checkNotNull(transferSubfolder(ctx, tree, selected, "CreamCloud")) {
-        "No se pudo crear CreamCloud en la carpeta seleccionada."
+        tr("android_workspace_create_failed")
     }
-    listOf("Saves", "Cuentas", "Multimedia").forEach { name ->
-        checkNotNull(transferSubfolder(ctx, tree, root, name)) { "No se pudo crear $name." }
+    listOf("Saves", "Cuentas", "Multimedia", "Debug").forEach { name ->
+        checkNotNull(transferSubfolder(ctx, tree, root, name)) { tr("android_workspace_subfolder_create_failed", name) }
     }
     return android.provider.DocumentsContract.getDocumentId(root)
 }

@@ -8,7 +8,7 @@ def cut(a,b):
  i=source.index(a)
  return source[i:source.index(b,i)]
 decl=cut('typedef struct {\n    SDL_Texture *texture[2];','static Rect gpu_clip_picture;')
-drawing=cut('static SDL_Texture *clip_texture(SDL_Renderer *out,unsigned width,unsigned height)','static unsigned draw_gpu_clip_progress(')
+drawing=cut('static SDL_Texture *clip_texture(SDL_Renderer *out,unsigned width,unsigned height)','static unsigned draw_lan_close_exit(')+cut('static bool clip_update(SDL_Renderer *out,ClipGpuSurface *surface,unsigned w,unsigned h,unsigned revision)','static unsigned draw_gpu_clip_progress(')
 assert 'clip_pacer_due(&gpu_clip_pacer' in source
 assert 'video_note_present(video_frame_revision())' in source
 assert 'SDL_UpdateYUVTexture' not in drawing

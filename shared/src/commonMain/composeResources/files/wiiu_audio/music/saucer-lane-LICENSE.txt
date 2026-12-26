@@ -1,0 +1,28 @@
+Saucer Lane Cafe BGM Loops - License
+
+CC0 1.0 Universal (Public Domain Dedication)
+
+To the extent possible under law, Sheetwise Studio has waived all copyright and
+related or neighboring rights to the audio files and documents in this pack
+("Saucer Lane Cafe BGM Loops").
+
+In plain words: you may copy, modify, distribute and use these loops for any
+purpose, including commercial games, videos, streams and client work, without
+asking permission and without paying anything. Credit is appreciated but not
+required.
+
+The full legal text of CC0 1.0 is here:
+https://creativecommons.org/publicdomain/zero/1.0/legalcode
+
+What is (and is not) inside:
+- Every sound was synthesized from simple waveforms (sine waves and noise) by
+  code written for this pack. No sound fonts, sample libraries, recordings or
+  generative audio models were used.
+- The chord progressions were written from music theory rules; none is taken
+  from an existing song.
+- An AI coding assistant helped write the code that composes and synthesizes
+  the loops, and the text of this file and the README.
+
+No warranty: the pack is provided "as is". Sheetwise Studio makes no warranties
+about the work and disclaims liability for all uses of it, to the fullest
+extent permitted by applicable law.

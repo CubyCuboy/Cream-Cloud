@@ -46,13 +46,14 @@ int main(void)
 {
     UiView v={.connection_count=3,.hosting=true};
     assert(ui_dock_link_move(&v,-1,0,0)==DOCK_PEER_TEST);
-    assert(ui_dock_link_move(&v,DOCK_PEER_TEST,-1,0)==DOCK_PEER_TEST);
+    assert(ui_dock_link_move(&v,DOCK_PEER_TEST,-1,0)==-1); /* Left leaves the first inline action for the device list */
     assert(ui_dock_link_move(&v,DOCK_PEER_TEST,0,-1)==-1);
     assert(ui_dock_link_move(&v,DOCK_PEER_TEST,1,0)==DOCK_PEER_IP);
     assert(ui_dock_link_move(&v,DOCK_PEER_IP,1,0)==DOCK_PEER_DROP);
     assert(ui_dock_link_move(&v,DOCK_PEER_DROP,0,1)==DOCK_SESSION_STOP);
     assert(ui_dock_link_move(&v,DOCK_SESSION_STOP,0,-1)==DOCK_PEER_DROP);
-    assert(ui_dock_link_move(&v,DOCK_SESSION_STOP,-1,0)==DOCK_SESSION_CLOSE);
+    assert(ui_dock_link_move(&v,DOCK_SESSION_STOP,1,0)==DOCK_SESSION_CLOSE);
+    assert(ui_dock_link_move(&v,DOCK_SESSION_CLOSE,-1,0)==DOCK_SESSION_STOP);
     assert(ui_dock_link_action(&v,DOCK_SESSION_CLOSE)==UI_ALL);
     assert(ui_dock_link_action(&v,DOCK_SESSION_STOP)==UI_STOP);
     assert(ui_dock_link_action(&v,DOCK_SESSION_IP)==UI_NONE);
@@ -68,7 +69,7 @@ int main(void)
     assert(ui_dock_link_action(&v,DOCK_PEER_TEST)==UI_NONE);
     for(unsigned i=DOCK_SESSION_CLOSE;i<=DOCK_SESSION_STOP;++i){
         Rect r=dock_link_button(i);
-        assert(r.x>=36 && r.x+r.w<=818 && r.y>=320 && r.y+r.h<430);
+        assert(r.x>=36 && r.x+r.w<=818 && r.y>=320 && r.y+r.h<=464);
     }
     return 0;
 }

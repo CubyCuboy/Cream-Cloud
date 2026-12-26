@@ -7,6 +7,7 @@ def cut(a,b):
  i=q.index(a);return q[i:q.index(b,i)]
 s=r"""
 #include <stdint.h>
+#include "account_export_choice.h"
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,6 +25,7 @@ typedef uint64_t OSTime;
 #define CREAM_TEMP_DIR "/tmp"
 #define CREAM_BACKUP_DIR "/backups"
 #define SAVE_TREE_MIME "tree"
+#define cc_text(id) "Waiting"
 typedef struct {int count;} BackupInfo;
 typedef struct {char game[32];} SaveExport;
 typedef struct {char name[32];} ArchiveProfile;
@@ -54,7 +56,11 @@ static bool pack(FILE *f){char seq[]="golden-payload";++packed_count;return fwri
 #define media_mime(...) "zip"
 #define media_record_send_measured(...) ((void)0)
 bool send_queue_control(unsigned,size_t,TransferControl);
-""" + cut("typedef struct {","static void discard_stage(") + r"""
+""" + cut("typedef struct {","static const char *ticket_source(") + r"""
+static bool ticket_write(const Batch*b,Destination*d,bool a){return true;}
+static void ticket_retire(const Batch*b,Destination*d){}
+static bool lan_recovery_peer_matches(const LanServer*p,bool(*r)(void)){return true;}
+""" + cut("static bool unfinished(","static void discard_stage(") + r"""
 static FILE *first_stage;
 static unsigned order[12],calls,delivered;
 static bool lan_upload_file(const LanServer *device,FILE *f,const char *name,const char *mime,
@@ -76,13 +82,13 @@ static bool lan_upload_file(const LanServer *device,FILE *f,const char *name,con
  }
  ++delivered;progress(100);return true;
 }
-""" + cut("static void discard_stage(","static void *worker(") + cut("bool send_queue_control(","void send_queue_shutdown(") + r"""
+""" + cut("static void discard_stage(","static void *worker(") + cut("bool send_queue_control(","void send_queue_load_interrupted(") + r"""
 static void dispatch(void){
  Batch *b=next_batch();assert(b);b->working=true;b->targets[0].state=PACKING;
  process(b);b->working=false;
 }
 int main(void){
- for(unsigned i=0;i<3;++i){Batch *b=&batches[i];b->id=i+1;b->count=1;b->account_backup=true;
+ for(unsigned i=0;i<3;++i){Batch *b=&batches[i];b->id=i+1;b->count=1;b->account_backup=true;b->account_online=ACCOUNT_ONLINE_EXCLUDE;
   strcpy(b->mount,".");strcpy(b->save.game,"test");}
  assert(send_queue_control(1,0,TRANSFER_PAUSE));dispatch();
  assert(batches[1].targets[0].state==QUEUED&&batches[1].targets[0].progress==50&&batches[1].stage_file);
@@ -98,6 +104,6 @@ int main(void){
 """
 with tempfile.TemporaryDirectory() as d:
  p=Path(d);(p/'stage.c').write_text(s,encoding='utf8');exe='stage.exe' if os.name=='nt' else 'stage'
- args=['cl','/nologo','/std:c11','/utf-8','stage.c'] if shutil.which('cl') else ['cc','-std=c11','stage.c','-o',exe]
+ args=['cl','/nologo','/std:c11','/utf-8','/I'+str(root),'stage.c'] if shutil.which('cl') else ['cc','-std=c11','-I'+str(root),'stage.c','-o',exe]
  subprocess.run(args,cwd=d,check=True);subprocess.run([str(p/exe)],cwd=d,check=True)
 print("Native staged sends: same FILE, confirmed offset and session; automatic order 2→3→2→1; temporary files cleaned.")

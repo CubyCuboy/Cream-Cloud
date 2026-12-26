@@ -50,23 +50,73 @@ int main(void)
                 for(unsigned j=0;j<3;++j)
                     assert(contrast(tones[i],fills[j])>=4.5);
             assert(contrast(p->surface,p->primary)>=4.5);
+            assert(appearance_material_palette(theme,mode!=0,MATERIAL_AERO)==p);
+            const Palette *solid=appearance_material_palette(theme,mode!=0,MATERIAL_SOLID);
+            assert(solid->name==p->name && solid->text==p->text && solid->primary==p->primary);
+            assert(solid->base!=p->base && solid->surface!=p->surface && solid->panel!=p->panel);
+            const uint32_t sfills[]={solid->base,solid->surface,solid->panel};
+            for(unsigned i=0;i<4;++i)for(unsigned j=0;j<3;++j)
+                assert(contrast(tones[i],sfills[j])>=4.5);
+            const Palette *retro=appearance_material_palette(theme,mode!=0,MATERIAL_ENAMEL);
+            assert(retro->name==p->name && retro->text==p->text);
+            /* A material affects actual large surfaces, not only outline pixels. */
+            assert(retro->base!=p->base && retro->panel!=p->panel && retro->surface!=p->surface);
+            assert(contrast(retro->surface,retro->base)>1.12);
+            const uint32_t rtones[]={retro->text,retro->secondary,retro->primary,retro->success};
+            const uint32_t rfills[]={retro->base,retro->surface,retro->panel};
+            for(unsigned i=0;i<4;++i)for(unsigned j=0;j<3;++j)
+                assert(contrast(rtones[i],rfills[j])>=4.5);
+            const Palette *graphite=appearance_material_palette(theme,mode!=0,MATERIAL_GRAFITO);
+            const uint32_t gtones[]={graphite->text,graphite->secondary,graphite->primary,graphite->success};
+            const uint32_t gfills[]={graphite->base,graphite->surface,graphite->panel};
+            assert(graphite->name==p->name&&graphite->base!=p->base&&graphite->surface!=retro->surface);
+            for(unsigned i=0;i<4;i++)for(unsigned j=0;j<3;j++)assert(contrast(gtones[i],gfills[j])>=4.5);
+            const Palette *print=appearance_material_palette(theme,mode!=0,MATERIAL_SERIGRAFIA);
+            const uint32_t ptones[]={print->text,print->secondary,print->primary,print->success};
+            const uint32_t pfills[]={print->base,print->surface,print->panel};
+            assert(print->name==p->name&&print->primary!=p->primary&&print->surface!=graphite->surface);
+            for(unsigned i=0;i<4;i++)for(unsigned j=0;j<3;j++)assert(contrast(ptones[i],pfills[j])>=4.5);
+            const uint32_t rail=mode?appearance_mix_tone(print->base,0x000000ff,35):appearance_mix_tone(print->text,print->primary,14);
+            const uint32_t rail_ink=mode?print->text:print->surface;
+            assert(contrast(rail_ink,rail)>=4.5);
+            const unsigned alpha=mode?62:94;
+            assert(contrast(appearance_mix_tone(rail_ink,print->primary,alpha),appearance_mix_tone(rail,print->primary,alpha))>=4.5);
             const uint32_t quiet=appearance_skeleton(p,0),shimmer=appearance_skeleton(p,500);
             assert(quiet!=p->surface && shimmer!=quiet && quiet==appearance_skeleton(p,1000));
             assert(contrast(shimmer,p->surface)>contrast(quiet,p->surface));
             assert(mode?light(shimmer)>light(p->surface):light(shimmer)<light(p->surface));
         }
-        for(unsigned solid=0;solid<2;++solid) {
+        for(unsigned solid=0;solid<MATERIAL_COUNT;++solid) {
             for(unsigned dark=0;dark<2;++dark){
-                AppearancePrefs desired={.theme=theme,.notch=53,.solid=solid!=0,.dark=dark!=0};
+                const Palette *style=appearance_material_palette(theme,dark!=0,solid);
+                const uint32_t cast=appearance_shadow_cast(style->primary,dark!=0);
+                unsigned rgb[]={style->primary>>24,style->primary>>16&255,style->primary>>8&255};
+                unsigned shadow[]={cast>>24,cast>>16&255,cast>>8&255};
+                for(unsigned a=0;a<3;++a)for(unsigned b=0;b<3;++b)
+                    if(rgb[a]>rgb[b])assert(shadow[a]<=shadow[b]); /* 180 degree hue reflection */
+                if(solid!=MATERIAL_MUSICA)assert(light(cast)<light(style->base));
+                else{assert(style->base==0x000000ff&&style->surface==style->base&&style->panel==style->base);assert(appearance_effective_dark(solid,false));const uint32_t tones[]={style->text,style->secondary,style->primary,style->success};for(unsigned i=0;i<4;i++)assert(contrast(tones[i],style->base)>=4.5);}
+                const uint32_t band=appearance_section_fill(style,style->surface);
+                assert((solid==MATERIAL_MUSICA?band==style->surface:light(band)<light(style->surface)) && contrast(band,style->text)>=4.5);
+                assert(contrast(band,style->primary)>=3.0);
+                AppearancePrefs desired={.theme=theme,.notch=53,.solid=solid,.dark=dark!=0,.music_theme=theme+1};
                 FILE *file=tmpfile();
                 assert(file && appearance_write(file,desired));
                 rewind(file);
                 AppearancePrefs saved=appearance_read(file);
-                assert(saved.theme==theme && saved.solid==desired.solid && saved.dark==desired.dark && saved.notch==53);
+                assert(saved.theme==theme && saved.solid==desired.solid && saved.dark==desired.dark && saved.notch==53&&saved.music_theme==theme+1);
                 fclose(file);
             }
         }
     }
+    AppearancePrefs wide=parse("2 1 5 0 1 1 1\n");
+    assert(wide.drawer && wide.clock==CLOCK_12H && wide.save_grid && wide.solid);
+    FILE *out=tmpfile(); assert(out && appearance_write(out,wide)); rewind(out);
+    assert(appearance_read(out).drawer); fclose(out);
+    assert(!parse("2 1 5 0 1 1\n").drawer && !parse("2 1 5 0 1 1 9\n").drawer);
+    AppearancePrefs enamel=parse("4 2 17 1 0 0 1\n");
+    assert(enamel.theme==4 && enamel.solid==MATERIAL_ENAMEL && enamel.dark && enamel.drawer);
+    assert(parse("4 99 17 1\n").solid==MATERIAL_AERO);
     AppearancePrefs legacy=parse("5 1 77\n");
     assert(legacy.theme==5 && legacy.solid && legacy.notch==77 && !legacy.dark);
     legacy=parse("3\n");
@@ -75,7 +125,7 @@ int main(void)
     assert(!invalid.theme && invalid.solid && !invalid.notch && !invalid.dark);
     const AppearancePrefs malformed=parse("");
     assert(!malformed.theme && !malformed.solid && !malformed.notch && !malformed.dark);
-    puts("All 14 palette/mode pairs meet 4.5:1 on text tones, all 28 appearance combinations round-trip, and legacy preferences load.");
+    puts("All Aero, Solid, Retro, Grafito, Serigrafía and Music palettes meet 4.5:1 on text, complementary casts and darker section bands, all 84 appearance combinations round-trip, and legacy preferences load.");
     return 0;
 }
 """
@@ -92,6 +142,6 @@ with tempfile.TemporaryDirectory(prefix="cream-appearance-") as path:
     subprocess.run(cmd, cwd=tmp, check=True)
     subprocess.run([str(exe)], cwd=tmp, check=True)
 ui=(root / "ui.c").read_text(encoding="utf-8")
-assert "if(contains(appearance_light,x,y))return APPEARANCE_LIGHT;" in ui
+assert "appearance_choice_enabled(solid_style,APPEARANCE_LIGHT)" in ui
 assert "if(contains(appearance_dark,x,y))return APPEARANCE_DARK;" in ui
-assert "appearance_skeleton(palette,phase)" in ui and "appearance_skeleton(appearance_palette(current_theme,dark_mode),ms)" in ui
+assert "appearance_skeleton(palette,phase)" in ui and "appearance_skeleton(appearance_material_palette(current_theme,dark_mode,solid_style),ms)" in ui

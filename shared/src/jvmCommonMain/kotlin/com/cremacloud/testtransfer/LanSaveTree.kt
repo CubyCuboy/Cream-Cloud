@@ -1,5 +1,7 @@
 package com.cremacloud.testtransfer
 
+import com.cremacloud.core.tr
+
 import com.cremacloud.core.LAN_SAVE_TREE_MIME
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -29,7 +31,7 @@ internal object LanSaveTree {
 
     fun decode(bytes: ByteArray): List<Entry> {
         require(bytes.size in (magic.size + 1)..MAX_BYTES && bytes.copyOfRange(0, magic.size).contentEquals(magic)) {
-            "Formato de carpeta LAN no válido."
+            tr("core_lan_folder_invalid")
         }
         val input = ByteBuffer.wrap(bytes)
         input.position(magic.size)
@@ -38,30 +40,30 @@ internal object LanSaveTree {
         while (input.hasRemaining()) {
             val type = input.get().toInt()
             if (type == 0) {
-                require(!input.hasRemaining() && entries.isNotEmpty()) { "Contenido sobrante o respaldo vacío." }
+                require(!input.hasRemaining() && entries.isNotEmpty()) { tr("core_backup_extra_or_empty") }
                 val files = entries.filterNot { it.directory }.mapTo(hashSetOf()) { it.path.lowercase(Locale.ROOT) }
-                require(files.isNotEmpty()) { "El respaldo no contiene archivos de guardado." }
+                require(files.isNotEmpty()) { tr("core_backup_missing_saves") }
                 require(entries.none { entry ->
                     generateSequence(entry.path.substringBeforeLast('/', "")) { it.substringBeforeLast('/', "") }
                         .takeWhile { it.isNotEmpty() }.any { it.lowercase(Locale.ROOT) in files }
-                }) { "Un archivo ocupa la ruta de una carpeta." }
+                }) { tr("core_file_blocks_folder") }
                 return entries
             }
             require((type == 1 || type == 2) && input.remaining() >= 6 && entries.size < MAX_ENTRIES)
             val nameBytes = input.short.toInt() and 0xffff
             val length = input.int
             require(nameBytes in 1..1023 && length >= 0 && length.toLong() + nameBytes <= input.remaining() &&
-                (type != 1 || length == 0)) { "Entrada de respaldo incompleta." }
+                (type != 1 || length == 0)) { tr("core_backup_entry_incomplete") }
             val start = input.position()
             val name = bytes.decodeToString(start, start + nameBytes, throwOnInvalidSequence = true)
             require(validPath(name) && savePath.matches(name) && names.add(name.lowercase(Locale.ROOT))) {
-                "Ruta de guardado no válida o repetida."
+                tr("core_save_path_invalid_duplicate")
             }
             val offset = start + nameBytes
             entries.add(Entry(name, type == 1, bytes, offset, length))
             input.position(offset + length)
         }
-        error("Falta el final del respaldo.")
+        error(tr("core_backup_end_missing"))
     }
 
     fun encode(entries: Iterable<Entry>): ByteArray {
@@ -73,7 +75,7 @@ internal object LanSaveTree {
                 val path = entry.path.encodeToByteArray()
                 require(++count <= MAX_ENTRIES && path.size in 1..1023 && validPath(entry.path) && savePath.matches(entry.path) &&
                     bytes.size().toLong() + 7 + path.size + entry.size + 1 <= MAX_BYTES) {
-                    "El respaldo supera 64 MiB o contiene una ruta no válida."
+                    tr("core_backup_size_path_invalid")
                 }
                 out.writeByte(if (entry.directory) 1 else 2)
                 out.writeShort(path.size)
@@ -98,15 +100,15 @@ internal object LanSaveTree {
                 val entry = zip.nextEntry ?: break
                 require(++count <= MAX_ENTRIES)
                 val path = entry.name.trimEnd('/')
-                require(validPath(path)) { "El ZIP importado contiene rutas no válidas." }
+                require(validPath(path)) { tr("core_imported_zip_invalid_paths") }
                 val save = savePath.matches(path)
-                require(save || entry.isDirectory) { "El ZIP contiene archivos ajenos al guardado." }
+                require(save || entry.isDirectory) { tr("core_zip_non_save_files") }
                 val data = ByteArrayOutputStream()
                 while (true) {
                     val n = zip.read(chunk)
                     if (n < 0) break
                     inflated += n
-                    require(inflated <= MAX_BYTES) { "El respaldo supera los 64 MiB." }
+                    require(inflated <= MAX_BYTES) { tr("core_backup_size_64") }
                     data.write(chunk, 0, n)
                 }
                 if (save) result.add(Entry(path, entry.isDirectory, data.toByteArray(), 0, data.size()))
@@ -141,7 +143,7 @@ internal object LanSaveTree {
             if (entry.directory) check(file.isDirectory || file.mkdirs())
             else {
                 check(file.parentFile?.let { it.isDirectory || it.mkdirs() } == true)
-                check(file.createNewFile()) { "La carpeta contiene rutas repetidas." }
+                check(file.createNewFile()) { tr("core_folder_duplicate_paths") }
                 file.outputStream().use { it.write(entry.bytes, entry.offset, entry.size) }
             }
         }

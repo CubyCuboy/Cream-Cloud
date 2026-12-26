@@ -1,5 +1,7 @@
 package com.cremacloud
 
+import com.cremacloud.core.tr
+
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animate
@@ -69,6 +71,13 @@ import com.cremacloud.ui.ButtonStyle
 import com.cremacloud.ui.InteriorGlyph
 import com.cremacloud.ui.InteriorIcon
 import com.cremacloud.ui.LocalButtonStyle
+import com.cremacloud.ui.LocalDecoration
+import com.cremacloud.ui.LocalReducedMotion
+import com.cremacloud.ui.materialShape
+import com.cremacloud.ui.directionalDepth
+import com.cremacloud.ui.panelFooter
+import com.cremacloud.ui.GlassSurface
+import com.cremacloud.ui.workspacePressFeedback
 
 internal fun workspaceReadableInk(preferred: Color, surface: Color): Color {
     val a = preferred.compositeOver(surface).luminance() + .05f
@@ -77,14 +86,16 @@ internal fun workspaceReadableInk(preferred: Color, surface: Color): Color {
     return if (1.05f / b >= b / .05f) Color.White else Color.Black
 }
 
-internal enum class WorkspaceDestination(val label: String, val icon: InteriorIcon) {
-    HOME("Inicio", InteriorIcon.INICIO),
-    LIBRARY("Biblioteca", InteriorIcon.BIBLIOTECA),
-    CONNECTIONS("Conexiones", InteriorIcon.LAN),
-    CLOUD("Nube", InteriorIcon.NUBE),
-    COVERS("Carátulas", InteriorIcon.GALERIA),
-    TRANSFERS("Transferencias", InteriorIcon.TRANSFERENCIAS),
-    SETTINGS("Ajustes", InteriorIcon.AJUSTES)
+internal enum class WorkspaceDestination(private val labelKey: String, val icon: InteriorIcon) {
+    HOME("ui_inicio_4f70d8c3", InteriorIcon.INICIO),
+    LIBRARY("ui_biblioteca_497ac5c1", InteriorIcon.BIBLIOTECA),
+    CONNECTIONS("ui_conexiones_bf843eaa", InteriorIcon.LAN),
+    CLOUD("ui_nube_236ab8ed", InteriorIcon.NUBE),
+    COVERS("ui_caratulas_b5f86887", InteriorIcon.GALERIA),
+    TRANSFERS("ui_transferencias_89c62623", InteriorIcon.TRANSFERENCIAS),
+    SETTINGS("ui_ajustes_9751f876", InteriorIcon.AJUSTES);
+
+    val label: String get() = tr(labelKey)
 }
 
 internal fun workspaceNavigation(mobile: Boolean): List<WorkspaceDestination> = buildList {
@@ -154,7 +165,8 @@ private class ElasticNavTrack {
 private fun rememberElasticNavTrack(selected: WorkspaceDestination?, destinations: List<WorkspaceDestination>, vertical: Boolean): ElasticNavTrack {
     val track = remember { ElasticNavTrack() }
     val target = selected?.takeIf { it in destinations }?.let { track.slots[it] }
-    LaunchedEffect(selected, target, vertical) {
+    val reduce=LocalReducedMotion.current
+    LaunchedEffect(selected, target, vertical,reduce) {
         if (target == null) {
             track.frame = null
             track.destination = null
@@ -162,7 +174,7 @@ private fun rememberElasticNavTrack(selected: WorkspaceDestination?, destination
             val start = track.frame
             val sameDestination = track.destination == selected
             track.destination = selected
-            if (start == null || sameDestination || start == target) {
+            if (reduce || start == null || sameDestination || start == target) {
                 track.frame = target
             } else {
                 animate(0f, 1f, animationSpec = tween(400, easing = LinearEasing)) { step, _ ->
@@ -205,7 +217,7 @@ internal fun WorkspaceSidebar(destinations: List<WorkspaceDestination>, selected
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(10.dp)
             .elasticNavIndicator(track, scheme.secondaryContainer, scheme.primary.copy(alpha = .21f), aero).selectableGroup(),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("ESPACIO DE TRABAJO", Modifier.padding(start = 7.dp, top = 6.dp, bottom = 5.dp),
+            Text(tr("ui_espacio_de_trabajo_18a783be"), Modifier.padding(start = 7.dp, top = 6.dp, bottom = 5.dp),
                 style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, fontWeight = FontWeight.Bold)
             destinations.forEach { destination ->
                 WorkspaceNavItem(destination, false, selected == destination, Modifier.fillMaxWidth().navSlot(track, destination)) { onNavigate(destination) }
@@ -259,11 +271,11 @@ internal fun WorkspaceRecoveryControls(homeMissing: Boolean, settingsMissing: Bo
     val ink = androidx.compose.material3.LocalContentColor.current
     Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
         if (homeMissing) IconButton(onClick = onHome,
-            modifier = Modifier.size(42.dp).semantics { contentDescription = "Ir a Inicio" }) {
+            modifier = Modifier.size(42.dp).semantics { contentDescription = tr("ui_ir_a_inicio_a19a8a83") }) {
             InteriorGlyph(InteriorIcon.INICIO, Modifier.size(20.dp), ink)
         }
         if (settingsMissing) IconButton(onClick = onSettings,
-            modifier = Modifier.size(42.dp).semantics { contentDescription = "Abrir Ajustes" }) {
+            modifier = Modifier.size(42.dp).semantics { contentDescription = tr("ui_abrir_ajustes_c75b554b") }) {
             InteriorGlyph(InteriorIcon.AJUSTES, Modifier.size(20.dp), ink)
         }
     }
@@ -309,24 +321,33 @@ private fun Modifier.navFocusRing(tint: Color) = drawBehind {
         (size.height - 2 * inset).coerceAtLeast(0f)), CornerRadius(11.dp.toPx()), style = Stroke(1.5.dp.toPx()))
 }
 
-private enum class HomeRoute(val title: String, val detail: String, val label: String, val action: String, val icon: InteriorIcon) {
-    DEVICES("Conexión de dispositivos", "Conecta tus equipos por red local o por cable.",
-        "LAN Y USB", "Ver conexiones", InteriorIcon.LAN),
-    CLOUD("Nube", "Explora tus respaldos en Google Drive.",
-        "GOOGLE DRIVE", "Abrir Nube", InteriorIcon.NUBE),
-    LIBRARY("Biblioteca", "Consulta tus juegos y partidas guardadas.",
-        "JUEGOS Y PARTIDAS", "Abrir Biblioteca", InteriorIcon.BIBLIOTECA)
+private enum class HomeRoute(private val titleKey: String, private val detailKey: String, private val labelKey: String, private val actionKey: String, val icon: InteriorIcon) {
+    DEVICES("ui_conexion_de_dispositivos_6a777d41", "ui_conecta_tus_equipos_por_118a1ade",
+        "ui_lan_y_usb_c36646e4", "ui_ver_conexiones_6c2d8216", InteriorIcon.LAN),
+    CLOUD("ui_nube_236ab8ed", "ui_explora_tus_respaldos_en_bd3bb499",
+        "ui_google_drive_421c0ea0", "ui_abrir_nube_744f929e", InteriorIcon.NUBE),
+    LIBRARY("ui_biblioteca_497ac5c1", "ui_consulta_tus_juegos_y_00dfb89d",
+        "ui_juegos_y_partidas_24b38acc", "ui_abrir_biblioteca_13560a8e", InteriorIcon.BIBLIOTECA),
+    FILES("workspace_files_title", "home_files_detail", "workspace_files_title", "ui_abrir_bf763df7", InteriorIcon.ARCHIVOS),
+    ACTIVITY("home_activity", "ui_envios_recibidos_e_historial_0661096d", "home_activity", "ui_abrir_bf763df7", InteriorIcon.TRANSFERENCIAS),
+    SETTINGS("ui_ajustes_9751f876", "home_settings_detail", "ui_ajustes_9751f876", "ui_abrir_bf763df7", InteriorIcon.AJUSTES);
+
+    val title: String get() = tr(titleKey)
+    val detail: String get() = tr(detailKey)
+    val label: String get() = tr(labelKey)
+    val action: String get() = tr(actionKey)
 }
 
 @Composable
-internal fun WorkspaceHome(desktop: Boolean, onLocal: () -> Unit, onCloud: () -> Unit, onSaves: () -> Unit, onTransfers: () -> Unit) {
+internal fun WorkspaceHome(desktop: Boolean, onLocal: () -> Unit, onCloud: () -> Unit, onSaves: () -> Unit, onTransfers: () -> Unit, onFiles: () -> Unit={}, onSettings: () -> Unit={}) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val columns = homeGridColumns(desktop, maxWidth.value.toInt())
         val cardWidth = (maxWidth - 12.dp * (columns - 1).toFloat()) / columns
         val tall = desktop && columns > 1
-        val desktopHeight = (cardWidth * 1.32f).coerceIn(270.dp, 538.dp)
+        val desktopHeight = (cardWidth * .85f).coerceIn(206.dp, 325.dp)
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(if (desktop) 14.dp else 9.dp)) {
+            verticalArrangement = Arrangement.spacedBy(if (desktop) 14.dp else 12.dp)) {
+            item(key="home-hero") { HomeHero() }
             HomeRoute.entries.chunked(columns).forEach { row ->
                 item(key = row.first()) {
                     Row(Modifier.fillMaxWidth().then(if (tall) Modifier.height(IntrinsicSize.Min) else Modifier),
@@ -336,6 +357,9 @@ internal fun WorkspaceHome(desktop: Boolean, onLocal: () -> Unit, onCloud: () ->
                                 HomeRoute.DEVICES -> onLocal
                                 HomeRoute.CLOUD -> onCloud
                                 HomeRoute.LIBRARY -> onSaves
+                                HomeRoute.FILES -> onFiles
+                                HomeRoute.ACTIVITY -> onTransfers
+                                HomeRoute.SETTINGS -> onSettings
                             }
                             HomeRouteCard(entry, tall, desktopHeight,
                                 Modifier.weight(1f).then(if (tall) Modifier.fillMaxHeight() else Modifier), onOpen)
@@ -343,12 +367,23 @@ internal fun WorkspaceHome(desktop: Boolean, onLocal: () -> Unit, onCloud: () ->
                     }
                 }
             }
-            item(key = "transfer-shortcut") { WorkspaceTransferShortcut(onTransfers) }
-            item(key = "coffee-steam-background") {
-                val colors = MaterialTheme.colorScheme
-                Spacer(Modifier.fillMaxWidth().height(if (desktop) 280.dp else 236.dp)
-                    .coffeeSteamIllustration(colors.background, colors.primary))
+
+        }
+    }
+}
+
+@Composable
+private fun HomeHero() {
+    val colors=MaterialTheme.colorScheme
+    GlassSurface(Modifier.fillMaxWidth(),containerColor=colors.primaryContainer,borderColor=colors.outlineVariant) {
+        Row(Modifier.fillMaxWidth().padding(horizontal=18.dp,vertical=16.dp),verticalAlignment=Alignment.CenterVertically,
+            horizontalArrangement=Arrangement.spacedBy(14.dp)) {
+            Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                Text("CREAMCLOUD",style=MaterialTheme.typography.labelSmall,letterSpacing=1.sp,color=colors.onPrimaryContainer)
+                Text(tr("home_hero_title"),style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold,color=colors.onPrimaryContainer)
+                Text(tr("home_hero_detail"),style=MaterialTheme.typography.bodyMedium,color=colors.onPrimaryContainer)
             }
+            InteriorGlyph(InteriorIcon.APP,Modifier.size(65.dp),colors.onPrimaryContainer)
         }
     }
 }
@@ -369,8 +404,8 @@ internal fun WorkspaceTransferShortcut(onClick: () -> Unit, modifier: Modifier =
                         workspaceReadableInk(colors.onSecondaryContainer, colors.secondaryContainer))
                 }
                 Column(Modifier.weight(1f)) {
-                    Text("Transferencias", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    Text("Envíos, recibidos e historial", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                    Text(tr("ui_transferencias_89c62623"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text(tr("ui_envios_recibidos_e_historial_0661096d"), color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                 }
                 Text("→", style = MaterialTheme.typography.titleMedium)
             }
@@ -384,11 +419,15 @@ private fun HomeRouteCard(route: HomeRoute, tall: Boolean, desktopHeight: androi
     val colors = MaterialTheme.colorScheme
     val aero = LocalButtonStyle.current == ButtonStyle.FRUTIGER
     val ink = workspaceReadableInk(colors.onSurface, colors.surface)
-    val shape = RoundedCornerShape(18.dp)
+    val shape = materialShape(RoundedCornerShape(18.dp))
+    val input=remember { MutableInteractionSource() }
+    val focused by input.collectIsFocusedAsState()
     val pad = if (tall) (desktopHeight * .058f).coerceIn(15.dp, 30.dp) else 12.dp
-    Surface(onClick = workspaceSoundAction(WorkspaceCue.OPEN, onOpen), modifier = modifier.then(if (tall) Modifier.heightIn(min = desktopHeight) else Modifier),
-        shape = shape, color = colors.surface, shadowElevation = if (aero) 6.dp else 2.dp,
-        border = BorderStroke(1.dp, colors.outlineVariant)) {
+    Surface(onClick = workspaceSoundAction(WorkspaceCue.OPEN, onOpen), modifier = modifier.then(if (tall) Modifier.heightIn(min = desktopHeight) else Modifier.heightIn(min=125.dp))
+            .directionalDepth(shape,colors.primary,LocalButtonStyle.current==ButtonStyle.RETRO)
+            .workspacePressFeedback(input),
+        shape = shape, color = colors.surface, shadowElevation = 0.dp, interactionSource=input,
+        border = BorderStroke(if(focused) 2.dp else 1.dp, if(focused) colors.primary else colors.outlineVariant)) {
         Box {
             if (aero) Canvas(Modifier.matchParentSize()) {
                 drawRect(Brush.verticalGradient(0f to Color.White.copy(alpha = .19f),
@@ -401,9 +440,13 @@ private fun HomeRouteCard(route: HomeRoute, tall: Boolean, desktopHeight: androi
                     HomeRoute.DEVICES -> WorkspaceMotif.LINK
                     HomeRoute.CLOUD -> WorkspaceMotif.CLOUD
                     HomeRoute.LIBRARY -> WorkspaceMotif.LIBRARY
+                    HomeRoute.FILES -> WorkspaceMotif.LIBRARY
+                    HomeRoute.ACTIVITY -> WorkspaceMotif.TRANSFERS
+                    HomeRoute.SETTINGS -> WorkspaceMotif.LINK
                 },
                 colors.primary, Modifier.matchParentSize()
             )
+            Box(Modifier.matchParentSize().panelFooter(LocalDecoration.current.panel,colors.primary))
             Column(Modifier.fillMaxWidth().padding(pad), verticalArrangement = Arrangement.spacedBy(if (tall) 9.dp else 5.dp)) {
                 if (tall) {
                     RouteTag(route, true)
@@ -415,7 +458,7 @@ private fun HomeRouteCard(route: HomeRoute, tall: Boolean, desktopHeight: androi
                         RouteTag(route, false)
                         RouteCopy(route, false, desktopHeight)
                     }
-                    HomeArt(route, ink, colors.surface, Modifier.fillMaxWidth(.29f).height(54.dp))
+                    HomeArt(route, ink, colors.surface, Modifier.fillMaxWidth(.29f).height(70.dp))
                 }
                 HorizontalDivider(color = colors.outlineVariant)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
@@ -444,7 +487,7 @@ private fun RouteTag(route: HomeRoute, tall: Boolean) {
 
 @Composable
 private fun RouteCopy(route: HomeRoute, tall: Boolean, desktopHeight: androidx.compose.ui.unit.Dp) {
-    val titleSp = if (tall) (desktopHeight.value * .055f).coerceIn(18f, 29f).sp else 14.sp
+    val titleSp = if (tall) (desktopHeight.value * .072f).coerceIn(18f, 26f).sp else 16.sp
     val detailSp = if (tall) (desktopHeight.value * .031f).coerceIn(12f, 16f).sp else 12.sp
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(route.title, style = MaterialTheme.typography.titleLarge.copy(fontSize = titleSp, lineHeight = titleSp * 1.16f),
@@ -457,6 +500,10 @@ private fun RouteCopy(route: HomeRoute, tall: Boolean, desktopHeight: androidx.c
 // Artwork translated from the authored 208 × 90 vector illustrations in the interactive prototype.
 @Composable
 private fun HomeArt(route: HomeRoute, ink: Color, paper: Color, modifier: Modifier) {
+    if(route==HomeRoute.FILES || route==HomeRoute.ACTIVITY || route==HomeRoute.SETTINGS) {
+        Box(modifier,contentAlignment=Alignment.Center) { InteriorGlyph(route.icon,Modifier.fillMaxHeight(.78f).aspectRatio(1f),ink) }
+        return
+    }
     val paths = remember(route) {
         val data = when (route) {
             HomeRoute.DEVICES -> listOf("M60 45h35m27 0h35M108 57v15", "M44 58v9m-10 0h20",
@@ -464,6 +511,7 @@ private fun HomeArt(route: HomeRoute, ink: Color, paper: Color, modifier: Modifi
             HomeRoute.CLOUD -> listOf("M33 62h147m-133 9h119", "M64 59a14 14 0 0 1 0-28 23 23 0 0 1 43-7 16 16 0 1 1 17 35z",
                 "M93 32v15m-6-9 6-6 6 6", "M131 61h19m-11-4-4 8m8-8 4 8")
             HomeRoute.LIBRARY -> listOf("M36 75h134", "M87 58h35m-29 6h11m-7-27v12m-6-6h12m10-4h.1m5 7h.1")
+            else -> emptyList()
         }
         data.map { PathParser().parsePathString(it).toPath() }
     }
@@ -507,6 +555,7 @@ private fun HomeArt(route: HomeRoute, ink: Color, paper: Color, modifier: Modifi
                     plate(79f, 16f, 51f, 57f, 8f, false)
                     drawPath(paths[1], paper, style = stroke)
                 }
+                else -> Unit
             }
         }
     }

@@ -1,5 +1,7 @@
 package com.cremacloud.ui
 
+import com.cremacloud.core.tr
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,7 +52,7 @@ private fun ThemeSampleContent() {
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "Aa",
+                    text = tr("ui_aa_2c419ecc"),
                     color = MaterialTheme.colorScheme.onPrimary,
                     fontWeight = FontWeight.Bold
                 )
@@ -58,12 +60,12 @@ private fun ThemeSampleContent() {
             Spacer(Modifier.width(12.dp))
             Column {
                 Text(
-                    text = "Crema Cloud",
+                    text = tr("ui_crema_cloud_997d158e"),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "Samsung · Conectado",
+                    text = tr("ui_samsung_conectado_8ef2f9ce"),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -77,12 +79,12 @@ private fun ThemeSampleContent() {
         ) {
             Column(Modifier.padding(16.dp)) {
                 Text(
-                    text = "Tarjeta de ejemplo",
+                    text = tr("ui_tarjeta_de_ejemplo_11c7e041"),
                     style = MaterialTheme.typography.titleMedium
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Así se ven las superficies y el texto con este tema.",
+                    text = tr("ui_asi_se_ven_las_39ebb6b9"),
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Spacer(Modifier.height(10.dp))
@@ -90,15 +92,15 @@ private fun ThemeSampleContent() {
                     onClick = {},
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Botón principal")
+                    Text(tr("ui_boton_principal_a9887857"))
                 }
             }
         }
 
         // Chips
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = true, onClick = {}, label = { Text("Activo") })
-            FilterChip(selected = false, onClick = {}, label = { Text("Inactivo") })
+            FilterChip(selected = true, onClick = {}, label = { Text(tr("ui_activo_10140fb9")) })
+            FilterChip(selected = false, onClick = {}, label = { Text(tr("ui_inactivo_2ed81781")) })
         }
 
         // Elemento secundario
@@ -119,7 +121,7 @@ private fun ThemeSampleContent() {
                 )
                 Spacer(Modifier.width(12.dp))
                 Text(
-                    text = "Elemento secundario",
+                    text = tr("ui_elemento_secundario_98833eb1"),
                     color = MaterialTheme.colorScheme.onSecondaryContainer
                 )
             }
@@ -130,7 +132,7 @@ private fun ThemeSampleContent() {
 @Preview(name = "Wii U clásico", widthDp = 360, heightDp = 720, showBackground = true)
 @Composable
 fun PreviewWiiUClasico() {
-    CremaAppTheme(theme = CremaAppTheme.WIIU_CLASICO) {
+    CremaAppTheme(theme = CremaAppTheme.WIIU_CLASICO, appearanceMode = AppearanceMode.LIGHT) {
         ThemeSampleContent()
     }
 }
@@ -138,7 +140,7 @@ fun PreviewWiiUClasico() {
 @Preview(name = "Wii U pastel", widthDp = 360, heightDp = 720, showBackground = true)
 @Composable
 fun PreviewWiiUPastel() {
-    CremaAppTheme(theme = CremaAppTheme.WIIU_PASTEL) {
+    CremaAppTheme(theme = CremaAppTheme.WIIU_PASTEL, appearanceMode = AppearanceMode.LIGHT) {
         ThemeSampleContent()
     }
 }
@@ -146,7 +148,7 @@ fun PreviewWiiUPastel() {
 @Preview(name = "Wii U neón", widthDp = 360, heightDp = 720, showBackground = true)
 @Composable
 fun PreviewWiiUNeon() {
-    CremaAppTheme(theme = CremaAppTheme.WIIU_NEON) {
+    CremaAppTheme(theme = CremaAppTheme.WIIU_NEON, appearanceMode = AppearanceMode.DARK) {
         ThemeSampleContent()
     }
 }

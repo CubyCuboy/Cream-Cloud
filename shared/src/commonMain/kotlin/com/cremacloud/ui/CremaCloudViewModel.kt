@@ -1,5 +1,7 @@
 package com.cremacloud.ui
 
+import com.cremacloud.core.tr
+
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.first
@@ -64,8 +66,19 @@ import com.cremacloud.core.persistUiMode
 import com.cremacloud.core.persistReceiveAlways
 import com.cremacloud.core.showDesktopNotification
 import com.cremacloud.testtransfer.PickedTestFile
+import com.cremacloud.testtransfer.WiiUConversionChoice
+import com.cremacloud.testtransfer.WiiUConversionPrompt
+import com.cremacloud.testtransfer.canConvertWiiUVideo
+import com.cremacloud.testtransfer.convertWiiUVideo
+import com.cremacloud.testtransfer.isConvertibleVideo
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
 import com.cremacloud.testtransfer.OutboxFileSummary
 import com.cremacloud.testtransfer.TestTransferClientBridge
+import com.cremacloud.testtransfer.ControlledTransfer
+import com.cremacloud.testtransfer.ControlledTransferQueue
+import com.cremacloud.testtransfer.TransferControlAction
+import com.cremacloud.testtransfer.TransferCancelled
 import com.cremacloud.testtransfer.TransferDirection
 import com.cremacloud.testtransfer.TransferHistory
 import com.cremacloud.testtransfer.TransferredFileRecord
@@ -117,7 +130,7 @@ internal data class CoverDownload(
 
 data class ClientUiState(
     val targetAddress: String = "",
-    val packetMessage: String = "Hola desde Crema Cloud!",
+    val packetMessage: String = tr("ui_hola_desde_crema_cloud_51d46235"),
     val selectedSizeBytes: Int = 64,
     val isDiscovering: Boolean = false,
     val isSending: Boolean = false,
@@ -134,12 +147,15 @@ data class ClientUiState(
     val transferProgress: Float = 0f,
     val downloadingFilename: String? = null,
     val serverOutbox: List<OutboxFileSummary> = emptyList(),
+    val peerRecentActivity: List<com.cremacloud.testtransfer.PeerRecentTransfer> = emptyList(),
     val clientTransferredFiles: List<TransferredFileRecord> = emptyList(),
     val transferBanner: String? = null,
     val remoteDeviceType: DeviceType? = null,
     val remoteDeviceName: String? = null,
     val mutualVerified: Boolean = false,
-    val dockProbe: DockProbeStatus? = null
+    val liveLatencyMs:Long? = null,
+    val dockProbe: DockProbeStatus? = null,
+    val verifiedSince:String?=null
 ) {
     val isConnectionVerified: Boolean get() = pingPassed && packetPassed
     // Con la verificación mutua basta: si un lado ya superó la prueba y lo reportó,
@@ -217,7 +233,7 @@ internal fun ClientUiState.forLan(): ClientUiState {
         isSending = false,
         pingPassed = false,
         packetPassed = false,
-        mutualVerified = false,
+        mutualVerified = false,verifiedSince=null,
         remoteDeviceName = null,
         remoteDeviceType = null,
         verifiedServerLabel = null,
@@ -225,15 +241,19 @@ internal fun ClientUiState.forLan(): ClientUiState {
         isErrorBanner = false,
         sentHistory = lanHistory,
         serverOutbox = emptyList(),
+        peerRecentActivity = emptyList(),
         transferBanner = null
     )
 }
 
-enum class StartupDestination(val wireValue: String, val labelEs: String) {
-    DEFAULT("default", "Menú principal"),
-    CLOUD("cloud", "Nube"),
-    USB("usb", "Por cable (USB)"),
-    LAN("lan", "Servidor local (LAN)");
+enum class StartupDestination(val wireValue: String, private val labelEsKey: String) {
+    DEFAULT("default", "ui_menu_principal_90ed9b8f"),
+    CLOUD("cloud", "ui_nube_236ab8ed"),
+    USB("usb", "ui_por_cable_usb_263bd280"),
+    LAN("lan", "ui_servidor_local_lan_4380c32c");
+
+    val labelEs: String get() = tr(labelEsKey)
+
 
     companion object {
         fun fromWire(value: String?): StartupDestination =
@@ -410,12 +430,12 @@ class CremaCloudViewModel(
         viewModelScope.async {
             val key = coverKey(title.system, title.titleId)
             val operation = key to option.option
-            if (operation in _coverAlternatives.value) return@async "Esta alternativa ya se está descargando."
+            if (operation in _coverAlternatives.value) return@async tr("ui_esta_alternativa_ya_se_a8250da8")
             _coverAlternatives.update { it + (operation to title) }
             try {
                 coverFilesMutex.withLock {
                     val cover = _downloadedCovers.value.firstOrNull { coverKey(it.system, it.titleId) == key }
-                        ?: return@withLock "La carátula ya no está guardada."
+                        ?: return@withLock tr("ui_la_caratula_ya_no_942015ed")
                     val error = withContext(Dispatchers.IO) {
                         downloadCoverOption(title.copy(titleId = cover.titleId), option)
                     }
@@ -457,7 +477,7 @@ class CremaCloudViewModel(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                CoverDownloadResult(false, "Ocurrió un error al descargar la carátula.")
+                CoverDownloadResult(false, tr("ui_ocurrio_un_error_al_b7c7c855"))
             }
         }
         val savedPath = result.savedPath
@@ -491,7 +511,7 @@ class CremaCloudViewModel(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                CoverBatchResult(0, "Ocurrió un error al descargar el lote.")
+                CoverBatchResult(0, tr("ui_ocurrio_un_error_al_92fe0b16"))
             }
         }
         reloadCoverFiles()
@@ -499,9 +519,9 @@ class CremaCloudViewModel(
         if (error == null) {
             _coverDownloads.update { it - key }
             _coverStatus.value = if (result.saved == 0) {
-                "${title.name} · Las variantes disponibles ya estaban guardadas."
+                tr("ui_las_variantes_disponibles_ya_9541f202", title.name)
             } else {
-                "${title.name} · Nuevas variantes guardadas: ${result.saved}."
+                tr("ui_nuevas_variantes_guardadas_5976ab20", title.name, result.saved)
             }
         } else {
             _coverDownloads.update { downloads ->
@@ -518,13 +538,13 @@ class CremaCloudViewModel(
                 .filterKeys { _coverDownloads.value[it]?.isPending != true }
                 .mapValues { CoverDownload(it.value, CoverDownloadPhase.QUEUED) }
             if (pending.isEmpty()) return@launch
-            _coverStatus.value = "Iniciando descarga de ${pending.size} carátula(s)..."
+            _coverStatus.value = tr("ui_iniciando_descarga_de_caratula_a429acce", pending.size)
             _coverDownloads.update { it + pending }
             var finished = 0
             for (key in pending.keys) {
                 if (fetchQueuedCover(key)) finished++
             }
-            _coverStatus.value = "Descarga completada: $finished de ${pending.size} carátula(s) descargadas."
+            _coverStatus.value = tr("ui_descarga_completada_de_caratula_20b13474", finished, pending.size)
         }
     }
 
@@ -533,9 +553,9 @@ class CremaCloudViewModel(
             coverFilesMutex.withLock {
                 val deleted = withContext(Dispatchers.IO) { deleteCoverFile(cover.titleId, cover.system) }
                 _coverStatus.value = if (deleted) {
-                    "Carátula de ${cover.name ?: cover.titleId} eliminada."
+                    tr("ui_caratula_de_eliminada_cf61cdb0", cover.name ?: cover.titleId)
                 } else {
-                    "No se pudo eliminar la carátula de ${cover.titleId}."
+                    tr("ui_no_se_pudo_eliminar_e9080a80", cover.titleId)
                 }
                 reloadCoverFiles()
             }
@@ -550,7 +570,7 @@ class CremaCloudViewModel(
                     val deleted = withContext(Dispatchers.IO) { deleteCoverFile(cover.titleId, cover.system) }
                     if (deleted) count++
                 }
-                _coverStatus.value = "Se eliminaron $count carátula(s)."
+                _coverStatus.value = tr("ui_se_eliminaron_caratula_s_d895a0af", count)
                 reloadCoverFiles()
             }
         }
@@ -563,7 +583,7 @@ class CremaCloudViewModel(
                     return@withLock
                 }
                 val n = withContext(Dispatchers.IO) { deleteAllCovers(system) }
-                _coverStatus.value = "Se eliminaron $n carátulas de ${system.labelEs}."
+                _coverStatus.value = tr("ui_se_eliminaron_caratulas_de_cafefbf3", n, system.labelEs)
                 reloadCoverFiles()
             }
         }
@@ -574,10 +594,10 @@ class CremaCloudViewModel(
             coverFilesMutex.withLock {
                 val updated = withContext(Dispatchers.IO) { setActiveCoverVariant(system, titleId, variantPath) }
                 if (updated) {
-                    _coverStatus.value = "Carátula principal actualizada para $titleId."
+                    _coverStatus.value = tr("ui_caratula_principal_actualizada_para_0505de47", titleId)
                     reloadCoverFiles()
                 } else {
-                    _coverStatus.value = "No se pudo cambiar la carátula."
+                    _coverStatus.value = tr("ui_no_se_pudo_cambiar_2b3c43f4")
                 }
             }
         }
@@ -698,7 +718,7 @@ class CremaCloudViewModel(
                     if (port != requested) {
                         _clientState.update {
                             it.copy(
-                                statusBanner = "El puerto $requested estaba en uso. Servidor LAN iniciado en el puerto $port.",
+                                statusBanner = tr("ui_el_puerto_estaba_en_d0c30d2d", requested, port),
                                 isErrorBanner = false
                             )
                         }
@@ -713,7 +733,7 @@ class CremaCloudViewModel(
                 val err = serverState.value.lastError
                 _clientState.update {
                     it.copy(
-                        statusBanner = "No se pudo iniciar el servidor" + (err?.let { ": $it" } ?: ""),
+                        statusBanner = tr("ui_no_se_pudo_iniciar_29874993") + (err?.let { ": $it" } ?: ""),
                         isErrorBanner = true
                     )
                 }
@@ -752,12 +772,13 @@ class CremaCloudViewModel(
                 downloadingFilename = null,
                 pingPassed = false,
                 packetPassed = false,
-                mutualVerified = false,
-                dockProbe = null,
+                mutualVerified = false,verifiedSince=null,
+                dockProbe = null,liveLatencyMs=null,
                 verifiedServerLabel = null,
                 remoteDeviceType = null,
                 remoteDeviceName = null,
                 serverOutbox = emptyList(),
+        peerRecentActivity = emptyList(),
                 transferBanner = null,
                 statusBanner = null,
                 isErrorBanner = false
@@ -774,7 +795,7 @@ class CremaCloudViewModel(
         updateTargetAddress("127.0.0.1:$port")
         _clientState.update {
             it.copy(
-                statusBanner = "Destino configurado para cable USB (127.0.0.1:$port). Activa el túnel USB en la PC.",
+                statusBanner = tr("ui_destino_configurado_para_cable_a712537c", port),
                 isErrorBanner = false
             )
         }
@@ -792,7 +813,7 @@ class CremaCloudViewModel(
         updateTargetAddress("${server.host}:${server.port}")
         _clientState.update {
             it.copy(
-                statusBanner = "Seleccionado: ${server.deviceName} (${server.deviceType.labelEs}) en ${server.baseUrl}",
+                statusBanner = tr("ui_seleccionado_en_b4a9312b", server.deviceName, server.deviceType.labelEs, server.baseUrl),
                 isErrorBanner = false
             )
         }
@@ -820,7 +841,7 @@ class CremaCloudViewModel(
             val linked = lanBranches(client.forLan(), peers, server.isRunning)
             LanConnectionSnapshot(
                 linked, client.discoveredServers.filterNot { isUsbConnectionTarget(it.baseUrl) },
-                searching, linked.associate { it.key to presentLanCheck(checks[it.key], it.sharedProbe) }
+                searching, linked.associate { it.key to presentLanCheck(checks[it.key], it.sharedProbe,it.liveLatencyMs) }
             )
         }.stateIn(viewModelScope, SharingStarted.Eagerly, LanConnectionSnapshot()).also { state ->
             viewModelScope.launch { state.collect { connected -> lanChecks.retain(connected.linked.map { it.key }.toSet()) } }
@@ -886,7 +907,7 @@ class CremaCloudViewModel(
                 it.copy(
                     isDiscovering = true,
                     discoveredServers = emptyList(),
-                    statusBanner = "Buscando servidores Crema Cloud en la red local...",
+                    statusBanner = tr("ui_buscando_servidores_crema_cloud_1a288e04"),
                     isErrorBanner = false
                 )
             }
@@ -901,9 +922,9 @@ class CremaCloudViewModel(
             result.fold(
                 onSuccess = { servers ->
                     val banner = if (servers.isEmpty()) {
-                        "No encontré otros dispositivos. Abre Cream Cloud en el otro equipo, activa su servidor LAN y comprueba que ambos estén en la misma red."
+                        tr("ui_no_encontre_otros_dispositivos_7d504797")
                     } else {
-                        "Se encontraron ${servers.size} servidor(es) en la red local."
+                        tr("ui_se_encontraron_servidor_es_166ffbbc", servers.size)
                     }
                     _clientState.update {
                         it.copy(
@@ -918,7 +939,7 @@ class CremaCloudViewModel(
                     _clientState.update {
                         it.copy(
                             isDiscovering = false,
-                            statusBanner = "Error al buscar en LAN: ${err.message ?: err::class.simpleName}",
+                            statusBanner = tr("ui_error_al_buscar_en_cec2c48a", err.message ?: err::class.simpleName),
                             isErrorBanner = true
                         )
                     }
@@ -1067,7 +1088,7 @@ class CremaCloudViewModel(
             _clientState.update {
                 it.copy(
                     isSending = true,
-                    statusBanner = "Haciendo ping a $target...",
+                    statusBanner = tr("ui_haciendo_ping_a_0d305cba", target),
                     isErrorBanner = false
                 )
             }
@@ -1077,11 +1098,11 @@ class CremaCloudViewModel(
                 onSuccess = { pong ->
                     if (isLocalIdentity(target, pong.deviceName, pong.deviceType)) {
                         _clientState.update {
-                            it.copy(isSending = false, pingPassed = false, packetPassed = false, mutualVerified = false,
+                            it.copy(isSending = false, pingPassed = false, packetPassed = false, mutualVerified = false,verifiedSince=null,
                                 verifiedServerLabel = null,
                                 remoteDeviceType = null,
                                 remoteDeviceName = null,
-                                statusBanner = "El destino apunta a este dispositivo. Selecciona el equipo remoto.",
+                                statusBanner = tr("ui_el_destino_apunta_a_767785d1"),
                                 isErrorBanner = true)
                         }
                         return@fold
@@ -1093,7 +1114,7 @@ class CremaCloudViewModel(
                             verifiedServerLabel = pong.deviceType.displayName(pong.deviceName),
                             remoteDeviceType = pong.deviceType,
                             remoteDeviceName = pong.deviceName,
-                            statusBanner = "Ping exitoso con ${pong.deviceName} · ${pong.roundTripMs} ms. Ahora envía un paquete de prueba.",
+                            statusBanner = tr("ui_ping_exitoso_con_ms_d0ddf170", pong.deviceName, pong.roundTripMs),
                             isErrorBanner = false
                         )
                     }
@@ -1105,7 +1126,7 @@ class CremaCloudViewModel(
                         it.copy(
                             isSending = false,
                             pingPassed = false,
-                            statusBanner = "Sin respuesta de $target: ${err.message ?: err::class.simpleName}",
+                            statusBanner = tr("ui_sin_respuesta_de_cbdee01e", target, err.message ?: err::class.simpleName),
                             isErrorBanner = true
                         )
                     }
@@ -1120,14 +1141,14 @@ class CremaCloudViewModel(
         val target = state.targetAddress.trim()
         if (target.isEmpty() || state.isSending ||
             (_screen.value == Screen.LOCAL_LAN && isUsbConnectionTarget(target))) return
-        val message = state.packetMessage.trim().ifEmpty { "Paquete de prueba Crema Cloud" }
+        val message = state.packetMessage.trim().ifEmpty { tr("ui_paquete_de_prueba_crema_a1519293") }
 
         val revision = connectionRevision
         viewModelScope.launch {
             _clientState.update {
                 it.copy(
                     isSending = true,
-                    statusBanner = "Enviando paquete (${state.selectedSizeBytes} B) a $target...",
+                    statusBanner = tr("ui_enviando_paquete_b_a_68436e17", state.selectedSizeBytes, target),
                     isErrorBanner = false
                 )
             }
@@ -1148,20 +1169,20 @@ class CremaCloudViewModel(
                         targetUrl = target,
                         message = message,
                         payloadSizeBytes = ack.payloadSizeBytes,
-                        sha256 = if (ack.verifiedSha256) "SHA-256 verificado" else "SHA-256 no verificado",
+                        sha256 = if (ack.verifiedSha256) tr("ui_sha_verificado_9c39cca1") else tr("ui_sha_no_verificado_ceb10bac"),
                         success = ack.verifiedSha256,
-                        summary = "ACK de ${ack.serverName} (${ack.serverDeviceType.labelEs})",
+                        summary = tr("ui_ack_de_4d61c333", ack.serverName, ack.serverDeviceType.labelEs),
                         roundTripMs = ack.roundTripMs,
                         timestamp = ack.receivedAt.ifEmpty { currentIsoTimestamp() }
                     )
                     val packetOk = ack.verifiedSha256
                     val bothReady = state.pingPassed && packetOk
                     val bannerText = if (bothReady) {
-                        "Conexión exitosa con ${ack.serverName}: Ping y paquete verificados. Listo para pasar imágenes y archivos."
+                        tr("ui_conexion_exitosa_con_ping_d9660f86", ack.serverName)
                     } else if (packetOk) {
-                        "Paquete verificado (${ack.roundTripMs} ms). Haz 'Ping servidor' para completar la verificación."
+                        tr("ui_paquete_verificado_ms_haz_2548ab41", ack.roundTripMs)
                     } else {
-                        "Paquete recibido sin verificación SHA-256."
+                        tr("ui_paquete_recibido_sin_verificacion_e21f538b")
                     }
                     _clientState.update {
                         it.copy(
@@ -1179,7 +1200,7 @@ class CremaCloudViewModel(
                     }
                 },
                 onFailure = { err ->
-                    val errText = err.message ?: err::class.simpleName ?: "Error desconocido"
+                    val errText = err.message ?: err::class.simpleName ?: tr("ui_error_desconocido_9c256e62")
                     val record = SentPacketRecord(
                         id = "err-${System.nanoTime()}",
                         targetUrl = target,
@@ -1195,7 +1216,7 @@ class CremaCloudViewModel(
                         it.copy(
                             isSending = false,
                             packetPassed = false,
-                            statusBanner = "Error enviando paquete: $errText",
+                            statusBanner = tr("ui_error_enviando_paquete_f9859f8d", errText),
                             isErrorBanner = true,
                             sentHistory = (listOf(record) + it.sentHistory).take(50)
                         )
@@ -1220,11 +1241,12 @@ class CremaCloudViewModel(
     private var manuallyDisconnected = false
     private var connectionRevision = 0
     private var verificationPollRunning = false
+    private val heartbeatGrace=HeartbeatGrace()
     private var backgroundServiceState: Pair<Boolean, String>? = null
 
     private fun recordConnectionAttempt(success: Boolean, detail: String?) {
         val target = _clientState.value.targetAddress.trim()
-        val transportLabel = if (target.startsWith("127.0.0.1")) "Cable USB" else "LAN"
+        val transportLabel = if (target.startsWith("127.0.0.1")) tr("ui_cable_usb_00fd80b2") else "LAN"
         _lastConnection.value = LastConnectionInfo(
             transportLabel = transportLabel,
             targetAddress = target.ifBlank { "-" },
@@ -1265,11 +1287,15 @@ class CremaCloudViewModel(
     private val _buttonStyle = MutableStateFlow(ButtonStyle.SOLIDO)
     val buttonStyle: StateFlow<ButtonStyle> = _buttonStyle.asStateFlow()
 
-    internal fun applyAppearance(theme: CremaAppTheme, style: ButtonStyle) {
-        if (theme == _currentTheme.value && style == _buttonStyle.value) return
+    private val _appearanceMode = MutableStateFlow(AppearanceMode.SYSTEM)
+    val appearanceMode: StateFlow<AppearanceMode> = _appearanceMode.asStateFlow()
+
+    internal fun applyAppearance(theme: CremaAppTheme, style: ButtonStyle, mode: AppearanceMode = appearanceMode.value) {
+        if (theme == _currentTheme.value && style == _buttonStyle.value && mode == _appearanceMode.value) return
         _currentTheme.value = theme
         _buttonStyle.value = style
-        viewModelScope.launch { persistAppearance(theme, style) }
+        _appearanceMode.value = mode
+        viewModelScope.launch { persistAppearance(theme, style, mode) }
     }
 
     /** Modo privado (Ocultar IPs por defecto para streaming). */
@@ -1299,6 +1325,7 @@ class CremaCloudViewModel(
     internal fun applyCompletedSetup(choices: SetupChoices) {
         _currentTheme.value = choices.theme
         _buttonStyle.value = choices.style
+        _appearanceMode.value = choices.appearanceMode
         _storageFolderLabel.value = getConfiguredStorageFolderLabel()
         openHome()
         scanSavesForCovers()
@@ -1328,7 +1355,14 @@ class CremaCloudViewModel(
     fun resolveReceive(choice: ReceiveConsentChoice) {
         val item = _pendingReceive.value ?: return
         when (choice) {
-            ReceiveConsentChoice.DENY -> _pendingReceive.value = null
+            ReceiveConsentChoice.DENY -> {
+                _pendingReceive.value=null
+                val target=_clientState.value.targetAddress.trim()
+                if(target.isNotEmpty() && _clientState.value.canTransferFiles) viewModelScope.launch {
+                    if(runCatching{testTransferClient.declineOutbox(target,item)}.getOrDefault(false))
+                        _clientState.update{state->if(state.targetAddress.trim()==target)state.copy(serverOutbox=state.serverOutbox.filterNot{it.id==item.id})else state}
+                }
+            }
             ReceiveConsentChoice.ACCEPT_ONCE -> {
                 _pendingReceive.value = null
                 downloadFromServerOutbox(item)
@@ -1358,9 +1392,10 @@ class CremaCloudViewModel(
                 remoteDeviceType = null,
                 remoteDeviceName = null,
                 serverOutbox = emptyList(),
+        peerRecentActivity = emptyList(),
                 transferBanner = null,
-                mutualVerified = false,
-                dockProbe = null,
+                mutualVerified = false,verifiedSince=null,
+                dockProbe = null,liveLatencyMs=null,
                 statusBanner = message,
                 isErrorBanner = false
             )
@@ -1377,7 +1412,7 @@ class CremaCloudViewModel(
     private var closingDockLink = false
 
     private fun announceDisconnect(name: String, type: DeviceType?, usb: Boolean, intentional: Boolean) {
-        val label = name.replace(Regex("[\\r\\n]+"), " ").trim().take(120).ifBlank { "Otro dispositivo" }
+        val label = name.replace(Regex("[\\r\\n]+"), " ").trim().take(120).ifBlank { tr("ui_otro_dispositivo_2d9f9f9a") }
         val previous = _lastDisconnected.value
         if (previous?.name == label && previous.type == type && previous.usb == usb &&
             (lastDisconnectAt?.elapsedNow()?.inWholeMilliseconds ?: Long.MAX_VALUE) < 2_000L) return
@@ -1386,8 +1421,8 @@ class CremaCloudViewModel(
         _lastDisconnected.value = event
         viewModelScope.launch {
             recordDeviceDisconnect(event)
-            notifyAndroid("Dispositivo desconectado", event.message, event.type)
-            showDesktopNotification("Dispositivo desconectado", event.message, null)
+            notifyAndroid(tr("ui_dispositivo_desconectado_2d106f4b"), event.message, event.type)
+            showDesktopNotification(tr("ui_dispositivo_desconectado_2d106f4b"), event.message, null)
         }
     }
 
@@ -1400,11 +1435,12 @@ class CremaCloudViewModel(
     }
 
     private fun clearClosedClientConnection() {
+        controlledQueue.retirePeer(endpointHost(_clientState.value.targetAddress))
         manuallyDisconnected = true
         _connectionRecovery.value = null
         connectionRevision++
         hasConnectedBefore = false
-        resetClientConnection("Dispositivo desconectado.")
+        resetClientConnection(tr("ui_dispositivo_desconectado_4d2c27e6"))
         _autoTest.value = AutoTestUiState()
     }
 
@@ -1428,6 +1464,7 @@ class CremaCloudViewModel(
         val ownsUsb = usb && (bridgeState.activeForwardSerial != null || bridgeState.activeReverseSerial != null)
         if (plan.outgoing == null && plan.incoming.isEmpty() && (!ownsUsb || onlyAddress != null)) return
         closingDockLink = true
+        plan.incoming.forEach { controlledQueue.retirePeer(endpointHost(it.peerIp)) }
         if (plan.outgoing != null) clearClosedClientConnection()
         else if (usb && !client.canTransferFiles && !client.isConnectionVerified) manuallyDisconnected = true
 
@@ -1479,7 +1516,7 @@ class CremaCloudViewModel(
                 .ifEmpty { "127.0.0.1:${CremaProtocol.DEFAULT_HTTP_PORT}" }
             _clientState.update {
                 it.copy(
-                    statusBanner = "Comprobando túnel USB en $target...",
+                    statusBanner = tr("ui_comprobando_tunel_usb_en_34025a60", target),
                     isErrorBanner = false
                 )
             }
@@ -1489,7 +1526,7 @@ class CremaCloudViewModel(
                         it.copy(
                             pingPassed = true,
                             verifiedServerLabel = "${pong.deviceName} (${pong.deviceType.labelEs})",
-                            statusBanner = "✓ USB listo — el túnel responde (${pong.roundTripMs} ms). Ya puedes ejecutar la prueba.",
+                            statusBanner = tr("ui_usb_listo_el_tunel_09e7645d", pong.roundTripMs),
                             isErrorBanner = false
                         )
                     }
@@ -1500,7 +1537,7 @@ class CremaCloudViewModel(
                     _clientState.update {
                         it.copy(
                             pingPassed = false,
-                            statusBanner = "No se pudo contactar el túnel en $target: ${err.message ?: "timeout"}. Verifica que la app de PC tenga el servidor iniciado y el túnel creado.",
+                            statusBanner = tr("ui_no_se_pudo_contactar_94f5941f", target, err.message ?: "timeout"),
                             isErrorBanner = true
                         )
                     }
@@ -1551,7 +1588,7 @@ class CremaCloudViewModel(
                 updateTargetAddress("127.0.0.1:$localPort")
                 _clientState.update {
                     it.copy(
-                        statusBanner = "Túnel USB listo (PC → Android). Destino fijado en 127.0.0.1:$localPort.",
+                        statusBanner = tr("ui_tunel_usb_listo_pc_3742864b", localPort),
                         isErrorBanner = false
                     )
                 }
@@ -1657,12 +1694,17 @@ class CremaCloudViewModel(
                 val current = _clientState.value
                 val type = status?.serverDeviceType?.let { DeviceType.fromWire(it) }
                 val isSelf = isLocalIdentity(target, status?.serverName, type)
-                if (status?.closedByServer == true && !isSelf && (current.mutualVerified || current.isConnectionVerified)) {
+                val samePeer = status?.serverName == current.remoteDeviceName &&
+                    type == current.remoteDeviceType
+                if (status?.closedByServer == true && !isSelf && samePeer) {
                     val usb = isUsbConnectionTarget(target)
                     announceDisconnect(current.verifiedServerLabel ?: status.serverName.orEmpty(), current.remoteDeviceType ?: type, usb, true)
                     clearClosedClientConnection()
                     if (usb) closeOwnedUsbTunnels()
                     return@launch
+                }
+                if(!heartbeatGrace.terminal(revision.toLong(),status?.mutualVerified,isSelf || status?.closedByServer==true)){
+                    if(status?.mutualVerified!=true){_clientState.update{it.copy(liveLatencyMs=null)};return@launch}
                 }
                 if (status?.mutualVerified != true || isSelf) {
                     if (current.mutualVerified || current.isConnectionVerified) {
@@ -1670,7 +1712,7 @@ class CremaCloudViewModel(
                             current.remoteDeviceType, isUsbConnectionTarget(target), false)
                         connectionRevision++
                         _connectionRecovery.value = ConnectionRecovery(target, current.verifiedServerLabel)
-                        resetClientConnection("Se perdió la conexión con el otro dispositivo.")
+                        resetClientConnection(tr("ui_se_perdio_la_conexion_a3db1d6c"))
                     }
                     return@launch
                 }
@@ -1679,13 +1721,15 @@ class CremaCloudViewModel(
                 }
                 _clientState.update {
                     if (it.mutualVerified && (label == null || label == it.verifiedServerLabel) &&
-                        (type == null || type == it.remoteDeviceType)) it
+                        (type == null || type == it.remoteDeviceType)) it.copy(peerRecentActivity=status.recentActivity,liveLatencyMs=status.liveLatencyMs,verifiedSince=it.verifiedSince?:currentIsoTimestamp())
                     else it.copy(
-                        mutualVerified = true,
+                        mutualVerified = true,verifiedSince=it.verifiedSince?:currentIsoTimestamp(),
+                        peerRecentActivity = status.recentActivity,
+                        liveLatencyMs=status.liveLatencyMs,
                         verifiedServerLabel = label ?: it.verifiedServerLabel,
                         remoteDeviceType = type ?: it.remoteDeviceType,
                         remoteDeviceName = status.serverName ?: it.remoteDeviceName,
-                        statusBanner = "Conexión lista para transferir.",
+                        statusBanner = tr("ui_conexion_lista_para_transferir_24701672"),
                         isErrorBanner = false
                     )
                 }
@@ -1729,14 +1773,26 @@ class CremaCloudViewModel(
                 if (prepareUsb && isUsbConnectionTarget(target)) ensureUsbPcReady()
                 val ping = runCatching { clientTransport.ping(target) }.getOrNull()
                 if (revision != connectionRevision || manuallyDisconnected) return@launch
-                val pingOk = ping != null && !isLocalIdentity(target, ping.deviceName, ping.deviceType)
+                val pingOk = ping != null && !isLocalIdentity(target, ping.deviceName, ping.deviceType) &&
+                    (state.remoteDeviceName == null || state.remoteDeviceName == ping.deviceName) &&
+                    (state.remoteDeviceType == null || state.remoteDeviceType == ping.deviceType)
+                if (pingOk) {
+                    val report = runCatching { testTransferClient.checkMutualVerification(target) }.getOrNull()
+                    if (revision != connectionRevision || manuallyDisconnected) return@launch
+                    if (report?.closedByServer == true && report.serverName == ping.deviceName &&
+                        report.serverDeviceType == ping.deviceType.wireValue) {
+                        announceDisconnect(ping.deviceName, ping.deviceType, isUsbConnectionTarget(target), true)
+                        clearClosedClientConnection()
+                        return@launch
+                    }
+                }
                 val ack = if (pingOk) {
                     runCatching {
                         clientTransport.sendTestPacket(
                             baseUrl = target,
                             senderName = _deviceNameInput.value.ifBlank { platformInfo.defaultDeviceName },
                             senderDeviceType = platformInfo.deviceType,
-                            message = "Recuperación automática de conexión",
+                            message = tr("ui_recuperacion_automatica_de_conexion_38a20143"),
                             payloadSizeBytes = 64
                         )
                     }.getOrNull()
@@ -1751,7 +1807,7 @@ class CremaCloudViewModel(
                             verifiedServerLabel = peer.deviceType.displayName(peer.deviceName),
                             remoteDeviceType = peer.deviceType,
                             remoteDeviceName = peer.deviceName,
-                            statusBanner = "Conexión recuperada.",
+                            statusBanner = tr("ui_conexion_recuperada_c0be25b5"),
                             isErrorBanner = false
                         )
                     }
@@ -1786,7 +1842,7 @@ class CremaCloudViewModel(
             it.copy(
                 clientTransferredFiles = emptyList(),
                 sentHistory = emptyList(),
-                statusBanner = "Historial de este dispositivo limpiado (${idsToHide.size} registros). Los archivos descargados se conservan.",
+                statusBanner = tr("ui_historial_de_este_dispositivo_a67421ad", idsToHide.size),
                 isErrorBanner = false
             )
         }
@@ -1802,7 +1858,7 @@ class CremaCloudViewModel(
         var deleted = true
         record.savedPath?.let { path -> deleted = deleteSavedFile(path) }
         removeFromHistory(record.id)
-        val title = if (deleted) "Archivo eliminado" else "No se pudo eliminar el archivo"
+        val title = if (deleted) tr("ui_archivo_eliminado_dc8bd8a2") else tr("ui_no_se_pudo_eliminar_8b633f0c")
         notifyAndroid(title, record.filename)
     }
 
@@ -1833,20 +1889,20 @@ class CremaCloudViewModel(
             it.copy(
                 clientTransferredFiles = (fresh + existing).take(60),
                 statusBanner = if (found.isEmpty()) {
-                    "Rescaneo completado: no se encontraron archivos previos restaurables."
+                    tr("ui_rescaneo_completado_no_se_423c0816")
                 } else {
-                    "Rescaneo completado: se encontraron ${found.size} archivo(s) (${fresh.size} nuevos en el historial)."
+                    tr("ui_rescaneo_completado_se_encontraron_a5f4f9fe", found.size, fresh.size)
                 },
                 isErrorBanner = false
             )
         }
 
         // Avisa al usuario cuántos elementos encontró al escanear la carpeta.
-        val title = "Escaneo de carpeta"
+        val title = tr("ui_escaneo_de_carpeta_a836bcc8")
         val message = if (found.isEmpty()) {
-            "No se encontraron elementos en la carpeta de archivos recibidos."
+            tr("ui_no_se_encontraron_elementos_5c0b3b84")
         } else {
-            "Se encontraron ${found.size} elemento(s) en la carpeta (${fresh.size} nuevo(s) en el historial)."
+            tr("ui_se_encontraron_elemento_s_92dae26f", found.size, fresh.size)
         }
         notifyAndroid(title, message)
         showDesktopNotification(title, message, onClick = { openTransfer() })
@@ -1861,21 +1917,31 @@ class CremaCloudViewModel(
         } else {
             getClientDownloadsDirectory()
         }
-        val ok = openStorageFolder("archivos recibidos", path)
+        val ok = openStorageFolder(tr("ui_archivos_recibidos_3431f2dc"), path)
         val guidance = if (!ok && platformInfo.deviceType.isAndroid) {
-            " En Android búscala en la carpeta Descargas/CremaCloud."
+            tr("ui_en_android_buscala_en_3db7ee79")
         } else {
             ""
         }
         val message = if (ok) {
-            "Abriendo carpeta de archivos recibidos: $path"
+            tr("ui_abriendo_carpeta_de_archivos_daf184da", path)
         } else {
-            "No se pudo abrir la carpeta ($path).$guidance"
+            tr("ui_no_se_pudo_abrir_4865c6a2", path, guidance)
         }
         _clientState.update {
             it.copy(statusBanner = message, isErrorBanner = !ok)
         }
         return ok
+    }
+
+    private val controlledQueue=ControlledTransferQueue()
+    private val remoteControlledReceives=serverTransferBridge?.controlledReceives ?: MutableStateFlow(emptyList<ControlledTransfer>())
+    internal val controlledTransfers:StateFlow<List<ControlledTransfer>> = combine(controlledQueue.rows,remoteControlledReceives){ local,remote ->
+        local+remote.map { it.copy(destination=tr("ui_este_dispositivo_2ec91ac1")) }
+    }.stateIn(viewModelScope,SharingStarted.Eagerly,emptyList())
+    internal fun controlTransfer(id:String,action:TransferControlAction){
+        if(controlledQueue.control(id,action))return
+        viewModelScope.launch(Dispatchers.IO){serverTransferBridge?.controlReceive(id,action)}
     }
 
     private val _lanDownloadSample = MutableStateFlow<com.cremacloud.core.TransferSample?>(null)
@@ -1888,20 +1954,73 @@ class CremaCloudViewModel(
     ): TransferredFileRecord {
         val destination = _clientState.value.takeIf { it.targetAddress.trim() == baseUrl }
             ?.verifiedServerLabel?.takeIf { it.isNotBlank() }
-            ?: if (directWiiUFromHost() == baseUrl) "Wii U" else "Equipo conectado"
+            ?: if (directWiiUFromHost() == baseUrl) tr("ui_wii_u_0471adc0") else tr("ui_equipo_conectado_bdff3d44")
         val link = if (isUsbConnectionTarget(baseUrl)) "USB" else "LAN"
-        val activity = DockTransferActivity(file.filename, "Este dispositivo", hideLanAddresses(destination), link, "Enviando")
-        _lanUploadActivity.value = activity
+        val revision=connectionRevision
+        return controlledQueue.execute(file.filename,tr("ui_este_dispositivo_2ec91ac1"),hideLanAddresses(destination),link,false,file.bytes.size.toLong(),peerRoute=endpointHost(baseUrl)){ execution ->
+            check(revision==connectionRevision && ((_clientState.value.canTransferFiles&&_clientState.value.targetAddress.trim()==baseUrl)||directWiiUFromHost()==baseUrl)) {tr("ui_verifica_el_enlace_con_d525e213")}
+            val activity = DockTransferActivity(file.filename,tr("ui_este_dispositivo_2ec91ac1"),hideLanAddresses(destination),link,tr("ui_enviando_569978a7"))
+            _lanUploadActivity.value=activity
+            try {
+                testTransferClient.uploadFile(baseUrl,senderName,senderDeviceType,file,execution){sample->
+                    execution.report(sample)
+                    _lanUploadActivity.update { current ->
+                        if(current?.key==activity.key)current.copy(sample=sample,status=if(sample.reconnecting)tr("core_transfer_reconnecting") else if(sample.fraction==1f)tr("ui_esperando_confirmacion_855b6686") else tr("ui_enviando_569978a7")) else current
+                    }
+                }.also { stored ->
+                    stored.remoteReceiptKey?.let { key ->
+                        deleteWorkspaceNoticeByKey(WorkspaceNoticeAction(WorkspaceNoticeActionKind.OUTBOUND,key,baseUrl).key)
+                    }
+                }
+            } catch(e:Exception){
+                if(e is com.cremacloud.testtransfer.RemoteStorageOutcome){
+                    val op=WorkspaceNoticeAction(WorkspaceNoticeActionKind.OUTBOUND,e.receiptKey,baseUrl)
+                    if(e.declined)deleteWorkspaceNoticeByKey(op.key)
+                    else recordPeerFileFailure(op,tr("ui_error_subiendo_archivo_7baf9383",file.filename))
+                }
+                throw e
+            } finally {_lanUploadActivity.update { if(it?.key==activity.key)null else it }}
+        }
+    }
+
+    private val _videoConversionPrompt = MutableStateFlow<WiiUConversionPrompt?>(null)
+    internal val videoConversionPrompt = _videoConversionPrompt.asStateFlow()
+    private var videoConversionDecision: CompletableDeferred<WiiUConversionChoice>? = null
+    private var videoConversionJob: Job? = null
+
+    internal fun resolveVideoConversion(choice: WiiUConversionChoice) {
+        val prompt = _videoConversionPrompt.value ?: return
+        if (prompt.converting) {
+            if (choice == WiiUConversionChoice.CANCEL) videoConversionJob?.cancel()
+            return
+        }
+        if (choice == WiiUConversionChoice.COMPATIBLE && !prompt.available) return
+        videoConversionDecision?.complete(choice)
+    }
+
+    private suspend fun prepareWiiUVideo(file: PickedTestFile, destinationIsWiiU: Boolean): PickedTestFile? {
+        if (!destinationIsWiiU || !isConvertibleVideo(file)) return file
+        check(_videoConversionPrompt.value == null) { tr("ui_espera_a_que_termine_f7be8b18") }
+        val available = canConvertWiiUVideo()
+        val decision = CompletableDeferred<WiiUConversionChoice>()
+        videoConversionDecision = decision
+        _videoConversionPrompt.value = WiiUConversionPrompt(file.filename, available)
         try {
-            return testTransferClient.uploadFile(baseUrl, senderName, senderDeviceType, file) { sample ->
-                _lanUploadActivity.update { current ->
-                    if (current?.key == activity.key) current.copy(
-                        sample = sample, status = if (sample.fraction == 1f) "Esperando confirmación" else "Enviando"
-                    ) else current
+            return when (decision.await()) {
+                WiiUConversionChoice.ORIGINAL -> file
+                WiiUConversionChoice.CANCEL -> null
+                WiiUConversionChoice.COMPATIBLE -> {
+                    videoConversionJob = currentCoroutineContext()[Job]
+                    _videoConversionPrompt.value = WiiUConversionPrompt(file.filename, available, converting = true)
+                    convertWiiUVideo(file) { progress ->
+                        _videoConversionPrompt.update { it?.copy(progress = progress) }
+                    }
                 }
             }
         } finally {
-            _lanUploadActivity.update { current -> if (current?.key == activity.key) null else current }
+            videoConversionDecision = null
+            videoConversionJob = null
+            _videoConversionPrompt.value = null
         }
     }
 
@@ -1912,71 +2031,105 @@ class CremaCloudViewModel(
 
     internal suspend fun sendReceivedBackup(file: PickedTestFile) {
         val state = _clientState.value
-        check(!state.isTransferringFile) { "Espera a que termine la transferencia anterior." }
+        check(!state.isTransferringFile) { tr("ui_espera_a_que_termine_f7be8b18") }
         val target = state.targetAddress.trim().takeIf { state.canTransferFiles && it.isNotEmpty() }
             ?: directWiiUFromHost()
         if (target == null) {
             val bridge = serverTransferBridge
             check(bridge != null && serverState.value.isRunning && verifiedPeers.value.any { it.isReady }) {
-                "Verifica el enlace con el dispositivo antes de enviar."
+                tr("ui_verifica_el_enlace_con_d525e213")
             }
             withContext(Dispatchers.IO) { bridge.stageFileForClients(file) }
-            _clientState.update { it.copy(transferBanner = "Respaldo disponible para recibir.") }
+            _clientState.update { it.copy(transferBanner = tr("ui_respaldo_disponible_para_recibir_9eccc1b7")) }
             return
         }
-        val receipt = uploadWithDock(
-            target, _deviceNameInput.value.ifBlank { platformInfo.defaultDeviceName },
-            platformInfo.deviceType.wireValue, file
-        )
-        check(receipt.sha256Valid) { "El receptor no pudo verificar el respaldo." }
-        TransferHistory.record(receipt)
-        _clientState.update { it.copy(clientTransferredFiles = (listOf(receipt) + it.clientTransferredFiles).take(30)) }
+        val isWiiU = state.targetAddress.trim() == target && state.remoteDeviceType == DeviceType.WIIU_APP ||
+            directWiiUFromHost() == target
+        val videoCopy = isWiiU && isConvertibleVideo(file)
+        val revision = connectionRevision
+        if (videoCopy) _clientState.update { it.copy(isTransferringFile = true) }
+        try {
+            val outgoing = prepareWiiUVideo(file, isWiiU) ?: throw CancellationException()
+            check(revision == connectionRevision && (
+                _clientState.value.targetAddress.trim() == target && _clientState.value.canTransferFiles ||
+                directWiiUFromHost() == target
+            )) { tr("ui_verifica_el_enlace_con_d525e213") }
+            val receipt = uploadWithDock(
+                target, _deviceNameInput.value.ifBlank { platformInfo.defaultDeviceName },
+                platformInfo.deviceType.wireValue, outgoing
+            )
+            check(receipt.sha256Valid) { tr("ui_el_receptor_no_pudo_39f05a25") }
+            TransferHistory.record(receipt)
+            _clientState.update { it.copy(clientTransferredFiles = (listOf(receipt) + it.clientTransferredFiles).take(30)) }
+        } finally {
+            if (videoCopy) _clientState.update { it.copy(isTransferringFile = false) }
+        }
     }
 
+    private var controlledPicking=false
     fun pickAndUploadTestFileToServer() {
         val state = _clientState.value
         val target = state.targetAddress.trim()
-        if (!state.canTransferFiles || target.isEmpty() || state.isTransferringFile) return
+        if (!state.canTransferFiles || target.isEmpty() || controlledPicking || _videoConversionPrompt.value!=null) return
+        controlledPicking=true
+        val revision = connectionRevision
+        _clientState.update { it.copy(isTransferringFile = true, transferBanner = tr("ui_seleccionando_archivo_8a5a4ea9")) }
 
         viewModelScope.launch {
-            _clientState.update { it.copy(isTransferringFile = true, transferBanner = "Seleccionando archivo...") }
-            val picked = pickLocalTestFile()
-            if (picked == null) {
-                _clientState.update { it.copy(isTransferringFile = false, transferBanner = null) }
-                return@launch
-            }
-            _clientState.update { it.copy(transferBanner = "Subiendo ${picked.filename} (${picked.bytes.size} B)...") }
-            val result = runCatching {
-                uploadWithDock(
+            var ownsPicker=true
+            try {
+                val selected = pickLocalTestFile() ?: return@launch
+                val picked = prepareWiiUVideo(selected, state.remoteDeviceType == DeviceType.WIIU_APP) ?: return@launch
+                controlledPicking=false;ownsPicker=false
+                check(revision == connectionRevision && _clientState.value.canTransferFiles &&
+                    _clientState.value.targetAddress.trim() == target) { tr("ui_verifica_el_enlace_con_d525e213") }
+                _clientState.update { it.copy(transferBanner = tr("ui_subiendo_b_065add54", picked.filename, picked.bytes.size)) }
+                val rec = uploadWithDock(
                     baseUrl = target,
                     senderName = _deviceNameInput.value.ifBlank { platformInfo.defaultDeviceName },
                     senderDeviceType = platformInfo.deviceType.wireValue,
                     file = picked
                 ).copy(peerDeviceType = state.remoteDeviceType?.wireValue, peerDeviceName = state.remoteDeviceName)
-            }
-            result.fold(
-                onSuccess = { rec ->
-                    TransferHistory.record(rec)
-                    _clientState.update {
-                        it.copy(
-                            isTransferringFile = false,
-                            transferBanner = "Enviado '${rec.filename}' (${rec.sizeBytes} B, SHA-256 OK) al servidor.",
-                            clientTransferredFiles = (listOf(rec) + it.clientTransferredFiles).take(30)
-                        )
-                    }
-                },
-                onFailure = { err ->
-                    _clientState.update {
-                        it.copy(
-                            isTransferringFile = false,
-                            transferBanner = "Error subiendo archivo: ${err.message ?: err::class.simpleName}"
-                        )
-                    }
+                TransferHistory.record(rec)
+                _clientState.update {
+                    it.copy(
+                        transferBanner = tr("ui_enviado_b_sha_ok_9ee78340", rec.filename, rec.sizeBytes),
+                        clientTransferredFiles = (listOf(rec) + it.clientTransferredFiles).take(30)
+                    )
                 }
-            )
+            } catch (cancelled: CancellationException) {
+                _clientState.update { it.copy(transferBanner = null) }
+                throw cancelled
+            } catch (err: Exception) {
+                _clientState.update {
+                    it.copy(transferBanner = tr("ui_error_subiendo_archivo_7baf9383", err.message ?: err::class.simpleName))
+                }
+            } finally {
+                if(ownsPicker)controlledPicking=false
+                _clientState.update { it.copy(
+                    isTransferringFile = false,
+                    transferBanner = it.transferBanner?.takeUnless { banner -> banner == tr("ui_seleccionando_archivo_8a5a4ea9") }
+                ) }
+            }
         }
     }
 
+    // Only unsent, typed outcomes for the verified peer's existing offers.
+    // Local inbox data and read/dismiss state are never part of the protocol.
+    private val deferredReceiptErrors=linkedMapOf<Pair<String,String>,OutboxFileSummary>()
+    private fun rememberReceiptError(peer:String,item:OutboxFileSummary){
+        if(item.receiptVersion!=1)return
+        deferredReceiptErrors[peer to item.id]=item
+        if(deferredReceiptErrors.size>32)deferredReceiptErrors.remove(deferredReceiptErrors.keys.first())
+    }
+    private suspend fun flushReceiptError(peer:String, item:OutboxFileSummary, revision:Int){
+        val key=peer to item.id
+        if(deferredReceiptErrors[key]!=item || revision!=connectionRevision)return
+        try {
+            if(testTransferClient.reportOutboxFailure(peer,item) && deferredReceiptErrors[key]==item)deferredReceiptErrors.remove(key)
+        }catch(c:CancellationException){throw c}
+        catch(_:Exception){ /* retry only while the exact verified offer is present */ }
+    }
     private var refreshingOutbox = false
 
     fun refreshServerOutbox() {
@@ -1989,7 +2142,17 @@ class CremaCloudViewModel(
         viewModelScope.launch {
             try {
                 val list = runCatching { testTransferClient.listOutbox(target) }.getOrNull() ?: return@launch
-                if (revision == connectionRevision) _clientState.update { it.copy(serverOutbox = list) }
+                if (revision == connectionRevision){
+                    _clientState.update { it.copy(serverOutbox = list) }
+                    retireIncomingNotices(target,list.mapTo(mutableSetOf()){it.id})
+                    val offered=list.associateBy{it.id}
+                    for((key,old) in deferredReceiptErrors.toMap()){
+                        if(key.first!=target || revision!=connectionRevision)continue
+                        if(offered[key.second]?.sha256!=old.sha256)deferredReceiptErrors.remove(key)
+                        else flushReceiptError(target,old,revision)
+                    }
+                    _pendingReceive.update { item -> item?.takeIf { offered -> list.any { it.id==offered.id && it.sha256==offered.sha256 } } }
+                }
             } finally {
                 refreshingOutbox = false
             }
@@ -1999,58 +2162,55 @@ class CremaCloudViewModel(
     fun downloadFromServerOutbox(item: OutboxFileSummary) {
         val state = _clientState.value
         val target = state.targetAddress.trim()
-        if (!state.canTransferFiles || target.isEmpty() || state.isTransferringFile) return
-
-        val revision = connectionRevision
-        _lanDownloadSample.value = null
-        _clientState.update {
-            it.copy(
-                isTransferringFile = true,
-                downloadingFilename = item.filename,
-                transferBanner = "Descargando ${item.filename}..."
-            )
-        }
+        if (!state.canTransferFiles || target.isEmpty() || controlledQueue.rows.value.any { it.download&&it.sourceId==item.id }) return
+        val revision=connectionRevision
+        val notice=WorkspaceNoticeAction(WorkspaceNoticeActionKind.INCOMING,item.id,peer=target)
+        val origin=hideLanAddresses(state.verifiedServerLabel.orEmpty().ifBlank { tr("ui_equipo_conectado_bdff3d44") })
+        val link=if(isUsbConnectionTarget(target))"USB" else "LAN"
         viewModelScope.launch {
-            val result = runCatching {
-                testTransferClient.downloadOutboxFile(
-                    baseUrl = target,
-                    item = item,
-                    targetDir = getClientDownloadsDirectory(),
-                    onProgress = { sample -> if (revision == connectionRevision) _lanDownloadSample.value = sample }
-                ).copy(peerDeviceType = state.remoteDeviceType?.wireValue, peerDeviceName = state.remoteDeviceName)
-            }
-            result.getOrNull()?.let { TransferHistory.record(it) }
-            if (revision != connectionRevision) return@launch
-            _lanDownloadSample.value = null
-            result.fold(
-                onSuccess = { rec ->
-                    _clientState.update {
-                        it.copy(
-                            isTransferringFile = false,
-                            downloadingFilename = null,
-                            transferBanner = if (platformInfo.deviceType.isAndroid) {
-                                val folder = _storageFolderLabel.value ?: "Descargas/CremaCloud"
-                                "Descargado '${rec.filename}' → $folder (o toca «Abrir»)."
-                            } else {
-                                "Descargado '${rec.filename}' en ${rec.savedPath}"
-                            },
-                            clientTransferredFiles = (listOf(rec) + it.clientTransferredFiles.filterNot { old ->
-                                old.id == rec.id && old.peerName == rec.peerName
-                            }).take(30)
-                        )
-                    }
-                    viewModelScope.launch { downloadCoversForSaves(listOf(rec.filename)) }
-                },
-                onFailure = { err ->
-                    _clientState.update {
-                        it.copy(
-                            isTransferringFile = false,
-                            downloadingFilename = null,
-                            transferBanner = "Error descargando: ${err.message ?: err::class.simpleName}"
-                        )
+            try {
+                controlledQueue.execute(item.filename,origin,tr("ui_este_dispositivo_2ec91ac1"),link,true,item.sizeBytes.toLong(),sourceId=item.id,peerRoute=endpointHost(target)){execution->
+                    check(revision==connectionRevision&&_clientState.value.canTransferFiles&&_clientState.value.targetAddress.trim()==target){tr("ui_verifica_el_enlace_con_d525e213")}
+                    _lanDownloadSample.value=null
+                    _clientState.update { it.copy(isTransferringFile=true,downloadingFilename=item.filename,transferBanner=tr("ui_descargando_51cae30a",item.filename)) }
+                    try {
+                        val rec=testTransferClient.downloadOutboxFile(target,item,getClientDownloadsDirectory(),execution){sample->
+                            execution.report(sample)
+                            if(revision==connectionRevision)_lanDownloadSample.value=sample
+                        }.copy(peerDeviceType=state.remoteDeviceType?.wireValue,peerDeviceName=state.remoteDeviceName)
+                        TransferHistory.record(rec)
+                        deferredReceiptErrors.remove(target to item.id)
+                        deleteWorkspaceNoticeByKey(notice.key)
+                        if(revision==connectionRevision){
+                            _clientState.update {
+                                it.copy(transferBanner=if(platformInfo.deviceType.isAndroid)tr("ui_descargado_o_toca_abrir_ea5260bb",rec.filename,_storageFolderLabel.value?:"Descargas/CremaCloud") else tr("ui_descargado_en_c66e1235",rec.filename,rec.savedPath),
+                                    clientTransferredFiles=(listOf(rec)+it.clientTransferredFiles.filterNot{old->old.id==rec.id&&old.peerName==rec.peerName}).take(30))
+                            }
+                            viewModelScope.launch { downloadCoversForSaves(listOf(rec.filename)) }
+                        }
+                    } finally {
+                        if(revision==connectionRevision){
+                            _lanDownloadSample.value=null
+                            _clientState.update { it.copy(isTransferringFile=false,downloadingFilename=null) }
+                        }
                     }
                 }
-            )
+            } catch(_:TransferCancelled) { /* The user cancelled only this queued/active operation. */ }
+            catch(cancelled:CancellationException){throw cancelled}
+            catch(err:Exception){
+                if(revision!=connectionRevision || _clientState.value.targetAddress.trim()!=target)return@launch
+                val reason=tr("ui_error_descargando_821c1620",item.filename)
+                val confirmed=testTransferClient.localDownloadCheckpointBytes(target,item)
+                _clientState.update { current -> current.copy(transferBanner=reason,
+                    serverOutbox=current.serverOutbox.map { offer ->
+                        if(offer.id==item.id && offer.sha256==item.sha256 && offer.sizeBytes==item.sizeBytes &&
+                            offer.filename==item.filename && offer.mimeType==item.mimeType)
+                            offer.copy(confirmedBytes=confirmed) else offer
+                    }) }
+                recordPeerFileFailure(notice,reason)
+                rememberReceiptError(target,item)
+                flushReceiptError(target,item,revision)
+            }
         }
     }
 
@@ -2061,24 +2221,28 @@ class CremaCloudViewModel(
         _clientState.update { it.copy(isTransferringFile = true, transferBanner = null) }
         viewModelScope.launch {
             try {
-                val picked = pickLocalTestFile() ?: return@launch
-                check(serverState.value.isRunning) { "El servidor se detuvo." }
+                val selected = pickLocalTestFile() ?: return@launch
+                check(serverState.value.isRunning) { tr("ui_el_servidor_se_detuvo_b41728d1") }
                 val wiiu = directWiiUFromHost()
+                val picked = prepareWiiUVideo(selected, wiiu != null) ?: return@launch
+                check(serverState.value.isRunning && directWiiUFromHost() == wiiu) {
+                    tr("ui_verifica_el_enlace_con_d525e213")
+                }
                 if (wiiu == null) withContext(Dispatchers.IO) { bridge.stageFileForClients(picked) }
                 else {
                     val receipt = uploadWithDock(
                         wiiu, _deviceNameInput.value.ifBlank { platformInfo.defaultDeviceName },
                         platformInfo.deviceType.wireValue, picked
                     )
-                    check(receipt.sha256Valid) { "La Wii U no confirmó el archivo." }
+                    check(receipt.sha256Valid) { tr("ui_la_wii_u_no_8ec15a0d") }
                     TransferHistory.record(receipt)
                     _clientState.update { it.copy(clientTransferredFiles = (listOf(receipt) + it.clientTransferredFiles).take(30)) }
                 }
-                _clientState.update { it.copy(transferBanner = "Compartido: ${picked.filename}.") }
+                _clientState.update { it.copy(transferBanner = tr("ui_compartido_08e41e32", picked.filename)) }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                _clientState.update { it.copy(transferBanner = "No se pudo compartir: ${failure.message.orEmpty()}") }
+                _clientState.update { it.copy(transferBanner = tr("ui_no_se_pudo_compartir_c410839b", failure.message.orEmpty())) }
             } finally {
                 _clientState.update { it.copy(isTransferringFile = false) }
             }
@@ -2096,9 +2260,10 @@ class CremaCloudViewModel(
         viewModelScope.launch { TransferHistory.restore { scanStoredTransfers() } }
         viewModelScope.launch {
             try {
-                val (theme, style) = loadPersistedAppearance()
+                val (theme, style, mode) = loadPersistedAppearance()
                 _currentTheme.value = theme
                 _buttonStyle.value = style
+                _appearanceMode.value = mode
                 _privateMode.value = privateModePreference.first()
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
@@ -2126,8 +2291,8 @@ class CremaCloudViewModel(
                 newFiles.forEach {
                     notifyArrivalVibration()
                     showDesktopNotification(
-                        title = "Archivo recibido",
-                        message = "${it.filename} · ${it.peerDeviceName ?: "Otro dispositivo"}",
+                        title = tr("ui_archivo_recibido_a78ce29f"),
+                        message = "${it.filename} · ${it.peerDeviceName ?: tr("ui_otro_dispositivo_2d9f9f9a")}",
                         onClick = ::openTransfer
                     )
                 }
@@ -2140,7 +2305,9 @@ class CremaCloudViewModel(
                 val current = _clientState.value
                 val samePeer = current.remoteDeviceType == peer.peerDeviceType &&
                     current.verifiedServerLabel == peer.peerDeviceType.displayName(peer.peerName) &&
-                    isUsbConnectionTarget(current.targetAddress) == usb
+                    isUsbConnectionTarget(current.targetAddress) == usb &&
+                    (usb || endpointHost(current.targetAddress)==endpointHost(peer.peerIp))
+                if(event.intentional)controlledQueue.retirePeer(endpointHost(peer.peerIp))
                 announceDisconnect(peer.peerName, peer.peerDeviceType, usb, event.intentional)
                 if (samePeer && event.intentional) clearClosedClientConnection()
                 if (usb && event.intentional) {
@@ -2177,12 +2344,12 @@ class CremaCloudViewModel(
         val address = state.targetAddress.trim()
         val lan = lanOnly || (!automaticUsb && _screen.value == Screen.LOCAL_LAN)
         if (lan && (address.isBlank() || isUsbConnectionTarget(address))) {
-            _clientState.update { it.copy(statusBanner = "Selecciona un dispositivo LAN o escribe su IP.", isErrorBanner = true) }
+            _clientState.update { it.copy(statusBanner = tr("ui_selecciona_un_dispositivo_lan_31d5e1dd"), isErrorBanner = true) }
             return
         }
         val target = address.ifEmpty { "127.0.0.1:${CremaProtocol.DEFAULT_HTTP_PORT}" }
         val usb = isUsbConnectionTarget(target)
-        val steps = listOf("Ping inicial", "Paquete 64 B", "Paquete 4 KB", "Paquete 64 KB", "Ping final")
+        val steps = listOf(tr("ui_ping_inicial_150b6996"), tr("ui_paquete_b_395cc860"), tr("ui_paquete_kb_2ab3d73e"), tr("ui_paquete_kb_009b9756"), tr("ui_ping_final_fab745d1"))
         val detectedBeforeTest = state.remoteDeviceType != null ||
             state.discoveredServers.any { it.baseUrl == target || it.host == target } ||
             (usb && usbState.value.devices.any { it.state == "device" && com.cremacloud.core.isPhysicalUsbSerial(it.serial) })
@@ -2193,7 +2360,7 @@ class CremaCloudViewModel(
             val samples = mutableListOf<LanProbeResult>()
             _autoTest.value = AutoTestUiState(visible = true, running = true, steps = steps, currentStep = 0,
                 noticeEligible = detectedBeforeTest, target = target)
-            _clientState.update { it.copy(isSending = true, statusBanner = "Prueba automática iniciada contra $target...", isErrorBanner = false) }
+            _clientState.update { it.copy(isSending = true, statusBanner = tr("ui_prueba_automatica_iniciada_contra_32dc6da1", target), isErrorBanner = false) }
 
             val fail = { msg: String ->
                 _autoTest.value = _autoTest.value.copy(running = false, success = false, error = msg)
@@ -2217,8 +2384,8 @@ class CremaCloudViewModel(
             val ping1 = runCatching { clientTransport.ping(target) }
             if (revision != connectionRevision) return@launch
             if (ping1.isFailure) {
-                fail(if (usb) "Sin respuesta en $target. Comprueba el servidor y el túnel USB."
-                else "Sin respuesta en $target. Comprueba el servidor y que ambos equipos estén en la misma red.")
+                fail(if (usb) tr("ui_sin_respuesta_en_comprueba_80e836ab", target)
+                else tr("ui_sin_respuesta_en_comprueba_6efe2656", target))
                 return@launch
             }
             val remote = ping1.getOrThrow()
@@ -2226,41 +2393,54 @@ class CremaCloudViewModel(
             if (isLocalIdentity(target, remote.deviceName, remote.deviceType) ||
                 (usb && if (platformInfo.deviceType.isAndroid) remote.deviceType != DeviceType.WINDOWS_CEMU
                     else !remote.deviceType.isAndroid)) {
-                fail(if (usb) "El destino apunta a este dispositivo. Comprueba la dirección del túnel USB."
-                else "El destino apunta a este dispositivo. Selecciona otro equipo en la red.")
+                fail(if (usb) tr("ui_el_destino_apunta_a_836c6204")
+                else tr("ui_el_destino_apunta_a_b615de99"))
                 return@launch
             }
             _autoTest.update { it.copy(noticeEligible = true) }
-            _clientState.update { it.copy(statusBanner = "Ping inicial OK. Enviando paquetes de varios tamaños...") }
+            _clientState.update { it.copy(statusBanner = tr("ui_ping_inicial_ok_enviando_48c85388")) }
 
+            // Only this explicit connect flow (not automatic USB or recovery) is
+            // allowed to consume the retired link's single-use challenge.
+            val initialStatus = runCatching { testTransferClient.checkMutualVerification(target) }.getOrNull()
+            if (revision != connectionRevision) return@launch
+            val reopen = initialStatus?.takeIf {
+                !automaticUsb && it.closedByServer && it.serverName == remote.deviceName &&
+                    it.serverDeviceType == remote.deviceType.wireValue
+            }?.reconnectChallenge
+            if (initialStatus?.closedByServer == true && reopen == null) {
+                fail(tr("ui_dispositivo_desconectado_4d2c27e6"))
+                clearClosedClientConnection()
+                return@launch
+            }
             val sizes = listOf(64, 4096, 65536)
             sizes.forEachIndexed { idx, s ->
                 setStep(idx + 1)
                 val res = runCatching {
-                    clientTransport.sendTestPacket(
-                        baseUrl = target,
-                        senderName = _deviceNameInput.value.ifBlank { platformInfo.defaultDeviceName },
-                        senderDeviceType = platformInfo.deviceType,
-                        message = "Prueba automática ($s B)",
-                        payloadSizeBytes = s
-                    )
+                    if (idx == 0 && reopen != null) {
+                        clientTransport.connectTestPacket(target, _deviceNameInput.value.ifBlank { platformInfo.defaultDeviceName },
+                            platformInfo.deviceType, tr("ui_prueba_automatica_b_b66a9172", s), s, reopen)
+                    } else {
+                        clientTransport.sendTestPacket(target, _deviceNameInput.value.ifBlank { platformInfo.defaultDeviceName },
+                            platformInfo.deviceType, tr("ui_prueba_automatica_b_b66a9172", s), s)
+                    }
                 }
                 val ackNow = res.getOrNull()
                 if (revision != connectionRevision) return@launch
                 if (ackNow == null || !ackNow.verifiedSha256) {
-                    fail(if (usb) "Falló el paquete de $s B. Revisa el túnel USB."
-                    else "Falló el paquete de $s B. Comprueba la conexión LAN y vuelve a probar.")
+                    fail(if (usb) tr("ui_fallo_el_paquete_de_34f16300", s)
+                    else tr("ui_fallo_el_paquete_de_3c444794", s))
                     return@launch
                 }
                 samples += LanProbeResult.Measured(ackNow.roundTripMs)
                 val record = SentPacketRecord(
                     id = ackNow.packetId,
                     targetUrl = target,
-                    message = "Prueba automática ($s B)",
+                    message = tr("ui_prueba_automatica_b_b66a9172", s),
                     payloadSizeBytes = ackNow.payloadSizeBytes,
-                    sha256 = "SHA-256 verificado",
+                    sha256 = tr("ui_sha_verificado_9c39cca1"),
                     success = true,
-                    summary = "ACK de ${ackNow.serverName}",
+                    summary = tr("ui_ack_de_3a0ef0a1", ackNow.serverName),
                     roundTripMs = ackNow.roundTripMs,
                     timestamp = currentIsoTimestamp()
                 )
@@ -2271,13 +2451,13 @@ class CremaCloudViewModel(
             val ping2 = runCatching { clientTransport.ping(target) }
             if (revision != connectionRevision) return@launch
             if (ping2.isFailure) {
-                fail("El ping final falló: ${ping2.exceptionOrNull()?.message ?: "sin respuesta"}")
+                fail(tr("ui_el_ping_final_fallo_89b559ce", ping2.exceptionOrNull()?.message ?: tr("ui_sin_respuesta_540b576f")))
                 return@launch
             }
 
             val finalPing = ping2.getOrThrow()
             if (finalPing.deviceName != remote.deviceName || finalPing.deviceType != remote.deviceType) {
-                fail("El equipo cambió durante la prueba.")
+                fail(tr("ui_el_equipo_cambio_durante_ea20d33a"))
                 return@launch
             }
             samples += LanProbeResult.Measured(finalPing.roundTripMs)
@@ -2296,7 +2476,7 @@ class CremaCloudViewModel(
                     dockProbe = measurement.toDockProbe(),
                     remoteDeviceType = remote.deviceType,
                     remoteDeviceName = remote.deviceName,
-                    statusBanner = "✓ Conexión verificada con $serverLabel: 2 pings + paquetes de 64 B, 4 KB y 64 KB correctos.",
+                    statusBanner = tr("ui_conexion_verificada_con_pings_010700ff", serverLabel),
                     isErrorBanner = false
                 )
             }
@@ -2358,7 +2538,6 @@ class CremaCloudViewModel(
 
     fun selectLan() {
         connectionReturnScreen = Screen.LOCAL_TRANSPORT
-        manuallyDisconnected = false
         prepareLanEntry()
         _screen.value = Screen.LOCAL_LAN
     }

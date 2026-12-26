@@ -13,20 +13,20 @@ actual fun downloadGameCover(
 ): CoverDownloadResult {
     val tid = titleId.trim()
     if (!GameTdbArt.isValidTitleId(tid)) {
-        return CoverDownloadResult(false, "Código inválido: \"$titleId\".")
+        return CoverDownloadResult(false, tr("desktop_cover_invalid", titleId))
     }
 
     val resp = GameTdbArt.fetchCover(system, tid)
     val url = resp.finalUrl ?: GameTdbArt.buildCandidateUrls(system, tid).firstOrNull() ?: ""
     when {
         resp.status == -1 ->
-            return CoverDownloadResult(false, "Error de red al contactar GameTDB. Revisa tu conexión.")
+            return CoverDownloadResult(false, tr("desktop_cover_network"))
         resp.status == 404 ->
-            return CoverDownloadResult(false, "No se encontró carátula para $tid (${system.labelEs}). Verifica el código.")
+            return CoverDownloadResult(false, tr("desktop_cover_not_found", tid, system.labelEs))
         resp.status !in 200..299 ->
-            return CoverDownloadResult(false, "GameTDB respondió HTTP ${resp.status}.")
+            return CoverDownloadResult(false, tr("desktop_cover_http", resp.status))
         resp.bytes == null || resp.bytes.isEmpty() ->
-            return CoverDownloadResult(false, "La respuesta de GameTDB estaba vacía.")
+            return CoverDownloadResult(false, tr("desktop_cover_empty"))
     }
 
     val base = File(System.getProperty("user.home"), "CremaCloudServer")
@@ -67,11 +67,11 @@ actual fun downloadGameCover(
     }
 
     return if (!saved) {
-        CoverDownloadResult(false, "No se pudo escribir la carátula en $dest")
+        CoverDownloadResult(false, tr("desktop_cover_write", dest))
     } else {
         CoverDownloadResult(
             ok = true,
-            message = "Carátula de $tid descargada (${system.labelEs}).",
+            message = tr("desktop_cover_downloaded", tid, system.labelEs),
             savedPath = dest.absolutePath,
             bytesSaved = resp.bytes.size
         )

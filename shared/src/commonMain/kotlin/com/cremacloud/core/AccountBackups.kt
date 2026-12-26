@@ -11,7 +11,12 @@ internal enum class OnlineNetwork(val id: String, val label: String) {
     }
 }
 
-internal data class AccountProfileInfo(val id: String, val name: String)
+internal data class AccountProfileInfo(val id:String,val name:String,val portrait:ByteArray?=null) {
+    val displayName:String get()=displayProfileName(id,name)
+    override fun equals(other:Any?):Boolean = other is AccountProfileInfo && id==other.id &&
+        name==other.name && (portrait?.contentEquals(other.portrait) ?: (other.portrait==null))
+    override fun hashCode():Int = 31*(31*id.hashCode()+name.hashCode())+(portrait?.contentHashCode()?:0)
+}
 
 internal data class AccountBackupSummary(
     val backupId: String,
@@ -66,5 +71,8 @@ internal data class AccountBackupSummary(
 }
 
 internal expect object AccountBackups {
+    suspend fun importArchive(name: String, bytes: ByteArray): ReceivedBackup
     suspend fun list(): List<AccountBackupSummary>
+    suspend fun isAccountArchive(bytes: ByteArray): Boolean
+    suspend fun prepareExport(bytes: ByteArray, includeOnline: Boolean): ByteArray
 }

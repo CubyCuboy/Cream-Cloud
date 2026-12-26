@@ -58,6 +58,12 @@ static void reply_to_upload(int code,const char *reason,const char *text){http_r
 static char incoming_zip_path[380],incoming_name[160],incoming_sender[80],incoming_sha[65];
 static bool incoming_tree,awaiting_permission;
 static int upload_socket=-1,host_client=10;
+#define CONSENT_DETACHED -2
+static bool upload_busy(void){return upload_socket!=-1;}
+typedef struct{uint32_t address;char id[33],body[256];int status;OSTime seen;} ConsentReply;
+static char upload_consent_id[33];static ConsentReply consent_replies[16],*active_consent;static unsigned consent_cursor;
+static int consent_ack_socket=-1;static char consent_ack_buf[256];static size_t consent_ack_offset,consent_ack_size;static OSTime consent_ack_until;
+static void close_consent_ack(void){consent_ack_socket=-1;}
 static size_t upload_total,upload_remaining;
 static OSTime upload_deadline,upload_started;
 static size_t upload_response_size;
@@ -75,9 +81,11 @@ static const char *inet_ntop(int f,const void *src,char *dst,size_t n){(void)f;(
 static void reset_incoming_zip(void){if(*incoming_zip_path)remove(incoming_zip_path);*incoming_zip_path=0;upload_socket=-1;}
 static void home_menu_protect(void){}
 static char offset_text[32],total_text[32],full_sha[65],chunk_sha[65],id[]="0123456789abcdef0123456789abcdef";
+static bool async_capable;
 static bool read_upload_header(const char *key,char *out,size_t n,bool decode){
     (void)decode;const char *value=NULL;
-    if(!strcmp(key,"X-Crema-Resume-Id"))value=id;
+    if(!strcmp(key,"X-Crema-Consent-Id")&&async_capable)value=id;
+    else if(!strcmp(key,"X-Crema-Resume-Id"))value=id;
     else if(!strcmp(key,"X-Crema-Offset"))value=offset_text;
     else if(!strcmp(key,"X-Crema-Total"))value=total_text;
     else if(!strcmp(key,"X-Crema-Filename"))value="clip.mp4";
@@ -99,7 +107,7 @@ static void commit_offer(void){
     ++commit_count;resume_result(true);reset_incoming_zip();
     reply_to_upload(201,"Created","{\"status\":\"stored\",\"verified_sha256\":true}");
 }
-""" + cut("static bool decimal_size(const char *value,size_t *out)\n{","static void close_host_client(")+r"""
+""" + cut("static void serve_consent(const char *id,bool cancel)\n{","static void receive_zip_bytes(") + cut("static bool decimal_size(const char *value,size_t *out)\n{","static void close_host_client(")+r"""
 static void block(const unsigned char *bytes,size_t length,size_t offset){
     unsigned char digest[32];mbedtls_sha256_ret(bytes,length,digest,0);hex_digest(chunk_sha,digest);
     snprintf(offset_text,sizeof(offset_text),"%zu",offset);
@@ -167,11 +175,21 @@ int main(void){
     reset_incoming_zip(); /* old socket gone, spool stays; no consent inherited */
     block(bytes+RESUME_BLOCK*2,17,RESUME_BLOCK*2);assert(awaiting_permission&&resolving_resume==&resume_slots[0]&&commit_count==3);
     commit_offer();assert(commit_count==4);resume_clear_address(0);
+    /* Exercise real consent entry and polling with fake system time. A verified
+       human may wait arbitrarily long; another address cannot claim the ticket. */
+    async_capable=true;awaiting_permission=false;upload_socket=-1;client_address=1;id[0]='1';
+    block(bytes,RESUME_BLOCK,0);block(bytes+RESUME_BLOCK,RESUME_BLOCK,RESUME_BLOCK);block(bytes+RESUME_BLOCK*2,17,RESUME_BLOCK*2);
+    assert(awaiting_permission&&upload_busy()&&upload_socket==CONSENT_DETACHED&&consent_ack_socket==10&&active_consent);
+    for(int i=0;i<400;++i){now+=3;serve_consent(id,false);assert(status==202&&active_consent->seen==now);}
+    client_address=3;serve_consent(id,false);assert(status==404&&awaiting_permission);
+    client_address=1;serve_consent("bad",false);assert(status==404&&awaiting_permission);
+    serve_consent(id,false);assert(status==202&&commit_count==4);
+    resume_clear_address(0);
     free(bytes);return 0;
 }
 """
 assert "RECONNECTING" in queue and "Reconectando" in ui
-assert "if(!download.chunked)" in lan
+assert "if(!download.chunked&&!download.receipt_required)" in lan
 assert "if(ok){progress(100)" in lan
 with tempfile.TemporaryDirectory() as tmp:
     path=Path(tmp)

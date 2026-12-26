@@ -3,6 +3,9 @@
 #include "home_menu.h"
 #include "cream_paths.h"
 #include "send_queue.h"
+#include "queue_recovery.h"
+#include <dirent.h>
+#include "debug_packet.h"
 #include <coreinit/thread.h>
 #include <sys/stat.h>
 #include "archive.h"
@@ -21,16 +24,18 @@ typedef struct {
     unsigned progress;
     unsigned attempts;
     char error[220], offer_id[48];
+    char ticket[32];bool recovery_locked,recovered;long recorded_offset;
     LanResumeSend resume;
     bool paused,pause_requested,can_pause,priority;
     uint64_t rank;
-    bool yielded,interrupted;
+    bool yielded,interrupted,receiver_failed;
     OSTime started_at,ended_at;
 } Destination;
 
 typedef struct {
     unsigned id;
     bool working, all, profile_backup, account_backup, local_copy, media;
+    AccountOnlineChoice account_online;
     char mount[128], source[600], account_network[16];
     BackupInfo selection;
     SaveExport save;
@@ -57,6 +62,23 @@ static _Atomic unsigned revision;
 static Batch *active_batch;
 static size_t active_target;
 
+static const char *ticket_source(const Batch *b){return b->stage_delete[0]?b->stage_delete:b->stage_archive[0]?b->stage_archive:b->source;}
+/* Only worker (or ordered enqueue) emits a checkpoint. Failure never fabricates
+   a durable acknowledgement. At worst an older block is replayed with the
+   same negotiated ID; an unknown legacy outcome is NOT retransmitted. */
+static bool ticket_write(const Batch *b,Destination *d,bool attempted){
+    if(b->local_copy||d->device.client_only)return false;
+    const char*path=ticket_source(b);size_t n=strlen(b->mount);if(!n||strncmp(path,b->mount,n)||!qr_path(path+n))return false;
+    struct stat st;if(stat(path,&st)||!S_ISREG(st.st_mode)||st.st_size<=0)return false;
+    QueueTicket q={0};memcpy(q.magic,"CREAMQ1",8);snprintf(q.rel,sizeof(q.rel),"%s",path+n);
+    snprintf(q.title,sizeof(q.title),"%s",b->save.game);snprintf(q.host,sizeof(q.host),"%s",d->device.host);
+    snprintf(q.name,sizeof(q.name),"%s",d->device.name);snprintf(q.type,sizeof(q.type),"%s",d->device.type);
+    q.total=(uint64_t)st.st_size;q.mtime=st.st_mtime;q.port=d->device.port;q.kind=b->media?0:b->account_backup?2:1;q.attempted=attempted;
+    snprintf(q.resume_id,sizeof(q.resume_id),"%s",d->resume.id);snprintf(q.digest,sizeof(q.digest),"%s",d->resume.sha);q.offset=(uint32_t)d->resume.offset;
+    if(!d->ticket[0])snprintf(d->ticket,sizeof(d->ticket),"queue-%016llx%08x",(unsigned long long)OSGetTime(),(b->id<<8)+(unsigned)(d-b->targets));
+    if(!qr_write(b->mount,d->ticket,&q))return false;d->recorded_offset=d->resume.offset;return true;
+}
+static void ticket_retire(const Batch*b,Destination*d){if(d->ticket[0])qr_drop(b->mount,d->ticket);d->ticket[0]=0;}
 static bool unfinished(SendState state)
 {
     return state == QUEUED || state == PACKING || state == UPLOADING || state == RECONNECTING;
@@ -83,6 +105,7 @@ static bool transfer_checkpoint(void)
 {
     pthread_mutex_lock(&lock);
     Destination *target=&active_batch->targets[active_target];
+    if(!target->can_pause||target->recorded_offset!=target->resume.offset)ticket_write(active_batch,target,true);
     if(!target->can_pause){target->can_pause=true;++revision;}
     /* No socket or unacknowledged block is suspended. Return to the scheduler;
        lan_upload_file retains the confirmed offset and remote session ID. */
@@ -163,7 +186,7 @@ static void process(Batch *batch)
     } else {
         zip = fopen(path, "w+b");
         packed = zip && (batch->account_backup ?
-            archive_account(zip, batch->mount, batch->profiles, batch->profile_count, batch->account_network,
+            archive_account(zip, batch->mount, batch->profiles, batch->profile_count, batch->account_network,batch->account_online,
                             running, batch->local_copy, &error, archive_detail, sizeof(archive_detail)) :
             batch->game_count ?
             archive_save_many(zip, batch->games, batch->game_count, batch->profile_backup ? batch->profiles : NULL,
@@ -236,6 +259,12 @@ static void process(Batch *batch)
         if(!*batch->source||batch->selection.count)snprintf(batch->stage_archive,sizeof(batch->stage_archive),"%s",path);
     }
 stage_ready:
+    if(packed&&batch->stage_file){
+        pthread_mutex_lock(&lock);
+        for(size_t j=0;j<batch->count;++j){Destination *d=&batch->targets[j];
+            if(!d->ticket[0]&&d->state==QUEUED)ticket_write(batch,d,false);}
+        pthread_mutex_unlock(&lock);
+    }
     /* Dispatch exactly one destination, then re-evaluate all batches. */
     for (size_t step=0;step<1;++step) {
         pthread_mutex_lock(&lock);
@@ -264,16 +293,20 @@ stage_ready:
         }
         active_target = i;
         target->state = UPLOADING;target->can_pause=false;
+        ticket_write(batch,target,true);
         ++revision;
         pthread_mutex_unlock(&lock);
 
         char detail[220] = {0};
-        bool offered;
-        char offer_id[48];
-        bool sent = lan_upload_file(&target->device, payload, name, use_tree ? SAVE_TREE_MIME : media_mime(name), progress, running, detail, sizeof(detail), &offered, offer_id, reconnecting, &target->resume,transfer_checkpoint);
-        if (sent && !offered) media_record_send_measured(batch->source,name,"LAN",target->device.name[0] ? target->device.name : target->device.host,offered,batch->transfer_bytes,target->started_at?OSTicksToMilliseconds(OSGetSystemTime()-target->started_at):0,target->device.type);
-        if (offered) snprintf(detail, sizeof(detail), "Disponible 15 min en Enviar / Recibir del dispositivo.");
+        bool offered=false;
+        char offer_id[48]={0};
+        const bool peer_ok=!target->recovered || lan_recovery_peer_matches(&target->device,running);
+        if(!peer_ok)snprintf(detail,sizeof(detail),"%s",cc_text(CC_TX_MOVEMENT_VERIFY_PEER));
+        bool sent = peer_ok && lan_upload_file(&target->device, payload, name, use_tree ? SAVE_TREE_MIME : media_mime(name), progress, running, detail, sizeof(detail), &offered, offer_id, reconnecting, &target->resume,transfer_checkpoint);
+        if (sent && !offered) media_record_send_measured(batch->source,name,"LAN",target->device.name[0] ? target->device.name : target->device.host,offered,batch->transfer_bytes,target->started_at?OSTicksToMilliseconds(OSGetSystemTime()-target->started_at):0,target->device.type,target->device.host);
+        if (offered) snprintf(detail, sizeof(detail), "%s", cc_text(CC_TX_WAITING_FOR_CONFIRMATION_0440));
         pthread_mutex_lock(&lock);
+        if(target->state==SEND_CANCELLED)ticket_retire(batch,target);
         if(target->yielded && !target->interrupted && target->state!=SEND_CANCELLED && !sent){
             target->state=QUEUED;target->paused=target->pause_requested;target->can_pause=false;
             ++revision;pthread_mutex_unlock(&lock);break;
@@ -285,6 +318,7 @@ stage_ready:
                 !strncmp(detail,"HTTP 403",8) && (strstr(detail,"rechaz") || strstr(detail,"deneg")) ? SEND_REJECTED : SEND_FAILED;
             strcpy(target->offer_id,offer_id);
             snprintf(target->error, sizeof(target->error), "%s", detail);
+            if(sent || target->state==SEND_REJECTED || target->state==SEND_CANCELLED)ticket_retire(batch,target);
             if (sent) target->progress = 100;
             ++revision;
         }
@@ -372,6 +406,7 @@ static Batch *claim_slot(const char **error)
     }
     started = true;
     unsigned id = ++sequence;
+    for(size_t j=0;j<slot->count;++j)ticket_retire(slot,&slot->targets[j]);
     discard_stage(slot);free(slot->games);
     memset(slot, 0, sizeof(*slot));
     slot->id = id;
@@ -385,6 +420,7 @@ static bool add_existing(const char *path, const char *title, const BackupInfo *
     if (path) {
         dir = strstr(path, media ? CREAM_MEDIA_DIR "/" : CREAM_RECEIVED_DIR "/");
         if (media && !dir) dir = strstr(path, "/wiiu/screenshots/");
+        if(media && !dir){char day[11];dir=cc_dbg_packet(path,title,day);}
     }
     if (!dir || !checked || count > QUEUE_MAX_TARGETS || strlen(path) >= sizeof(batches[0].source) ||
         (size_t)(dir-path) >= sizeof(batches[0].mount)) {
@@ -401,6 +437,7 @@ static bool add_existing(const char *path, const char *title, const BackupInfo *
         if (selection) slot->selection = *selection;
         for (size_t i = 0; i < count; ++i)
             if (checked & (1u << i)) slot->targets[slot->count++] = (Destination){.device = targets[i]};
+        if(media&&!slot->selection.count)for(size_t i=0;i<slot->count;i++)ticket_write(slot,&slot->targets[i],false);
         ++revision;
         pthread_cond_signal(&wake);
     }
@@ -480,6 +517,15 @@ bool send_queue_add(const char *mount, size_t game, size_t profile, bool all,
             snprintf(save.game, sizeof(save.game), "%s", name);
         }
     }
+    if(!games) {
+        size_t chosen=0;
+        for(size_t i=0;i<saves_profile_count() && chosen<ARCHIVE_PROFILES;++i){
+            uint32_t id;const char *name;
+            if(profile_backup?i!=profile:profiles?!profiles[i]:!all&&i!=profile)continue;
+            if(saves_export_profile(i,&id,&name)&&(!profile_backup||id))++chosen;
+        }
+        if(!chosen){free(catalog);*error="Elige al menos un perfil válido.";return false;}
+    }
     pthread_mutex_lock(&lock);
     Batch *slot = claim_slot(error);
     if (!slot) {
@@ -516,7 +562,7 @@ bool send_queue_add(const char *mount, size_t game, size_t profile, bool all,
 }
 
 bool send_queue_add_account(const char *mount, const char *title, const uint32_t *account_ids,
-                            const char (*account_names)[64], size_t account_count, const char *network_mode,
+                            const char (*account_names)[64], size_t account_count, const char *network_mode, AccountOnlineChoice online,
                             const LanServer *targets, size_t count, unsigned checked,
                             bool local_copy, const char **error)
 {
@@ -524,6 +570,7 @@ bool send_queue_add_account(const char *mount, const char *title, const uint32_t
         *error = "Inserta la tarjeta SD para respaldar cuentas.";
         return false;
     }
+    if(!account_online_valid(online)){*error="Elige si quieres incluir archivos online.";return false;}
     if (!account_count || !account_ids) {
         *error = "No hay cuentas disponibles.";
         return false;
@@ -539,12 +586,14 @@ bool send_queue_add_account(const char *mount, const char *title, const uint32_t
         return false;
     }
     slot->account_backup = true;
+    slot->account_online = online;
     slot->local_copy = local_copy;
     snprintf(slot->mount, sizeof(slot->mount), "%s", mount);
     snprintf(slot->account_network, sizeof(slot->account_network), "%s",
              (network_mode && *network_mode) ? network_mode : "both");
-    snprintf(slot->save.game, sizeof(slot->save.game), "%s",
-             (title && *title) ? title : "Cuenta Wii U");
+    snprintf(slot->save.game,sizeof(slot->save.game),"%.70s - %s",
+             (title&&*title)?title:"Cuenta Wii U",
+             online==ACCOUNT_ONLINE_INCLUDE?"con online":"sin online");
     for (size_t i = 0; i < account_count && slot->profile_count < ARCHIVE_PROFILES; ++i) {
         ArchiveProfile *entry = &slot->profiles[slot->profile_count++];
         entry->id = account_ids[i];
@@ -579,16 +628,19 @@ bool send_queue_snapshot(QueueView *view)
                 Destination *dest=&batches[i].targets[j];
                 if (dest->state!=OFFERED) continue;
                 int state=lan_offer_result(dest->offer_id);
+                if(state==4){ /* Receipt failure is shared; the same offer remains retryable on its receiver. */
+                    if(!dest->receiver_failed){dest->receiver_failed=true;++revision;}continue;
+                }
                 if (!state) continue;
-                dest->state=state==1 ? SENT : SEND_FAILED;
+                dest->state=state==1 ? SENT : state==3 ? SEND_REJECTED : SEND_FAILED;
                 if (state == 1) {
                     const Batch *batch = &batches[i];
                     dest->ended_at=now;
                     media_record_send_measured(batch->source, batch->save.game, "LAN",
                                       dest->device.name[0] ? dest->device.name : dest->device.host, false,
-                                      batch->transfer_bytes,dest->started_at?OSTicksToMilliseconds(now-dest->started_at):0,dest->device.type);
+                                      batch->transfer_bytes,dest->started_at?OSTicksToMilliseconds(now-dest->started_at):0,dest->device.type,dest->device.host);
                 }
-                snprintf(dest->error,sizeof(dest->error),"%s",state==1 ? "" : "La oferta venció o el dispositivo se desconectó.");
+                snprintf(dest->error,sizeof(dest->error),"%s",state==1 ? "" : state==3 ? "Recepción rechazada" : "El dispositivo se desconectó.");
                 ++revision;
             }
         pthread_mutex_unlock(&lock);
@@ -620,11 +672,23 @@ bool send_queue_snapshot(QueueView *view)
                 continue;
             }
             SendRow *row = &view->rows[view->count++];
-            *row = (SendRow){.batch = next->id, .target = j, .state = d->state,
+            *row = (SendRow){.batch = next->id, .target = j, .state = d->state,.local_copy=next->local_copy,
                              .progress = d->progress, .attempts = d->attempts, .bytes = next->transfer_bytes,
-                             .interrupted=d->interrupted,.paused=d->paused,.pause_requested=d->pause_requested,.can_pause=d->state==QUEUED||d->can_pause,.priority=d->priority,
+                             .receiver_failed=d->state==OFFERED&&d->receiver_failed,.interrupted=d->interrupted,.paused=d->paused,.pause_requested=d->pause_requested,.can_pause=d->state==QUEUED||d->can_pause,.priority=d->priority,
                              .elapsed_ms=d->started_at?OSTicksToMilliseconds((d->ended_at?d->ended_at:OSGetSystemTime())-d->started_at):0};
-            snprintf(row->error, sizeof(row->error), "%s", d->error);
+            /* Only inspect resume identity at an inactive checkpoint. The transfer
+               worker owns resume while sending. recorded_offset is committed under
+               the queue lock after durable ticket writes. */
+            row->can_retry=d->state==SEND_FAILED && !d->recovery_locked &&
+                (!d->interrupted || (!next->working&&!lan_peer_excluded(&d->device)));
+            if(d->recorded_offset>0 && (d->state==SEND_FAILED || d->state==QUEUED)) {
+                uint64_t confirmed=(uint64_t)d->recorded_offset;
+                row->confirmed_bytes=confirmed<=next->transfer_bytes?confirmed:0;
+                row->can_continue=row->confirmed_bytes>0 && !d->recovery_locked &&
+                    d->ticket[0] && next->stage_file &&
+                    (row->can_retry || (d->state==QUEUED&&d->paused));
+            }
+            snprintf(row->error, sizeof(row->error), "%s", row->receiver_failed?cc_source(CC_TX_NC_PEER_FILE_ERROR):d->error);
             snprintf(row->game, sizeof(row->game), "%.95s", next->save.game);
             snprintf(row->device, sizeof(row->device), "%s", d->device.name);
             snprintf(row->type,sizeof(row->type),"%.39s",d->device.type);
@@ -665,7 +729,8 @@ bool send_queue_snapshot(QueueView *view)
     for (size_t i = 0; i < sent_count; ++i) {
         const MediaSendEvent *event = &sent[i];
         SendRow *row = &view->rows[view->count++];
-        *row = (SendRow){.state = SENT, .progress = 100,.bytes=event->bytes,.elapsed_ms=event->elapsed_ms};
+        *row = (SendRow){.from_previous_session=event->from_previous_session,.state = SENT, .progress = 100,.bytes=event->bytes,.elapsed_ms=event->elapsed_ms,.record_id=event->record_id,.completed_at=event->date};
+        snprintf(row->host,sizeof(row->host),"%s",event->host);
         snprintf(row->game, sizeof(row->game), "%.95s", event->name);
         snprintf(row->device, sizeof(row->device), "%.79s", event->destination);
         snprintf(row->type, sizeof(row->type), "%s", event->device_type[0]?event->device_type:event->channel);
@@ -696,7 +761,7 @@ static bool retry_failed(unsigned batch,size_t index,unsigned attempt,bool exact
         Batch *b = &batches[i];
         if (b->id != batch || index >= b->count) continue;
         Destination *target = &b->targets[index];
-        if (target->state == SEND_FAILED && (!exact || target->attempts==attempt) &&
+        if (target->state == SEND_FAILED && !target->recovery_locked && (!exact || target->attempts==attempt) &&
             (!target->interrupted || (!b->working&&!lan_peer_excluded(&target->device)))) {
             target->interrupted=false;
             home_menu_protect();
@@ -829,12 +894,12 @@ bool send_queue_control(unsigned batch,size_t index,TransferControl action)
                     }
                     break;
                 case TRANSFER_CANCEL:
-                    target->state=SEND_CANCELLED;
+                    ticket_retire(b,target);target->state=SEND_CANCELLED;
                     target->pause_requested=target->paused=target->can_pause=false;
                     target->ended_at=OSGetSystemTime();changed=true;
                     break;
                 case TRANSFER_PRIORITIZE:
-                    if(target->state==QUEUED){
+                    if(target->state==QUEUED && !(target->recovered && target->paused)){
                         /* Reprioritization also resumes an explicitly paused target.
                            The previous active job is immediately behind it. */
                         for(size_t k=0;k<QUEUE_BATCHES;++k)for(size_t j=0;j<batches[k].count;++j){
@@ -857,6 +922,42 @@ bool send_queue_control(unsigned batch,size_t index,TransferControl action)
 }
 void send_queue_cancel(unsigned batch,size_t index){(void)send_queue_control(batch,index,TRANSFER_CANCEL);}
 
+/* Restore paused; never initiate a socket on launch. The same staged file can
+   serve several destinations, therefore restore it once and share its owner. */
+void send_queue_load_interrupted(const char *mount){
+ if(!mount||!*mount)return;char folder[440];snprintf(folder,sizeof(folder),"%s" CREAM_CONFIG_DIR,mount);
+ DIR*dir=opendir(folder);if(!dir)return;struct dirent *ent;
+ while((ent=readdir(dir))){
+    char key[32];size_t length=strlen(ent->d_name);
+    if(length==34&&!strcmp(ent->d_name+30,".old")){
+        memcpy(key,ent->d_name,30);key[30]=0;char old[480],base[480];struct stat s;
+        if(!qr_file(base,sizeof(base),mount,key,"")||!qr_file(old,sizeof(old),mount,key,".old")||!stat(base,&s)||errno!=ENOENT||rename(old,base))continue;
+    }else if(qr_name(ent->d_name))snprintf(key,sizeof(key),"%s",ent->d_name);else continue;
+    QueueTicket q;if(!qr_read(mount,key,&q))continue;
+    char path[830];int len=snprintf(path,sizeof(path),"%s%s",mount,q.rel);if(len<=0||(size_t)len>=sizeof(batches[0].source))continue;
+    struct stat st;bool same=!stat(path,&st)&&S_ISREG(st.st_mode)&&(uint64_t)st.st_size==q.total&&st.st_mtime==q.mtime;
+    pthread_mutex_lock(&lock);Batch*b=NULL;bool duplicate=false;for(size_t i=0;i<QUEUE_BATCHES;++i){
+      Batch*c=&batches[i];if(c->id&&!strcmp(c->source,path)&&!strcmp(c->save.game,q.title)&&c->media==(q.kind==0)&&c->account_backup==(q.kind==2)&&c->count<QUEUE_MAX_TARGETS)b=c;
+      for(size_t j=0;j<c->count;j++)if(!strcmp(c->targets[j].ticket,key))duplicate=true;
+    }
+    size_t available=0;for(size_t i=0;i<QUEUE_BATCHES;i++)if(!batches[i].id)available++;
+    if(!duplicate&&!b&&available){const char*error=NULL;b=claim_slot(&error);
+      if(b){snprintf(b->source,sizeof(b->source),"%s",path);snprintf(b->mount,sizeof(b->mount),"%s",mount);
+        snprintf(b->save.game,sizeof(b->save.game),"%s",q.title);b->media=q.kind==0;b->account_backup=q.kind==2;b->transfer_bytes=q.total;
+        if(same){b->stage_file=fopen(path,"rb");same=b->stage_file!=NULL;}
+        /* Only delete our own temp/stage, never received files or captures. */
+        if(same&&qr_root(q.rel,CREAM_TEMP_DIR)&&strlen(path)<sizeof(b->stage_delete))snprintf(b->stage_delete,sizeof(b->stage_delete),"%s",path);}}
+    if(b&&!duplicate){Destination*d=&b->targets[b->count++];snprintf(d->ticket,sizeof(d->ticket),"%s",key);d->recovered=true;
+       snprintf(d->device.host,sizeof(d->device.host),"%s",q.host);snprintf(d->device.name,sizeof(d->device.name),"%s",q.name);
+       snprintf(d->device.type,sizeof(d->device.type),"%s",q.type);d->device.port=(unsigned short)q.port;
+       snprintf(d->resume.id,sizeof(d->resume.id),"%s",q.resume_id);snprintf(d->resume.sha,sizeof(d->resume.sha),"%s",q.digest);
+       d->recorded_offset=d->resume.offset=q.offset;d->progress=(unsigned)(100ULL*q.offset/q.total);
+       d->recovery_locked=!same||(q.attempted&&!q.resume_id[0]);d->state=d->recovery_locked?SEND_FAILED:QUEUED;
+       d->paused=d->can_pause=!d->recovery_locked;snprintf(d->error,sizeof(d->error),"%s",cc_text(d->recovery_locked?CC_TX_MOVEMENT_UNCERTAIN:CC_TX_MOVEMENT_RECOVER));
+       ++revision;}
+    pthread_mutex_unlock(&lock);
+ }closedir(dir);
+}
 void send_queue_shutdown(void)
 {
     if (!started) return;
@@ -865,6 +966,10 @@ void send_queue_shutdown(void)
     pthread_cond_broadcast(&wake);
     pthread_mutex_unlock(&lock);
     pthread_join(thread, NULL);
-    for (size_t i = 0; i < QUEUE_BATCHES; ++i){discard_stage(&batches[i]);free(batches[i].games);}
+    for(size_t i=0;i<QUEUE_BATCHES;i++){Batch*b=&batches[i];bool keep=false;
+        for(size_t j=0;j<b->count;j++)keep|=b->targets[j].ticket[0]!=0;
+        if(keep){if(b->stage_file)fclose(b->stage_file);b->stage_file=NULL;
+            if(b->stage_delete[0]&&b->stage_archive[0]&&strcmp(b->stage_delete,b->stage_archive))remove(b->stage_archive);}
+        else discard_stage(b);free(b->games);}
 }
 

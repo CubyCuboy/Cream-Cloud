@@ -53,7 +53,7 @@ internal object HttpWire {
         }
 
         val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
-        val maxBodyBytes = if (method == "POST" && path == WIIU_TEST_PATH) WIIU_TEST_MAX_BYTES else MAX_BODY_BYTES
+        val maxBodyBytes = if(method=="POST"&&path=="/api/v1/backup-slots/query") 256 else if (method == "POST" && path == WIIU_TEST_PATH) WIIU_TEST_MAX_BYTES else MAX_BODY_BYTES
         if (contentLength < 0 || contentLength > maxBodyBytes) {
             throw HttpParseException(413, "Content-Length out of bounds: $contentLength")
         }
@@ -72,12 +72,17 @@ internal object HttpWire {
         statusCode: Int,
         reasonPhrase: String,
         contentType: String,
-        body: ByteArray
+        body: ByteArray,
+        extraHeaders: Map<String, String> = emptyMap()
     ) {
         val header = buildString {
             append("HTTP/1.1 ").append(statusCode).append(' ').append(reasonPhrase).append("\r\n")
             append("Content-Type: ").append(contentType).append("\r\n")
             append("Content-Length: ").append(body.size).append("\r\n")
+            extraHeaders.forEach { (key, value) ->
+                require(key.startsWith("X-Crema-") && value.none { it == '\r' || it == '\n' })
+                append(key).append(": ").append(value).append("\r\n")
+            }
             append("Access-Control-Allow-Origin: *\r\n")
             append("Connection: close\r\n")
             append("\r\n")

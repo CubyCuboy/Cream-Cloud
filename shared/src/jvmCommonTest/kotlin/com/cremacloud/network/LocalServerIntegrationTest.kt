@@ -26,6 +26,129 @@ import kotlin.test.assertTrue
 class LocalServerIntegrationTest {
 
     @Test
+    fun interruptedDownloadContinuesOnlyFromConfirmedBlock(): Unit = runBlocking {
+        val listener=com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1",0),0)
+        val block=com.cremacloud.testtransfer.ResumeUploadStore.BLOCK
+        val payload=ByteArray(block*2+19){i->(i%251).toByte()}
+        val offer=com.cremacloud.testtransfer.OutboxFileSummary("resume-test","sample.bin",
+            "application/octet-stream",payload.size,NetworkHelpers.sha256Hex(payload),"2026-01-01T00:00:00Z")
+        val failing=java.util.concurrent.atomic.AtomicBoolean(true)
+        val offsets=java.util.Collections.synchronizedList(mutableListOf<Int>())
+        listener.createContext("/api/v1/test-files/"){ exchange->
+            try{
+                val path=exchange.requestURI.path
+                if(path.endsWith("/resume")) {
+                    val body="""{"resume_version":1}""".encodeToByteArray()
+                    exchange.sendResponseHeaders(200,body.size.toLong())
+                    exchange.responseBody.write(body)
+                } else if(path.endsWith("/outbox")) {
+                    val body=JsonCodec.stringify(jsonObjectOf("files" to listOf(jsonObjectOf(
+                        "id" to offer.id,"filename" to offer.filename,"mime_type" to offer.mimeType,
+                        "size_bytes" to offer.sizeBytes,"sha256" to offer.sha256,"created_at" to offer.createdAt))))
+                        .encodeToByteArray()
+                    exchange.sendResponseHeaders(200,body.size.toLong())
+                    exchange.responseBody.write(body)
+                }else if(path.endsWith("/outbox-block/${offer.id}")) {
+                    val offset=exchange.requestHeaders.getFirst("X-Crema-Offset").toInt()
+                    offsets.add(offset)
+                    if(failing.get() && offset>=block)exchange.sendResponseHeaders(503,-1)
+                    else {
+                        val bytes=payload.copyOfRange(offset,minOf(offset+block,payload.size))
+                        exchange.responseHeaders.add("X-Crema-Offset",offset.toString())
+                        exchange.responseHeaders.add("X-Crema-Block-Sha256",NetworkHelpers.sha256Hex(bytes))
+                        exchange.sendResponseHeaders(200,bytes.size.toLong())
+                        exchange.responseBody.write(bytes)
+                    }
+                }else exchange.sendResponseHeaders(404,-1)
+            }finally{exchange.close()}
+        }
+        listener.start()
+        val url="http://127.0.0.1:${listener.address.port}"
+        val client=HttpTestTransferClient()
+        try {
+            assertFailsWith<IOException> { client.downloadResumable(url,offer,null){} }
+            val resumed=client.listOutbox(url).single()
+            assertEquals(block,resumed.confirmedBytes)
+            failing.set(false);offsets.clear()
+            val data=client.downloadResumable(url,resumed,null){}
+            assertContentEquals(payload,data)
+            assertEquals(listOf(block,block*2),offsets.toList())
+            assertEquals(0,client.localDownloadCheckpointBytes(url,offer))
+            assertFailsWith<IOException>{client.downloadResumable(url,resumed,null){}}
+        }finally{listener.stop(0)}
+    }
+
+    @Test
+    fun liveHeartbeatMeasuresBothLanRolesAndNeverCompletesAManualTest(): Unit = runBlocking {
+        val root=Files.createTempDirectory("cream-live-rtt").toFile()
+        val server=EmbeddedLocalServer();val client=HttpLocalClient();val wire=HttpTestTransferClient()
+        try{
+            server.start(0,-1,"Phone",DeviceType.ANDROID_CEMU,root.absolutePath)
+            val url="http://127.0.0.1:"+server.state.value.port
+            assertNull(wire.checkMutualVerification(url).liveLatencyMs)
+            client.ping(url);client.sendTestPacket(url,"Wii U",DeviceType.WIIU_APP,"probe",64)
+            val first=wire.checkMutualVerification(url)
+            assertTrue(first.liveLatencyMs?.let{it in 0L..60000L} == true)
+            assertNull(server.verifiedPeers.value.single().liveLatencyMs)
+            wire.checkMutualVerification(url)
+            assertEquals(first.liveLatencyMs,server.verifiedPeers.value.single().liveLatencyMs)
+            assertNull(server.verifiedPeers.value.single().dockProbe)
+            server.closePeer(server.verifiedPeers.value.single().peerIp)
+            assertNull(wire.checkMutualVerification(url).liveLatencyMs)
+        }finally{server.stop();root.deleteRecursively()}
+    }
+
+    @Test
+    fun explicitDeclineRemovesOnlyThatVerifiedPeersOffer():Unit=runBlocking{
+        val root=Files.createTempDirectory("cream-decline").toFile()
+        val server=EmbeddedLocalServer();val http=HttpLocalClient();val bridge=HttpTestTransferClient()
+        try{
+            server.start(0,-1,"Desktop",DeviceType.WINDOWS_CEMU,root.absolutePath)
+            val url="http://127.0.0.1:"+server.state.value.port
+            val store=server.testTransferStore
+            val first=store.stageFileForClients(PickedTestFile("first.txt","text/plain",byteArrayOf(1)))
+            val other=store.stageFileForClients(PickedTestFile("second.txt","text/plain",byteArrayOf(2)))
+            assertTrue(!bridge.declineOutbox(url,first))
+            http.ping(url);http.sendTestPacket(url,"Phone",DeviceType.ANDROID_CEMU,"hello",32)
+            assertTrue(!bridge.declineOutbox(url,first.copy(sha256="0".repeat(64))))
+            assertTrue(bridge.declineOutbox(url,first));assertTrue(bridge.declineOutbox(url,first))
+            assertEquals(listOf(other.id),bridge.listOutbox(url).map{it.id})
+            assertEquals(setOf(first.id,other.id),store.outboxFiles.value.map{it.id}.toSet())
+            assertTrue(bridge.checkMutualVerification(url).mutualVerified)
+        }finally{server.stop();root.deleteRecursively()}
+    }
+
+    @Test
+    fun consentWaitPollsTheDecisionNotTheFileBody(): Unit = runBlocking {
+        val listener=com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1",0),0)
+        val polls=java.util.concurrent.atomic.AtomicInteger()
+        val uploads=java.util.concurrent.atomic.AtomicInteger()
+        var ticket=""
+        listener.createContext("/api/v1/test-files/"){exchange->
+            val path=exchange.requestURI.path
+            val reply=when{
+                path.endsWith("/resume")&&exchange.requestMethod=="GET"->200 to """{"resume_version":1}"""
+                path.endsWith("/resume")&&exchange.requestMethod=="POST"->{
+                    ticket=exchange.requestHeaders.getFirst("X-Crema-Consent-Id");exchange.requestBody.readBytes()
+                    uploads.incrementAndGet();202 to """{"status":"awaiting_consent"}"""
+                }
+                path.endsWith("/consent/$ticket")&&ticket.length==32 && polls.incrementAndGet()<3->
+                    202 to """{"status":"awaiting_consent"}"""
+                path.endsWith("/consent/$ticket")->201 to """{"status":"stored","verified_sha256":true,"id":"consented"}"""
+                else->404 to "{}"
+            }
+            val b=reply.second.toByteArray();exchange.sendResponseHeaders(reply.first,b.size.toLong())
+            exchange.responseBody.use{it.write(b)};exchange.close()
+        }
+        listener.start()
+        try{
+            val result=HttpTestTransferClient().uploadFile("http://127.0.0.1:"+listener.address.port,"Phone","android_cemu",
+                PickedTestFile("sample.txt","text/plain",byteArrayOf(1,2,3)))
+            assertEquals("consented",result.id);assertEquals(1,uploads.get());assertEquals(3,polls.get())
+        }finally{listener.stop(0)}
+    }
+
+    @Test
     fun usbAndLanRolesShareOnlyTheCurrentRequestResult(): Unit = runBlocking {
         val tabletOrPhone = DeviceType.ANDROID_CEMU
         for ((host, clientType) in listOf(DeviceType.WINDOWS_CEMU to tabletOrPhone, tabletOrPhone to DeviceType.WINDOWS_CEMU)) {
@@ -85,8 +208,15 @@ class LocalServerIntegrationTest {
             assertEquals("PC", ended.serverName)
             assertTrue(server.verifiedPeers.value.isEmpty())
 
-            connect()
+            // Discovery/ping, automated probes, and stale reports cannot reconnect.
+            transport.ping(url)
+            assertFailsWith<IOException> { transport.sendTestPacket(url,"Samsung",DeviceType.ANDROID_CEMU,"Recovery",64) }
+            assertEquals(ended.reconnectChallenge,bridge.checkMutualVerification(url).reconnectChallenge)
+            val token = requireNotNull(ended.reconnectChallenge)
+            assertFailsWith<IOException> { transport.connectTestPacket(url,"Other",DeviceType.ANDROID_CEMU,"Test",64,token) }
+            transport.connectTestPacket(url,"Samsung",DeviceType.ANDROID_CEMU,"Explicit connect",64,token)
             assertTrue(!bridge.checkMutualVerification(url).closedByServer)
+            assertFailsWith<IOException> { transport.connectTestPacket(url,"Samsung",DeviceType.ANDROID_CEMU,"Stale",64,token) }
             val event = kotlinx.coroutines.CoroutineScope(coroutineContext).async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
                 kotlinx.coroutines.withTimeout(2_000) { server.peerDisconnects.first() }
             }
@@ -98,6 +228,45 @@ class LocalServerIntegrationTest {
         } finally {
             server.stop()
             root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun wiiuClientCannotRecoverAfterHostManualCloseOnAndroidOrWindows(): Unit = runBlocking {
+        for (hostType in listOf(DeviceType.ANDROID_CEMU,DeviceType.WINDOWS_CEMU)) {
+            val root=Files.createTempDirectory("cream-closed-session").toFile()
+            val server=EmbeddedLocalServer(); val client=HttpLocalClient(); val wire=HttpTestTransferClient()
+            try {
+                server.start(0,-1,"Host",hostType,root.absolutePath)
+                var url="http://127.0.0.1:"+server.state.value.port
+                client.ping(url);client.sendTestPacket(url,"Wii U",DeviceType.WIIU_APP,"First",64)
+                val ip=server.verifiedPeers.value.single().peerIp
+                assertTrue(server.closePeer(ip))
+                val retired=wire.checkMutualVerification(url)
+                assertTrue(retired.closedByServer);assertTrue(!retired.mutualVerified)
+                val challenge=requireNotNull(retired.reconnectChallenge)
+                // The same address and a valid test hash are not enough.
+                repeat(3) {
+                    client.ping(url)
+                    assertFailsWith<IOException>{client.sendTestPacket(url,"Wii U",DeviceType.WIIU_APP,"Automatic recovery",64)}
+                    assertTrue(wire.checkMutualVerification(url).closedByServer)
+                    assertTrue(server.verifiedPeers.value.isEmpty())
+                }
+                // Closure survives a host stop/start in this app session.
+                server.stop();server.start(0,-1,"Host",hostType,root.absolutePath)
+                url="http://127.0.0.1:"+server.state.value.port
+                client.ping(url)
+                assertEquals(challenge,wire.checkMutualVerification(url).reconnectChallenge)
+                assertFailsWith<IOException>{client.connectTestPacket(url,"Wii U",DeviceType.WIIU_APP,"Wrong generation",64,"bad-token")}
+                client.connectTestPacket(url,"Wii U",DeviceType.WIIU_APP,"Manual",64,challenge)
+                assertTrue(wire.checkMutualVerification(url).mutualVerified)
+                assertTrue(server.closePeer(ip))
+                val newChallenge=wire.checkMutualVerification(url).reconnectChallenge
+                assertTrue(challenge != newChallenge)
+                client.ping(url)
+                assertFailsWith<IOException>{client.connectTestPacket(url,"Wii U",DeviceType.WIIU_APP,"Stale",64,challenge)}
+                assertTrue(wire.checkMutualVerification(url).closedByServer)
+            } finally { server.stop();root.deleteRecursively() }
         }
     }
 
@@ -580,6 +749,11 @@ class LocalServerIntegrationTest {
             assertTrue(game.walkTopDown().none { it.extension == "zip" })
 
             server.testTransferStore.backupReceiptsRoot = root.resolve("received").toFile()
+            // The resume protocol binds a transfer to the verified device.
+            // Simulate the PC reconnecting and verifying its own name and type instead of
+            // using the Android peer's authorized connection for a different sender.
+            assertTrue(connection.ping(baseUrl).deviceType == DeviceType.ANDROID_CEMU)
+            assertTrue(connection.sendTestPacket(baseUrl, "PC", DeviceType.WINDOWS_CEMU, "LAN", 64).verifiedSha256)
             val sentSave = transfer.uploadFile(baseUrl, "PC", DeviceType.WINDOWS_CEMU.wireValue,
                 PickedTestFile("slot.zip", "application/zip", save))
             assertEquals(LanSaveTree.MIME, sentSave.mimeType)
@@ -595,6 +769,48 @@ class LocalServerIntegrationTest {
         } finally {
             server.stop()
             root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun verifiedWiiUAccountUploadCreatesAccountReceipt(): Unit = runBlocking {
+        val root = Files.createTempDirectory("cream-lan-account").toFile()
+        val server = EmbeddedLocalServer(TestTransferServerStore { _, _, _, _ ->
+            error("Account archives must not be published to shared media.")
+        })
+        try {
+            server.start(0, -1, "Android", DeviceType.ANDROID_CEMU, root.absolutePath)
+            val receipts = root.resolve("receipts")
+            server.testTransferStore.backupReceiptsRoot = receipts
+            val url = "http://127.0.0.1:" + server.state.value.port
+            HttpLocalClient().ping(url)
+            HttpLocalClient().sendTestPacket(url,"Wii U",DeviceType.WIIU_APP,"Test",64)
+            val archive = java.io.ByteArrayOutputStream().also { output ->
+                java.util.zip.ZipOutputStream(output).use { zip ->
+                    zip.putNextEntry(java.util.zip.ZipEntry("creamcloud-account.json"))
+                    zip.write("""{"version":1,"type":"wiiu-account","accounts":[{"id":"80000001","name":"Prueba"}]}""".encodeToByteArray())
+                    zip.closeEntry()
+                    zip.putNextEntry(java.util.zip.ZipEntry("Perfil/mlc01/usr/save/system/act/80000001/account.dat"))
+                    zip.write("synthetic-fixture".encodeToByteArray())
+                    zip.closeEntry()
+                }
+            }.toByteArray()
+            HttpTestTransferClient().uploadFile(url,"Wii U",DeviceType.WIIU_APP.wireValue,
+                PickedTestFile("respaldo-sin-extension","application/octet-stream",archive))
+            val received = server.testTransferStore.receivedFiles.value.single()
+            assertEquals("Cuentas", received.storageCategory)
+            val receipt = receipts.resolve(received.id)
+            assertContentEquals(archive,receipt.resolve("backup.zip").readBytes())
+            assertTrue(receipt.resolve("receipt.properties").readText().contains("games=0"))
+            val staged = server.testTransferStore.stageFileForClients(
+                PickedTestFile("generic.dat","application/octet-stream",archive))
+            val inbox=root.resolve("downloader")
+            val fetched=HttpTestTransferClient().downloadOutboxFile(url,staged,inbox.absolutePath)
+            assertEquals("Cuentas",fetched.storageCategory)
+            assertContentEquals(archive,java.io.File(requireNotNull(fetched.savedPath),"backup.zip").readBytes())
+        } finally {
+            server.stop()
+            root.deleteRecursively()
         }
     }
 

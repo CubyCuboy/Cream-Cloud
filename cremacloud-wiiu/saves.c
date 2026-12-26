@@ -5,6 +5,7 @@
 #include "cover_residency.h"
 #include "cover_disk_policy.h"
 #include "cloud_mii.h"
+#include "favorite_account.h"
 
 #include <coreinit/thread.h>
 #include <coreinit/filesystem.h>
@@ -46,13 +47,18 @@ typedef struct { uint64_t id; ACPDeviceType device; char name[256], full_name[25
 static SaveTitle titles[MAX_TITLES * 2];
 static uint64_t ids[MAX_TITLES] __attribute__((aligned(64)));
 static uint16_t filter_account;
+static unsigned filter_location,filter_date;
+static bool account_scan_dates,date_scan_cached;
+/* Real root-directory modification dates, not inferred dates of individual
+   files. Index by title and account (12 plus shared/unknown). */
+static uint16_t modified_year[MAX_TITLES*2][13];
 static bool account_scan_active, account_scan_cached;
 static pthread_t account_scan_thread;
 static atomic_bool account_scan_done;
 static uint16_t account_matches[MAX_TITLES * 2];
 static ACPMetaXml metadata __attribute__((aligned(64)));
 static ACPSaveDirInfo dirs[MAX_SAVE_DIRS] __attribute__((aligned(64)));
-static uint8_t image_data[256 * 1024] __attribute__((aligned(64)));
+static uint8_t image_data[320 * 1024] /* RGBA 256x256 plus TGA/PNG headers */ __attribute__((aligned(64)));
 static uint32_t mii_pixels[ICON_MAX * ICON_MAX];
 static FSClient fs;
 static FSCmdBlock command, account_command;
@@ -75,9 +81,11 @@ static GamePreference preferences[MAX_TITLES * 2];
 static size_t preference_count;
 static unsigned visit_sequence, game_order;
 static bool favorites_only;
-static char preference_path[256], cache_path[256];
+static char preference_path[256], cache_path[256],favorite_account_path[256];
+static uint32_t favorite_account;
 static uint32_t catalog_key;
 static bool names_changed, saved_query_checked;
+static unsigned suggest_revision,suggest_names_revision;
 static pthread_mutex_t disk_cache_lock = PTHREAD_MUTEX_INITIALIZER;
 
 typedef struct {
@@ -171,6 +179,22 @@ void saves_catalog_preferences(const char *mount)
             break;
         }
     }
+    favorite_account=0;
+    int favorite_len=snprintf(favorite_account_path,sizeof(favorite_account_path),"%s" CREAM_CONFIG_DIR "/cuenta-favorita.txt",mount);
+    if(favorite_len<0 || (size_t)favorite_len>=sizeof(favorite_account_path))favorite_account_path[0]=0;
+    if(*favorite_account_path){
+        FILE *favorite_file=fopen(favorite_account_path,"rb");
+        if(!favorite_file && errno==ENOENT){
+            char previous[280];snprintf(previous,sizeof(previous),"%s.previous",favorite_account_path);
+            favorite_file=fopen(previous,"rb");
+        }
+        if(favorite_file){
+            char serialized[11]={0};
+            if(fread(serialized,1,sizeof(serialized)-1,favorite_file)==9 && feof(favorite_file))
+                (void)favorite_account_parse(serialized,&favorite_account);
+            fclose(favorite_file);
+        }
+    }
     snprintf(preference_path,sizeof(preference_path),"%s" CREAM_CONFIG_DIR "/juegos.txt",mount);
     FILE *file = fopen(preference_path,"r");
     if (!file) {
@@ -216,8 +240,8 @@ static bool write_game_preferences(void)
 }
 
 static size_t matches[MAX_TITLES * 2], match_count, filter_cursor;
-static char filter[41], filter_words[41];
-static const char *terms[20];
+static char filter[CC_SEARCH_TITLE_CAP], filter_words[CC_SEARCH_TITLE_CAP];
+static const char *terms[CC_SEARCH_TITLE_CAP/2];
 static size_t term_count;
 static SaveItem profiles[MAX_SAVE_DIRS];
 static uint32_t profile_ids[MAX_SAVE_DIRS];
@@ -333,7 +357,7 @@ static void resize_icon(const uint32_t *source, unsigned width, unsigned height,
     }
 }
 
-static bool decode_tga(const uint8_t *data, int size, uint32_t *original, uint32_t *pixels_out)
+static bool decode_tga_pixels(const uint8_t *data, int size, uint32_t *original,unsigned *w,unsigned *h)
 {
     if (size < 18 || data[1] || (data[2] != 2 && data[2] != 10)) return false;
     const bool rle = data[2] == 10;
@@ -362,7 +386,14 @@ static bool decode_tga(const uint8_t *data, int size, uint32_t *original, uint32
         }
         offset += (repeated ? 1 : count) * bytes;
     }
-    resize_icon(original, width, height, pixels_out);
+    *w=width;*h=height;
+    return true;
+}
+static bool decode_tga(const uint8_t *data,int size,uint32_t *original,uint32_t *pixels_out)
+{
+    unsigned width,height;
+    if(!decode_tga_pixels(data,size,original,&width,&height))return false;
+    resize_icon(original,width,height,pixels_out);
     return true;
 }
 
@@ -473,6 +504,7 @@ bool saves_poll_icons(void)
     }
     if (icon_job.name_only) {
         names_changed = true;
+        ++suggest_names_revision;
         for (size_t i = 0; i < icon_job.name_count; ++i) {
             SaveTitle *title = &titles[icon_job.index + i];
             if (!title->name[0]) memcpy(title->name, icon_job.names[i], sizeof(title->name));
@@ -481,8 +513,10 @@ bool saves_poll_icons(void)
         return true;
     }
     SaveTitle *title = &titles[icon_job.index];
-    if (icon_job.needs_name && !title->name[0])
+    if (icon_job.needs_name && !title->name[0]){
         memcpy(title->name, icon_job.name, sizeof(title->name));
+        ++suggest_names_revision;
+    }
     const size_t i=cc_cover_find(cover_keys,CACHE_SIZE,icon_job.id,(unsigned)icon_job.device);
     if(i<CACHE_SIZE){
         cache[i].icon_ready = true;
@@ -526,18 +560,26 @@ static void request_icon(size_t slot, size_t index)
     } else {cache[slot].retry_after=0;cache[slot].item.pending_icon=true;}
 }
 
-static bool decode_account_image(int bytes, uint32_t *out)
+static bool decode_account_raster(int bytes,unsigned *width,unsigned *height)
 {
-    if (decode_tga(image_data, bytes, mii_pixels, out)) return true;
+    if (decode_tga_pixels(image_data,bytes,mii_pixels,width,height)) return true;
     if (bytes <= 0) return false;
     png_image image = {.version = PNG_IMAGE_VERSION};
     bool decoded = png_image_begin_read_from_memory(&image, image_data, (size_t)bytes);
     image.format = PNG_FORMAT_RGBA;
     decoded = decoded && image.width && image.height && image.width <= ICON_MAX &&
               image.height <= ICON_MAX && png_image_finish_read(&image, NULL, mii_pixels, 0, NULL);
-    if (decoded) resize_icon(mii_pixels, image.width, image.height, out);
+    if(decoded){*width=image.width;*height=image.height;}
     png_image_free(&image);
     return decoded;
+}
+
+static bool decode_account_image(int bytes, uint32_t *out)
+{
+    unsigned width,height;
+    if(!decode_account_raster(bytes,&width,&height))return false;
+    resize_icon(mii_pixels,width,height,out);
+    return true;
 }
 
 static bool mii_from_source(size_t user, const char *cached, int bytes)
@@ -574,37 +616,50 @@ static bool mii_icon(size_t user)
     return found;
 }
 
-bool saves_cloud_avatar(uint32_t id,uint8_t rgba[CLOUD_MII_BYTES])
+static void cloud_avatar_source(int bytes,CloudMiiRaster *out,unsigned *best,const uint8_t *legacy)
 {
-    if(!id || !rgba || !accounts_open || loading_catalog)return false;
-    uint32_t *pixels=malloc(SAVE_ICON*SAVE_ICON*sizeof(*pixels));
-    if(!pixels)return false;
-    bool found=false;
+    unsigned width,height;
+    if(bytes<=0||(size_t)bytes>sizeof(image_data)||
+       !decode_account_raster(bytes,&width,&height)||width*height<=*best)return;
+    /* ACT/TGA pixels are in native Wii U RGBA byte order; PNG decodes RGBA. */
+    CloudMiiRaster *candidate=malloc(sizeof(*candidate));
+    if(!candidate)return;
+    if(cloud_mii_make_square((const uint8_t *)mii_pixels,width,height,candidate)&&
+       (!legacy||cloud_mii_source_matches((const uint8_t *)mii_pixels,width,height,candidate,legacy))){
+        out->side=candidate->side;
+        memcpy(out->rgba,candidate->rgba,(size_t)out->side*out->side*4);
+        *best=width*height;
+    }
+    free(candidate);
+}
+
+bool saves_cloud_avatar_for_preview(uint32_t id,CloudMiiRaster *out,const uint8_t *legacy)
+{
+    if(!id||!out||!accounts_open||loading_catalog)return false;
+    out->side=0;
+    unsigned best=0;
     pthread_mutex_lock(&disk_cache_lock);
-    for(uint8_t slot=1;slot<=12 && !found;++slot) {
-        if(!act_occupied(slot) || act_id(slot)!=id)continue;
-        for(int type=0;type<=1 && !found;++type) {
+    for(uint8_t slot=1;slot<=12;++slot) {
+        if(!act_occupied(slot)||act_id(slot)!=id)continue;
+        for(int type=0;type<=1;++type) {
             size_t bytes=0;
             if(act_image(&bytes,image_data,sizeof(image_data),type,slot)==0 &&
-               bytes>0 && bytes<=sizeof(image_data) && act_id(slot)==id)
-                found=decode_account_image((int)bytes,pixels);
+               bytes>0&&bytes<=sizeof(image_data)&&act_id(slot)==id)
+                cloud_avatar_source((int)bytes,out,&best,legacy);
         }
         break;
     }
-    if(!found) {
-        char path[128];
-        snprintf(path,sizeof(path),"/vol/storage_mlc01/usr/save/system/act/%08x/miiimg00.dat",(unsigned)id);
-        const int bytes=read_icon_file(path,&account_command,image_data,sizeof(image_data));
-        if(bytes>0 && (size_t)bytes<=sizeof(image_data))found=decode_account_image(bytes,pixels);
-    }
-    if(found)for(unsigned y=0;y<CLOUD_MII_SIDE;++y)for(unsigned x=0;x<CLOUD_MII_SIDE;++x) {
-        const uint32_t color=pixels[(y*SAVE_ICON/CLOUD_MII_SIDE)*SAVE_ICON+x*SAVE_ICON/CLOUD_MII_SIDE];
-        uint8_t *dst=rgba+(y*CLOUD_MII_SIDE+x)*4;
-        dst[0]=color>>24;dst[1]=color>>16;dst[2]=color>>8;dst[3]=color;
-    }
+    char path[128];
+    snprintf(path,sizeof(path),"/vol/storage_mlc01/usr/save/system/act/%08x/miiimg00.dat",(unsigned)id);
+    const int bytes=read_icon_file(path,&account_command,image_data,sizeof(image_data));
+    cloud_avatar_source(bytes,out,&best,legacy);
     pthread_mutex_unlock(&disk_cache_lock);
-    free(pixels);
-    return found && cloud_mii_opaque(rgba);
+    return best!=0&&out->side!=0;
+}
+
+bool saves_cloud_avatar(uint32_t id,CloudMiiRaster *out)
+{
+    return saves_cloud_avatar_for_preview(id,out,NULL);
 }
 
 static void *load_account_picture(void *unused)
@@ -720,7 +775,7 @@ static void *load_catalog(void *unused)
     pthread_mutex_lock(&disk_cache_lock);
     restore_catalog_names();
     pthread_mutex_unlock(&disk_cache_lock);
-    catalog_key = 2;
+    catalog_key = 3; /* reject old 41-byte query cache records */
     for (size_t i = 0; i < title_count; ++i) {
         catalog_key = crc32(catalog_key,(const unsigned char *)&titles[i].id,sizeof(titles[i].id));
         catalog_key = crc32(catalog_key,(const unsigned char *)&titles[i].device,sizeof(titles[i].device));
@@ -751,6 +806,7 @@ bool saves_poll_loading(void)
     pthread_join(loader, NULL);
     if(loading_catalog) {
         opened=true;
+        ++suggest_revision;
         for(size_t i=0;i<title_count;++i)titles[i].pinned=false;
         for(size_t i=0;i<preference_count;++i)if(preferences[i].pinned)
             for(size_t j=0;j<title_count;++j)if(titles[j].id==preferences[i].id)titles[j].pinned=true;
@@ -761,12 +817,13 @@ bool saves_poll_loading(void)
 
 void saves_close(void)
 {
+    ++suggest_revision;
     if (account_scan_active) {
         pthread_join(account_scan_thread, NULL);
         account_scan_active = false;
     }
-    filter_account = 0;
-    account_scan_cached = false;
+    filter_account = 0;filter_location=filter_date=0;
+    account_scan_cached = date_scan_cached = false;
     if (saves_loading()) {
         pthread_join(loader, NULL);
         if (loading_catalog) opened = true;
@@ -791,7 +848,7 @@ void saves_close(void)
 
 static const char *title_name(SaveTitle *title)
 {
-    if (!title->name[0]) read_title_name(title->id, title->device, &metadata, title->name);
+    if (!title->name[0]) {read_title_name(title->id,title->device,&metadata,title->name);++suggest_names_revision;}
     return title->name;
 }
 
@@ -835,7 +892,7 @@ static bool close_word(const char *word, size_t size, const char *term, size_t l
     if (length < 3) return false;
     size_t limit = length >= 7 ? 2 : 1;
     if (size + limit < length || length + limit < size) return false;
-    unsigned rows[3][42];
+    unsigned rows[3][CC_SEARCH_TITLE_CAP];
     for (size_t j = 0; j <= length; ++j) rows[0][j] = (unsigned)j;
     for (size_t i = 1; i <= size; ++i) {
         unsigned *row = rows[i % 3], *prev = rows[(i - 1) % 3];
@@ -903,6 +960,7 @@ static int compare_matches(const void *left, const void *right)
 
 void saves_set_filter(const char *query)
 {
+    ++suggest_revision;
     search_text(query, filter, sizeof(filter));
     snprintf(filter_words, sizeof(filter_words), "%s", filter);
     term_count = match_count = filter_cursor = 0;
@@ -924,7 +982,7 @@ void saves_set_filter(const char *query)
 
 typedef struct {
     uint32_t catalogue, order, favorites, count, selection;
-    char query[41];
+    char query[CC_SEARCH_TITLE_CAP];
 } QueryCache;
 
 static QueryCache query_key(void)
@@ -1000,6 +1058,11 @@ static void *scan_account_games(void *unused)
     /* Bulk I/O and packing must not preempt audio or the interactive UI. */
     if(OSGetThreadPriority(background_thread)<23)OSSetThreadPriority(background_thread,23);
     ACPSaveDirInfo entries[MAX_SAVE_DIRS] __attribute__((aligned(64)));
+    FSClient date_client;
+    FSCmdBlock date_command;
+    const bool date_open=account_scan_dates&&FSAddClient(&date_client,FS_ERROR_FLAG_ALL)>=0;
+    if(date_open)FSInitCmdBlock(&date_command);
+    if(account_scan_dates)memset(modified_year,0,sizeof(modified_year));
     for (size_t i = 0; i < title_count; ++i) {
         const SaveTitle *title = &titles[i];
         uint32_t count = 0;
@@ -1012,17 +1075,31 @@ static void *scan_account_games(void *unused)
                 if (accounts[user].id && entries[j].persistentId == accounts[user].id)
                     owners |= 1u << user;
         account_matches[i] = owners;
+        if(date_open)for(uint32_t j=0;j<count&&j<MAX_SAVE_DIRS;++j){
+            char path[144];unsigned owner=12;
+            for(unsigned a=0;a<12;++a)if(accounts[a].id&&entries[j].persistentId==accounts[a].id){owner=a;break;}
+            int len=snprintf(path,sizeof(path),"/vol/storage_%s01/usr/save/%08x/%08x/user/%08x",
+                title->device==ACP_DEVICE_TYPE_USB?"usb":"mlc",(unsigned)(title->id>>32),(unsigned)title->id,(unsigned)entries[j].persistentId);
+            FSStat stat;OSCalendarTime tm;
+            if(len<=0||(size_t)len>=sizeof(path)||FSGetStat(&date_client,&date_command,path,&stat,FS_ERROR_FLAG_ALL)!=FS_STATUS_OK||!stat.modified)continue;
+            FSTimeToCalendarTime(stat.modified,&tm);
+            if(tm.tm_year>=2000&&tm.tm_year<=9999&&tm.tm_year>modified_year[i][owner])modified_year[i][owner]=(uint16_t)tm.tm_year;
+        }
     }
+    if(date_open)FSDelClient(&date_client,FS_ERROR_FLAG_ALL);
     atomic_store(&account_scan_done,true);
     return NULL;
 }
 
 void saves_prefetch_accounts(void)
 {
-    if (!opened || loading_catalog || account_scan_active || account_scan_cached) return;
+    if(!opened&&!loading_catalog&&filter_date&&!date_scan_cached){memset(modified_year,0,sizeof(modified_year));date_scan_cached=true;}
+    if (!opened || loading_catalog || account_scan_active || (account_scan_cached&&(!filter_date||date_scan_cached))) return;
+    account_scan_dates=filter_date&&!date_scan_cached;
     atomic_store(&account_scan_done,false);
     home_menu_protect();
     account_scan_active = pthread_create(&account_scan_thread,NULL,scan_account_games,NULL) == 0;
+    if(!account_scan_active&&account_scan_dates){memset(modified_year,0,sizeof(modified_year));date_scan_cached=true;}
 }
 
 void saves_filter_account(uint32_t id, const char *query)
@@ -1037,8 +1114,78 @@ void saves_filter_account(uint32_t id, const char *query)
     if (filter_account) saves_prefetch_accounts();
 }
 
+unsigned saves_location_filter(void){return filter_location;}
+unsigned saves_date_filter(void){return filter_date;}
+void saves_cycle_location(const char *query){filter_location=(filter_location+1)%SAVE_LOCATION_COUNT;saves_set_filter(query);}
+void saves_cycle_date(const char *query){
+    filter_date=(filter_date+1)%SAVE_DATE_COUNT;saves_set_filter(query);
+    if(filter_date&&!date_scan_cached)saves_prefetch_accounts();
+}
+static bool save_location_matches(size_t i){
+    return filter_location==SAVE_LOCATION_ALL||
+        (filter_location==SAVE_LOCATION_USB)==(titles[i].device==ACP_DEVICE_TYPE_USB);
+}
+static bool save_date_matches(size_t i,unsigned this_year){
+    if(!filter_date)return true;
+    unsigned year=0;
+    for(unsigned a=0;a<13;++a){
+        if(filter_account&&(a>=12||!(filter_account&(1u<<a))))continue;
+        if(modified_year[i][a]>year)year=modified_year[i][a];
+    }
+    if(!this_year||year>this_year)year=0;
+    if(filter_date==SAVE_DATE_UNKNOWN)return year==0;
+    if(!year)return false;
+    return filter_date==SAVE_DATE_THIS_YEAR?year==this_year:year<this_year;
+}
+/* At most 256 resident metadata records per tick; commit the complete top
+ * three together. No I/O, cover requests, ACT lookups, or filter mutations. */
+bool saves_search_suggestions(const char *draft,CcSearchSuggestions *out)
+{
+    static struct {
+        bool valid,complete;
+        unsigned revision,names_revision,year;
+        size_t cursor;
+        char query[CC_SEARCH_TITLE_CAP];
+        CcSearchSuggestions found;
+    } job;
+    const CcSearchSuggestions empty={0};
+    char query[CC_SEARCH_TITLE_CAP];
+    if(!cc_suggest_fold(draft,query,sizeof query)||loading_catalog||!opened||
+       (filter_account&&!account_scan_cached)||(filter_date&&!date_scan_cached)){
+        job.valid=false;return cc_suggest_publish(out,&empty);
+    }
+    bool changed=false;
+    const bool new_scope=!job.valid||job.revision!=suggest_revision||strcmp(job.query,query);
+    if(new_scope||(job.complete&&job.names_revision!=suggest_names_revision)){
+        job.valid=true;job.complete=false;job.revision=suggest_revision;job.names_revision=suggest_names_revision;job.cursor=0;
+        job.found=empty;strcpy(job.query,query);job.year=0;
+        if(filter_date){OSCalendarTime now;OSTicksToCalendarTime(OSGetTime(),&now);
+            if(now.tm_year>=2000&&now.tm_year<=9999)job.year=(unsigned)now.tm_year;}
+        /* Additional name jobs don't discard a valid suggestion set or
+         * perpetually restart a long catalogue scan. Recheck after the
+         * current bounded scan completes. */
+        if(new_scope)changed=cc_suggest_publish(out,&empty);
+    }
+    if(job.complete)return cc_suggest_publish(out,&job.found)||changed;
+    for(unsigned work=0;work<256&&job.cursor<title_count;++work){
+        const size_t i=job.cursor++;const SaveTitle *title=&titles[i];
+        if(filter_account&&!(account_matches[i]&filter_account))continue;
+        if(!save_location_matches(i)||!save_date_matches(i,job.year))continue;
+        if(favorites_only&&!filter_account){const GamePreference *p=game_preference(title->id,false);if(!p||!p->favorite)continue;}
+        char name[CC_SEARCH_TITLE_CAP],full[CC_SEARCH_TITLE_CAP];
+        unsigned short_score=cc_suggest_game_name(title->name,name)?cc_suggest_match(query,name):0;
+        unsigned full_score=cc_suggest_game_name(title->full_name,full)?cc_suggest_match(query,full):0;
+        /* Prefer the real short name when equally relevant, not two chips
+         * for the exact same game. Deduplicate the same title across drives. */
+        if(short_score>=full_score&&short_score)cc_suggest_offer(&job.found,name,short_score,sizeof job.query);
+        else if(full_score)cc_suggest_offer(&job.found,full,full_score,sizeof job.query);
+    }
+    if(job.cursor==title_count){job.complete=true;changed=cc_suggest_publish(out,&job.found)||changed;}
+    return changed;
+}
 bool saves_filter_busy(void) { return loading_catalog || filter_cursor < title_count ||
-                                     (filter_account && account_scan_active); }
+                                     ((filter_account||filter_date) && account_scan_active) ||
+                                     (filter_date&&!date_scan_cached); }
 
 bool saves_filter_step(void)
 {
@@ -1047,15 +1194,21 @@ bool saves_filter_step(void)
         pthread_join(account_scan_thread,NULL);
         account_scan_active = false;
         account_scan_cached = true;
+        ++suggest_revision;
+        if(account_scan_dates)date_scan_cached=true;
     }
-    if (!saves_filter_busy() || (filter_account && account_scan_active)) return false;
+    if(filter_date&&!date_scan_cached&&!account_scan_active)saves_prefetch_accounts();
+    if (!saves_filter_busy() || ((filter_account||filter_date)&&account_scan_active)) return false;
     if (!saved_query_checked) {
         saved_query_checked = true;
-        if (!filter_account && restore_query()) return true;
+        if (!filter_account && !filter_location && !filter_date && restore_query()) return true;
     }
+    OSCalendarTime now;unsigned this_year=0;
+    if(filter_date){OSTicksToCalendarTime(OSGetTime(),&now);if(now.tm_year>=2000&&now.tm_year<=9999)this_year=(unsigned)now.tm_year;}
     size_t budget = filter_account && account_scan_cached ? title_count : 24;
     for (size_t batch = 0; batch < budget && filter_cursor < title_count; ++batch) {
         if (filter_account && (!account_scan_cached || !(account_matches[filter_cursor] & filter_account))) { ++filter_cursor; continue; }
+        if(!save_location_matches(filter_cursor)||!save_date_matches(filter_cursor,this_year)){++filter_cursor;continue;}
         if (!titles[filter_cursor].full_name[0] &&
             (icon_job.active || start_title_job(filter_cursor, true))) return false;
         int score = title_score(title_name(&titles[filter_cursor]));
@@ -1067,7 +1220,7 @@ bool saves_filter_step(void)
     if (saves_filter_busy()) return false;
     qsort(matches, match_count, sizeof(matches[0]), compare_matches);
     store_catalog_names();
-    if (!filter_account) store_query();
+    if (!filter_account&&!filter_location&&!filter_date) store_query();
     return true;
 }
 
@@ -1382,6 +1535,35 @@ size_t saves_accounts(uint32_t ids[12], char names[12][64])
         ++count;
     }
     return count;
+}
+
+/* Resolve against the detected local accounts, never an arbitrary saved-directory ID. */
+uint32_t saves_favorite_account(void)
+{
+    if(!opened || saves_loading() || !favorite_account)return 0;
+    for(size_t i=0;i<12;++i)
+        if(accounts[i].slot && accounts[i].id==favorite_account)return favorite_account;
+    return 0;
+}
+
+bool saves_toggle_favorite_account(uint32_t id)
+{
+    if(!opened || saves_loading() || !id || !*favorite_account_path)return false;
+    bool valid=false;
+    for(size_t i=0;i<12;++i)if(accounts[i].slot && accounts[i].id==id)valid=true;
+    if(!valid)return false;
+    uint32_t value=favorite_account==id?0:id;
+    char temporary[280];snprintf(temporary,sizeof(temporary),"%s.part",favorite_account_path);
+    FILE *file=fopen(temporary,"wb");
+    if(!file)return false;
+    bool ok=fprintf(file,"%08X\n",(unsigned)value)==9;
+    if(!cache_commit(file,temporary,favorite_account_path,ok))return false;
+    favorite_account=value;return true;
+}
+
+bool saves_favorite_profile(size_t *index)
+{
+    return favorite_account_index(saves_favorite_account(),profile_ids,saves_profile_count(),index);
 }
 
 static bool image_cache_entry(const char *name, unsigned kind)

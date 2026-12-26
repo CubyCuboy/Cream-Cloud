@@ -121,3 +121,20 @@ static inline uint32_t dpad_pixel(ControllerStyle style,PadButton direction,
     }
     return a?((r/a)<<24)|((g/a)<<16)|((b/a)<<8)|(a*255/(DPAD_SS*DPAD_SS)):0;
 }
+
+/* 1.8s smooth alternating emphasis. Arrowheads remain visible at all times. */
+static inline unsigned cc_axis_glow(unsigned ms,unsigned lower){
+    unsigned t=(ms%1800u+(lower?900u:0u))%1800u;
+    unsigned d=t>900?1800-t:t,u=d*255u/900u;
+    return 24u+((u*u*(765u-2u*u))/255u)*174u/(255u*255u);
+}
+static inline unsigned cc_axis_mask(ControllerStyle style,unsigned x,unsigned y){
+    if(x>=DPAD_SIDE || y>=DPAD_SIDE)return 0;
+    unsigned n=0;
+    for(unsigned sy=0;sy<DPAD_SS;sy++)for(unsigned sx=0;sx<DPAD_SS;sx++){
+        int xx=(int)((x*DPAD_SS+sx)*2)-DPAD_SAMPLE_HALF;
+        int yy=(int)((y*DPAD_SS+sy)*2)-DPAD_SAMPLE_HALF;
+        n+=dpad_part(style,y<DPAD_SIDE/2?PAD_UP:PAD_DOWN,xx,yy)==DPAD_ACTIVE;
+    }
+    return n*255/(DPAD_SS*DPAD_SS);
+}

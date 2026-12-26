@@ -1,0 +1,3 @@
+# Preserve exact HTTPS bytes of public signed catalog and original legal fixtures.
+public/** -text
+original/** -text

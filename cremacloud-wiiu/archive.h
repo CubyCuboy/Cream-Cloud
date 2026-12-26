@@ -1,5 +1,6 @@
 #pragma once
 #include "saves.h"
+#include "account_export_choice.h"
 #include <stdio.h>
 #include <coreinit/filesystem.h>
 #include <nn/acp/save.h>
@@ -22,5 +23,8 @@ bool archive_save_many(FILE *zip, SaveExport *games, size_t count,
 bool archive_clear_online_cache(const char *mount);
 bool archive_dumpling_root(const char *mount, char out[360], bool need_pair, bool need_mlc);
 bool archive_account(FILE *zip, const char *sd_mount, const ArchiveProfile *accounts, size_t count,
-                     const char *network_mode, bool (*running)(void), bool local_copy,
+                     const char *network_mode, AccountOnlineChoice online, bool (*running)(void), bool local_copy,
                      const char **error, char *detail, size_t detail_size);
+
+bool archive_account_local_verified(FILE *zip,const char *mount,const ArchiveProfile *account,
+                                    bool (*running)(void),void (*verifying)(void),const char **error);

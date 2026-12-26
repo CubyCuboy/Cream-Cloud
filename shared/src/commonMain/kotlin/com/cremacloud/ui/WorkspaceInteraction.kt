@@ -6,6 +6,11 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -27,9 +32,20 @@ import com.cremacloud.core.WorkspaceCue
 internal fun Modifier.workspacePressFeedback(input: MutableInteractionSource): Modifier {
     val pressed by input.collectIsPressedAsState()
     val hovered by input.collectIsHoveredAsState()
-    val scale by animateFloatAsState(if (pressed) .97f else 1f, tween(115), label = "Button press")
-    val lift by animateFloatAsState(if (hovered && !pressed) -1f else 0f, tween(145), label = "Button hover")
+    val focused by input.collectIsFocusedAsState()
+    val reduce=LocalReducedMotion.current
+    val scale by animateFloatAsState(if (pressed&&!reduce) .97f else 1f, tween(if(reduce) 0 else 115), label = "Button press")
+    val lift by animateFloatAsState(if (hovered && !pressed && !reduce) -1f else 0f, tween(if(reduce) 0 else 145), label = "Button hover")
+    val focusInk=MaterialTheme.colorScheme.primary
     return graphicsLayer { scaleX = scale; scaleY = scale; translationY = lift.dp.toPx() }
+        .drawWithContent {
+            drawContent()
+            if(focused){
+                val inset=2.dp.toPx()
+                if(size.width>2*inset && size.height>2*inset)
+                    drawRect(focusInk,Offset(inset,inset),Size(size.width-2*inset,size.height-2*inset),style=Stroke(2.dp.toPx()))
+            }
+        }
 }
 
 @Composable

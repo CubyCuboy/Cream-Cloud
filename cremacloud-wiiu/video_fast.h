@@ -13,7 +13,15 @@ static inline unsigned clip_clamp_rgb(int value)
 {
     return value<0?0:value>255?255:(unsigned)value;
 }
-static bool clip_fast_rgba_stride(const AVFrame *f,uint32_t *dst,unsigned w,unsigned h,unsigned stride)
+/* A plan belongs to the decoder, not to a frame. Colour tables and source
+ * sample coordinates survive adjacent pictures with the same layout. */
+typedef struct {
+    int iw,ih; unsigned w,h; bool nv12,full,bt709,valid;
+    int yl[256],rvl[256],gul[256],gvl[256],bul[256];
+    unsigned col[640],uvcol[640],row[360];
+} ClipRgbaPlan;
+static bool clip_prepare_rgba(ClipRgbaPlan *p,const AVFrame *f,uint32_t *dst,
+                             unsigned w,unsigned h,unsigned stride)
 {
     if(!f || !dst || !w || !h || w>640 || h>360 || stride<w || stride>640 ||
        f->width<1 || f->height<1 || f->width>1920 || f->height>1280 ||
@@ -29,34 +37,48 @@ static bool clip_fast_rgba_stride(const AVFrame *f,uint32_t *dst,unsigned w,unsi
        (!nv12 && (!f->data[2] || f->linesize[2]<chroma)))return false;
     const bool full=f->format==AV_PIX_FMT_YUVJ420P || f->color_range==AVCOL_RANGE_JPEG;
     const bool bt709=f->colorspace==AVCOL_SPC_BT709;
-    const int my=full?256:298,yo=full?0:16;
-    const int rv=bt709?(full?403:459):(full?359:409);
-    const int gu=bt709?(full?48:55):(full?88:100);
-    const int gv=bt709?(full?120:136):(full?183:208);
-    const int bu=bt709?(full?475:541):(full?454:516);
-    int yl[256],rvl[256],gul[256],gvl[256],bul[256];
-    for(int i=0;i<256;++i) {
-        yl[i]=(i-yo)*my+128;rvl[i]=(i-128)*rv;
-        gul[i]=(i-128)*gu;gvl[i]=(i-128)*gv;bul[i]=(i-128)*bu;
+    if(!p->valid||p->full!=full||p->bt709!=bt709) {
+        const int my=full?256:298,yo=full?0:16;
+        const int rv=bt709?(full?403:459):(full?359:409);
+        const int gu=bt709?(full?48:55):(full?88:100);
+        const int gv=bt709?(full?120:136):(full?183:208);
+        const int bu=bt709?(full?475:541):(full?454:516);
+        for(int i=0;i<256;++i) {
+            p->yl[i]=(i-yo)*my+128;p->rvl[i]=(i-128)*rv;
+            p->gul[i]=(i-128)*gu;p->gvl[i]=(i-128)*gv;p->bul[i]=(i-128)*bu;
+        }
+        p->full=full;p->bt709=bt709;
     }
-    unsigned col[640],uvcol[640];
-    for(unsigned x=0;x<w;++x){col[x]=x*(unsigned)f->width/w;uvcol[x]=(col[x]/2u)*(nv12?2u:1u);}
-    for(unsigned y=0;y<h;++y) {
-        const unsigned row=y*(unsigned)f->height/h;
+    if(!p->valid||p->iw!=f->width||p->ih!=f->height||p->w!=w||p->h!=h||p->nv12!=nv12){
+        for(unsigned x=0;x<w;++x){p->col[x]=x*(unsigned)f->width/w;p->uvcol[x]=(p->col[x]/2u)*(nv12?2u:1u);}
+        for(unsigned y=0;y<h;++y)p->row[y]=y*(unsigned)f->height/h;
+        p->iw=f->width;p->ih=f->height;p->w=w;p->h=h;p->nv12=nv12;
+    }
+    p->valid=true;return true;
+}
+static void clip_rgba_rows(const ClipRgbaPlan *p,const AVFrame *f,uint32_t *dst,unsigned stride,unsigned first,unsigned end)
+{
+    for(unsigned y=first;y<end;++y) {
+        const unsigned row=p->row[y];
         const uint8_t *ly=f->data[0]+(size_t)row*f->linesize[0];
         const uint8_t *lu=f->data[1]+(size_t)(row/2)*f->linesize[1];
-        const uint8_t *lv=nv12?lu+1:f->data[2]+(size_t)(row/2)*f->linesize[2];
+        const uint8_t *lv=p->nv12?lu+1:f->data[2]+(size_t)(row/2)*f->linesize[2];
         uint32_t *out=dst+(size_t)y*stride;
-        for(unsigned x=0;x<w;++x) {
-            const int yy=yl[ly[col[x]]],u=lu[uvcol[x]],v=lv[uvcol[x]];
-            unsigned r=clip_clamp_rgb((yy+rvl[v])>>8);
-            unsigned g=clip_clamp_rgb((yy-gul[u]-gvl[v])>>8);
-            unsigned b=clip_clamp_rgb((yy+bul[u])>>8);
+        for(unsigned x=0;x<p->w;++x) {
+            int yy=p->yl[ly[p->col[x]]],u=lu[p->uvcol[x]],v=lv[p->uvcol[x]];
+            unsigned r=clip_clamp_rgb((yy+p->rvl[v])>>8);
+            unsigned g=clip_clamp_rgb((yy-p->gul[u]-p->gvl[v])>>8);
+            unsigned b=clip_clamp_rgb((yy+p->bul[u])>>8);
             out[x]=(r<<24)|(g<<16)|(b<<8)|255u;
         }
-        /* Edge extension avoids a texel from old padding at the crop edge. */
-        for(unsigned x=w;x<stride;++x)out[x]=out[w-1];
+        for(unsigned x=p->w;x<stride;++x)out[x]=out[p->w-1];
     }
+}
+static bool clip_fast_rgba_stride(const AVFrame *f,uint32_t *dst,unsigned w,unsigned h,unsigned stride)
+{
+    ClipRgbaPlan p={0};
+    if(!clip_prepare_rgba(&p,f,dst,w,h,stride))return false;
+    clip_rgba_rows(&p,f,dst,stride,0,h);
     return true;
 }
 

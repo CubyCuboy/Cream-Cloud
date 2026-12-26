@@ -18,9 +18,12 @@ src=r'''
 #include <errno.h>
 #include "cream_paths.h"
 #include "music_picker.h"
+#include "music_wav.h"
 '''+dirs+r'''
 #define CREAM_PICKER_ASYNC 1
 typedef bool atomic_bool;
+typedef struct drmp3 drmp3;
+typedef int16_t Sint16;
 typedef int pthread_t;
 typedef int pthread_attr_t;
 #define atomic_load(p) (*(p))

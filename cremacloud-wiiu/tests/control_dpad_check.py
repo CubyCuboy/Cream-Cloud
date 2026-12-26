@@ -5,9 +5,18 @@ root = Path(__file__).resolve().parents[1]
 ui = (root/'ui.c').read_text(encoding='utf-8')
 assert 'draw_control_dpad(x,y,button,colors,style);return;' in ui
 assert 'draw_control_dpad(x,y,direction,colors,CONTROL_WIIU);' in ui
-assert 'draw_pad_button_as(tile.x+8,tile.y+34,PAD_DOWN' in ui
+setup=(root/'setup_ui.inc').read_text(encoding='utf-8')
+shared=setup[setup.index('static void shared_control_tile('):setup.index('static void shared_controls_headings(')]
+assert 'draw_pad_preview_as(r.x+12,r.y+35,PAD_DOWN,colors,(ControllerStyle)option)' in shared
+assert 'if(option<CONTROL_STYLE_COUNT)' in shared
+assert 'shared_control_tile(pane_rect(pane_wide,r)' in ui and 'shared_control_tile(r,p,focus,control_document_order[i]' in setup
 assert 'if(!visible_pad_button(button))return;' in ui
 assert 'draw_direction_caption(' in ui and 'draw_pad_button(x,y-4,direction' in ui
+assert 'settings_scroll_down={' not in ui and 'settings_scroll_up={' not in ui
+assert 'settings_root_hit(x,y,sc_owner==SC_SETTINGS?' in ui
+assert 'settings_scroll_axis' not in ui and 'draw_direction_caption(panel.x+118,451' in ui
+assert 'if(direction==PAD_UP && second==PAD_DOWN)' in ui
+assert '!(notch_options&NOTCH_REDUCE_MOTION) && !add_motion' in ui
 source=r"""
 #include "control_dpad.h"
 #include <assert.h>
@@ -34,8 +43,20 @@ int main(void)
             assert(down==dpad_pixel(style,PAD_RIGHT,y,DPAD_SIDE-1-x,colors));
             assert(down==dpad_pixel(style,PAD_UP,DPAD_SIDE-1-x,DPAD_SIDE-1-y,colors));
         }
+        unsigned active=0;
+        for(unsigned yy=0;yy<DPAD_SIDE;yy++)for(unsigned xx=0;xx<DPAD_SIDE;xx++){
+            unsigned glow=cc_axis_mask(style,xx,yy);active+=glow;
+            assert(glow==cc_axis_mask(style,xx,DPAD_SIDE-1-yy));
+        }
+        assert(active>2550 && !cc_axis_mask(style,DPAD_SIDE+1,4));
         assert(!dpad_pixel(style,PAD_DOWN,0,0,colors));
     }
+    for(unsigned t=0;t<1800u;t++){
+        unsigned a=cc_axis_glow(t,0),b=cc_axis_glow(t,1);
+        assert(a>=24 && a<=198 && b==cc_axis_glow(t+900u,0));
+        if(t<900)assert(a<=cc_axis_glow(t+1u,0));
+    }
+    assert(cc_axis_glow(0,1)>cc_axis_glow(0,0));
     assert(dpad_part(CONTROL_WIIU,PAD_DOWN,0,0)==DPAD_BEVEL);
     assert(dpad_part(CONTROL_WIIU,PAD_DOWN,40,40)==DPAD_CLEAR);
     assert(dpad_part(CONTROL_PS4,PAD_DOWN,0,0)==DPAD_CLEAR);

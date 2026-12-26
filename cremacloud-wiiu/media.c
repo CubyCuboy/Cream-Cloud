@@ -1,6 +1,7 @@
 #include "home_menu.h"
 #include "cream_paths.h"
 #include "media.h"
+#include "movement_archive.h"
 #include "cache_sweep.h"
 #include "drive.h"
 #include "send_queue.h"
@@ -25,10 +26,15 @@
 #define STBI_NO_THREAD_LOCALS
 #include "third_party/stb_image.h"
 #include "music_art.h"
+#include "album_raster.h"
 #include "video_thumbnail.h"
+/* Invalidate old album-only caches (including previous duration-only misses)
+ * once for the shared embedded/sidecar reader; retain image/video caches. */
+#define TD_MAGIC_FOR(path) (!strncmp(media_mime(path),"audio/",6)?"CCALBM04":"CCTHMB02")
 #include "thumb_disk.h"
 #include "media_resume.h"
 #include "runtime_health.h"
+#include "media_inventory.h"
 
 enum { MEDIA_LIMIT = 512 };
 static char inbox[300], screenshots[300], thumb_disk[600], resume_dir[600];
@@ -46,7 +52,8 @@ static MediaItem received_events[RECEIVED_EVENTS];
 static unsigned received_event_count;
 static pthread_mutex_t received_event_lock=PTHREAD_MUTEX_INITIALIZER;
 
-static MediaItem entries[MEDIA_LIMIT], scanned[MEDIA_LIMIT];
+static MediaItem gallery_entries[MEDIA_LIMIT], scanned[MEDIA_LIMIT];
+static MediaItem *entries=gallery_entries,*folder_entries;
 static size_t entry_count, scan_count, selected, requested;
 static size_t viewport_first=SIZE_MAX, loaded_first=SIZE_MAX;
 void media_hint_grid(size_t first){viewport_first=first;}
@@ -84,6 +91,9 @@ static pthread_t worker;
 static atomic_bool done,stop_preview;
 static bool active, scanning, scan_again;
 static MediaSource source,scan_source;
+static MediaCounterScan scan_inventory;
+static MediaCounterTotals inventory;
+static bool inventory_ready;
 static atomic_bool refresh_inbox;
 static bool single_received, preview_deferred, media_visible, preview_wants_detail, job_detail;
 static unsigned worker_failures;
@@ -115,6 +125,7 @@ void media_init(const char *mount)
 {
     if (!mount || !*mount) return;
     snprintf(inbox, sizeof(inbox), "%s" CREAM_MEDIA_DIR, mount);
+    char journal[440];snprintf(journal,sizeof(journal),"%s/.transferencias.tsv",inbox);movement_begin(journal);
     snprintf(screenshots, sizeof(screenshots), "%s/wiiu/screenshots", mount);
     int count=snprintf(thumb_disk,sizeof(thumb_disk),"%s" CREAM_CONFIG_DIR "/cache/media",mount);
     if(count<=0 || (size_t)count>=sizeof(thumb_disk))thumb_disk[0]=0;
@@ -160,11 +171,12 @@ static unsigned sent_revision;
 static unsigned fresh_sent_notices;
 static bool sent_loaded;
 
-static void remember_send(int64_t date, const char *name, const char *channel, const char *destination,uint64_t bytes,uint64_t elapsed_ms,const char *device_type)
+static void remember_send(int64_t date, const char *name, const char *channel, const char *destination,uint64_t bytes,uint64_t elapsed_ms,const char *device_type,const char *host)
 {
     if (sent_count == MEDIA_SEND_HISTORY) --sent_count;
     memmove(sent_events + 1, sent_events, sent_count * sizeof(*sent_events));
     MediaSendEvent *event = &sent_events[0];
+    event->from_previous_session=false;event->record_id=sent_revision+1;snprintf(event->host,sizeof(event->host),"%s",host?host:"");
     event->date = date;event->bytes=bytes;event->elapsed_ms=elapsed_ms;
     snprintf(event->device_type,sizeof(event->device_type),"%s",device_type?device_type:"");
     snprintf(event->name, sizeof(event->name), "%s", name);
@@ -188,16 +200,18 @@ static void load_sent(const char *path)
             continue;
         }
         line[strcspn(line, "\r\n")] = 0;
-        char *fields[9] = {line};
-        for (size_t i = 1; i < 9; ++i) {
+        char *fields[10] = {line};
+        for (size_t i = 1; i < 10; ++i) {
             char *tab = strchr(fields[i - 1], '\t');
             if (!tab) break;
             *tab = 0;
             fields[i] = tab + 1;
         }
-        if (fields[5] && !strcmp(fields[1], "Enviado"))
+        if (fields[5] && !strcmp(fields[1], "Enviado")) {
             remember_send(strtoll(fields[0], NULL, 10), fields[2], fields[4], fields[5],
-                fields[6]?strtoull(fields[6],NULL,10):0,fields[7]?strtoull(fields[7],NULL,10):0,fields[8]);
+                fields[6]?strtoull(fields[6],NULL,10):0,fields[7]?strtoull(fields[7],NULL,10):0,fields[8],fields[9]);
+            sent_events[0].from_previous_session=true;
+        }
     }
     fclose(file);
 }
@@ -226,7 +240,7 @@ bool media_take_sent_notice(MediaSendEvent *out)
     pthread_mutex_unlock(&history_lock);
     return got;
 }
-static void record_event(const char *event,const char *name,const char *origin,const char *channel,const char *destination,uint64_t bytes,uint64_t elapsed_ms,const char *device_type)
+static void record_event(const char *event,const char *name,const char *origin,const char *channel,const char *destination,uint64_t bytes,uint64_t elapsed_ms,const char *device_type,const char *host,const char *error)
 {
     if (!inbox[0]) return;
     mkdir(inbox,0777);
@@ -236,7 +250,7 @@ static void record_event(const char *event,const char *name,const char *origin,c
     int64_t date = time(NULL);
     if (!strcmp(event, "Enviado")) {
         load_sent(path);
-        remember_send(date, name, channel, destination,bytes,elapsed_ms,device_type);
+        remember_send(date, name, channel, destination,bytes,elapsed_ms,device_type,host);
         if(fresh_sent_notices<sent_count)++fresh_sent_notices;
     }
     FILE *file=fopen(path,"a");
@@ -247,9 +261,28 @@ static void record_event(const char *event,const char *name,const char *origin,c
             fputc('\t',file);
             for (const char *p=fields[i];*p;++p) fputc((unsigned char)*p<32 ? ' ' : *p,file);
         }
-        if(bytes||elapsed_ms||(device_type&&*device_type)){
+        if(bytes||elapsed_ms||(device_type&&*device_type)||(host&&*host)||error){
             fprintf(file,"\t%llu\t%llu\t",(unsigned long long)bytes,(unsigned long long)elapsed_ms);
             if(device_type)for(const char *p=device_type;*p;++p)fputc((unsigned char)*p<32?' ':*p,file);
+            if(host&&*host&&strspn(host,"0123456789.")==strlen(host))fprintf(file,"\t%.15s",host);
+            else if(error)fputc('\t',file);
+            if(error){
+                fputc('\t',file);
+                /* The UI receives an already bounded diagnostic. Strip
+                   control characters and IPv4-like tokens from archived
+                   error text so hidden IP addresses cannot reappear. */
+                size_t left=150;
+                for(const char *p=error;*p&&left;){
+                    if((*p>='0'&&*p<='9')){
+                        const char *end=p+strspn(p,"0123456789.");unsigned dots=0;
+                        for(const char *q=p;q<end;++q)dots+=*q=='.';
+                        if(dots>=3){const char *hidden="[IP]";
+                            for(const char *q=hidden;*q&&left;++q,--left)fputc(*q,file);
+                            p=end;continue;}
+                    }
+                    fputc((unsigned char)*p<32?' ':*p,file);++p;--left;
+                }
+            }
         }
         fputc('\n',file);
         fclose(file);
@@ -257,7 +290,22 @@ static void record_event(const char *event,const char *name,const char *origin,c
     pthread_mutex_unlock(&history_lock);
 }
 
-void media_record_send_measured(const char *path,const char *name,const char *channel,const char *destination,bool offered,uint64_t bytes,uint64_t elapsed_ms,const char *device_type)
+void media_record_transfer_error(unsigned direction,const char *name,const char *channel,
+    const char *origin,const char *destination,const char *device_type,const char *error)
+{
+    const char *kind=direction==1?"ErrorRecibido":direction==2?"ErrorEnviado":"ErrorGeneral";
+    record_event(kind,name?name:"",origin?origin:"",channel?channel:"",destination?destination:"",
+        0,0,device_type,NULL,error?error:"");
+}
+
+bool media_clear_movement_archive(void){
+    pthread_mutex_lock(&history_lock);bool ok=movement_clear_previous();pthread_mutex_unlock(&history_lock);return ok;
+}
+void media_record_received_backup(const char *name,const char *origin,const char *channel,uint64_t bytes,uint64_t elapsed){
+    record_event("Recibido",name,origin,channel,"Wii U",bytes,elapsed,NULL,NULL,NULL);
+}
+
+void media_record_send_measured(const char *path,const char *name,const char *channel,const char *destination,bool offered,uint64_t bytes,uint64_t elapsed_ms,const char *device_type,const char *host)
 {
     char origin[180]="Wii U";
     if (path && !strncmp(path,inbox,strlen(inbox)) && path[strlen(inbox)]=='/') {
@@ -270,11 +318,11 @@ void media_record_send_measured(const char *path,const char *name,const char *ch
         }
         if (meta) fclose(meta);
     }
-    record_event(offered ? "Ofrecido" : "Enviado",name,origin,channel,destination,bytes,elapsed_ms,device_type);
+    record_event(offered ? "Ofrecido" : "Enviado",name,origin,channel,destination,bytes,elapsed_ms,device_type,host,NULL);
 }
 
 void media_record_send(const char *path,const char *name,const char *channel,const char *destination,bool offered)
-{media_record_send_measured(path,name,channel,destination,offered,0,0,NULL);}
+{media_record_send_measured(path,name,channel,destination,offered,0,0,NULL,NULL);}
 
 static void media_receive_event(const char *path,const char *name,const char *origin,const char *channel)
 {
@@ -312,7 +360,7 @@ bool media_take_received(const char *channel,MediaItem *item)
     pthread_mutex_unlock(&received_event_lock);
     return found;
 }
-bool media_store(const char *part, const char *name, const char *digest,const char *origin,const char *channel)
+bool media_store(const char *part, const char *name, const char *digest,const char *origin,const char *channel,uint64_t elapsed_ms)
 {
     if (!inbox[0] || !name[0] || name[0] == '.' || strpbrk(name, "/\\:*?\"<>|")) return false;
     mkdir(inbox, 0777);
@@ -327,16 +375,18 @@ bool media_store(const char *part, const char *name, const char *digest,const ch
     mkdir(directory,0777);
     receipt_path(receipt,path);
     if (exists && stat(receipt,&st)==0) {
-        record_event("Recibido",name,origin,channel,"Wii U",0,0,NULL);
+        drive_note_session_receipt(strrchr(path,'/')+1,(int64_t)time(NULL));
+    record_event("Recibido",name,origin,channel,"Wii U",stat(path,&st)==0&&st.st_size>=0?(uint64_t)st.st_size:0,elapsed_ms,NULL,NULL,NULL);
         media_receive_event(path,name,origin,channel);
         return true;
     }
     FILE *meta = fopen(receipt,"wb");
     if (!meta) return false;
-    bool written = fprintf(meta,"%s\n%.*s\n",channel,(int)strcspn(origin,"\r\n"),origin) >= 0;
+    bool written = fprintf(meta,"%s\n%.*s\nelapsed_ms=%llu\n",channel,(int)strcspn(origin,"\r\n"),origin,(unsigned long long)elapsed_ms) >= 0;
     drive_invalidate_received();
     if (fclose(meta) || !written || (!exists && rename(part,path))) { remove(receipt); return false; }
-    record_event("Recibido",name,origin,channel,"Wii U",0,0,NULL);
+    drive_note_session_receipt(strrchr(path,'/')+1,(int64_t)time(NULL));
+    record_event("Recibido",name,origin,channel,"Wii U",stat(path,&st)==0&&st.st_size>=0?(uint64_t)st.st_size:0,elapsed_ms,NULL,NULL,NULL);
     media_receive_event(path,name,origin,channel);
     drive_invalidate_received();
     atomic_store(&refresh_inbox, true);
@@ -466,17 +516,21 @@ static void scan(const char *directory,unsigned depth,bool received)
                 name += digest_length + 1;
         }
         snprintf(item.name, sizeof(item.name), "%.159s", name);
-        if(scan_filter==MEDIA_PHOTOS && strncmp(media_mime(name),"image/",6))continue;
-        if(scan_filter==MEDIA_VIDEOS && strncmp(media_mime(name),"video/",6))continue;
-        if(scan_filter==MEDIA_AUDIO && strncmp(media_mime(name),"audio/",6))continue;
-        if(scan_filter==MEDIA_ANY && strncmp(media_mime(name),"image/",6) && !media_playable(name))continue;
-        item.date = st.st_mtime;
-        item.bytes = st.st_size > 0 ? (uint64_t)st.st_size : 0;
+        const char *mime=media_mime(name);
+        const unsigned type=!strncmp(mime,"image/",6)?MEDIA_PHOTOS:
+            !strncmp(mime,"video/",6)?MEDIA_VIDEOS:!strncmp(mime,"audio/",6)?MEDIA_AUDIO:MEDIA_ANY;
+        if(type==MEDIA_ANY)continue;
+        item.date=st.st_mtime;
         item.capture=!received;
-        if(item.capture && has_preview(name)) {
-            size_t prefix;
-            item.screen=capture_suffix(item.path,&prefix);
-        }
+        size_t prefix=0;
+        if(item.capture && has_preview(name))item.screen=capture_suffix(item.path,&prefix);
+        media_counter_add(&scan_inventory,received,type,&item,prefix);
+        /* Keep the original per-query recent-file capacity; totals are gathered
+           independently, so a large photo collection cannot evict older clips. */
+        if((scan_source==MEDIA_SOURCE_RECEIVED && !received) ||
+           (scan_source==MEDIA_SOURCE_CAPTURES && received) ||
+           (scan_filter!=MEDIA_ANY && scan_filter!=type))continue;
+        item.bytes = st.st_size > 0 ? (uint64_t)st.st_size : 0;
         if (received) {
             char receipt[700];
             receipt_path(receipt,item.path);
@@ -532,34 +586,24 @@ static void decode_image(const char *path, uint32_t *out, unsigned max_w, unsign
     stbi_image_free(pixels);
 }
 
+static bool thumbnail_album_picture(MusicPicture art,void *context)
+{
+    Thumbnail *thumb=context;
+    int w=0,h=0,ch=0;
+    if(!stbi_info_from_memory(art.bytes,(int)art.size,&w,&h,&ch)||!music_image_dimensions(w,h))return false;
+    unsigned char *rgba=stbi_load_from_memory(art.bytes,(int)art.size,&w,&h,&ch,4);
+    if(!rgba)return false;
+    if(music_image_dimensions(w,h)){
+        album_raster(rgba,w,h,THUMB_W,THUMB_H,thumb->pixels,&thumb->w,&thumb->h);
+        for(size_t i=0;i<(size_t)thumb->w*thumb->h;++i)
+            thumb->pixels[i]=album_on(thumb->pixels[i],0xEDE2D4FFu);
+    }
+    stbi_image_free(rgba);
+    return thumb->w&&thumb->h;
+}
 static void thumbnail_music_art(Thumbnail *thumb)
 {
-    FILE *file=fopen(thumb->path,"rb");
-    if(!file)return;
-    unsigned char *storage=NULL;
-    const MusicPicture art=music_picture_file(file,&storage);
-    fclose(file);
-    int w,h,ch;
-    if(art.bytes && stbi_info_from_memory(art.bytes,(int)art.size,&w,&h,&ch) &&
-       w>0 && h>0 && w<=MUSIC_IMAGE_SIDE_MAX && h<=MUSIC_IMAGE_SIDE_MAX) {
-        unsigned char *rgba=stbi_load_from_memory(art.bytes,(int)art.size,&w,&h,&ch,4);
-        if(rgba && w>0 && h>0 && w<=MUSIC_IMAGE_SIDE_MAX && h<=MUSIC_IMAGE_SIDE_MAX) {
-            int tw=THUMB_W,th=h*THUMB_W/w;
-            if(th>THUMB_H){th=THUMB_H;tw=w*THUMB_H/h;}
-            if(tw<1)tw=1;
-            if(th<1)th=1;
-            thumb->w=(unsigned)tw;thumb->h=(unsigned)th;
-            for(int y=0;y<th;++y)for(int x=0;x<tw;++x) {
-                const unsigned char *pixel=rgba+((y*h/th)*w+x*w/tw)*4;
-                const unsigned a=pixel[3],inv=255-a;
-                const unsigned r=(pixel[0]*a+237*inv)/255,g=(pixel[1]*a+226*inv)/255,
-                               b=(pixel[2]*a+212*inv)/255;
-                thumb->pixels[y*tw+x]=r<<24|g<<16|b<<8|255u;
-            }
-        }
-        stbi_image_free(rgba);
-    }
-    free(storage);
+    (void)music_picture_visit(thumb->path,thumbnail_album_picture,thumb);
 }
 
 static bool thumbnail_matches(const Thumbnail *thumb,const MediaItem *entry)
@@ -636,7 +680,7 @@ bool media_cache_slice(CcCacheSweep *s,int group)
     cc_cache_sweep_step(s,thumb_disk,group,thumb_group,8);
     if(group==4 && s->done && s->removed){
         memset(thumb_cache,0,sizeof(thumb_cache));memset(thumbnail,0,sizeof(thumbnail));
-        memset(cache_stamp,0,sizeof(cache_stamp));cache_age=0;requested=MEDIA_LIMIT;++revision;
+        memset(cache_stamp,0,sizeof(cache_stamp));cache_age=0;requested=SIZE_MAX;++revision;
     }
     return true;
 }
@@ -662,7 +706,7 @@ bool media_cache_clear(void)
     memset(thumb_cache,0,sizeof(thumb_cache));
     memset(thumbnail,0,sizeof(thumbnail));
     memset(cache_stamp,0,sizeof(cache_stamp));
-    cache_age=0;requested=MEDIA_LIMIT;++revision;
+    cache_age=0;requested=SIZE_MAX;++revision;
     return ok;
 }
 
@@ -748,7 +792,9 @@ static void *run(void *unused)
     OSSetThreadAffinity(OSGetCurrentThread(),OS_THREAD_ATTRIB_AFFINITY_CPU0|OS_THREAD_ATTRIB_AFFINITY_CPU2);
     if (scanning) {
         scan_count = 0;
-        scan_sources(scan_source);
+        media_counter_reset(&scan_inventory);
+        scan_sources(MEDIA_SOURCE_ALL);
+        media_counter_finish(&scan_inventory);
         scan_count=group_captures(scanned,scan_count);
         qsort(scanned, scan_count, sizeof(scanned[0]), by_date);
     } else load_preview();
@@ -765,7 +811,7 @@ static bool next(void)
         scan_again = false;
         scan_filter=current_filter;
         scan_source=source;
-        if(scan_source!=MEDIA_SOURCE_CAPTURES)atomic_store(&refresh_inbox,false);
+        atomic_store(&refresh_inbox,false);
     } else if (selected < entry_count && (requested != selected || (!preview_wants_detail && loaded_first!=media_grid_request()))) {
         requested = selected;
         job_detail=preview_wants_detail;
@@ -805,12 +851,13 @@ static bool next(void)
     media_launch_result(active,ms);
     if(active)home_menu_protect();
     else if(scanning)scan_again=true;
-    else requested=MEDIA_LIMIT;
+    else requested=SIZE_MAX;
     return true;
 }
 
 static void list_media(MediaSource selected_source,unsigned filter)
 {
+    media_close_folder();
     viewport_first=SIZE_MAX;
     atomic_store(&stop_preview,true);
     reset_media_worker_retry();
@@ -821,7 +868,7 @@ static void list_media(MediaSource selected_source,unsigned filter)
     media_clear_marks();
     scan_again = true;
     entry_count = selected = width = height = width_drc = height_drc = 0;
-    requested = MEDIA_LIMIT;
+    requested = SIZE_MAX;
 }
 
 void media_list(bool list_captures) {list_media(list_captures?MEDIA_SOURCE_CAPTURES:MEDIA_SOURCE_ALL,MEDIA_ANY);}
@@ -837,11 +884,43 @@ bool media_open_received(const MediaItem *item)
         (strncmp(media_mime(item->name),"image/",6) && !media_playable(item->name))) return false;
     atomic_store(&stop_preview,true);
     reset_media_worker_retry();
+    /* Copy before retiring the old folder list, even if the input aliases it. */
     received_item = *item;
+    media_close_folder();
     received_item.bytes=info.st_size>0?(uint64_t)info.st_size:0;
     received_item.date=info.st_mtime;
     entry_count = selected = width = height = width_drc = height_drc = 0;
     open_received = single_received = true;
+    return true;
+}
+
+bool media_folder_view(void){return folder_entries!=NULL;}
+void media_close_folder(void)
+{
+    if(!folder_entries)return;
+    /* Workers read the job's independent path/neighbor snapshots, never this
+       array; discard their publication before releasing the browser list. */
+    atomic_store(&stop_preview,true);
+    free(folder_entries);
+    folder_entries=NULL;entries=gallery_entries;
+    entry_count=selected=width=height=width_drc=height_drc=0;
+    requested=SIZE_MAX;scan_again=open_received=single_received=false;
+    media_clear_marks();++revision;
+}
+bool media_open_folder(MediaItem *items,size_t count,size_t index)
+{
+    if(!items||!count||index>=count)return false;
+    media_close_folder();
+    atomic_store(&stop_preview,true);
+    reset_media_worker_retry();
+    media_clear_marks();
+    folder_entries=entries=items;
+    entry_count=count;selected=index;
+    width=height=width_drc=height_drc=0;
+    requested=loaded_first=viewport_first=SIZE_MAX;
+    open_received=scan_again=false;single_received=true;
+    source=MEDIA_SOURCE_RECEIVED;current_filter=MEDIA_ANY;
+    ++revision;
     return true;
 }
 
@@ -852,7 +931,7 @@ void media_set_visible(bool visible)
     if(visible)reset_media_worker_retry();
     else if(active) {
         if(scanning)scan_again=true;
-        else requested=MEDIA_LIMIT;
+        else requested=SIZE_MAX;
         atomic_store(&stop_preview,true);
     }
 }
@@ -862,7 +941,7 @@ void media_set_detail(bool detail)
     if(preview_wants_detail==detail)return;
     preview_wants_detail=detail;viewport_first=SIZE_MAX;
     width=height=0;
-    requested=MEDIA_LIMIT;
+    requested=SIZE_MAX;
     reset_media_worker_retry();
     if(active && !scanning)atomic_store(&stop_preview,true);
 }
@@ -873,7 +952,7 @@ void media_defer_preview(bool deferred)
     preview_deferred=deferred;
     if(deferred && active) {
         if(scanning)scan_again=true;
-        else requested=MEDIA_LIMIT;
+        else requested=SIZE_MAX;
         atomic_store(&stop_preview,true);
     }
 }
@@ -898,7 +977,8 @@ bool media_tick(void)
                 if(ready&(1u<<i)){thumbnail[i]=pending_thumbnails[i];cache_thumbnail(&thumbnail[i]);}
         }
         if (!scan_again && !open_received) {
-            if (scanning) {
+            if (scanning && !atomic_load(&stop_preview)) {
+                inventory=scan_inventory.counts;inventory_ready=true;
                 size_t keep = 0;
                 for (size_t i = 0; selected < entry_count && i < scan_count; ++i)
                     if (!strcmp(entries[selected].path, scanned[i].path) ||
@@ -919,9 +999,9 @@ bool media_tick(void)
                 entry_count = scan_count;
                 selected = keep;
                 ++revision;
-                requested = MEDIA_LIMIT;
+                requested = SIZE_MAX;
                 width = height = width_drc = height_drc = 0;
-            } else if (selected == requested && !atomic_load(&stop_preview)) {
+            } else if (!scanning && selected == requested && !atomic_load(&stop_preview)) {
                 width = decoded_width;
                 height = decoded_height;
                 width_drc=decoded_width_drc;height_drc=decoded_height_drc;
@@ -933,7 +1013,7 @@ bool media_tick(void)
                     if(neighbor_entries[i].path[0] && !thumbnail[i].w &&
                        !(thumbnail[i].duration && !strncmp(media_mime(neighbor_entries[i].name),"audio/",6)) &&
                        thumbnail_matches(&thumbnail[i],&neighbor_entries[i]) && thumbnail[i].attempts==1) {
-                        requested=MEDIA_LIMIT;break;
+                        requested=SIZE_MAX;break;
                     }
                 }
                 /* Published dimensions belong to this selection. */
@@ -950,11 +1030,11 @@ bool media_tick(void)
         entries[0] = received_item;
         entry_count = 1;
         selected = width = height = width_drc = height_drc = 0;
-        requested = MEDIA_LIMIT;
+        requested = SIZE_MAX;
         ++revision;
         changed = true;
     }
-    if (media_visible && !preview_deferred && !single_received && source!=MEDIA_SOURCE_CAPTURES &&
+    if (media_visible && !preview_deferred && !single_received &&
         atomic_load(&refresh_inbox) && !active && !scan_again && !worker_failed) {
         scan_again = true;
         reset_media_worker_retry();
@@ -973,6 +1053,16 @@ bool media_work_active(void){return active;}
 bool media_read_failed(void){return worker_failed;}
 bool media_captures(void) { return source==MEDIA_SOURCE_CAPTURES; }
 size_t media_count(void) { return entry_count; }
+bool media_menu_count(MediaSource wanted,unsigned filter,size_t *count)
+{
+    if(!count || !inventory_ready)return false;
+    if(wanted==source && filter==current_filter && !single_received && !scan_again && !(active&&scanning)){
+        *count=entry_count;return true;
+    }
+    if(!media_counter_get(&inventory,wanted,filter,count))return false;
+    if(*count>MEDIA_LIMIT)*count=MEDIA_LIMIT;
+    return true;
+}
 const MediaItem *media_item(size_t index) { return index < entry_count ? &entries[index] : NULL; }
 bool media_screen_file(size_t index,bool drc,MediaItem *file)
 {
@@ -996,7 +1086,7 @@ void media_select(size_t index)
     if(same_page && requested==selected)requested=index;
     else if(active && !scanning) {
         atomic_store(&stop_preview,true);
-        requested=MEDIA_LIMIT;
+        requested=SIZE_MAX;
     }
     selected = index;
     ++revision;
@@ -1015,6 +1105,20 @@ const uint32_t *media_drc_preview(unsigned *w,unsigned *h)
     *w=width_drc;*h=height_drc;
     return width_drc && height_drc?preview_drc:NULL;
 }
+bool media_thumbnail_pending(size_t index)
+{
+    if(index>=entry_count || worker_failed || preview_deferred)return false;
+    const MediaItem *entry=&entries[index];
+    for(size_t i=0;i<THUMB_SLOTS;++i)if(thumbnail_matches(&thumbnail[i],entry)){
+        return !thumbnail[i].w && thumbnail[i].attempts<2 &&
+            !(thumbnail[i].duration && !strncmp(media_mime(entry->name),"audio/",6)) && media_loading();
+    }
+    const Thumbnail *cached=cached_thumbnail(entry);
+    if(cached && (cached->w || cached->attempts>=2 ||
+        (cached->duration && !strncmp(media_mime(entry->name),"audio/",6))))return false;
+    return media_loading();
+}
+
 const uint32_t *media_thumbnail(size_t index, unsigned *w, unsigned *h)
 {
     *w = *h = 0;
@@ -1119,11 +1223,12 @@ void media_shutdown(void)
     atomic_store(&stop_preview,true);
     if (active) pthread_join(worker, NULL);
     active = false;
+    media_close_folder();
 }
 
 bool media_toggle(size_t index)
 {
-    if (index >= entry_count) return false;
+    if (folder_entries || index >= entry_count) return false;
     ++revision;
     marks[index] = !marks[index];
     if (marks[index]) ++marked;
@@ -1131,7 +1236,7 @@ bool media_toggle(size_t index)
     return marks[index];
 }
 
-bool media_marked(size_t index) { return index < entry_count && marks[index]; }
+bool media_marked(size_t index) { return !folder_entries && index < entry_count && marks[index]; }
 size_t media_mark_count(void) { return marked; }
 unsigned media_revision(void) { return revision; }
 
@@ -1144,6 +1249,8 @@ void media_clear_marks(void)
 
 size_t media_delete_selection(bool visible_drc)
 {
+    /* Browser-origin files are deleted only by its existing removable policy. */
+    if(folder_entries)return 0;
     size_t removed = 0;
     for (size_t i = 0; i < entry_count; ++i) {
         if(!(marked ? marks[i] : i==selected))continue;

@@ -35,7 +35,11 @@ unsigned video_decoded_frames(void){return test_decoded;}
 unsigned video_dropped_frames(void){return test_dropped;}
 unsigned video_unique_presented_frames(void){return test_unique;}
 #include "video.h"
-VideoWork video_work(void){return (VideoWork){test_decoded*100u,test_decoded*20u,test_unique*5u,test_unique/20u,test_decoded?2u:0u,test_decoded?3u:0u,test_decoded?5u:0u,test_decoded?1u:0u};}
+VideoWork video_work(void){return (VideoWork){.decode=test_decoded*100u,.convert=test_decoded*20u,.upload=test_unique*5u,.scene=test_unique/20u,
+ .seek_drop=test_decoded?2u:0u,.rate_drop=test_decoded?3u:0u,.late_drop=test_decoded?5u:0u,.pts_backwards=test_decoded?1u:0u,
+ .demux=test_decoded*3u,.audio_decode=test_decoded*4u,.audio_backpressure=test_decoded?12u:0u,.audio_overflow=test_decoded?9u:0u,
+ .audio_trim=test_decoded?5u:0u,.audio_staged_peak=test_decoded?1024u:0u,
+ .tv_swap=test_unique*10u,.pad_swap=test_unique*13u,.gpu_compose=test_unique*15u,.output_count=test_unique};}
 static unsigned OSTicksToMilliseconds(unsigned n){return n;}
 static void OSSleepTicks(unsigned n){(void)n;}
 static void *(*task)(void *);
@@ -48,7 +52,7 @@ suffix=r"""
 int main(int argc,char **argv){
  assert(argc==2);
  cc_runtime_init(argv[1]);
- assert(running && task);
+ assert(running && task); assert(!cc_debug_verbose()); cc_debug_set_verbose(true);
  cc_runtime_tick(0,0,0,false,0,0,1000);
  assert(!cc_runtime_pressure());
  for(unsigned i=0;i<3;++i)cc_runtime_present(32000);
@@ -98,6 +102,8 @@ with tempfile.TemporaryDirectory(prefix='cream-runtime-health-') as d:
     assert 'video-metrics target-hz=60 decoded=240 unique-presented=210 skipped=10' in log
     assert 'video-work decode-us=24000 convert-us=4800 upload-us=1050 scene-redraws=10' in log
     assert 'video-drops seek=2 rate=3 late=5 pts-backwards=1' in log
+    assert 'video-audio demux-us=720 audio-decode-us=960 ring-backpressure-polls=12 overflow-samples=9 trim-samples=5 stage-peak-samples=1024' in log
+    assert 'video-output frames=210 tv-swap-us=2100 pad-swap-us=2730 composite-us=3150' in log
     assert len(log.encode())<128*1024
     assert str(mount) not in log
 print("Runtime pressure, bounded logging, safe exact scratch cleanup and preserved recovery/transfer files passed.")

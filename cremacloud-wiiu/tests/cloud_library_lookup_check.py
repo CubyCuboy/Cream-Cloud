@@ -26,7 +26,7 @@ static bool active,success=true,malformed,pending_cloud_back;
 static atomic_bool cancel;
 static char reselect_on_up[160],folder_id[160]="cream_root";
 static struct { char body[512]; } response;
-static struct { unsigned count,selected;char folder[160]; } view;
+static struct { unsigned count,selected;char folder[160];bool slot_chooser,upload_prompt; } view;
 static bool lookup_cloud_root(void){return true;}
 static bool request_json(const char *url,const char *body) {
     assert(!body); assert(strstr(url,"cream_root"));
@@ -67,6 +67,12 @@ int main(void) {
     assert(cloud_library==DRIVE_LIB_SAVES && !atomic_load(&cancel) && view.count==3);
     action=LIST;drive_library(DRIVE_LIB_ACCOUNTS);
     assert(!view.count && atomic_load(&cancel));
+    /* A slot chooser or its note/name keyboard owns the current workflow. */
+    active=false;pending_library=pending_page=-1;view.slot_chooser=true;unsigned before=opens;
+    drive_library(DRIVE_LIB_MEDIA);assert(opens==before&&pending_library==-1);
+    view.slot_chooser=false;view.upload_prompt=true;
+    drive_library(DRIVE_LIB_MEDIA);assert(opens==before&&pending_library==-1);
+    view.upload_prompt=false;drive_library(DRIVE_LIB_MEDIA);assert(opens==before+1);
     return 0;
 }
 """

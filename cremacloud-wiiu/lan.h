@@ -6,6 +6,7 @@ enum { PROBE_LEG_MS = 850, PROBE_HOLD_MS = 650, PROBE_TAIL_MS = 120 };
 #include <stddef.h>
 #include <stdio.h>
 #include <stdint.h>
+#include "lan_slot_scope.h"
 
 enum { LAN_DEFAULT_PORT = 8765, LAN_MAX_SERVERS = 8 };
 
@@ -20,7 +21,7 @@ typedef struct {
 size_t lan_discover(LanServer servers[LAN_MAX_SERVERS], bool (*running)(void));
 typedef enum { LAN_VERIFY_PING, LAN_VERIFY_PACKET, LAN_VERIFY_CONFIRM } LanVerifyPhase;
 bool lan_verify_background(LanServer *server, const char **failure, bool (*running)(void),
-                           void (*progress)(LanVerifyPhase), int *ping_ms);
+                           void (*progress)(LanVerifyPhase), int *ping_ms, bool deliberate);
 void lan_register_verified(const LanServer *server);
 void lan_clear_verified(const LanServer *server);
 enum { LAN_PROBE_ID_CAP=65 };
@@ -32,6 +33,7 @@ typedef struct {
     int ms;
     char id[LAN_PROBE_ID_CAP];
 } LanHostedProbe;
+bool lan_recovery_peer_matches(const LanServer *peer,bool (*running)(void));
 bool lan_is_verified_background(const LanServer *server, bool (*running)(void));
 bool lan_poll_probe_request(const LanServer *server,char id[LAN_PROBE_ID_CAP],bool (*running)(void), int *status_ms);
 enum { LAN_RECENT_MAX=6 };
@@ -56,6 +58,8 @@ int lan_offer_result(const char *id);
 /* Main-loop only: withdraw exactly one unpublished/download-id offer. */
 bool lan_withdraw_offer(const char *id);
 bool lan_send_file(const LanServer *server, const void *data, size_t size);
+bool lan_slot_scope_hash(const CcSlotScope *scope,char hash[65]);
+CcSlotLookup lan_slot_query(const LanServer *server,const CcSlotScope *scope,bool (*running)(void));
 
 bool lan_host_start(void);
 void lan_host_poll(void);

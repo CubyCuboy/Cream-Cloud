@@ -1,0 +1,25 @@
+#ifdef CC_NATIVE_PANE
+#undef card
+#undef pill
+#undef glossy_button_state
+#undef label
+#undef fit_label
+#undef focus_line
+#undef action_icon
+#undef draw_pad_button
+#undef draw_pad_button_as
+#undef draw_direction_caption
+#undef shortcut_state
+#undef shortcut_state_id
+#undef shortcut
+#undef shortcut_id
+#undef direction_button
+#undef skeleton_block
+#undef cloud_wrap
+#undef add_motion
+#undef progress_bar
+#undef activity_line
+#undef cloud_top_label
+#undef sc_open
+#undef draw_input_sample
+#endif

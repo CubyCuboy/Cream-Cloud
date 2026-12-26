@@ -1,11 +1,16 @@
 """Native picker core: real host fixture folders, format validation and safe copying."""
 from pathlib import Path
-import os, shutil, subprocess, tempfile
+import os, shutil, subprocess, tempfile, struct, zlib
 
 root = Path(__file__).resolve().parents[1]
 audio = (root / "audio.c").read_text(encoding="utf-8")
 start = audio.index("enum { MUSIC_PICK_LIMIT")
-end = audio.index("static void *picker_import_worker",start)
+end = audio.index("static bool picker_warm_rockola",start)
+def chunk(typ,data):
+    return struct.pack(">I",len(data))+typ+data+struct.pack(">I",zlib.crc32(typ+data))
+cover=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",2,2,8,0,0,0,0))+chunk(b"IDAT",zlib.compress(b"\0\xaa\xbb"*2))+chunk(b"IEND",b"")
+art=audio[audio.index("#define STB_IMAGE_STATIC"):audio.index('#include "drive_profile_decode.inc"')]
+persist=audio[audio.index("/* Conversion to WAV necessarily"):audio.index("static void spectrum_feed(")]
 source = r'''
 #include <assert.h>
 #include <stdint.h>
@@ -53,12 +58,25 @@ typedef bool atomic_bool;
 typedef int pthread_t;
 #define atomic_load(p) (*(p))
 static char mount_path[]="fixture";
+typedef struct drmp3 drmp3;
+typedef int16_t Sint16;
 static void audio_path(char out[440],const char *name){snprintf(out,440,"%s" CREAM_CONFIG_DIR "/%s",mount_path,name);}
 static bool music_valid(const char *path,bool wave){
     FILE *f=fopen(path,"rb");if(!f)return false;
     MusicWav m;bool ok=wave && music_wav_open(f,&m);fclose(f);return ok;
 }
-''' + audio[start:end] + r'''
+#include "music_art.h"
+#include <fcntl.h>
+#ifdef _WIN32
+#define open(p,m,a) _open(p,(m)|_O_BINARY,a)
+#define fdopen _fdopen
+#define close _close
+#else
+#include <unistd.h>
+FILE *fdopen(int,const char *);
+#endif
+''' + art + persist + audio[start:end] + r'''
+static const unsigned char expected_cover[]={'''+",".join(map(str,cover))+r'''};
 static void mkdir_ok(const char *path){assert(!MAKE_DIR(path));}
 static FILE *make(const char *path) {FILE *f=fopen(path,"wb");assert(f);return f;}
 static void wav(FILE *f)
@@ -78,6 +96,8 @@ int main(void)
     mkdir_ok("fixture" CREAM_CONFIG_DIR);mkdir_ok("fixture" CREAM_CONFIG_DIR "/music");
     mkdir_ok("fixture/CreamCloud SD/Multimedia/Sub");
     wav(make("fixture/CreamCloud SD/Multimedia/1234567890abcdef_Taza.wav"));
+    FILE *art=make("fixture/CreamCloud SD/Multimedia/1234567890abcdef_Taza.wav.cover");
+    assert(fwrite(expected_cover,1,sizeof(expected_cover),art)==sizeof(expected_cover)&&!fclose(art));
     fclose(make("fixture/CreamCloud SD/Multimedia/imagen.png"));
     fclose(make("fixture/CreamCloud SD/Multimedia/no-disponible.opus"));
     wav(make("fixture/Music/Otra/Otra.wav"));
@@ -94,6 +114,10 @@ int main(void)
     snprintf(picker_import.source,sizeof(picker_import.source),"fixture/CreamCloud SD/Multimedia/1234567890abcdef_Taza.wav");
     snprintf(picker_import.name,sizeof(picker_import.name),"Taza.wav");
     assert(picker_copy() && picker_copy());
+    FILE *copied_cover=fopen("fixture" CREAM_CONFIG_DIR "/music/Taza.wav.cover","rb");assert(copied_cover);
+    unsigned char retained[sizeof(expected_cover)];
+    assert(fread(retained,1,sizeof(retained),copied_cover)==sizeof(retained)&&fgetc(copied_cover)==EOF);
+    assert(!memcmp(retained,expected_cover,sizeof(retained)));fclose(copied_cover);
     FILE *source=fopen(picker_import.source,"rb");assert(source);fclose(source);
     FILE *dest=fopen("fixture" CREAM_CONFIG_DIR "/music/Taza.wav","rb");assert(dest);
     MusicWav m;assert(music_wav_open(dest,&m));fclose(dest);
@@ -112,7 +136,7 @@ with tempfile.TemporaryDirectory() as temp:
     for header in ("cream_paths.h","music_picker.h","music_wav.h","localization.h","localization_catalog.inc"):
         shutil.copyfile(root/header,p/header)
     name="check.exe" if os.name=="nt" else "check"
-    args=["cl","/nologo","/std:c11","check.c"] if shutil.which("cl") else ["cc","-std=c11","check.c","-o",name]
+    args=["cl","/nologo","/std:c11","/O2","/I"+str(root),"check.c"] if shutil.which("cl") else ["cc","-std=c11","-O2","-I",str(root),"check.c","-lm","-o",name]
     subprocess.run(args,cwd=p,check=True)
     subprocess.run([str(p/name)],cwd=p,check=True)
 print("Received default, SD navigation, compatible filtering, safe copy and cancellation passed.")

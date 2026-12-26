@@ -106,7 +106,8 @@ internal class TransferHistoryStore(private val file: File) {
         "direction" to entry.direction.name, "peer" to entry.peerName, "path" to entry.savedPath,
         "timestamp" to entry.timestamp, "deviceType" to entry.peerDeviceType,
         "deviceName" to entry.peerDeviceName, "transport" to entry.transport?.name,
-        "category" to entry.storageCategory
+        "category" to entry.storageCategory, "receipt_key" to entry.remoteReceiptKey,
+        "sent_at" to entry.sentAtUtc, "received_at" to entry.receivedAtUtc, "elapsed_ms" to entry.elapsedMillis
     )
 
     private fun decode(obj: JsonValue.Obj) = TransferredFileRecord(
@@ -116,6 +117,8 @@ internal class TransferHistoryStore(private val file: File) {
         savedPath = obj.stringOrNull("path"), previewBytes = null, timestamp = obj.string("timestamp"),
         peerDeviceType = obj.stringOrNull("deviceType"), peerDeviceName = obj.stringOrNull("deviceName"),
         transport = obj.stringOrNull("transport")?.let { PeerTransport.valueOf(it) },
-        storageCategory = obj.stringOrNull("category")
+        storageCategory = obj.stringOrNull("category"),remoteReceiptKey=obj.stringOrNull("receipt_key"),
+        sentAtUtc=obj.stringOrNull("sent_at"),receivedAtUtc=obj.stringOrNull("received_at"),
+        elapsedMillis=obj.longOrNull("elapsed_ms")?.takeIf { it>=0 }
     )
 }

@@ -15,23 +15,23 @@ actual fun downloadGameCover(
     name: String?
 ): CoverDownloadResult {
     val ctx = CremaAndroidContext.appContext()
-        ?: return CoverDownloadResult(false, "La app aún no está inicializada.")
+        ?: return CoverDownloadResult(false, tr("android_not_initialized"))
     val tid = titleId.trim()
     if (!GameTdbArt.isValidTitleId(tid)) {
-        return CoverDownloadResult(false, "Código inválido: \"$titleId\".")
+        return CoverDownloadResult(false, tr("android_invalid_game_code", titleId))
     }
 
     val resp = GameTdbArt.fetchCover(system, tid)
     val url = resp.finalUrl ?: GameTdbArt.buildCandidateUrls(system, tid).firstOrNull() ?: ""
     when {
         resp.status == -1 ->
-            return CoverDownloadResult(false, "Error de red al contactar GameTDB. Revisa tu conexión.")
+            return CoverDownloadResult(false, tr("android_gametdb_network_error"))
         resp.status == 404 ->
-            return CoverDownloadResult(false, "No se encontró carátula para $tid (${system.labelEs}). Verifica el código.")
+            return CoverDownloadResult(false, tr("android_gametdb_missing_cover", tid, system.labelEs))
         resp.status !in 200..299 ->
-            return CoverDownloadResult(false, "GameTDB respondió HTTP ${resp.status}.")
+            return CoverDownloadResult(false, tr("android_gametdb_http_error", resp.status))
         resp.bytes == null || resp.bytes.isEmpty() ->
-            return CoverDownloadResult(false, "La respuesta de GameTDB estaba vacía.")
+            return CoverDownloadResult(false, tr("android_gametdb_empty_response"))
     }
 
     val dir = File(CremaAndroidContext.storageRootPath(), "covers").resolve(system.key)
@@ -98,12 +98,12 @@ actual fun downloadGameCover(
     return if (savedLocal || publishedPath != null) {
         CoverDownloadResult(
             ok = true,
-            message = "Carátula de $tid descargada (${system.labelEs}).",
+            message = tr("android_gametdb_cover_downloaded", tid, system.labelEs),
             savedPath = if (savedLocal) localFile.absolutePath else publishedPath,
             bytesSaved = resp.bytes.size
         )
     } else {
-        CoverDownloadResult(false, "No se pudo escribir la carátula en el almacenamiento.")
+        CoverDownloadResult(false, tr("android_gametdb_store_failed"))
     }
 }
 

@@ -74,7 +74,7 @@ private class AndroidDriveAuthorization(
     override fun savedAccount(): DriveAccount? {
         val email = preferences.getString("email", null) ?: return null
         val folder = preferences.getString("folder", null) ?: return null
-        return DriveAccount(email, folder)
+        return DriveAccount(email, folder, preferences.getString("displayName",null), preferences.getString("photoUrl",null))
     }
 
     override suspend fun signIn(): String? {
@@ -82,19 +82,24 @@ private class AndroidDriveAuthorization(
         val authorization = google.authorize(request(email)).await()
         val resolution = authorization.pendingIntent
         if (resolution == null) return authorization.accessToken
-            ?: error("Google no autorizó el acceso a Drive.")
+            ?: error(tr("android_drive_not_authorized"))
         val result = requestConsent(IntentSenderRequest.Builder(resolution).build())
         if (result.resultCode != Activity.RESULT_OK) return null
         return google.getAuthorizationResultFromIntent(result.data).accessToken
-            ?: error("Google no autorizó el acceso a Drive.")
+            ?: error(tr("android_drive_not_authorized"))
     }
 
     override suspend fun accessToken(account: DriveAccount): String =
         google.authorize(request(account.email)).await().accessToken
-            ?: error("Google requiere autorización de nuevo. Desvincula la cuenta y vuelve a vincularla.")
+            ?: error(tr("android_drive_reauthorize"))
 
     override fun rememberAccount(account: DriveAccount) {
-        preferences.edit().putString("email", account.email).putString("folder", account.folderId).apply()
+        preferences.edit().putString("email", account.email).putString("folder", account.folderId).putString("displayName",account.displayName).putString("photoUrl",account.photoUrl).apply()
+    }
+
+    override fun rememberProfile(account:DriveAccount) {
+        if(savedAccount()?.email!=account.email || savedAccount()?.folderId!=account.folderId) return
+        preferences.edit().putString("displayName",account.displayName).putString("photoUrl",account.photoUrl).apply()
     }
 
     override suspend fun signOut() {
@@ -114,7 +119,7 @@ private suspend fun <T> Task<T>.await(): T = suspendCancellableCoroutine { conti
             result.isCanceled -> continuation.cancel()
             result.isSuccessful -> continuation.resume(result.result)
             else -> continuation.resumeWithException(
-                IllegalStateException("Google Play Services no pudo autorizar Drive. Revisa la cuenta y la configuración de la app.", result.exception)
+                IllegalStateException(tr("android_drive_services_failed"), result.exception)
             )
         }
     }

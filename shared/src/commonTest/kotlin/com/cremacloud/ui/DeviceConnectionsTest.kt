@@ -79,6 +79,21 @@ class DeviceConnectionsTest {
         assertEquals(userTrack, workspaceSelectedTrack(defaults.copy(track = userTrack)))
     }
 
+    @Test fun systemTrackHidingAndNavigationNeverDeletesOrReplacesUserMusic() {
+        val initial = WorkspaceSoundPrefs()
+        val tracks = workspaceMusicTracks(initial)
+        assertEquals(14, tracks.size)
+        assertEquals(14, tracks.map { it.location }.distinct().size)
+        assertEquals("Lobby Time", workspaceStepTrack(initial, -1)?.name)
+        assertEquals("Morning Pour", workspaceStepTrack(initial, 1)?.name)
+        val hidden = initial.copy(hiddenSystemTracks = tracks.map { it.location }.toSet())
+        assertTrue(workspaceMusicTracks(hidden).isEmpty())
+        assertEquals(null, workspaceSelectedTrack(hidden))
+        assertEquals(null, workspaceStepTrack(hidden, 1))
+        val user = WorkspaceMusicTrack("content://example/ambient", "Ambient")
+        assertEquals(user, workspaceSelectedTrack(hidden.copy(track = user, library = listOf(user))))
+    }
+
     @Test fun emulatorListHidesMissingCemuWhenOnlyFractalIsPresent() {
         val absent = EmulatorInventory(WiiUEmulator.CEMU, installed = false, install = null, accessUnavailable = true)
         val installed = EmulatorInventory(WiiUEmulator.FRACTAL, installed = true, install = null)

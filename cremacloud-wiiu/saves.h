@@ -4,6 +4,8 @@ struct CcCacheSweep;
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "cloud_mii.h"
+#include "search_suggestions.h"
 
 enum { SAVE_GRID_COVER=58, SAVE_ICON = 96, SAVE_GAME_LIMIT = 8192, SAVE_PROFILE_LIMIT = 128 };
 typedef struct {
@@ -43,7 +45,8 @@ void saves_warm_edges(size_t first,size_t visible,size_t total);
 const SaveItem *saves_game_by_title(uint64_t id);
 const uint32_t *saves_account_picture(uint32_t id, const char *name);
 /* Exact account avatar, freshly read from ACT or miiimg00.dat; never a guessed image. */
-bool saves_cloud_avatar(uint32_t id,uint8_t rgba[32*32*4]);
+bool saves_cloud_avatar(uint32_t id,CloudMiiRaster *out);
+bool saves_cloud_avatar_for_preview(uint32_t id,CloudMiiRaster *out,const uint8_t *verified_32px);
 bool saves_poll_icons(void);
 bool saves_thumbnails_loading(void);
 bool saves_select_game(size_t index);
@@ -52,15 +55,26 @@ bool saves_poll_loading(void);
 bool saves_loading(void);
 bool saves_background_busy(void);
 size_t saves_profile_count(void);
+uint32_t saves_favorite_account(void);
+bool saves_toggle_favorite_account(uint32_t id);
+bool saves_favorite_profile(size_t *index);
 const SaveItem *saves_profile(size_t index);
 bool saves_read_failed(void);
 
 
+enum { SAVE_LOCATION_ALL,SAVE_LOCATION_MLC,SAVE_LOCATION_USB,SAVE_LOCATION_COUNT };
+enum { SAVE_DATE_ALL,SAVE_DATE_THIS_YEAR,SAVE_DATE_OLDER,SAVE_DATE_UNKNOWN,SAVE_DATE_COUNT };
+unsigned saves_location_filter(void);
+unsigned saves_date_filter(void);
+void saves_cycle_location(const char *query);
+void saves_cycle_date(const char *query);
 void saves_set_filter(const char *query);
 void saves_filter_account(uint32_t id, const char *query);
 void saves_prefetch_accounts(void);
 bool saves_filter_busy(void);
 bool saves_filter_step(void);
+/* Bounded incremental lookup of already loaded titles in the active save scope. */
+bool saves_search_suggestions(const char *draft,CcSearchSuggestions *out);
 
 typedef struct {
     uint64_t title_id;

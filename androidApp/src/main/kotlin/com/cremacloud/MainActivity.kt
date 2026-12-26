@@ -1,5 +1,6 @@
 package com.cremacloud
 
+import com.cremacloud.core.tr
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -27,12 +28,24 @@ class MainActivity : ComponentActivity() {
     private var hasStarted = false
     private var openingPicker = false
     private var skipWelcomeOnStart = false
+    private var themeLightSurface: Boolean? = null
+    private var bottomLightSurface: Boolean? = null
 
     override fun onStart() {
         super.onStart()
         if (hasStarted && !skipWelcomeOnStart) welcomeGeneration.intValue++
         hasStarted = true
         skipWelcomeOnStart = false
+    }
+
+    override fun onResume() {
+        super.onResume()
+        com.cremacloud.core.WorkspaceAudioLifecycle.foregroundChanged(true)
+    }
+
+    override fun onPause() {
+        com.cremacloud.core.WorkspaceAudioLifecycle.foregroundChanged(false)
+        super.onPause()
     }
 
     override fun onStop() {
@@ -76,7 +89,7 @@ class MainActivity : ComponentActivity() {
                 contentResolver.takePersistableUriPermission(chosen, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 val name = contentResolver.query(chosen, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
                     if (it.moveToFirst()) it.getString(0) else null
-                } ?: "Pista elegida"
+                } ?: tr("android_selected_music_track")
                 WorkspaceMusicTrack(chosen.toString(), name)
             }.getOrNull() }
             callback?.invoke(result)
@@ -127,19 +140,35 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             App(welcomeGeneration = welcomeGeneration.intValue, onBottomBarSurface = ::syncBottomSystemBar,
-                launcherIconSettings = { LauncherIconSettings() })
+                launcherIconSettings = { LauncherIconSettings() }, onSystemBarAppearance = ::syncThemeSystemBars)
         }
     }
 
-    @Suppress("DEPRECATION")
-    private fun syncBottomSystemBar(lightSurface: Boolean?) {
-        if (lightSurface == null) {
-            enableEdgeToEdge()
-            return
+    private fun syncThemeSystemBars(lightSurface: Boolean) {
+        if (themeLightSurface != lightSurface) {
+            themeLightSurface = lightSurface
+            applySystemBarAppearance()
         }
+    }
+    private fun syncBottomSystemBar(lightSurface: Boolean?) {
+        bottomLightSurface = lightSurface
+        applySystemBarAppearance()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applySystemBarAppearance() {
+        val systemLight = resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK !=
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val light = themeLightSurface ?: systemLight
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.isAppearanceLightStatusBars = light
+        window.statusBarColor = android.graphics.Color.TRANSPARENT
         if (android.os.Build.VERSION.SDK_INT >= 26) {
             window.navigationBarColor = android.graphics.Color.TRANSPARENT
-            WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightNavigationBars = lightSurface
+            controller.isAppearanceLightNavigationBars = bottomLightSurface ?: light
+        } else {
+            // Before dark navigation icons were available, retain legible white icons.
+            window.navigationBarColor = android.graphics.Color.BLACK
         }
         if (android.os.Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
     }

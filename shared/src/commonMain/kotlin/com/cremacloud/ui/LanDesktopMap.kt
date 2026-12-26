@@ -1,5 +1,7 @@
 package com.cremacloud.ui
 
+import com.cremacloud.core.tr
+
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -54,14 +56,14 @@ internal fun LanDesktopMap(
     val pageIndex = page.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
     val visible = branches.drop(pageIndex * MAP_PAGE).take(MAP_PAGE)
     val points = remember(visible.size) { lanRingPoints(visible.size) }
-    val fraction by animateFloatAsState(if (trip?.second == LinkTrip.OUTBOUND) .92f else .08f, tween(210), label = "Pulso LAN")
+    val fraction by animateFloatAsState(if (trip?.second == LinkTrip.OUTBOUND) .92f else .08f, tween(210), label = tr("ui_pulso_lan_58290737"))
 
     val mapShape = RoundedCornerShape(17.dp)
     val textScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
     BoxWithConstraints(Modifier.fillMaxWidth().height(610.dp + 210.dp * (textScale - 1f))
         .clip(mapShape).background(colors.surfaceContainerLow).border(1.dp, colors.outlineVariant, mapShape)) {
         val cardWidth = (maxWidth * .29f).coerceIn(174.dp, 218.dp)
-        val cardHeight = 222.dp * textScale
+        val cardHeight = 240.dp * textScale
         val radiusX = maxWidth / 2 - (cardWidth / 2 + 7.dp)
         val radiusY = maxHeight / 2 - (cardHeight / 2 + 7.dp)
         val centerX = maxWidth / 2
@@ -99,7 +101,7 @@ internal fun LanDesktopMap(
             contentColor = if (server) colors.onTertiaryContainer else colors.onPrimary) {
             Column(Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(if (server) "Servidor" else "Cliente", style = MaterialTheme.typography.labelSmall)
+                Text(if (server) tr("ui_servidor_07728991") else tr("ui_cliente_c5c7d5ee"), style = MaterialTheme.typography.labelSmall)
                 LanAddressBar(localAddress)
                 DeviceGlyph(type, Modifier.size(28.dp), androidx.compose.material3.LocalContentColor.current)
                 Text(name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
@@ -108,8 +110,8 @@ internal fun LanDesktopMap(
         visible.forEachIndexed { i, branch ->
             key(branch.key) {
                 val point = points[i]
-                val left by animateDpAsState(centerX + radiusX * point.x - cardWidth / 2, tween(210), label = "Nodo LAN X")
-                val top by animateDpAsState(centerY + radiusY * point.y - cardHeight / 2, tween(210), label = "Nodo LAN Y")
+                val left by animateDpAsState(centerX + radiusX * point.x - cardWidth / 2, tween(210), label = tr("ui_nodo_lan_x_8e49d1a2"))
+                val top by animateDpAsState(centerY + radiusY * point.y - cardHeight / 2, tween(210), label = tr("ui_nodo_lan_y_fa204e99"))
                 val phase = trip?.takeIf { it.first == branch.key }?.second ?: LinkTrip.OUTBOUND.takeIf { checks[branch.key]?.running == true }
                 LanCompactNode(
                     branch, checks[branch.key]?.quality ?: LinkQuality.UNKNOWN, phase,
@@ -124,8 +126,8 @@ internal fun LanDesktopMap(
         }
     }
     if (pageCount > 1) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        TextButton(enabled = pageIndex > 0, onClick = { page = pageIndex - 1 }) { Text("Anterior") }
-        Text("${pageIndex + 1} de $pageCount", style = MaterialTheme.typography.labelMedium)
-        TextButton(enabled = pageIndex + 1 < pageCount, onClick = { page = pageIndex + 1 }) { Text("Siguiente") }
+        TextButton(enabled = pageIndex > 0, onClick = { page = pageIndex - 1 }) { Text(tr("ui_anterior_d97f1097")) }
+        Text(tr("ui_de_8188d873", pageIndex + 1, pageCount), style = MaterialTheme.typography.labelMedium)
+        TextButton(enabled = pageIndex + 1 < pageCount, onClick = { page = pageIndex + 1 }) { Text(tr("ui_siguiente_c4d83a3b")) }
     }
 }

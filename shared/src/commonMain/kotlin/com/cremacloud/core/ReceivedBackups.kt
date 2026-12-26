@@ -2,7 +2,16 @@ package com.cremacloud.core
 
 internal const val LAN_SAVE_TREE_MIME = "application/vnd.cremacloud.save-tree"
 
-internal data class BackupProfile(val id: String, val name: String)
+/** Existing on-disk profile labels are canonical; present known fallback aliases in the UI language. */
+internal fun displayProfileName(id: String, name: String): String = when {
+    id == "common" -> tr("core_profile_shared_data")
+    name == "Perfil $id" -> tr("core_profile_fallback_id", id)
+    else -> name
+}
+
+internal data class BackupProfile(val id: String, val name: String) {
+    val displayName: String get() = displayProfileName(id, name)
+}
 internal data class BackupGame(val id: String, val name: String, val profiles: List<BackupProfile>)
 internal data class ReceivedBackup(
     val id: String, val name: String, val source: String, val transport: String,

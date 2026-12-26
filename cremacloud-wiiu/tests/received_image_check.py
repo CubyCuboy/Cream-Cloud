@@ -33,7 +33,11 @@ code=r"""
 #include "third_party/stb_image.h"
 enum { WIDTH=854,HEIGHT=480 };
 typedef struct { int x,y,w,h; } Rect;
+#include "material_clip.h"
+static CcContentClip content_clip;
+#define CC_SC_CONTENT_CLIP 1
 typedef struct {int k;}UiView;
+void audio_scroll_step(bool horizontal,int direction){(void)horizontal;(void)direction;}
 #include "scroll_viewport.inc"
 static int sc_scope(const UiView *v){return v->k;}
 static int sc_context(const UiView *v){return v->k;}
@@ -43,7 +47,7 @@ static uint32_t pixels[1920*1080];
 static uint8_t *capture;
 """ + take(ui,"static void horizontal(int x, int y, int width, uint32_t color)\n{","static uint32_t icon_mix(") + r"""
 static bool has_preview(const char *path){return !!path;}
-""" + take(media,"static void decode_image(","static void thumbnail_music_art(") + scale + r"""
+""" + take(media,"static void decode_image(","static bool thumbnail_album_picture(") + scale + r"""
 int main(void){
     const Rect well={44,126,766,254};
     unsigned w=0,h=0;
@@ -67,6 +71,17 @@ int main(void){
     for(int y=0;y<HEIGHT;++y)for(int x=0;x<WIDTH;++x)
         assert(canvas[y*WIDTH+x]==(sc_point(x,y)?0xABCDEFFF:0xDEADBEEF));
     for(int i=0;i<16;++i)assert(storage[i]==0xDEADBEEF && storage[16+WIDTH*HEIGHT+i]==0xDEADBEEF);
+    /* The picker uses a rounded inner mask in addition to sc_clip. A
+       partly visible raster must never cover the material bezel. */
+    for(unsigned i=0;i<sizeof(storage)/sizeof(storage[0]);++i)storage[i]=0xDEADBEEF;
+    const unsigned scope=cc_content_begin(&content_clip,cc_content_mask(rail,12,3,1,false));
+    gallery_picture(well,pixels,w,h);
+    for(int y=0;y<HEIGHT;++y)for(int x=0;x<WIDTH;++x)
+        assert(canvas[y*WIDTH+x]==(sc_point(x,y)?0xABCDEFFF:0xDEADBEEF));
+    assert(canvas[(rail.y+rail.h/2)*WIDTH+rail.x+rail.w/2]==0xABCDEFFF);
+    assert(canvas[rail.y*WIDTH+rail.x]==0xDEADBEEF);
+    for(int i=0;i<16;++i)assert(storage[i]==0xDEADBEEF && storage[16+WIDTH*HEIGHT+i]==0xDEADBEEF);
+    cc_content_end(&content_clip,scope);
     sc_close();
     decode_image("large.png",pixels,1920,1080,&w,&h);
     assert(w==0 && h==0);

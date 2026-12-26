@@ -1,5 +1,7 @@
 package com.cremacloud.ui
 
+import com.cremacloud.core.tr
+
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -47,12 +49,16 @@ internal data class LanBranch(
     val key: String, val name: String, val type: DeviceType, val endpoint: String?,
     val displayAddress: String? = endpoint, val discovered: DiscoveredServer? = null,
     val incomingPeer: VerifiedPeer? = null,
-    val sharedProbe: com.cremacloud.core.DockProbeStatus? = incomingPeer?.dockProbe
+    val sharedProbe: com.cremacloud.core.DockProbeStatus? = incomingPeer?.dockProbe,
+    val liveLatencyMs:Long?=incomingPeer?.liveLatencyMs,
+    val verifiedSince:String?=incomingPeer?.verifiedAt,val recentOperations:List<com.cremacloud.testtransfer.PeerRecentTransfer> = emptyList()
 ) {
     val probeTarget: String? get() = endpoint ?: incomingPeer?.peerIp
 }
-enum class LinkQuality(val label: String) {
-    UNKNOWN("Sin datos"), STABLE("Estable"), WEAK("Débil o intermitente"), FAILED("Sin respuesta")
+enum class LinkQuality(private val labelKey: String) {
+    UNKNOWN("ui_sin_datos_0601295f"), STABLE("ui_estable_e9c0f487"), WEAK("ui_debil_o_intermitente_8106ab10"), FAILED("ui_sin_respuesta_a54b21ac");
+
+    val label: String get() = tr(labelKey)
 }
 internal enum class LinkTrip { OUTBOUND, RETURNING }
 
@@ -72,7 +78,7 @@ internal fun lanBranches(client: ClientUiState, peers: List<VerifiedPeer>, liste
     val remoteName = client.verifiedServerLabel?.takeIf { it.isNotBlank() }
     val outbound = if (endpoint != null && remoteType != null && remoteName != null)
         LanBranch("out:$endpoint:$remoteName:$remoteType", remoteName, remoteType, endpoint,
-            sharedProbe = client.dockProbe ?: peers.firstOrNull { it.isReady &&
+            liveLatencyMs=client.liveLatencyMs, verifiedSince=client.verifiedSince,recentOperations=client.peerRecentActivity, sharedProbe = client.dockProbe ?: peers.firstOrNull { it.isReady &&
                 !isUsbConnectionTarget(it.peerIp) && it.peerDeviceType == remoteType &&
                 it.peerDeviceType.displayName(it.peerName) == remoteName &&
                 endpointHost(it.peerIp) == endpointHost(endpoint) }?.dockProbe) else null
@@ -144,7 +150,7 @@ internal fun LanTopology(
     checks: Map<String, LanCheck>,
     onProbe: (List<LanBranch>) -> Unit,
     cancelProbes: () -> Unit,
-    heading: String = "Estado de conexión LAN",
+    heading: String = tr("ui_estado_de_conexion_lan_d86550b4"),
     onTransfer: (() -> Unit)? = null,
     status: String? = null,
     connecting: Boolean = false,
@@ -167,9 +173,9 @@ internal fun LanTopology(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("CONEXIÓN LAN", style = MaterialTheme.typography.labelSmall)
+        Text(tr("ui_conexion_lan_9da4f660"), style = MaterialTheme.typography.labelSmall)
         Text(heading, style = MaterialTheme.typography.titleMedium)
-        Text("${branches.count { it.discovered == null }} equipos vinculados · ${testable.size} para probar",
+        Text(tr("ui_equipos_vinculados_para_probar_773702d3", branches.count { it.discovered == null }, testable.size),
             style = MaterialTheme.typography.bodySmall)
         if (connecting) LinearProgressIndicator(Modifier.fillMaxWidth())
         status?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
@@ -192,13 +198,13 @@ internal fun LanTopology(
                 enabled = testable.isNotEmpty() && !running,
                 onClick = {
                     selectedKeys = if (selected.size == testable.size) emptySet() else testable.map { it.key }.toSet()
-                }, label = { Text("Seleccionar todos") })
+                }, label = { Text(tr("ui_seleccionar_todos_bffbf611")) })
             TextButton(enabled = !running && selected.isNotEmpty(), onClick = { run(selected) }) {
-                Text("Probar seleccionados")
+                Text(tr("ui_probar_seleccionados_24bf8868"))
             }
-            Button(enabled = !running && testable.isNotEmpty(), onClick = { run(testable) }) { Text("Probar todos") }
-            if (running) TextButton(onClick = cancelProbes) { Text("Cancelar prueba") }
-            if (onTransfer != null && branches.isNotEmpty()) TextButton(onClick = onTransfer) { Text("Transferencias") }
+            Button(enabled = !running && testable.isNotEmpty(), onClick = { run(testable) }) { Text(tr("ui_probar_todos_17db729b")) }
+            if (running) TextButton(onClick = cancelProbes) { Text(tr("ui_cancelar_prueba_2fbb0db3")) }
+            if (onTransfer != null && branches.isNotEmpty()) TextButton(onClick = onTransfer) { Text(tr("ui_transferencias_89c62623")) }
         }
     }
 }
@@ -220,7 +226,7 @@ private fun LanCompactMap(
     var hub by remember { mutableStateOf<Rect?>(null) }
     val activeProgress by animateFloatAsState(
         targetValue = if (trip?.second == LinkTrip.OUTBOUND) 1f else 0f,
-        animationSpec = tween(150), label = "Pulso LAN"
+        animationSpec = tween(150), label = tr("ui_pulso_lan_58290737")
     )
     LaunchedEffect(branches) { tiles.keys.retainAll(branches.map { it.key }.toSet()) }
     val shape = RoundedCornerShape(16.dp)
@@ -307,13 +313,13 @@ private fun LanCompactMap(
                 contentColor = if (server) scheme.onTertiaryContainer else scheme.onPrimary) {
                 Column(Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text(if (server) "Servidor" else "Cliente", style = MaterialTheme.typography.labelSmall)
+                    Text(if (server) tr("ui_servidor_07728991") else tr("ui_cliente_c5c7d5ee"), style = MaterialTheme.typography.labelSmall)
                     LanAddressBar(localAddress)
                     DeviceGlyph(type, Modifier.size(25.dp), LocalContentColor.current)
                     Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 2)
                 }
             }
-            if (branches.isEmpty()) Text("No hay dispositivos conectados", style = MaterialTheme.typography.bodySmall)
+            if (branches.isEmpty()) Text(tr("ui_no_hay_dispositivos_conectados_aac068eb"), style = MaterialTheme.typography.bodySmall)
             branches.chunked(columns).forEach { group ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterHorizontally)) {
                     group.forEach { branch ->
@@ -349,23 +355,23 @@ internal fun LanAddressBar(address: String?) {
     val clipboard = LocalClipboardManager.current
     val scheme = MaterialTheme.colorScheme
     if (address.isNullOrBlank()) {
-        Text("IP no disponible", style = MaterialTheme.typography.labelSmall)
+        Text(tr("ui_ip_no_disponible_17e92f3f"), style = MaterialTheme.typography.labelSmall)
         return
     }
     Surface(shape = RoundedCornerShape(7.dp), color = scheme.surfaceContainerHigh, contentColor = scheme.onSurface) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             IconButton(
                 onClick = { revealed = !revealed },
-                modifier = Modifier.size(38.dp).semantics { contentDescription = if (revealed) "Ocultar IP" else "Mostrar IP" }
+                modifier = Modifier.size(38.dp).semantics { contentDescription = if (revealed) tr("ui_ocultar_ip_21fa483b") else tr("ui_mostrar_ip_1d031b7e") }
             ) {
                 LanEyeGlyph(revealed, scheme.onSurface, Modifier.size(18.dp))
             }
-            Text(if (revealed) address else "IP oculta", modifier = Modifier.weight(1f, fill = false)
+            Text(if (revealed) address else tr("ui_ip_oculta_c476b4d2"), modifier = Modifier.weight(1f, fill = false)
                 .padding(end = if (revealed) 0.dp else 6.dp), style = MaterialTheme.typography.labelSmall, maxLines = 2,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             if (revealed) IconButton(
                 onClick = { clipboard.setText(AnnotatedString(address)) },
-                modifier = Modifier.size(38.dp).semantics { contentDescription = "Copiar IP" }
+                modifier = Modifier.size(38.dp).semantics { contentDescription = tr("ui_copiar_ip_f7594419") }
             ) {
                 InteriorGlyph(InteriorIcon.COPIAR, Modifier.size(17.dp), scheme.onSurface)
             }
@@ -400,12 +406,13 @@ internal fun LanCompactNode(
     val scheme = MaterialTheme.colorScheme
     var entered by remember(branch.key) { mutableStateOf(false) }
     LaunchedEffect(branch.key) { entered = true }
-    val reveal by animateFloatAsState(if (entered) 1f else 0f, tween(190), label = "Equipo LAN")
+    val reduce=LocalReducedMotion.current
+    val reveal by animateFloatAsState(if (entered||reduce) 1f else 0f, tween(if(reduce)0 else 190), label = tr("ui_equipo_lan_9f1ddf27"))
     val server = branch.key.startsWith("out:")
     val label = when (phase) {
-        LinkTrip.OUTBOUND -> "Consultando"
-        LinkTrip.RETURNING -> "Respuesta recibida"
-        null -> if (branch.discovered != null) "Disponible" else reading?.label ?: "Sin medir"
+        LinkTrip.OUTBOUND -> tr("ui_consultando_91b0cbe1")
+        LinkTrip.RETURNING -> tr("ui_respuesta_recibida_ad06351d")
+        null -> if (branch.discovered != null) tr("ui_disponible_264396ec") else reading?.label ?: tr("ui_sin_medir_4c58d8f9")
     }
     val tone = when (quality) {
         LinkQuality.STABLE -> Color(0xFF28734C)
@@ -419,7 +426,7 @@ internal fun LanCompactNode(
         else -> scheme.surface
     }
     val deviceInk = notchReadableInk(background)
-    val shape = RoundedCornerShape(13.dp)
+    val shape = materialShape(RoundedCornerShape(13.dp))
     Surface(modifier.graphicsLayer { alpha = reveal; translationY = (1f - reveal) * 5.dp.toPx() }.clip(shape).then(
         if (onSelect == null) Modifier else Modifier.workspaceClickable(role = Role.Checkbox, onClick = onSelect)
             .semantics { this.selected = selected }
@@ -433,7 +440,7 @@ internal fun LanCompactNode(
                     style = MaterialTheme.typography.labelSmall)
                 if (branch.discovered == null) LanQualityBars(quality, tone)
                 if (onDisconnect != null) TextButton(onClick = onDisconnect, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                    Text("×", modifier = Modifier.semantics { contentDescription = "Desvincular ${branch.name}" })
+                    Text("×", modifier = Modifier.semantics { contentDescription = tr("ui_desvincular_2da94e06", branch.name) })
                 }
             }
             LanAddressBar(branch.displayAddress)
@@ -443,10 +450,11 @@ internal fun LanCompactNode(
             }
             Text(branch.name, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.titleSmall)
-            if (server) Text("Servidor", style = MaterialTheme.typography.labelSmall)
-            if (onProbe != null) TextButton(enabled = canProbe, onClick = onProbe, modifier = Modifier.fillMaxWidth()) { Text("Probar") }
+            if (server) Text(tr("ui_servidor_07728991"), style = MaterialTheme.typography.labelSmall)
+            branch.verifiedSince?.let{ stamp -> ConnectionAge(stamp)?.let{ Text(it,style=MaterialTheme.typography.labelSmall,maxLines=1) } }
+            if (onProbe != null) TextButton(enabled = canProbe, onClick = onProbe, modifier = Modifier.fillMaxWidth()) { Text(tr("ui_probar_121b1ea9")) }
             if (onConnect != null) branch.discovered?.let { found ->
-                TextButton(enabled = !connecting, onClick = { onConnect(found) }) { Text("Conectar") }
+                TextButton(enabled = !connecting, onClick = { onConnect(found) }) { Text(tr("ui_conectar_7765ef2d")) }
             }
         }
     }
@@ -461,7 +469,7 @@ private fun LanQualityBars(quality: LinkQuality, tone: Color) {
         LinkQuality.FAILED, LinkQuality.UNKNOWN -> 0
     }
     Canvas(Modifier.size(22.dp, 13.dp).semantics {
-        contentDescription = "Calidad del enlace: " + quality.label
+        contentDescription = tr("ui_calidad_del_enlace_af284f9a") + quality.label
     }) {
         val segment = size.width / 6.5f
         for (i in 0 until 4) {

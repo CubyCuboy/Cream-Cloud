@@ -1,5 +1,7 @@
 package com.cremacloud.ui
 
+import com.cremacloud.core.tr
+
 import com.cremacloud.core.WorkspaceCue
 
 import androidx.compose.animation.AnimatedContent
@@ -83,6 +85,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cremacloud.core.GameTitle
 import com.cremacloud.core.PlatformBackHandler
+import com.cremacloud.testtransfer.ControlledTransfer
+import com.cremacloud.testtransfer.TransferControlAction
+import androidx.compose.runtime.key
 
 internal enum class NotchConnectionState { IDLE, WAITING, CONNECTED, LOST, CLOUD }
 
@@ -93,6 +98,7 @@ internal data class NotchConnection(
 )
 
 internal data class DockCoverActivity(val title: GameTitle, val progress: Float?)
+private data class DockRotation(val first: String, val second: String, val controlledId: String? = null)
 
 internal data class DockTransferActivity(
     val name: String, val origin: String, val destination: String, val link: String, val status: String,
@@ -103,9 +109,10 @@ internal data class DockDevice(
     val address: String, val name: String, val usb: Boolean, val active: Boolean,
     val wifi: Boolean = false, val signalBars: Int? = null,
     val type: com.cremacloud.core.DeviceType? = null, val testable: Boolean = false,
-    val lastTest: DockDeviceTestResult? = null, val remoteTesting: Boolean = false, val disconnected: Boolean = false, val sharedLan: Boolean = false
+    val lastTest: DockDeviceTestResult? = null, val remoteTesting: Boolean = false, val disconnected: Boolean = false, val sharedLan: Boolean = false,
+    val verifiedSince:String?=null,val liveLatencyMs:Long?=null,val recentOperations:List<com.cremacloud.testtransfer.PeerRecentTransfer> = emptyList()
 ) {
-    val transport get() = if (usb) "USB" else if (wifi) "Wi-Fi" else "LAN"
+    val transport get() = if (usb) "USB" else if (wifi) tr("ui_wi_fi_780ff71c") else "LAN"
     val signalLabel get() = signalBars?.coerceIn(0, 4)?.let { "$it/4" }
 }
 
@@ -116,10 +123,12 @@ internal fun dockDeviceCapacity(widthDp: Int, count: Int): Int {
 }
 
 internal enum class DockIcon { SIGNAL, TRANSFER, BELL, CHEVRON }
-internal enum class DockTab(val label: String, val icon: DockIcon) {
-    DOWNLOADS("Descargas", DockIcon.TRANSFER),
-    UPLOADS("Envíos", DockIcon.TRANSFER),
-    DEVICES("Equipos", DockIcon.SIGNAL)
+internal enum class DockTab(private val labelKey: String, val icon: DockIcon) {
+    DOWNLOADS("ui_descargas_fc3ae14d", DockIcon.TRANSFER),
+    UPLOADS("ui_envios_7b22336d", DockIcon.TRANSFER),
+    DEVICES("ui_equipos_6cdcea47", DockIcon.SIGNAL);
+
+    val label: String get() = tr(labelKey)
 }
 
 internal fun activeDockTabs(downloads: Int, uploads: Int, devices: Int): List<DockTab> = buildList {
@@ -182,10 +191,13 @@ internal fun AppNotch(
     localDeviceType: com.cremacloud.core.DeviceType? = null,
     onCloseDevice: ((DockDevice) -> Unit)? = null,
     onCancelLanProbe: (() -> Unit)? = null,
-    onTestDevice: suspend (DockDevice) -> DockDeviceTestResult = { DockDeviceTestResult.Unavailable }
+    onTestDevice: suspend (DockDevice) -> DockDeviceTestResult = { DockDeviceTestResult.Unavailable },
+    controlledTransfers: List<ControlledTransfer> = emptyList(),
+    onTransferControl: (String, TransferControlAction) -> Unit = { _, _ -> }
 ) {
     val scheme = MaterialTheme.colorScheme
     val deviceTests = rememberDockDeviceTests(devices, simulatedDeviceTests, onTestDevice)
+    val reduce=LocalReducedMotion.current
     fun focus(option: NotchLesson): Modifier =
         if (lesson == option) Modifier.border(2.dp, scheme.primary, RoundedCornerShape(12.dp)) else Modifier
     if (!preferences.visible) {
@@ -210,20 +222,33 @@ internal fun AppNotch(
     val container by animateColorAsState(background, tween(250), label = "notchContainer")
     val ink = if (dockTabs) notchReadableInk(container) else statusForeground
     val shape = RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 22.dp)
-    val fileDownloadCount = listOfNotNull(localDownload, driveDownload).size + previewDownloads.size
+    // The scheduler is authoritative. Legacy meters only cover transfers not
+    // represented by an active scheduler row; queued same-name work never hides a live meter.
+    val legacyDownload = localDownload?.takeUnless { name ->
+        controlledMatchesLegacy(controlledTransfers,name,true,localDownloadActivity?.link ?: "LAN")
+    }
     val upload = driveUpload
-    val localUpload = localUploadActivity
+    val localUpload = localUploadActivity?.takeUnless {
+        controlledMatchesLegacy(controlledTransfers,it.name,false,it.link)
+    }
+    val managedDownloads=controlledTransfers.count { it.download }
+    val managedUploads=controlledTransfers.count { !it.download }
+    val fileDownloadCount = listOfNotNull(legacyDownload, driveDownload).size + previewDownloads.size + managedDownloads
     val rotating = buildList {
-        previewDownloads.forEach { add("Descarga" to it.name) }
-        previewUploads.forEach { add("Envío" to it.name) }
-        upload?.let { add("Envío" to it.name) }
-        localUpload?.let { add("Envío local" to it.name) }
-        localDownload?.let { add("Recepción LAN" to it) }
-        driveDownload?.let { add("Descarga de Drive" to it) }
-        mobileCoverActivity.orEmpty().forEach { add("Carátulas" to it.title.name) }
+        controlledTransfers.forEach { transfer ->
+            add(DockRotation(if (transfer.download) tr("ui_descarga_4ccdf5f0") else tr("ui_envio_3bc2689c"),
+                transfer.name,transfer.id))
+        }
+        previewDownloads.forEach { add(DockRotation(tr("ui_descarga_4ccdf5f0"),it.name)) }
+        previewUploads.forEach { add(DockRotation(tr("ui_envio_3bc2689c"),it.name)) }
+        upload?.let { add(DockRotation(tr("ui_envio_3bc2689c"),it.name)) }
+        localUpload?.let { add(DockRotation(tr("ui_envio_local_ca9799b5"),it.name)) }
+        legacyDownload?.let { add(DockRotation(tr("ui_recepcion_lan_6e2c5ce0"),it)) }
+        driveDownload?.let { add(DockRotation(tr("ui_descarga_de_drive_e14a9baf"),it)) }
+        mobileCoverActivity.orEmpty().forEach { add(DockRotation(tr("ui_caratulas_b5f86887"),it.title.name)) }
     }.distinct()
     var rotationIndex by remember(rotating) { mutableStateOf(0) }
-    var pinnedActivity by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var pinnedActivity by remember { mutableStateOf<DockRotation?>(null) }
     val pinned = pinnedActivity?.takeIf { it in rotating }
     val activityVisible = preferences.shows(NotchIndicator.ACTIVITY)
     val current = (pinned ?: rotating.getOrNull(rotationIndex)).takeIf { activityVisible }
@@ -235,17 +260,21 @@ internal fun AppNotch(
             }
         }
     }
-    val currentProgress = when (current?.first) {
-        "Descarga" -> previewDownloads.firstOrNull { it.name == current.second }?.sample?.fraction
-        "Envío" -> previewUploads.firstOrNull { it.name == current.second }?.sample?.fraction ?: upload?.sample?.fraction
-        "Envío local" -> localUpload?.sample?.fraction
-        "Recepción LAN" -> localDownloadActivity?.sample?.fraction
-        "Descarga de Drive" -> driveDownloadSample?.fraction
-        "Carátulas" -> mobileCoverActivity.orEmpty().firstOrNull { it.title.name == current.second }?.progress
+    val currentProgress = if(current?.controlledId != null)
+        controlledTransfers.firstOrNull { it.id == current.controlledId }?.sample?.fraction
+    else when (current?.first) {
+        tr("ui_descarga_4ccdf5f0") -> previewDownloads.firstOrNull { it.name == current.second }?.sample?.fraction
+        tr("ui_envio_3bc2689c") -> previewUploads.firstOrNull { it.name == current.second }?.sample?.fraction ?: upload?.sample?.fraction
+        tr("ui_envio_local_ca9799b5") -> localUpload?.sample?.fraction
+        tr("ui_recepcion_lan_6e2c5ce0") -> localDownloadActivity?.sample?.fraction
+        tr("ui_descarga_de_drive_e14a9baf") -> driveDownloadSample?.fraction
+        tr("ui_caratulas_b5f86887") -> mobileCoverActivity.orEmpty().firstOrNull { it.title.name == current.second }?.progress
         else -> null
     }
-    val total = (mobileCoverActivity?.size ?: coverDownloadCount) + fileDownloadCount + previewUploads.size + (if (upload != null) 1 else 0) + if (localUpload != null) 1 else 0
-    val uploadsShown = if (preferences.shows(NotchIndicator.UPLOAD)) listOfNotNull(upload, localUpload).size + previewUploads.size else 0
+    val total = (mobileCoverActivity?.size ?: coverDownloadCount) + fileDownloadCount + previewUploads.size +
+        listOfNotNull(upload,localUpload).size + managedUploads
+    val uploadsShown = if (preferences.shows(NotchIndicator.UPLOAD))
+        listOfNotNull(upload, localUpload).size + previewUploads.size + managedUploads else 0
     val downloadsShown = if (preferences.shows(NotchIndicator.DOWNLOAD))
         fileDownloadCount + (mobileCoverActivity?.size ?: coverDownloadCount) else 0
     val visibleDevices = remember(devices, preferences.hidden) {
@@ -303,7 +332,7 @@ internal fun AppNotch(
     if (dockTabs) PlatformBackHandler(enabled = expanded && preferences.expandable) { stage = NotchStage.CLOSED }
 
     GlassSurface(
-        modifier = Modifier.fillMaxWidth().shadow(7.dp, shape, clip = false),
+        modifier = Modifier.fillMaxWidth(),
         shape = shape,
         containerColor = container,
         borderColor = scheme.outlineVariant,
@@ -346,7 +375,7 @@ internal fun AppNotch(
                                             val device = group.first()
                                             AnimatedContent(named[index], transitionSpec = {
                                                 fadeIn(tween(155)) togetherWith fadeOut(tween(105))
-                                            }, label = "Tamaño de indicador") { showName ->
+                                            }, label = tr("ui_tamano_de_indicador_f54372bf")) { showName ->
                                                 if (showName) Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                                     group.forEach { NotchNamedDevice(it, ink) }
                                                 } else NotchLinkPill(device.usb, group.size, ink, wifi = device.wifi,
@@ -379,7 +408,7 @@ internal fun AppNotch(
                             if (preferences.expandable) IconButton(
                                 cue = null,
                                 modifier = focus(NotchLesson.EXPAND).size(48.dp).semantics {
-                                    contentDescription = if (expanded) "Plegar actividad" else "Desplegar actividad"
+                                    contentDescription = if (expanded) tr("ui_plegar_actividad_db7ef93e") else tr("ui_desplegar_actividad_14dd13da")
                                 },
                                 onClick = {
                                     stage = if (expanded) NotchStage.CLOSED else NotchStage.OPEN
@@ -410,7 +439,7 @@ internal fun AppNotch(
                         if (preferences.expandable) Box(Modifier.fillMaxWidth().height(12.dp), contentAlignment = Alignment.Center) {
                             if (visibleDevices.any { it.remoteTesting || it.address == deviceTests.active }) {
                                 LinearProgressIndicator(Modifier.size(width = 48.dp, height = 3.dp).semantics {
-                                    contentDescription = "Prueba de conexión en curso"
+                                    contentDescription = tr("ui_prueba_de_conexion_en_5d1b8e76")
                                 }, color = ink, trackColor = ink.copy(alpha = .23f))
                             } else Box(Modifier.size(width = 36.dp, height = 4.dp).background(ink.copy(alpha = .5f), CircleShape))
                         }
@@ -418,19 +447,15 @@ internal fun AppNotch(
                 }
                 AnimatedVisibility(
                     visible = expanded,
-                    enter = expandVertically(tween(245), expandFrom = Alignment.Top) + fadeIn(tween(190)),
-                    exit = shrinkVertically(tween(205), shrinkTowards = Alignment.Top) + fadeOut(tween(150))
+                    enter = expandVertically(tween(if(reduce)0 else 200), expandFrom = Alignment.Top) + fadeIn(tween(if(reduce)0 else 155)),
+                    exit = shrinkVertically(tween(if(reduce)0 else 170), shrinkTowards = Alignment.Top) + fadeOut(tween(if(reduce)0 else 125))
                 ) {
                     Column(Modifier.fillMaxWidth()) {
                         if (dockTabs && availableTabs.isEmpty()) {
-                            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 20.dp),
-                                contentAlignment = Alignment.Center) {
-                                Text("Sin actividad por ahora", color = ink,
-                                    style = MaterialTheme.typography.bodyMedium)
-                            }
+                            WorkspaceEmptyState(tr("ui_sin_actividad_por_ahora_97d55303"),tr("notch_idle_detail"),InteriorIcon.TRANSFERENCIAS,Modifier.fillMaxWidth().height(124.dp))
                         }
                         if (dockTabs && availableTabs.isNotEmpty()) {
-                            Text("Actividad del notch", color = ink,
+                            Text(tr("ui_actividad_del_notch_ff9c4578"), color = ink,
                                 style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(start = 10.dp, top = 8.dp))
                             Row(
@@ -457,7 +482,7 @@ internal fun AppNotch(
                                 val sign = if (targetState.ordinal >= initialState.ordinal) 1 else -1
                                 (slideInHorizontally(tween(190)) { it / 4 * sign } + fadeIn(tween(140))) togetherWith
                                     (slideOutHorizontally(tween(160)) { -it / 5 * sign } + fadeOut(tween(100)))
-                            }, label = "Pestaña del notch") { shownTab ->
+                            }, label = tr("ui_pestana_del_notch_e258d236")) { shownTab ->
                         val scroll = rememberScrollState()
                         BoxWithConstraints(Modifier.fillMaxWidth()) {
                             val limit = (maxHeight - 50.dp).coerceIn(0.dp, if (detailMode) 420.dp else if (shownTab == DockTab.DEVICES) 292.dp else 240.dp)
@@ -465,14 +490,15 @@ internal fun AppNotch(
                                 .heightIn(max = limit).verticalScroll(scroll)) {
                                 if (!dockTabs || shownTab != DockTab.DEVICES) {
                                     if (!dockTabs) HorizontalDivider()
-                                    DockTransfers(upload, localUpload, localDownload, driveDownload, localDownloadActivity, driveDownloadSample, detailMode,
+                                    DockTransfers(upload, localUpload, legacyDownload, driveDownload, localDownloadActivity, driveDownloadSample, detailMode,
                                         hasCoverDownloads = shownTab != DockTab.UPLOADS && (mobileCoverActivity?.isNotEmpty() ?: (coverDownloadCount > 0)),
                                         direction = shownTab.takeIf { dockTabs },
                                         previewDownloads = previewDownloads, previewUploads = previewUploads,
+                                        controlledTransfers = controlledTransfers, onTransferControl = onTransferControl,
                                         onFiles = { stage = NotchStage.CLOSED; onOpenFiles() },
                                         onDrive = { stage = NotchStage.CLOSED; onOpenDrive() })
                                     if (shownTab != DockTab.UPLOADS && (mobileCoverActivity?.isNotEmpty() ?: (coverDownloadCount > 0))) DropdownMenuItem(
-                                        text = { Text("Carátulas · ${mobileCoverActivity?.size ?: coverDownloadCount}", color = ink) },
+                                        text = { Text(tr("ui_caratulas_d211357c", mobileCoverActivity?.size ?: coverDownloadCount), color = ink) },
                                         onClick = {
                                             stage = NotchStage.CLOSED
                                             onOpenCovers()
@@ -520,13 +546,13 @@ internal fun AppNotch(
                                             onClick = { stage = NotchStage.CLOSED; onOpenConnection() }
                                         )
                                         DropdownMenuItem(
-                                            text = { Text(if (driveLinked) "Google Drive vinculado" else "Google Drive", color = ink) },
+                                            text = { Text(if (driveLinked) tr("ui_google_drive_vinculado_213d5517") else tr("ui_google_drive_07c2964c"), color = ink) },
                                             onClick = { stage = NotchStage.CLOSED; onOpenDrive() }
                                         )
                                     }
                                     if (onResumeConnection != null) {
                                         DropdownMenuItem(
-                                            text = { Text(if (retrying) "Reconectando…" else "Retomar conexión", color = ink) },
+                                            text = { Text(if (retrying) tr("ui_reconectando_540671d0") else tr("ui_retomar_conexion_9fbadf3c"), color = ink) },
                                             enabled = !retrying,
                                             onClick = {
                                                 stage = NotchStage.CLOSED
@@ -539,32 +565,29 @@ internal fun AppNotch(
                             }
                         }
                         }
-                        if (expanded && (closeLan != null || closeUsb != null)) {
+                        if (expanded && (closeLan != null || closeUsb != null || (dockTabs&&detailAvailable))) {
                             HorizontalDivider(color = ink.copy(alpha = .16f), modifier = Modifier.padding(horizontal = 12.dp))
                             FlowRow(Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
                                 closeLan?.let { close ->
                                     FeedbackMaterialTextButton(onClick = close,
                                         colors = androidx.compose.material3.ButtonDefaults.textButtonColors(contentColor = ink)) {
-                                        Text("Cerrar todas las conexiones LAN", style = MaterialTheme.typography.labelMedium)
+                                        Text(tr("notch_close_lan"), style = MaterialTheme.typography.labelMedium)
                                     }
                                 }
                                 closeUsb?.let { close ->
                                     FeedbackMaterialTextButton(onClick = close,
                                         colors = androidx.compose.material3.ButtonDefaults.textButtonColors(contentColor = ink)) {
-                                        Text("Cerrar todos los túneles USB", style = MaterialTheme.typography.labelMedium)
+                                        Text(tr("ui_cerrar_todos_los_tuneles_468b0b1d"), style = MaterialTheme.typography.labelMedium)
                                     }
                                 }
-                            }
-                        }
-                        if (dockTabs && detailAvailable) {
-                            FeedbackMaterialTextButton(
+                                if(dockTabs&&detailAvailable) FeedbackMaterialTextButton(
                                 colors = androidx.compose.material3.ButtonDefaults.textButtonColors(contentColor = ink),
                                 onClick = {
                                     stage = if (detailMode) NotchStage.OPEN else NotchStage.DETAILS
                                     onLessonAction(NotchLesson.EXPAND)
                                 },
-                                modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = 4.dp)
+                                modifier = Modifier.padding(vertical = 4.dp)
                                     .drawBehind {
                                         drawRoundRect(ink.copy(alpha = .72f), cornerRadius = CornerRadius(12.dp.toPx()),
                                             style = Stroke(width = 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(2.dp.toPx(), 3.dp.toPx()))))
@@ -572,8 +595,9 @@ internal fun AppNotch(
                             ) {
                                 InteriorGlyph(InteriorIcon.EXPANDIR, Modifier.size(14.dp).rotate(if (detailMode) 180f else 0f), ink)
                                 androidx.compose.foundation.layout.Spacer(Modifier.size(5.dp))
-                                Text(if (detailMode) "Ver menos detalles" else "Ver más detalles",
+                                Text(if (detailMode) tr("ui_ver_menos_detalles_f07f3a87") else tr("ui_ver_mas_detalles_7682a9f6"),
                                     style = MaterialTheme.typography.labelMedium)
+                                }
                             }
                         }
                     }
@@ -589,7 +613,7 @@ internal fun AppNotch(
                                 .clip(shape)
                                 .combinedClickable(
                                     role = Role.Button,
-                                    onClickLabel = if (connection.state == NotchConnectionState.IDLE) "Elegir conexión" else "Abrir conexión",
+                                    onClickLabel = if (connection.state == NotchConnectionState.IDLE) tr("ui_elegir_conexion_01f3f935") else tr("ui_abrir_conexion_8811af14"),
                                     onClick = onOpenConnection
                                 )
                                 .height(48.dp)
@@ -629,7 +653,7 @@ internal fun AppNotch(
                                 onClick = onResumeConnection,
                                 enabled = !retrying,
                                 modifier = Modifier.semantics {
-                                    contentDescription = if (retrying) "Reconectando" else "Retomar conexión"
+                                    contentDescription = if (retrying) tr("ui_reconectando_5c2ce717") else tr("ui_retomar_conexion_9fbadf3c")
                                 }
                             ) {
                                 Text("↻", style = MaterialTheme.typography.titleLarge)
@@ -681,7 +705,7 @@ private fun DockCounter(tab: DockTab, count: Int, enabled: Boolean = true, onCli
     val shape = RoundedCornerShape(12.dp)
     Surface(
         modifier = Modifier.heightIn(min = 34.dp).clip(shape)
-            .workspaceClickable(enabled = enabled, role = Role.Button, onClickLabel = "Abrir ${tab.label}", onClick = onClick)
+            .workspaceClickable(enabled = enabled, role = Role.Button, onClickLabel = tr("ui_abrir_ef010f19", tab.label), onClick = onClick)
             .semantics { contentDescription = "${tab.label}: $count" },
         shape = shape,
         border = BorderStroke(1.dp, scheme.outlineVariant),
@@ -735,7 +759,7 @@ private fun DockPinButton(pinned: Boolean, tint: Color, modifier: Modifier, onCl
             .clip(shape)
             .background(tint.copy(alpha = if (pinned) .22f else .08f))
             .selectable(selected = pinned, role = Role.Checkbox, onClick = workspaceSoundAction(if (pinned) WorkspaceCue.UNMARK else WorkspaceCue.MARK, onClick))
-            .semantics { contentDescription = if (pinned) "Soltar transferencia" else "Fijar transferencia" },
+            .semantics { contentDescription = if (pinned) tr("ui_soltar_transferencia_7360190d") else tr("ui_fijar_transferencia_ae29286e") },
         contentAlignment = Alignment.Center
     ) {
         Canvas(Modifier.size(15.dp).rotate(if (pinned) 0f else 30f)) {
@@ -766,33 +790,38 @@ private fun DockTransfers(
     localDetails: DockTransferActivity?, driveSample: com.cremacloud.core.TransferSample?, detailed: Boolean,
     hasCoverDownloads: Boolean, direction: DockTab?,
     previewDownloads: List<DockTransferActivity>, previewUploads: List<DockTransferActivity>,
+    controlledTransfers: List<ControlledTransfer>, onTransferControl: (String, TransferControlAction) -> Unit,
     onFiles: () -> Unit, onDrive: () -> Unit
 ) {
     val showUploads = direction == null || direction == DockTab.UPLOADS
     val showDownloads = direction == null || direction == DockTab.DOWNLOADS
-    val isActive = (showUploads && (upload != null || localUpload != null || previewUploads.isNotEmpty())) ||
+    val managed = controlledTransfers.filter { if (it.download) showDownloads else showUploads }
+    val isActive = managed.isNotEmpty() || (showUploads && (upload != null || localUpload != null || previewUploads.isNotEmpty())) ||
         (showDownloads && (localDownload != null || driveDownload != null || previewDownloads.isNotEmpty()))
     Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (isActive) Text("En curso", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-        if (showDownloads) previewDownloads.forEach { DockActivityRow("Descarga de ejemplo", it, detailed) {} }
-        if (showUploads) previewUploads.forEach { DockActivityRow("Envío de ejemplo", it, detailed) {} }
-        if (showUploads && localUpload != null) DockActivityRow("Envío local", localUpload, detailed, onFiles)
+        if (isActive) Text(tr("ui_en_curso_f9ade367"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+        managed.forEach { transfer ->
+            key(transfer.id) { ControlledTransferCard(transfer,onTransferControl,detailed) }
+        }
+        if (showDownloads) previewDownloads.forEach { DockActivityRow(tr("ui_descarga_de_ejemplo_6464f38e"), it, detailed) {} }
+        if (showUploads) previewUploads.forEach { DockActivityRow(tr("ui_envio_de_ejemplo_d07a4aa6"), it, detailed) {} }
+        if (showUploads && localUpload != null) DockActivityRow(tr("ui_envio_local_ca9799b5"), localUpload, detailed, onFiles)
         if (showUploads && upload != null) {
-            DockActivityRow("Subida a Google Drive", DockTransferActivity(
-                upload.name, "Este dispositivo", "Google Drive", "Internet · Google Drive",
-                if (upload.sample?.fraction == 1f) "Esperando confirmación" else "Subiendo",
+            DockActivityRow(tr("ui_subida_a_google_drive_9c283d7b"), DockTransferActivity(
+                upload.name, tr("ui_este_dispositivo_2ec91ac1"), tr("ui_google_drive_07c2964c"), tr("ui_internet_google_drive_ad311380"),
+                if (upload.sample?.fraction == 1f) tr("ui_esperando_confirmacion_855b6686") else tr("ui_subiendo_5970443e"),
                 sample = upload.sample
             ), detailed, onDrive)
         }
         if (showDownloads && localDownload != null) {
-            DockActivityRow("Recepción local", localDetails ?: DockTransferActivity(
-                localDownload, "Equipo conectado", "Este dispositivo", "Conexión local", "Recibiendo"
+            DockActivityRow(tr("ui_recepcion_local_5fef5bb9"), localDetails ?: DockTransferActivity(
+                localDownload, tr("ui_equipo_conectado_bdff3d44"), tr("ui_este_dispositivo_2ec91ac1"), tr("ui_conexion_local_c2ceb762"), tr("ui_recibiendo_9323a495")
             ), detailed, onFiles)
         }
         if (showDownloads && driveDownload != null) {
-            DockActivityRow("Descarga de Google Drive", DockTransferActivity(
-                driveDownload, "Google Drive", "Este dispositivo", "Internet · Google Drive",
-                if (driveSample?.fraction == 1f) "Verificando y guardando" else "Descargando",
+            DockActivityRow(tr("ui_descarga_de_google_drive_d44eebd2"), DockTransferActivity(
+                driveDownload, tr("ui_google_drive_07c2964c"), tr("ui_este_dispositivo_2ec91ac1"), tr("ui_internet_google_drive_ad311380"),
+                if (driveSample?.fraction == 1f) tr("ui_verificando_y_guardando_9a2b6b86") else tr("ui_descargando_3043e804"),
                 sample = driveSample
             ), detailed, onDrive)
         }
@@ -801,7 +830,7 @@ private fun DockTransfers(
 }
 
 private fun dockRate(rate: Long?): String = when {
-    rate == null -> "Sin medición todavía"
+    rate == null -> tr("ui_sin_medicion_todavia_47dad7a8")
     rate >= 1_048_576 -> "${(rate / 104_858L) / 10.0} MiB/s"
     rate >= 1_024 -> "${(rate / 102L) / 10.0} KiB/s"
     else -> "$rate B/s"
@@ -812,11 +841,11 @@ private fun DockActivityRow(label: String, activity: DockTransferActivity, detai
     val fraction = activity.sample?.fraction
     val percent = fraction?.let { "${(it * 100f).toInt()} %" }
     val metadata = if (!detailed) emptyList() else listOf(
-        "Origen" to activity.origin,
-        "Destino" to activity.destination,
-        "Conexión" to activity.link,
-        "Velocidad" to dockRate(activity.sample?.bytesPerSecond),
-        "Estado" to activity.status
+        tr("ui_origen_0285f6d3") to activity.origin,
+        tr("ui_destino_bd2fd927") to activity.destination,
+        tr("ui_conexion_d70cf09d") to activity.link,
+        tr("ui_velocidad_c9a5638a") to dockRate(activity.sample?.bytesPerSecond),
+        tr("ui_estado_87cf2a84") to activity.status
     )
     DockTransferRow(activity.name, label, percent, onClick = onClick, metadata = metadata) {
         if (fraction == null) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -885,7 +914,7 @@ private fun DockTransferRow(
 private fun NoticeHeaderButton(count: Int, tint: Color, glow: Boolean, onClick: () -> Unit) {
     IconButton(
         modifier = Modifier.size(48.dp).semantics {
-            contentDescription = if (count == 0) "Avisos" else "Avisos sin leer: $count"
+            contentDescription = if (count == 0) tr("ui_avisos_1af940fa") else tr("ui_avisos_sin_leer_0d51ced3", count)
         },
         onClick = onClick
     ) {
@@ -995,12 +1024,12 @@ private fun NotchNamedDevice(device: DockDevice, ink: Color) {
 private fun NotchLinkPill(
     usb: Boolean, count: Int, ink: Color, wifi: Boolean = false, compact: Boolean = false, level: Int? = null
 ) {
-    val type = if (usb) "USB" else if (wifi) "Wi-Fi" else "LAN"
+    val type = if (usb) "USB" else if (wifi) tr("ui_wi_fi_780ff71c") else "LAN"
     val shape = RoundedCornerShape(12.dp)
     val tone = level?.let { notchLinkTint(it, lightInk = ink.luminance() > .5f) } ?: ink
     Row(Modifier.clip(shape).background(tone.copy(alpha = .16f))
         .border(1.dp, tone.copy(alpha = .32f), shape)
-        .semantics { contentDescription = "$type: $count conectados" }.padding(horizontal = 6.dp, vertical = 4.dp),
+        .semantics { contentDescription = tr("ui_conectados_9c4c0b01", type, count) }.padding(horizontal = 6.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
         InteriorGlyph(if (usb) InteriorIcon.USB else if (wifi) InteriorIcon.SENAL else InteriorIcon.LAN, Modifier.size(13.dp), tone)
         Text(if (compact) count.toString() else "$type $count", color = tone, style = MaterialTheme.typography.labelSmall, maxLines = 1)

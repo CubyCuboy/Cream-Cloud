@@ -2,7 +2,7 @@ package com.cremacloud.core
 
 import kotlin.time.TimeSource
 
-data class TransferSample(val bytes: Long, val total: Long?, val bytesPerSecond: Long?) {
+data class TransferSample(val bytes: Long, val total: Long?, val bytesPerSecond: Long?, val reconnecting: Boolean = false) {
     val fraction: Float? get() = total?.takeIf { it > 0 }?.let { (bytes.toDouble() / it).coerceIn(0.0, 1.0).toFloat() }
 }
 

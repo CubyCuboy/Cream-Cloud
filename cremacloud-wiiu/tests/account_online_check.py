@@ -5,7 +5,7 @@ p=Path(__file__).resolve().parents[1]
 a=(p/'archive.c').read_text(encoding='utf8')
 m=(p/'third_party/libmocha/source/utils.cpp').read_text(encoding='utf8')
 impl=m[m.index('MochaUtilsStatus Mocha_SEEPROMRead('):]
-helpers=a[a.index('enum { SEEPROM_BYTES'):a.index('static bool archive_account_inner')]
+helpers=a[a.index('enum { SEEPROM_BYTES'):a.index('static bool verify_private_archive')]
 helpers=helpers.replace('#include "online_cache.inc"', 'struct OnlineCache {}; static bool load_online(const char*,const WiiUConsoleOTP*,OnlineCache*) { return false; }')
 code=r'''
 #include <sys/stat.h>

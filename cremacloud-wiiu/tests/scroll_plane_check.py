@@ -9,6 +9,21 @@ assert '&grip_texture[slot]:&pointer_texture[slot]' in ui
 assert 'cursor.grabbing?grip_pixel(ix,iy):pointer_tex_pixel(ix,iy)' in ui
 assert main.index('ui_scroll_draw_due(')>main.index('ui_scroll_drag(2')
 assert main.index('ui_scroll_did_draw(')>main.index('if(dirty)ui_draw(&view);else ui_draw_scroll(&view);')
+assert ui.count('if(cursor.grabbing)grip_metrics(&w,&h,&tx,&ty)')==2
+assert '*x=CC_GRAB_PALM_X;*y=CC_GRAB_PALM_Y;return;' in ui
+assert 'if(cursor.grabbing)ox=oy=0' not in ui
+import hashlib
+assert hashlib.sha256((root/'licenses/drmr-generic-grab.png').read_bytes()).hexdigest() == "82c5235665800ab6b1e11d6af28228e530c98dd6f7b3a85e25a3dc581a3baff3"
+assert 'cc_grab_rgba+4*(y*CC_GRAB_W+x)' in ui and 'return pointer_art_tint(p,accent);' in ui
+assert 'load_private_grip(mount)' in ui and 'wiimote-grab.png' in ui and 'finish_private_hand(&image,3)' in ui
+assert not list((root/'content').glob('wiimote-grab*.png'))
+assert 'hover_gpu(out);' in ui and 'hover_probe=true' in ui and 'ui_touch(x,y,view)' in ui
+assert 'sc_hit=prev_hit;sc_hit_first=prev_first;sc_mapped_base=prev_base;sc_dock_target=prev_target' in ui
+assert 'audio_pointer_hover(control_prefs.hover==1);sound_after=' in ui and 'ms-next<period' in ui
+assert 'sc_output_px!=sc_pos())return false' in ui
+assert 'if(sc_card_copy(r,idx,focused?accent:border,fill)){' in ui
+assert 'sc_card_store(r,idx); /* Cache the card without the live favorite marker. */' in ui
+assert 'if(favorite)draw_favorite_star(r.x+r.w-28,r.y+10);' in ui
 code=r"""
 #include <assert.h>
 #include <stdint.h>
@@ -39,11 +54,12 @@ static void run(bool horiz){
  assert(savings>6*W*H);
 }
 int main(void){run(0);run(1);unsigned solid=0,ink=0,edge=0;
- for(unsigned i=0;i<sizeof(cc_grab_mask)/sizeof(*cc_grab_mask);i++){
-   unsigned alpha=cc_grab_mask[i]>>8,fill=cc_grab_mask[i]&255;assert(fill<=alpha);
-   solid+=alpha==255&&fill>240;ink+=alpha==255&&fill<64;edge+=alpha>0&&alpha<255;
+ for(unsigned i=0;i<sizeof(cc_grab_rgba);i+=4){
+   unsigned alpha=cc_grab_rgba[i+3],red=cc_grab_rgba[i];solid+=alpha==255&&red>235;
+   ink+=alpha==255&&red<40;edge+=alpha>0&&alpha<255;
  }
- assert(solid>1200 && ink>150 && edge>120);return 0;}
+ assert(CC_GRAB_W==37&&CC_GRAB_H==39&&CC_GRAB_PALM_X==11&&CC_GRAB_PALM_Y==6);
+ assert(solid>100 && ink>100 && edge>100);return 0;}
 """
 with tempfile.TemporaryDirectory() as d:
  p=Path(d);(p/'check.c').write_text(code,encoding='utf8');exe='check.exe' if os.name=='nt' else 'check'

@@ -41,10 +41,19 @@ stub = r"""
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "cloud_zone.h"
+#include "cloud_size.h"
 typedef struct { int x,y,w,h; } Rect;
 typedef struct { unsigned char dummy; } TTF_Font;
 static TTF_Font f,*body_font=&f,*title_font=&f;
-static uint32_t ink,muted,border;
+static uint32_t ink,muted,border,cream,accent;
+static bool has_avatar;
+static uint8_t mii[44*44*4];
+enum {ICON_ACCOUNT_PACK=1};
+static const uint8_t *drive_cloud_mii(size_t i,unsigned side){assert(side==44);return has_avatar?mii:NULL;}
+static bool drive_cloud_account_pack(size_t i){return false;}
+static void draw_cloud_mii_picture(const uint8_t *p,int x,int y,int side,uint32_t c){assert(x>=606&&x+side<=830&&y>=194&&y+side<=395);}
+static void action_icon(int x,int y,int s,int i,uint32_t c){}
 static unsigned measured_height,font_max_y;
 static const unsigned advances[]={
 """ + ",".join(str(i) for i in advances) + r"""
@@ -88,8 +97,14 @@ typedef struct {
     char files[1][160],sizes[1][25],uploaded_from[1][61],
          uploaded_utc[1][21],modified_utc[1][21],updated_utc[1][21];
 } DriveView;
+static bool drive_cloud_local_stamp(const char *utc,bool short_form,char out[32]){
+    return cloud_local_stamp(utc,(CloudZonePreference){CC_ZONE_SANTIAGO,CC_ZONE_OFF_ZERO},false,0,short_form,out);
+}
+static const char *drive_cloud_size_caption(size_t row,bool full){(void)row;(void)full;return "Tamaño";}
+static const char *drive_cloud_size_value(size_t row){(void)row;return "No disponible";}
 """
-ui_funcs = cut(ui,"static int cloud_measure(","static void cloud_action(") + cut(ui,"static void draw_cloud_overview(","static void cloud_panel(")
+# The update reader also forward-declares these text helpers: take the cloud definitions only.
+ui_funcs = cut(ui,"static int cloud_measure(const char *text,int size)\n{","static void cloud_action(") + cut(ui,"static void draw_cloud_overview(","static void cloud_panel(")
 meta_funcs = cut(drive,"static bool cloud_parse_bytes(","static bool cloud_entry_bytes(")
 decl = "\n".join(line(ui,prefix) for prefix in [
     "static const Rect cloud_inspect=", "static const Rect cloud_rename=",
@@ -113,7 +128,7 @@ int main(void) {
     assert(!cloud_parse_bytes("",&bytes) && !cloud_parse_bytes("-1",&bytes));
     assert(cloud_display_date(date,"2026-12-21T17:07:53.777Z") && !strcmp(date,"2026-12-21 17:07:53"));
     assert(cloud_display_date(date,"2026-12-21T17:07:53+00:00"));
-    assert(!cloud_display_date(date,"2026-12-21T17:07:53-03:00") && !*date);
+    assert(cloud_display_date(date,"2026-12-21T17:07:53-03:00") && !strcmp(date,"2026-12-21 20:07:53"));
     assert(!cloud_display_date(date,"2026-12-21T27:07:53Z") && !*date);
     assert(!cloud_display_date(date,"2026-12-21T17:07:53junkZ") && !*date);
     cloud_copy_text(out,sizeof(out),"abcññ");assert(!strcmp(out,"abcñ"));
@@ -139,6 +154,10 @@ int main(void) {
         heads=values=font_max_y=0;memset(row_used,0,sizeof(row_used));
         draw_cloud_overview(&d,0);
         assert(values==6 && heads>=6 && font_max_y<=(unsigned)cloud_inspect.y);
+        has_avatar=true;heads=values=font_max_y=0;memset(row_used,0,sizeof(row_used));
+        draw_cloud_overview(&d,0);
+        assert(values==6&&heads>=6&&font_max_y<=(unsigned)cloud_inspect.y);
+        has_avatar=false;
     }
     return 0;
 }
@@ -147,7 +166,7 @@ with tempfile.TemporaryDirectory() as td:
     dst=Path(td)
     (dst/"check.c").write_text(spanish_c(stub+decl+ui_funcs+meta_funcs+checks),encoding="utf-8")
     exe = "check.exe" if os.name=="nt" else "check"
-    cmd=["cl","/nologo","/std:c11","/utf-8","check.c"] if shutil.which("cl") else ["cc","-std=c11","check.c","-o",exe]
+    cmd=["cl","/nologo","/std:c11","/utf-8","/I"+str(root),"check.c",str(root/'third_party/cJSON.c')] if shutil.which("cl") else ["cc","-std=c11","-I",str(root),"check.c",str(root/'third_party/cJSON.c'),"-o",exe]
     subprocess.run(cmd,cwd=dst,check=True)
     subprocess.run([str(dst/exe)],cwd=dst,check=True)
 print("Drive timestamps, missing legacy metadata, UTF-8 wrapping and non-overlapping actions passed with measured 16 pt typography.")

@@ -52,12 +52,12 @@ static inline bool rest_display_can_sleep(const RestDisplay *display,bool input_
 
 typedef enum { REST_POWER_NONE, REST_POWER_SLEEP, REST_POWER_WAKE } RestPowerAction;
 static inline RestPowerAction rest_power_action(const RestDisplay *display,bool resting,bool overlay,
-                                                 bool gamepad_y,bool gamepad_lcd_touch)
+                                                 bool gamepad_chord,bool gamepad_lcd_touch)
 {
     if(!resting)return REST_POWER_NONE;
     if(display->phase==REST_DISPLAY_ASLEEP || display->phase==REST_DISPLAY_CLOSING)
-        return gamepad_y?REST_POWER_WAKE:REST_POWER_NONE;
-    if(display->phase==REST_DISPLAY_LIVE && !overlay && (gamepad_y || gamepad_lcd_touch))return REST_POWER_SLEEP;
+        return gamepad_chord?REST_POWER_WAKE:REST_POWER_NONE;
+    if(display->phase==REST_DISPLAY_LIVE && !overlay && (gamepad_chord || gamepad_lcd_touch))return REST_POWER_SLEEP;
     return REST_POWER_NONE;
 }
 
@@ -84,4 +84,13 @@ static inline bool rest_display_update_wake_hint(RestDisplay *display,bool resti
         return true;
     }
     return changed;
+}
+
+/* Both physical stick clicks, not the media shoulders/Y. Preserve the latch
+ * through a missed sample and re-arm only after a real release. */
+static inline bool rest_lcd_chord_edge(bool sample,bool left,bool right,bool *latched)
+{
+    if(!sample)return false;
+    const bool both=left&&right;const bool edge=both&&!*latched;
+    *latched=both;return edge;
 }

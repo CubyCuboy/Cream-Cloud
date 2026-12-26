@@ -29,26 +29,32 @@ source = """
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include "search_suggestions.h"
 typedef struct { int x, y, w, h; } Rect;
 enum { WIDTH = 854, HEIGHT=480, DOCK_TOP=49 };
+static unsigned solid_style;
 enum { DOCK_LINKS, DOCK_TRANSFERS, DOCK_DOWNLOADS, DOCK_ALERTS };
 typedef struct { bool downloading, transfer, linked, detail, pending, slot_source, restoring, upload_prompt; unsigned page; size_t count; char transfer_result[32]; } DriveView;
 enum { DRIVE_CLOUD=1, DRIVE_RECEIVED=2 };
 typedef enum { QUEUED, PACKING, UPLOADING, SENT, OFFERED, SEND_REJECTED, SEND_FAILED, SEND_CANCELLED, RECONNECTING } SendState;
 static size_t lan_receive_count(void){return 1;}
-typedef struct { SendState state; } SendRow;
+typedef struct { SendState state;bool from_previous_session; } SendRow;
 typedef struct { size_t count; SendRow rows[8]; } QueueView;
 typedef struct { bool sent_open, queue_open, lan_incoming, offer_pending, notch_demo; int lan_receive_progress; int dock_tab; unsigned activity_tab; const QueueView *queue; } UiView;
+static bool compact_drawer;
 static DriveView drive;
+static size_t drive_activity_session_count(void){return drive.count;}
 static const DriveView *drive_view(void) { return &drive; }
 static size_t selected;
 typedef struct {
     uint64_t last_shift;
-    char query[41], rename[241], lan_ip[41];
+    char query[41], rename[241], lan_ip[41];CcSearchSuggestions search_suggestions;
     unsigned upload_prompt_step, shift_mode;
     bool lan_ip_open, drive_rename_open, numeric_keys, save_search;
     size_t key_selected;
+    bool settings_open;unsigned settings_page;struct {bool keyboard;char draft[64];} help;
 } SearchView;
+enum {UI_HELP_PAGE=24,UI_HELP_SETTINGS_TILE=13};
 static uint64_t OSGetSystemTime(void) { return 1000; }
 #define OSMillisecondsToTicks(ms) (ms)
 """ + "\n".join([
@@ -71,39 +77,54 @@ static uint64_t OSGetSystemTime(void) { return 1000; }
     line(ui,'static const Rect proto_save_search'),
     line(ui,'static const Rect proto_save_accounts'),
     line(ui_header,'enum { UI_KEY_LAYER'),
+    function(ui,'static bool search_keyboard_context(').replace('UiView','SearchView'),
     function(ui,'static bool key_visible(').replace('UiView','SearchView'),
+    line(ui,'static const Rect saved_button'),
+    function(ui,'static Rect key_rect_for(').replace('UiView','SearchView'),
+    function(ui,'size_t ui_move_key(').replace('UiView','SearchView'),
+    '#include "gallery_focus.h"',
     function(ui,'static char key_char(').replace('UiView','SearchView'),
     function(ui,'bool ui_edit_query(').replace('UiView','SearchView'),
 
     line(ui,'static Rect proto_media_cell'),
+    '#include "gallery_ui_helpers.h"',
     line(ui,'static Rect proto_media_filter'),
     line(ui,'static Rect sd_proto_row'),
-    line(ui,'static Rect proto_settings_tile'),
+    '#include "settings_spacing.h"',
+    line(ui,'enum { SETTINGS_DOC_TOP='),
+    function(ui,'static Rect settings_root_viewport('),
+    function(ui,'static Rect proto_settings_tile('),
     '#include "appearance_theme.h"',
     '#include "input_preferences.h"',
     line(ui_header,'enum { UI_INPUT_SETTINGS_PAGE'),
-    line(ui_header,'enum { UI_UPDATE_PAGE'),
+    line(ui_header,'enum { UI_LANGUAGE_PAGE'), 'enum {UI_DEBUG_SETTINGS_TILE=11};', '#include "setup_wizard.h"', '#include "setup_layout.h"', line(ui_header,'enum { UI_UPDATE_PAGE'),
     line(ui_header,'enum { UI_NOTCH_PREVIEW_PAGE'),
     line(ui,'enum { CONNECTION_OPTIONS'),
     line(ui,'static const unsigned proto_settings_order'),
     line(ui,'static Rect controller_tile'),
-    line(ui,'static const Rect touch_pref_card'),
+    line(ui,'static Rect touch_pref_card'),
     line(ui,'static Rect input_effect_card'),
+    ui[ui.index('enum { CONTROL_POWER_HEADING='):ui.index('static Rect controller_option_rect(')],
+    function(ui,'static Rect controller_option_rect'),
+    function(ui,'static size_t controls_move'),
+    '#include "appearance_document.h"',
     line(ui,'static const Rect appearance_resolution'),
     line(ui,'static const Rect appearance_light'),
     line(ui,'static const Rect appearance_save_grid'),
+    line(ui,'static const Rect appearance_package_scroll'),
     line(ui,'static const Rect appearance_clock'),
-    line(ui,'static const Rect player_card'),
+    line(ui,'static const Rect sound_viewport'),
     ui[ui.index('static const Rect player_controls[]'):ui.index('static Rect theme_card(')],
 
     function(ui,'size_t ui_settings_move('),
     line(ui,'static Rect proto_nav_row'),
     line(ui,'static const Rect proto_nav_toggle'),
-    ui[ui.index('static Rect notch_setting_row'):ui.index('static const Rect demo_prev')],
+    ui[ui.index('enum { NOTCH_DOC_TOP='):ui.index('static const Rect demo_prev')],
     line(ui,'static const Rect cloud_library_buttons'),
     line(ui,'static const Rect sd_proto_back'),
     line(ui,'static const Rect sd_proto_scan'),
     line(ui,'static const Rect sd_proto_gallery'),
+    line(ui,'static const Rect sd_proto_cache'),
     function(ui,'static Rect gallery_film('),
     line(ui,'static const Rect gallery_back'),
     line(ui,'static const Rect gallery_upload'),
@@ -172,6 +193,31 @@ assert(input_remote_has_button(PAD_LEFT) && input_remote_has_button(PAD_Y) && !i
     assert(ui_edit_query(&search,UI_KEY_ERASE) && !strcmp(search.query,"q"));
     ui_edit_query(&search,UI_KEY_SUBMIT);
     assert(!search.save_search);
+    /* Traverse each logical keyboard by the same D-pad transitions used
+       in native input. No visible action is inaccessible on IR-less pads. */
+    for(unsigned ip=0;ip<2;++ip){
+        SearchView keyboard={0};keyboard.lan_ip_open=ip;
+        bool found[UI_KEY_COUNT]={true};
+        for(unsigned i=0;i<UI_KEY_COUNT;++i)
+            for(unsigned k=0;k<UI_KEY_COUNT;++k)if(found[k]){
+                keyboard.key_selected=k;
+                found[ui_move_key(&keyboard,-1,0)]=true;found[ui_move_key(&keyboard,1,0)]=true;
+                found[ui_move_key(&keyboard,0,-1)]=true;found[ui_move_key(&keyboard,0,1)]=true;
+            }
+        for(unsigned k=0;k<UI_KEY_COUNT;++k)assert(found[k]==key_visible(&keyboard,k));
+    }
+    const unsigned grid=gallery_focus_mask(false,false,false,true,false,true);
+    assert(grid==(GF_BIT(GF_SEND)|GF_BIT(GF_TRASH)));
+    assert(gallery_focus_step(GF_NONE,1,grid)==GF_SEND);
+    assert(gallery_focus_step(GF_SEND,1,grid)==GF_TRASH&&gallery_focus_step(GF_TRASH,1,grid)==GF_SEND);
+    const unsigned all=gallery_focus_mask(true,true,true,true,true,true);
+    unsigned current=GF_NONE,visited=0;
+    for(unsigned i=1;i<GF_COUNT;++i){current=gallery_focus_step(current,1,all);visited|=GF_BIT(current);}
+    assert(visited==all&&gallery_focus_step(current,1,all)==GF_INFO);
+    const unsigned readonly=gallery_focus_mask(true,false,false,false,true,false);
+    assert(readonly==GF_BIT(GF_INFO)&&gallery_focus_step(GF_INFO,1,readonly)==GF_INFO);
+    const unsigned folder=gallery_focus_mask(true,true,false,true,true,false);
+    assert(!(folder&GF_BIT(GF_TRASH))&&(folder&GF_BIT(GF_UPLOAD)));
 
     for(unsigned i=DOCK_SESSION_CLOSE;i<=DOCK_SESSION_STOP;++i){
         Rect action=dock_link_button(i);
@@ -190,15 +236,30 @@ assert(input_remote_has_button(PAD_LEFT) && input_remote_has_button(PAD_Y) && !i
     assert(detailed.y==0 && detailed.h<=HEIGHT && detailed.w>=expanded.w);
     assert(notch_toggle.y+notch_toggle.h<DOCK_TOP);
     assert(ui_settings_move(2,0,0,1)==3 && ui_settings_move(2,2,0,1)==3);
-    assert(ui_settings_move(2,3,0,-1)==1 && ui_settings_move(2,5,0,1)==6);
-    assert(ui_settings_move(2,6,1,0)==7 && ui_settings_move(2,7,0,-1)==5);
+    assert(ui_settings_move(2,3,0,-1)==1 && ui_settings_move(2,5,0,1)==5);
+    assert(ui_settings_move(2,6,1,0)==7 && ui_settings_move(2,7,0,-1)==12);
+    /* All deeper rows are reachable in their actual document ordering. */
+    const int sound_order[]={3,12,6,11,4,9,10,5};
+    for(int i=0;i<7;++i)assert(ui_settings_move(2,sound_order[i],0,1)==sound_order[i+1]);
+    for(int i=7;i>0;--i)assert(ui_settings_move(2,sound_order[i],0,-1)==(i==3?7:sound_order[i-1]));
     assert(ui_settings_move(2,3,1,0)==3);
     assert(ui_settings_move(2,2,1,0)==8 && ui_settings_move(2,8,1,0)==0);
     assert(ui_settings_move(2,8,-1,0)==2 && ui_settings_move(2,8,0,1)==3);
-    assert(ui_settings_move(11,8,0,-1)==6 && ui_settings_move(11,6,0,1)==8);
-    for (int i=0;i<9;++i) {
+    assert(ui_settings_move(11,UI_NOTCH_PREVIEW_OPTION,0,-1)==6 && ui_settings_move(11,6,0,1)==UI_NOTCH_PREVIEW_OPTION);
+    assert(ui_settings_move(11,UI_NOTCH_PREVIEW_OPTION,0,1)==UI_NOTCH_POPUPS_OPTION && ui_settings_move(11,UI_NOTCH_POPUPS_OPTION,0,-1)==UI_NOTCH_PREVIEW_OPTION);
+    assert(ui_settings_move(11,UI_NOTCH_POPUPS_OPTION,0,1)==UI_NOTCH_MUSIC_OPTION && ui_settings_move(11,UI_NOTCH_MUSIC_OPTION,0,-1)==UI_NOTCH_POPUPS_OPTION);
+    for (int i=0;i<(int)(sizeof(player_controls)/sizeof(player_controls[0]));++i) {
         assert(disjoint(player_controls[i],player_art));
-        assert(disjoint(player_controls[i],sound_back));
+        /* Deep sound document controls may share screen Y with Back in
+           document coordinates, but clip to the scroll viewport on screen. */
+        bool fits=false;
+        for(int pos=0;pos<=SOUND_DOC_RANGE;++pos){
+            Rect r=sound_display(player_controls[i],pos);
+            if(r.y>=sound_viewport.y&&r.y+r.h<=sound_viewport.y+sound_viewport.h){
+                assert(disjoint(r,sound_back));fits=true;
+            }
+        }
+        assert(fits);
         if(i<3 || i==8)assert(player_controls[i].x>=player_card.x && player_controls[i].y>=player_card.y &&
             player_controls[i].x+player_controls[i].w<=player_card.x+player_card.w &&
             player_controls[i].y+player_controls[i].h<=player_card.y+player_card.h);
@@ -208,14 +269,15 @@ assert(input_remote_has_button(PAD_LEFT) && input_remote_has_button(PAD_Y) && !i
     assert(disjoint(proto_nav_toggle,proto_nav_row(7)));
     assert(proto_nav_toggle.y+proto_nav_toggle.h<=HEIGHT);
     assert(UI_NAV_TOGGLE<UI_NAV0-7);
-    assert(notch_height_at(0,160,0)==0 && notch_height_at(0,160,232)==160);
-    assert(notch_height_at(416,0,0)==416 && notch_height_at(416,0,232)==0);
-    for(unsigned ms=1;ms<=232;++ms) {
+    assert(notch_height_at(0,160,0)==0 && notch_height_at(0,160,NOTCH_MOTION_MS)==160);
+    assert(notch_height_at(416,0,0)==416 && notch_height_at(416,0,NOTCH_MOTION_MS)==0);
+    for(unsigned ms=1;ms<=NOTCH_MOTION_MS;++ms) {
         assert(notch_height_at(0,160,ms)>=notch_height_at(0,160,ms-1));
         assert(notch_height_at(416,0,ms)<=notch_height_at(416,0,ms-1));
     }
     assert(disjoint(sd_proto_scan,sd_proto_back));
     assert(disjoint(sd_proto_scan,sd_proto_gallery));
+    assert(disjoint(sd_proto_cache,sd_proto_gallery)&&disjoint(sd_proto_cache,sd_proto_scan));
     for(unsigned i=0;i<3;++i) {
         assert(gallery_full_film(i).y>=410 && gallery_full_film(i).y+gallery_full_film(i).h<=HEIGHT);
         assert(gallery_film(i).y>=355 && gallery_film(i).y+gallery_film(i).h<gallery_back.y);
@@ -247,10 +309,8 @@ assert(input_remote_has_button(PAD_LEFT) && input_remote_has_button(PAD_Y) && !i
             assert(disjoint(proto_settings_tile(i),proto_settings_tile(j)));
         }
     }
-    for(unsigned i=0;i<8;++i)for(unsigned j=i+1;j<8;++j){
-        assert(disjoint(notch_setting_row(i),notch_setting_row(j)));
-        assert(disjoint(proto_settings_tile(i),proto_settings_tile(j)));
-    }
+    for(unsigned i=0;i<10;++i)for(unsigned j=i+1;j<10;++j)assert(disjoint(notch_setting_row(i),notch_setting_row(j)));
+    for(unsigned i=0;i<8;++i)for(unsigned j=i+1;j<8;++j)assert(disjoint(proto_settings_tile(i),proto_settings_tile(j)));
     assert(disjoint(save_panel_prev,proto_save_back));
     assert(disjoint(save_panel_prev,proto_save_modal));
     assert(disjoint(proto_save_feature,proto_action_row(0)));
@@ -262,42 +322,66 @@ assert(input_remote_has_button(PAD_LEFT) && input_remote_has_button(PAD_Y) && !i
         assert(proto_nav_row(i).y>=49 && proto_nav_row(i).y+proto_nav_row(i).h<=480);
         if(i)assert(disjoint(proto_nav_row(i),proto_nav_row(i-1)));
     }
-    assert(ui_settings_move(0,0,1,0)==6);
-    assert(ui_settings_move(0,6,0,1)==3);
-    assert(ui_settings_move(0,3,-1,0)==2);
-    assert(ui_settings_move(0,1,0,1)==4);
-    assert(ui_settings_move(0,5,0,-1)==UI_INPUT_SETTINGS_TILE);
-    assert(ui_settings_move(0,4,1,0)==5);
-    assert(ui_settings_move(0,UI_INPUT_SETTINGS_TILE,0,-1)==3);
-    assert(ui_settings_move(0,UI_INPUT_SETTINGS_TILE,0,1)==5);
-    assert(ui_settings_move(0,UI_UPDATE_SETTINGS_TILE,0,-1)==5);
-    assert(ui_settings_move(0,4,0,1)==UI_LANGUAGE_SETTINGS_TILE);
-    assert(ui_settings_move(0,UI_LANGUAGE_SETTINGS_TILE,1,0)==UI_UPDATE_SETTINGS_TILE);
-    assert(ui_settings_move(0,UI_LANGUAGE_SETTINGS_TILE,0,-1)==4);
-    assert(ui_settings_move(0,UI_UPDATE_SETTINGS_TILE,-1,0)==UI_LANGUAGE_SETTINGS_TILE);
-    assert(ui_settings_move(5,0,1,0)==2 && ui_settings_move(5,2,-1,0)==0);
-    assert(ui_settings_move(5,1,0,1)==4 && ui_settings_move(5,4,1,0)==3);
+    /* Every directional transition follows the actual grouped 2-column document. */
+    const size_t root_order[]={0,6,2,UI_INPUT_SETTINGS_TILE,3,1,4,UI_UPDATE_SETTINGS_TILE,UI_LANGUAGE_SETTINGS_TILE,5,UI_DEBUG_SETTINGS_TILE,UI_SETUP_SETTINGS_TILE};
+    for(size_t slot=0;slot<sizeof(root_order)/sizeof(root_order[0]);slot++){
+        size_t id=root_order[slot],left=slot%2?root_order[slot-1]:id,right=slot%2?id:root_order[slot+1];
+        size_t up=slot>=2?root_order[slot-2]:UI_HELP_SETTINGS_TILE,down=slot+2<12?root_order[slot+2]:id;
+        assert(ui_settings_move(0,id,-1,0)==left&&ui_settings_move(0,id,1,0)==right);
+        assert(ui_settings_move(0,id,0,-1)==up&&ui_settings_move(0,id,0,1)==down);
+    }
+    assert(ui_settings_move(0,UI_HELP_SETTINGS_TILE,0,1)==root_order[0]);
+    assert(ui_settings_move(0,UI_HELP_SETTINGS_TILE,0,-1)==UI_HELP_SETTINGS_TILE);
+    assert(ui_settings_move(5,0,1,0)==0 && ui_settings_move(5,2,-1,0)==2);
+    assert(ui_settings_move(5,1,0,1)==2 && ui_settings_move(5,4,1,0)==4);
     assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_WIIU,1,0)==CONTROL_XBOX);
     assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_PS4,0,1)==CONTROL_TOUCH_OPTION);
     assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_TOUCH_OPTION,0,-1)==CONTROL_XBOX);
     assert(disjoint(controller_tile(0),controller_tile(1)) && disjoint(controller_tile(1),controller_tile(2)));
-    assert(disjoint(controller_tile(2),touch_pref_card));
-assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_TOUCH_OPTION,0,1)==CONTROL_POINTER_SIZE);
-assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_POINTER_SIZE,1,0)==CONTROL_POINTER_TRAIL);
+    assert(disjoint(controller_tile(2),touch_pref_card()));
+assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_TOUCH_OPTION,0,1)==CONTROL_REDUCE_MOTION);
+assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_REDUCE_MOTION,0,1)==CONTROL_TOUCH_TRAIL);
+assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_REDUCE_MOTION,0,-1)==CONTROL_TOUCH_OPTION);
+assert(touch_pref_card().w==input_effect_card(CONTROL_REDUCE_MOTION).w);
+assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_POINTER_TRAIL,-1,0)==CONTROL_POINTER_SIZE);
 assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_POINTER_SIZE,0,1)==CONTROL_POINTER_LIGHT);
-assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_POINTER_TRAIL,0,-1)==CONTROL_TOUCH_OPTION);
+assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_POINTER_TRAIL,0,-1)==CONTROL_TOUCH_VIBRATION);
 for(unsigned i=CONTROL_POINTER_SIZE;i<CONTROL_OPTION_COUNT;++i){
     Rect effect=input_effect_card(i);
-    assert(effect.x>=168 && effect.x+effect.w<=854 && effect.y+effect.h<=432);
-    assert(disjoint(effect,touch_pref_card));
+    assert(effect.x>=168 && effect.x+effect.w<=854 && effect.y+effect.h<=145+CONTROL_DOC_END);
+    assert(disjoint(effect,touch_pref_card()));
     for(unsigned j=i+1;j<CONTROL_OPTION_COUNT;++j)assert(disjoint(effect,input_effect_card(j)));
 }
+assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_HOVER,0,1)==CONTROL_POWER_SETTINGS);
+assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_POWER_SETTINGS,0,1)==CONTROL_SENSOR_BAR);
+assert(ui_settings_move(UI_INPUT_SETTINGS_PAGE,CONTROL_SENSOR_BAR,0,-1)==CONTROL_POWER_SETTINGS);
+assert(disjoint(controller_option_rect(CONTROL_POWER_SETTINGS),controller_option_rect(CONTROL_SENSOR_BAR)));
 
-    assert(ui_settings_move(1,2,0,1)==THEME_COUNT+2 && ui_settings_move(1,THEME_COUNT+2,1,0)==THEME_COUNT+1);
-    assert(ui_settings_move(1,APPEARANCE_SOLID,0,1)==APPEARANCE_DARK);
-    assert(ui_settings_move(1,APPEARANCE_AERO,0,1)==APPEARANCE_LIGHT);
+    assert(ui_settings_move(1,2,0,1)==5 && ui_settings_move(1,5,0,-1)==2);
+    assert(ui_settings_move(1,5,0,1)==APPEARANCE_SOLID && ui_settings_move(1,APPEARANCE_AERO,1,0)==APPEARANCE_SOLID);
+    assert(ui_settings_move(1,APPEARANCE_SOLID,0,1)==APPEARANCE_GRAFITO);
+    assert(ui_settings_move(1,APPEARANCE_GRAFITO,0,1)==APPEARANCE_MUSICA);
+    assert(ui_settings_move(1,APPEARANCE_SERIGRAFIA,0,-1)==APPEARANCE_ENAMEL);
+    assert(ui_settings_move(1,APPEARANCE_GRAFITO,0,-1)==APPEARANCE_SOLID);
+    assert(ui_settings_move(1,APPEARANCE_SOLID,1,0)==APPEARANCE_SOLID);
+    assert(ui_settings_move(1,APPEARANCE_ENAMEL,1,0)==APPEARANCE_GRAFITO);
+    assert(ui_settings_move(1,APPEARANCE_GRAFITO,-1,0)==APPEARANCE_ENAMEL);
+    assert(ui_settings_move(1,APPEARANCE_DARK,0,-1)==APPEARANCE_MUSICA);
+    assert(ui_settings_move(1,APPEARANCE_MUSICA,-1,0)==APPEARANCE_SERIGRAFIA&&ui_settings_move(1,APPEARANCE_MUSICA,0,-1)==APPEARANCE_GRAFITO);
+    solid_style=MATERIAL_MUSICA;
+    assert(ui_settings_move(1,APPEARANCE_SERIGRAFIA,0,1)==APPEARANCE_MUSIC_CUSTOM&&ui_settings_move(1,APPEARANCE_MUSICA,0,1)==APPEARANCE_MUSIC_CUSTOM);
+    assert(ui_settings_move(1,APPEARANCE_MUSIC_CUSTOM,0,1)==APPEARANCE_DARK&&ui_settings_move(1,APPEARANCE_DARK,0,-1)==APPEARANCE_MUSIC_CUSTOM);
+    assert(ui_settings_move(1,APPEARANCE_PACKAGE_SCROLL,0,1)==APPEARANCE_WALLPAPER_INTENSITY&&ui_settings_move(1,APPEARANCE_PACKAGE_SCROLL,0,-1)==APPEARANCE_DRAWER);
+    assert(ui_settings_move(1,APPEARANCE_DARK,-1,0)==APPEARANCE_DARK&&ui_settings_move(1,APPEARANCE_DRAWER,0,1)==APPEARANCE_PACKAGE_SCROLL);
+    solid_style=MATERIAL_AERO;
+    assert(disjoint(appearance_style,appearance_enamel)&&disjoint(appearance_aero,appearance_enamel));
+    assert(ui_settings_move(1,APPEARANCE_AERO,0,1)==APPEARANCE_ENAMEL);
+    assert(ui_settings_move(1,APPEARANCE_ENAMEL,0,1)==APPEARANCE_SERIGRAFIA);
+    assert(ui_settings_move(1,APPEARANCE_SERIGRAFIA,0,1)==APPEARANCE_LIGHT);
+    assert(ui_settings_move(1,APPEARANCE_PACKAGE_SCROLL,0,1)==APPEARANCE_WALLPAPER_INTENSITY);
+    assert(ui_settings_move(1,APPEARANCE_PACKAGE_SCROLL,0,-1)==APPEARANCE_DRAWER);
     assert(ui_settings_move(1,APPEARANCE_DARK,-1,0)==APPEARANCE_LIGHT);
-    assert(ui_settings_move(1,APPEARANCE_LIGHT,0,-1)==APPEARANCE_AERO);
+    assert(ui_settings_move(1,APPEARANCE_LIGHT,0,-1)==APPEARANCE_SERIGRAFIA);
     assert(ui_settings_move(1,APPEARANCE_DARK,0,1)==APPEARANCE_SAVE_GRID);
     assert(ui_settings_move(1,0,1,0)==APPEARANCE_SAVE_GRID && ui_settings_move(1,APPEARANCE_SAVE_GRID,0,-1)==APPEARANCE_DARK);
     assert(ui_settings_move(1,APPEARANCE_LIGHT,0,1)==0 && ui_settings_move(1,0,0,-1)==APPEARANCE_LIGHT);
@@ -309,6 +393,39 @@ for(unsigned i=CONTROL_POINTER_SIZE;i<CONTROL_OPTION_COUNT;++i){
     assert(ui_settings_move(1,APPEARANCE_CLOCK,0,-1)==APPEARANCE_DARK);
     assert(disjoint(appearance_clock,appearance_save_grid) && disjoint(appearance_clock,appearance_dark));
     assert(ui_settings_move(11,4,1,0)==5 && ui_settings_move(11,5,0,-1)==3);
+    /* Every visible settings choice must be reachable from the page entry,
+       not just isolated pairs. Use the shipped move function. */
+    const unsigned pages[]={0,1,2,5,11,UI_INPUT_SETTINGS_PAGE};
+    const unsigned counts[]={sizeof(proto_settings_order)/sizeof(proto_settings_order[0]),
+        APPEARANCE_END,SOUND_OPTION_COUNT,CONNECTION_OPTIONS,UI_NOTCH_MUSIC_OPTION+1,CONTROL_SETTINGS_COUNT};
+    for(unsigned p=0;p<sizeof(pages)/sizeof(pages[0]);++p){
+        bool seen[128]={true};assert(counts[p]<128);
+        for(unsigned pass=0;pass<counts[p];++pass)
+            for(unsigned k=0;k<counts[p];++k)if(seen[k]){
+                size_t dest[]={ui_settings_move(pages[p],k,-1,0),ui_settings_move(pages[p],k,1,0),
+                    ui_settings_move(pages[p],k,0,-1),ui_settings_move(pages[p],k,0,1)};
+                for(unsigned d=0;d<4;++d){assert(dest[d]<128);seen[dest[d]]=true;}
+            }
+        if(pages[p]==0)assert(seen[UI_HELP_SETTINGS_TILE]);
+        for(unsigned k=0;k<counts[p];++k){
+            if(pages[p]==0){assert(seen[proto_settings_order[k]]);continue;}
+            if(pages[p]==1&&!appearance_choice_focusable(solid_style,k)){assert(!seen[k]);continue;}
+            assert(seen[k]);
+        }
+    }
+    for(unsigned m=MATERIAL_SERIGRAFIA;m<=MATERIAL_MUSICA;m++){
+        solid_style=m;bool seen[128]={true};
+        for(unsigned pass=0;pass<APPEARANCE_END;pass++)for(unsigned k=0;k<APPEARANCE_END;k++)if(seen[k]){
+            const size_t dest[]={ui_settings_move(1,k,-1,0),ui_settings_move(1,k,1,0),ui_settings_move(1,k,0,-1),ui_settings_move(1,k,0,1)};
+            for(unsigned j=0;j<4;j++){assert(dest[j]<APPEARANCE_END);seen[dest[j]]=true;}
+        }
+        for(unsigned k=0;k<APPEARANCE_END;k++)assert(seen[k]==appearance_choice_focusable(m,k));
+        assert(ui_settings_move(1,APPEARANCE_PATTERN_FIRST-1,0,1)==APPEARANCE_PATTERN_INTENSITY);
+        size_t last=APPEARANCE_PATTERN_FIRST+PANEL_PATTERN_COUNT-1;
+        assert(seen[last]&&!appearance_choice_enabled(m,last));
+        assert(ui_settings_move(1,last,0,-1)==last-3);
+    }
+    solid_style=MATERIAL_AERO;
     for(unsigned n=0;n<PROTO_SAVE_SLOTS;++n) {
         Rect card=proto_save_card(n);
         assert(card.x>=167 && card.x+card.w<=840 && card.y>=139 && card.y+card.h<=402);
@@ -324,9 +441,11 @@ for(unsigned i=CONTROL_POINTER_SIZE;i<CONTROL_OPTION_COUNT;++i){
     assert(!parse_game_preference("01000005 3",&pin));
     assert(!parse_game_preference("0 3 7 0 1",&pin));
     const int *actions;
-    assert(ui_save_actions(0,&actions)==4 && actions[0]==UI_SAVE_MANAGE && actions[1]==UI_COPY && actions[2]==UI_SEND_LAN && actions[3]==UI_DRIVE_UPLOAD);
-    assert(ui_save_actions(1,&actions)==1 && actions[0]==UI_SAVE_FAVORITE);
-    assert(ui_save_actions(2,&actions)==3 && actions[0]==UI_SAVE_PANEL_PROFILES && actions[1]==UI_SAVE_REVIEW && actions[2]==UI_SAVE_VERSION_HISTORY);
+    /* Independently routed SD / LAN / Cloud / local-account copy and balanced organization. */
+    assert(SAVE_CONTEXT_LAYERS==2);
+    assert(ui_save_actions(0,&actions)==4 && actions[0]==UI_COPY && actions[1]==UI_SEND_LAN && actions[2]==UI_DRIVE_UPLOAD && actions[3]==UI_SAVE_COPY_ACCOUNT);
+    assert(ui_save_actions(1,&actions)==4 && actions[0]==UI_SAVE_REVIEW && actions[1]==UI_SAVE_VERSION_HISTORY && actions[2]==UI_SAVE_FAVORITE && actions[3]==UI_MARK);
+    assert(ui_save_actions(SAVE_CONTEXT_LAYERS,&actions)==4 && actions[0]==UI_COPY);
 
     for(int i=0;i<4;++i){
         Rect row=cloud_library_row(i);
@@ -391,8 +510,14 @@ assert "%SAVE_CONTEXT_LAYERS" in main
 assert "UI_SAVE_FAVORITES || (buttons & VPAD_BUTTON_Y)" in main
 assert "removing?SOUND_FAVORITE_REMOVE:SOUND_FAVORITE_ADD" in main
 assert "saves_game_count()?SOUND_RESULTS:SOUND_NO_RESULTS" in main
-assert main.index("size_t next = view.game_selected;") < main.index("if (saves_select_game(view.game_selected))")
+assert main.index("size_t next = view.game_selected;") < main.index("save_parent_capture(&origin,action,SAVE_PARENT_TRANSFER)&&saves_export_info(view.game_selected,&game)")
 assert "view->dock_tab == DOCK_ALERTS && contains(dock_offer" in ui
+screen_base=function(ui,"static void draw_screen_base(const UiView *view)")
+screen=function(ui,"static void draw_screen(const UiView *view){")
+assert "if(view->online_exporting)" in screen_base and "sc_close();draw_online_export(view);return;" in screen_base
+assert screen_base.index("if(view->online_exporting)")<screen_base.index("if(view->setup.active)")
+assert "draw_screen_base(view)" in screen and "draw_concentration(view)" in screen and "np_draw_modal(view)" in screen
+
 with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp)
     (path / "check.c").write_text(source,encoding="utf-8")
@@ -400,4 +525,8 @@ with tempfile.TemporaryDirectory() as tmp:
     args = ["cl","/nologo","/std:c11","/utf-8","/I"+str(root),"check.c"] if shutil.which("cl") else ["cc","-std=c11","-I",str(root),"check.c","-o",name]
     subprocess.run(args,cwd=tmp,check=True)
     subprocess.run([str(path / name)],cwd=tmp,check=True)
+assert "view.gallery_filter_cursor==MEDIA_FILTER_COUNT?UI_MEDIA_RECEIVED" in main
+assert "view.gallery_filter_cursor==MEDIA_FILTER_COUNT+1?UI_MEDIA_CAPTURES" in main
+assert "hit=actions[view.gallery_action_focus]" in main
+assert "render_wiimote?PAD_X:PAD_L" in ui and "render_wiimote?PAD_Y:PAD_R" in ui
 print("Notch, gallery geometry, Guardados layers and compatible preferences, and Activity filters passed.")

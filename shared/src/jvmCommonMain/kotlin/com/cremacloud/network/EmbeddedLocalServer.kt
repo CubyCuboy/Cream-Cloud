@@ -1,5 +1,7 @@
 package com.cremacloud.network
 
+import com.cremacloud.core.tr
+
 import com.cremacloud.core.CremaProtocol
 import com.cremacloud.core.acceptsDockProbe
 import com.cremacloud.core.DeviceType
@@ -52,14 +54,24 @@ class EmbeddedLocalServer internal constructor(
 
     private val _remoteDisconnects = MutableSharedFlow<String>(extraBufferCapacity = 16)
     override val remoteDisconnects = _remoteDisconnects.asSharedFlow()
-    private val closedPeers = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    // A voluntary close is not a transport timeout. Only a fresh, deliberate
+    // connection attempt can consume this one-use challenge for this address
+    // and the previously verified device identity.
+    private data class ClosedPeer(val challenge: String, val name: String, val type: DeviceType)
+    private val closedPeers = java.util.concurrent.ConcurrentHashMap<String, ClosedPeer>()
+    private val peerSessionLock = Any()
+
+    private fun rememberClosed(peer: VerifiedPeer) {
+        closedPeers[peer.peerIp] = ClosedPeer(UUID.randomUUID().toString(), peer.peerName, peer.peerDeviceType)
+    }
     private val probeStartTimes = java.util.concurrent.ConcurrentHashMap<String, Pair<String?, Long>>()
     private val _peerDisconnects = MutableSharedFlow<com.cremacloud.core.PeerDisconnect>(extraBufferCapacity = 16)
     override val peerDisconnects = _peerDisconnects.asSharedFlow()
 
-    override fun closePeer(peerIp: String): Boolean {
-        if (_verifiedPeers.value.none { it.peerIp == peerIp && it.isReady }) return false
-        closedPeers[peerIp] = System.nanoTime()
+    override fun closePeer(peerIp: String): Boolean = synchronized(peerSessionLock) {
+        val peer = _verifiedPeers.value.firstOrNull { it.peerIp == peerIp && it.isReady } ?: return false
+        rememberClosed(peer)
+        testTransferStore.clearResume(peerIp)
         probeStartTimes.remove(peerIp)
         reportedReadyIps.remove(peerIp)
         pingedIps.remove(peerIp)
@@ -71,6 +83,7 @@ class EmbeddedLocalServer internal constructor(
     private val pingedIps = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val reportedReadyIps = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val peerLastSeen = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val verifiedIdentity = java.util.concurrent.ConcurrentHashMap<String, Pair<String, DeviceType>>()
 
     private val lock = Any()
     private var serverSocket: ServerSocket? = null
@@ -112,10 +125,10 @@ class EmbeddedLocalServer internal constructor(
             pool.submit { acceptHttpLoop(httpSocket, pool) }
             pool.submit { expireInactivePeers(httpSocket) }
 
-            val udpStatusNote = if (discoveryPort >= 0) {
+            val boundDiscoveryPort = if (discoveryPort >= 0) {
                 startUdpDiscoveryResponder(discoveryPort, boundHttpPort, pool)
             } else {
-                ""
+                null
             }
 
             val ips = NetworkHelpers.enumerateLocalLanIpv4Addresses()
@@ -126,17 +139,19 @@ class EmbeddedLocalServer internal constructor(
                 deviceName = cleanName,
                 storageRoot = rootDir.absolutePath,
                 localAddresses = ips,
-                statusMessage = "Servidor activo en puerto $boundHttpPort$udpStatusNote",
+                statusKey = "core_server_active_port",
+                boundDiscoveryPort = boundDiscoveryPort,
                 lastError = null
             )
         } catch (t: Throwable) {
             stopInternal()
-            val msg = t.message ?: t::class.simpleName ?: "Error al iniciar servidor"
+            val msg = t.message ?: t::class.simpleName ?: tr("core_server_start_error")
             _state.update {
                 it.copy(
                     isRunning = false,
                     localAddresses = NetworkHelpers.enumerateLocalLanIpv4Addresses(),
-                    statusMessage = "No se pudo iniciar el servidor",
+                    statusKey = "core_server_start_failed",
+                    boundDiscoveryPort = null,
                     lastError = msg
                 )
             }
@@ -150,7 +165,8 @@ class EmbeddedLocalServer internal constructor(
             it.copy(
                 isRunning = false,
                 localAddresses = NetworkHelpers.enumerateLocalLanIpv4Addresses(),
-                statusMessage = "Servidor detenido"
+                statusKey = "core_server_stopped",
+                boundDiscoveryPort = null
             )
         }
     }
@@ -177,12 +193,12 @@ class EmbeddedLocalServer internal constructor(
         }
     }
 
-    override fun clearConnections() {
+    override fun clearConnections() = synchronized(peerSessionLock) {
+        _verifiedPeers.value.filter { it.isReady }.forEach(::rememberClosed)
         _verifiedPeers.value = emptyList()
         pingedIps.clear()
         reportedReadyIps.clear()
         peerLastSeen.clear()
-        closedPeers.clear()
         probeStartTimes.clear()
     }
 
@@ -200,7 +216,7 @@ class EmbeddedLocalServer internal constructor(
         discoveryPort: Int,
         boundHttpPort: Int,
         pool: ExecutorService
-    ): String {
+    ): Int? {
         return try {
             val udp = DatagramSocket(discoveryPort, InetAddress.getByName("0.0.0.0")).apply {
                 broadcast = true
@@ -209,9 +225,9 @@ class EmbeddedLocalServer internal constructor(
                 discoverySocket = udp
             }
             pool.submit { acceptDiscoveryLoop(udp, boundHttpPort) }
-            " (LAN UDP ${udp.localPort})"
+            udp.localPort
         } catch (_: Throwable) {
-            " (solo IP directa; UDP $discoveryPort ocupado)"
+            null
         }
     }
 
@@ -236,7 +252,6 @@ class EmbeddedLocalServer internal constructor(
                 return
             }
             val now = System.nanoTime()
-            closedPeers.entries.removeIf { now - it.value > 18_000_000_000L }
             probeStartTimes.forEach { (ip, record) ->
                 if (now - record.second > 10_000_000_000L && probeStartTimes.remove(ip, record)) {
                     publishDockProbe(ip, com.cremacloud.core.DockProbeStatus(
@@ -314,6 +329,14 @@ class EmbeddedLocalServer internal constructor(
     }
 
     private fun routeRequest(req: HttpRequest, remoteIp: String, output: java.io.OutputStream) {
+        // Every data path, even the older non-resumable protocol, respects a
+        // deliberate close. Discovery and the reconnect handshake stay visible.
+        if (closedPeers.containsKey(remoteIp) &&
+            (req.path == WIIU_TEST_PATH || req.path.startsWith("/api/v1/test-files") ||
+             req.path.startsWith("/api/v1/storage/") || req.path=="/api/v1/backup-slots/query")) {
+            HttpWire.writeJson(output, 403, "Forbidden", "{\"closed_by_server\":true}")
+            return
+        }
         when {
             req.method == "GET" && req.path == "/api/v1/ping" -> {
                 if (req.headers["x-crema-discovery"] != "1") pingedIps.add(remoteIp)
@@ -336,6 +359,10 @@ class EmbeddedLocalServer internal constructor(
                 val explicitlyClosed = closedPeers.containsKey(remoteIp)
                 val mutual = !explicitlyClosed && (selfReady || reportedReady)
                 if (mutual) peerLastSeen[remoteIp] = System.nanoTime()
+                if (selfReady && mutual) {
+                    val rtt=req.headers["x-crema-live-rtt-ms"]?.toLongOrNull()?.takeIf{it in 0L..60_000L}
+                    _verifiedPeers.update { list->list.map { if(it.peerIp==remoteIp && it.isReady && rtt!=null)it.copy(liveLatencyMs=rtt) else it } }
+                }
                 val peers = _verifiedPeers.value.filter { it.peerIp == remoteIp }.map { p ->
                     jsonObjectOf(
                         "name" to p.peerName,
@@ -349,10 +376,12 @@ class EmbeddedLocalServer internal constructor(
                     jsonObjectOf(
                         "mutual_verified" to mutual,
                         "closed_by_server" to explicitlyClosed,
+                        "reconnect_challenge" to closedPeers[remoteIp]?.challenge,
                         "reported_ready" to reportedReady,
                         "server_name" to activeDeviceName,
                         "server_device_type" to activeDeviceType.wireValue,
                         "peers" to peers,
+                        "recent_activity" to if (selfReady && mutual) testTransferStore.recentForPeer(remoteIp) else emptyList(),
                         "dock_probe_phase" to _verifiedPeers.value.firstOrNull { it.peerIp == remoteIp && it.isReady }?.dockProbe?.phase?.name,
                         "dock_probe_ms" to _verifiedPeers.value.firstOrNull { it.peerIp == remoteIp && it.isReady }?.dockProbe?.latencyMs,
                         "dock_measure_here" to _verifiedPeers.value.firstOrNull { it.peerIp == remoteIp && it.isReady }?.dockProbe?.measureHere,
@@ -367,16 +396,33 @@ class EmbeddedLocalServer internal constructor(
             }
 
             req.method == "POST" && req.path == "/api/v1/connection/close" -> {
-                val departed = _verifiedPeers.value.firstOrNull { it.peerIp == remoteIp && it.isReady }
-                val wasVerified = departed != null
-                val hadReport = reportedReadyIps.remove(remoteIp)
-                _verifiedPeers.update { list -> list.filterNot { it.peerIp == remoteIp } }
-                pingedIps.remove(remoteIp)
-                peerLastSeen.remove(remoteIp)
-                probeStartTimes.remove(remoteIp)
-                if (wasVerified || hadReport) _remoteDisconnects.tryEmit(remoteIp)
-                departed?.let { _peerDisconnects.tryEmit(com.cremacloud.core.PeerDisconnect(it, true)) }
+                synchronized(peerSessionLock) {
+                    val departed = _verifiedPeers.value.firstOrNull { it.peerIp == remoteIp && it.isReady }
+                    // An unknown caller may not clear a peer's active data or create a close.
+                    if (departed != null && closePeer(remoteIp)) {
+                        _remoteDisconnects.tryEmit(remoteIp)
+                        _peerDisconnects.tryEmit(com.cremacloud.core.PeerDisconnect(departed, true))
+                    }
+                }
                 HttpWire.writeJson(output, 200, "OK", JsonCodec.stringify(jsonObjectOf("closed" to true)))
+            }
+
+            req.method == "POST" && req.path == "/api/v1/backup-slots/query" -> {
+                val verified=_verifiedPeers.value.firstOrNull { it.peerIp==remoteIp && it.isReady }
+                    ?: throw HttpParseException(403,"Verify LAN before checking backup slots")
+                if(closedPeers.containsKey(remoteIp)||req.body.size !in 1..256)
+                    throw HttpParseException(403,"Backup slot query denied")
+                val request=runCatching{JsonCodec.parseObject(String(req.body,StandardCharsets.UTF_8))}.getOrNull()
+                    ?: throw HttpParseException(400,"Invalid slot check")
+                val scope=request.stringOrNull("scope")?.takeIf{Regex("[0-9a-f]{64}").matches(it)}
+                    ?: throw HttpParseException(400,"Invalid slot check")
+                if(request.int("schema")!=1)throw HttpParseException(400,"Unsupported slot check")
+                val result=testTransferStore.lookupBackupSlots(verified.peerName,remoteIp,verified.peerDeviceType.wireValue,scope)
+                // A disconnect during disk inspection invalidates the result.
+                if(closedPeers.containsKey(remoteIp)||_verifiedPeers.value.none{it.peerIp==remoteIp&&it.isReady&&it.peerName==verified.peerName&&it.peerDeviceType==verified.peerDeviceType})
+                    throw HttpParseException(403,"Connection closed")
+                HttpWire.writeJson(output,200,"OK",JsonCodec.stringify(jsonObjectOf(
+                    "schema" to 1,"scope" to scope,"status" to if(result.partial)"partial" else "complete","matches" to result.matches)))
             }
 
             req.method == "POST" && req.path == "/api/v1/test-packet" -> {
@@ -393,6 +439,28 @@ class EmbeddedLocalServer internal constructor(
             }
 
             req.path.startsWith("/api/v1/test-files") -> {
+                if (req.path == "/api/v1/test-files/resume" && req.method == "GET" &&
+                    _verifiedPeers.value.none { it.peerIp == remoteIp && it.isReady } &&
+                    !closedPeers.containsKey(remoteIp)) {
+                    // Capability negotiation remains interoperable with legacy unpaired clients.
+                    HttpWire.writeJson(output, 404, "Not Found", "{}")
+                    return
+                }
+                if ((req.path == "/api/v1/test-files/resume" && req.method == "POST") ||
+                    req.path.startsWith("/api/v1/test-files/outbox-block/") ||
+                    req.path.startsWith("/api/v1/test-files/outbox-ack/") ||
+                    req.path.startsWith("/api/v1/test-files/outbox-deny/")) {
+                    val verified = _verifiedPeers.value.firstOrNull { it.peerIp == remoteIp && it.isReady }
+                    val permitted = !closedPeers.containsKey(remoteIp) && verified != null
+                    if (!permitted) throw HttpParseException(403, "Verify LAN before resuming")
+                    if (req.path == "/api/v1/test-files/resume") {
+                        val sender = req.headers["x-crema-sender"]?.let { java.net.URLDecoder.decode(it, "UTF-8") }
+                        val type = req.headers["x-crema-device-type"]
+                        if (sender != verified.peerName || type != verified.peerDeviceType.wireValue)
+                            throw HttpParseException(403, "Resume peer identity mismatch")
+                    }
+                    peerLastSeen[remoteIp] = System.nanoTime()
+                }
                 testTransferStore.handleRequest(req, remoteIp, output)
             }
 
@@ -475,21 +543,37 @@ class EmbeddedLocalServer internal constructor(
             return
         }
 
-        val hadPing = pingedIps.contains(remoteIp)
-        if (hadPing) {
-            closedPeers.remove(remoteIp)
-            peerLastSeen[remoteIp] = System.nanoTime()
-            val peer = VerifiedPeer(
-                peerIp = remoteIp,
-                peerName = senderName,
-                peerDeviceType = senderType,
-                pingVerified = true,
-                packetVerified = true,
-                verifiedAt = receivedAt
-            )
-            _verifiedPeers.update { current ->
-                val old = current.firstOrNull { it.peerIp == remoteIp && it.peerName == senderName && it.peerDeviceType == senderType }
-                (listOf(old ?: peer) + current.filterNot { it.peerIp == remoteIp }).take(20)
+        synchronized(peerSessionLock) {
+            val retired = closedPeers[remoteIp]
+            val challenge = obj.stringOrNull("reconnect_challenge")
+            if ((retired == null && challenge != null) ||
+                (retired != null && (challenge != retired.challenge || senderName != retired.name || senderType != retired.type))) {
+                HttpWire.writeJson(output, 403, "Forbidden", "{\"closed_by_server\":true}")
+                return
+            }
+            val hadPing = pingedIps.contains(remoteIp)
+            if (hadPing) {
+                if (retired != null) closedPeers.remove(remoteIp, retired)
+                peerLastSeen[remoteIp] = System.nanoTime()
+                val peer = VerifiedPeer(
+                    peerIp = remoteIp,
+                    peerName = senderName,
+                    peerDeviceType = senderType,
+                    pingVerified = true,
+                    packetVerified = true,
+                    verifiedAt = receivedAt
+                )
+                val oldIdentity = verifiedIdentity.put(remoteIp, senderName to senderType)
+                if (oldIdentity != null && oldIdentity != (senderName to senderType)) testTransferStore.clearResume(remoteIp)
+                _verifiedPeers.update { current ->
+                    val old = current.firstOrNull { it.peerIp == remoteIp && it.peerName == senderName && it.peerDeviceType == senderType }
+                    (listOf(old ?: peer) + current.filterNot { it.peerIp == remoteIp }).take(20)
+                }
+            }
+
+            else if (retired != null) {
+                HttpWire.writeJson(output, 403, "Forbidden", "{\"closed_by_server\":true}")
+                return
             }
         }
 
@@ -527,11 +611,17 @@ class EmbeddedLocalServer internal constructor(
             return
         }
         val success = obj.boolOrNull("success") ?: false
-        if (success) {
-            peerLastSeen[remoteIp] = System.nanoTime()
-            reportedReadyIps.add(remoteIp)
-        } else {
-            reportedReadyIps.remove(remoteIp)
+        synchronized(peerSessionLock) {
+            if (closedPeers.containsKey(remoteIp)) {
+                HttpWire.writeJson(output, 403, "Forbidden", "{\"closed_by_server\":true}")
+                return
+            }
+            if (success) {
+                peerLastSeen[remoteIp] = System.nanoTime()
+                reportedReadyIps.add(remoteIp)
+            } else {
+                reportedReadyIps.remove(remoteIp)
+            }
         }
         HttpWire.writeJson(output, 200, "OK", JsonCodec.stringify(jsonObjectOf("ok" to true)))
     }

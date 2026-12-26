@@ -1,5 +1,7 @@
 package com.cremacloud.ui
 
+import com.cremacloud.core.tr
+
 import com.cremacloud.core.WorkspaceCue
 
 import androidx.compose.animation.animateColorAsState
@@ -50,7 +52,7 @@ internal fun WorkspaceSectionHeader(
         Row(Modifier.fillMaxWidth().then(glass).padding(horizontal = 8.dp, vertical = 9.dp),
             horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
             if (onBack != null) IconButton(onClick = onBack, cue = WorkspaceCue.BACK, modifier = Modifier.size(42.dp)
-                .semantics { contentDescription = "Volver" }) {
+                .semantics { contentDescription = tr("ui_volver_84a715a7") }) {
                 InteriorGlyph(InteriorIcon.ATRAS, Modifier.size(19.dp), ink)
             }
             Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(ink.copy(alpha = .10f)),
@@ -77,7 +79,7 @@ internal fun CollectionTabs(labels: List<Pair<String, InteriorIcon>>, selected: 
                 val active = index == selected
                 val targetFill = if (active) scheme.secondaryContainer else scheme.surfaceContainerLow
                 val fill = if (animatedSelection) {
-                    animateColorAsState(targetFill, tween(170), label = "Pestaña de Biblioteca").value
+                    animateColorAsState(targetFill, tween(170), label = tr("ui_pestana_de_biblioteca_cc567ab4")).value
                 } else targetFill
                 val ink = workspaceReadableInk(if (active) scheme.onSecondaryContainer else scheme.onSurface, fill)
                 val tile = Modifier.weight(1f).heightIn(min = 45.dp).clip(RoundedCornerShape(10.dp)).background(fill)
@@ -85,7 +87,7 @@ internal fun CollectionTabs(labels: List<Pair<String, InteriorIcon>>, selected: 
                 val count = counts?.getOrNull(index)
                 if (count == null) {
                     val underline = if (animatedSelection) animateDpAsState(
-                        if (active) 20.dp else 0.dp, tween(175), label = "Indicador de pestaña"
+                        if (active) 20.dp else 0.dp, tween(175), label = tr("ui_indicador_de_pestana_11d36559")
                     ).value else 0.dp
                     Box(tile, contentAlignment = Alignment.Center) {
                     Row(Modifier, horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
@@ -105,7 +107,7 @@ internal fun CollectionTabs(labels: List<Pair<String, InteriorIcon>>, selected: 
                     val badgeFill = if (active) scheme.primary else scheme.secondaryContainer
                     Surface(shape = RoundedCornerShape(12.dp), color = badgeFill,
                         contentColor = workspaceReadableInk(if (active) scheme.onPrimary else scheme.onSecondaryContainer, badgeFill),
-                        modifier = Modifier.semantics { contentDescription = "$count elementos" }) {
+                        modifier = Modifier.semantics { contentDescription = tr("ui_elementos_672575b5", count) }) {
                         Box(Modifier.widthIn(min = 26.dp).padding(horizontal = 5.dp, vertical = 1.dp), contentAlignment = Alignment.Center) {
                             Text(if (count > 999) "999+" else count.toString(), style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold)
@@ -131,7 +133,7 @@ internal fun CollectionLabel(text: String, modifier: Modifier = Modifier) {
 
 /** Common footer for file, save and account cards. Destructive actions remain distinct. */
 @Composable
-internal fun TransferRecordActions(primaryLabel: String = "Abrir", onPrimary: (() -> Unit)? = null,
+internal fun TransferRecordActions(primaryLabel: String = tr("ui_abrir_bf763df7"), onPrimary: (() -> Unit)? = null,
     onHide: (() -> Unit)? = null, onDelete: (() -> Unit)? = null) {
     if (onPrimary == null && onHide == null && onDelete == null) return
     val colors = MaterialTheme.colorScheme
@@ -142,22 +144,24 @@ internal fun TransferRecordActions(primaryLabel: String = "Abrir", onPrimary: ((
         if (onPrimary != null) OutlinedButton(onClick = onPrimary) { Text(primaryLabel) }
         Spacer(Modifier.weight(1f))
         if (onHide != null || onDelete != null) Box {
-            IconButton(onClick = { expanded = true }, modifier = Modifier.semantics { contentDescription = "Más acciones" }) {
+            IconButton(onClick = { expanded = true }, modifier = Modifier.semantics { contentDescription = tr("ui_mas_acciones_db64040d") }) {
                 Text("⋯", color = colors.onSurface, style = MaterialTheme.typography.titleLarge)
             }
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                if (onHide != null) DropdownMenuItem(text = { Text("Quitar del historial") },
+                if (onHide != null) DropdownMenuItem(text = { Text(tr("ui_quitar_del_historial_f67d6720")) },
                     onClick = { expanded = false; onHide() })
-                if (onDelete != null) DropdownMenuItem(text = { Text("Eliminar copia local", color = colors.error) },
+                if (onDelete != null) DropdownMenuItem(text = { Text(tr("ui_eliminar_copia_local_e82a7b24"), color = colors.error) },
                     onClick = { expanded = false; onDelete() })
             }
         }
     }
 }
 
-internal enum class TransferFilter(val label: String, val icon: InteriorIcon?) {
-    ALL("Todo", null), MEDIA("Multimedia", InteriorIcon.GALERIA),
-    SAVES("Partidas", InteriorIcon.PARTIDAS), ACCOUNTS("Cuentas", InteriorIcon.CUENTA)
+internal enum class TransferFilter(private val labelKey: String, val icon: InteriorIcon?) {
+    ALL("ui_todo_fdebf667", null), MEDIA("ui_multimedia_82dabd0b", InteriorIcon.GALERIA),
+    SAVES("ui_partidas_64f94394", InteriorIcon.PARTIDAS), ACCOUNTS("ui_cuentas_dbda7d8b", InteriorIcon.CUENTA);
+
+    val label: String get() = tr(labelKey)
 }
 
 internal fun transferCategory(storageCategory: String?, account: Boolean = false): TransferFilter? =

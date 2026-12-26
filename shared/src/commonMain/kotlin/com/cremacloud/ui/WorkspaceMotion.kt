@@ -14,8 +14,9 @@ private val EnterWorkspace = CubicBezierEasing(.16f, 1f, .30f, 1f)
 
 /** Short, shallow motion: preserve context and let the content settle before the next tap. */
 internal fun workspacePanelMotion(
-    direction: Int, travelLimitPx: Int, settings: Boolean = false
+    direction: Int, travelLimitPx: Int, settings: Boolean = false, reduced: Boolean=false
 ): ContentTransform {
+    if(reduced) return fadeIn(tween(0)) togetherWith fadeOut(tween(0))
     val duration = if (settings) 240 else 215
     return ((fadeIn(tween(durationMillis = duration - 40, delayMillis = 30)) +
         slideInHorizontally(tween(duration, easing = EnterWorkspace)) { width ->

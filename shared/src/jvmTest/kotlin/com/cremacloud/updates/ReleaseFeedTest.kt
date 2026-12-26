@@ -24,20 +24,38 @@ class ReleaseFeedTest {
         assertEquals("Correcciones de LAN", available.release.notes)
         assertEquals(UpdateCheck.Current, ReleaseFeed.parse(feed, UpdateTarget.ANDROID, 4))
         assertEquals(UpdateCheck.Current, ReleaseFeed.parse(feed, UpdateTarget.ANDROID, 8))
-        assertEquals(UpdateCheck.NoChannel, ReleaseFeed.parse("schema=1", UpdateTarget.ANDROID, 3))
+        assertEquals(UpdateCheck.NoChannel, ReleaseFeed.parse(feed, UpdateTarget.WINDOWS, 8000))
     }
 
-    @Test fun selectsOnlyAndroidBetasWithManifest() {
-        val list = """
-            [
-              {"tag_name":"wiiu-v99.1.1-beta.1","draft":false,"prerelease":true,"assets":[{"name":"creamcloud-updates.properties"}]},
-              {"tag_name":"android-v1.0.1-beta.2","draft":false,"prerelease":true,"assets":[{"name":"creamcloud-updates.properties"}]},
-              {"tag_name":"android-v1.0.1-beta.10","draft":false,"prerelease":true,"assets":[{"name":"creamcloud-updates.properties"}]},
-              {"tag_name":"android-v3.0.1-beta.1","draft":false,"prerelease":true,"assets":[]},
-              {"tag_name":"android-v4.0.1-beta.1","draft":true,"prerelease":true,"assets":[{"name":"creamcloud-updates.properties"}]}
-            ]
-        """.trimIndent()
-        assertEquals("android-v1.0.1-beta.10", ReleaseFeed.newestAndroidTag(list))
+    @Test fun sameReleaseOnBothPlatforms() {
+        val paired = feed.replace("0.8.1","1.0.1") + "\n" + feed.lines().drop(1).joinToString("\n") {
+            it.replace("android.", "windows.").replace("build=4","build=1000001")
+                .replace("0.8.1","1.0.1").replace("Android.apk","Windows.msi")
+        }
+        val a = assertIs<UpdateCheck.Available>(ReleaseFeed.parse(paired, UpdateTarget.ANDROID, 3))
+        val w = assertIs<UpdateCheck.Available>(ReleaseFeed.parse(paired, UpdateTarget.WINDOWS, 1000000))
+        assertEquals("1.0.1", a.release.version)
+        assertEquals(a.release.version, w.release.version)
+        assertEquals(UpdateCheck.Current, ReleaseFeed.parse(paired, UpdateTarget.ANDROID, 4))
+        assertEquals(UpdateCheck.Current, ReleaseFeed.parse(paired, UpdateTarget.WINDOWS, 1000001))
+    }
+
+    @Test fun catalogsFixesSeparatelyAndOrdersByNativeBuild() {
+        val history = feed + "\nandroid.label=0.8.1 Fix 2\nandroid.history.count=2\n" +
+            feed.lines().drop(1).joinToString("\n") {
+                it.replace("android.", "android.history.1.").replace("build=4","build=2")
+            } + "\n" + feed.lines().drop(1).joinToString("\n") {
+                it.replace("android.", "android.history.2.").replace("build=4","build=3")
+            } + "\nandroid.history.2.label=0.8.1 Fix 1"
+        val r = assertIs<UpdateCheck.Available>(ReleaseFeed.parse(history, UpdateTarget.ANDROID, 2))
+        assertEquals(listOf(2,3,4), r.catalog.map { it.build })
+        assertEquals("0.8.1 Fix 2", r.release.label)
+        assertEquals("0.8.1 Fix 1", r.catalog[1].label)
+        val current = assertIs<UpdateCheck.CatalogCurrent>(ReleaseFeed.parse(history, UpdateTarget.ANDROID, 4))
+        assertEquals(r.catalog,current.catalog)
+        assertFailsWith<IllegalArgumentException> {
+            ReleaseFeed.parse(history.replace("history.2.build=3", "history.2.build=2"), UpdateTarget.ANDROID, 2)
+        }
     }
 
     @Test fun verifyBeforeSaving() {
@@ -52,6 +70,21 @@ class ReleaseFeedTest {
             assertEquals(false, ReleaseFeed.copyChecked(ByteArrayInputStream(data.encodeToByteArray()),
                 ByteArrayOutputStream(), entry) {})
         }
+    }
+
+    @Test fun neverOpenAReplacedOrOutOfDirectoryPackage() {
+        val dir = java.nio.file.Files.createTempDirectory("update-verification").toFile()
+        try {
+            val entry = UpdateRelease("1.0.1",4,"","CreamCloud-Android.apk",3L,
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+            val apk = dir.resolve("CreamCloud-1.0.1-4.apk")
+            apk.writeText("abc")
+            assertEquals(true, ReleaseFeed.verifiedLocal(dir, UpdateTarget.ANDROID,entry,apk))
+            val wrong = dir.resolve("other.apk").apply { writeText("abc") }
+            assertEquals(false, ReleaseFeed.verifiedLocal(dir,UpdateTarget.ANDROID,entry,wrong))
+            apk.writeText("xyz")
+            assertEquals(false, ReleaseFeed.verifiedLocal(dir,UpdateTarget.ANDROID,entry,apk))
+        } finally { dir.deleteRecursively() }
     }
 
     @Test fun rejectMalformedMetadata() {

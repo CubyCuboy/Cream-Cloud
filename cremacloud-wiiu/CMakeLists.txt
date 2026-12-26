@@ -5,8 +5,18 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(CURL REQUIRED libcurl)
 pkg_check_modules(SDL_TEXT REQUIRED SDL2_ttf harfbuzz libpng)
 
-add_executable(cremacloud_wiiu main.c localization.c lan.c speedtest.c local_cache.c media.c video.c ui.c file_browser.c saves.c archive.c audio.c send_queue.c perf.c runtime_health.c drive.c update.c backup.c restore.c third_party/cJSON.c third_party/qrcodegen.c)
+add_executable(cremacloud_wiiu main.c localization.c lan.c speedtest.c local_cache.c movement_archive.c media.c video.c ui.c file_browser.c system_inventory.c saves.c archive.c audio.c send_queue.c perf.c runtime_health.c drive.c update.c backup.c restore.c third_party/cJSON.c third_party/qrcodegen.c)
 target_sources(cremacloud_wiiu PRIVATE third_party/libmocha/source/utils.cpp)
+# Keep absolute workstation paths out of redistributable relink objects.
+set_property(SOURCE third_party/libmocha/source/utils.cpp APPEND PROPERTY COMPILE_OPTIONS "-fmacro-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=.")
+find_program(CREAM_CYGPATH cygpath)
+if(CREAM_CYGPATH)
+  execute_process(COMMAND "${CREAM_CYGPATH}" -m "${CMAKE_CURRENT_SOURCE_DIR}" OUTPUT_VARIABLE CREAM_NATIVE_SOURCE_PATH OUTPUT_STRIP_TRAILING_WHITESPACE)
+  if(CREAM_NATIVE_SOURCE_PATH)
+    set_property(SOURCE third_party/libmocha/source/utils.cpp APPEND PROPERTY COMPILE_OPTIONS "-fmacro-prefix-map=${CREAM_NATIVE_SOURCE_PATH}=.")
+  endif()
+endif()
+
 target_include_directories(cremacloud_wiiu PRIVATE third_party/libmocha/include)
 set_property(TARGET cremacloud_wiiu PROPERTY CXX_STANDARD 17)
 option(CREAM_PERF "Diagnóstico de rendimiento Wii U" OFF)
@@ -19,12 +29,32 @@ if(CREAM_PERF_BASELINE)
 endif()
 target_include_directories(cremacloud_wiiu PRIVATE ${CURL_INCLUDE_DIRS} ${SDL_TEXT_INCLUDE_DIRS})
 target_compile_options(cremacloud_wiiu PRIVATE ${SDL_TEXT_CFLAGS_OTHER})
+
+# Bundle the installed version's own notes, independently of GitHub/network.
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/update.h" CC_VERSION_LINE REGEX "^#define CREAM_UPDATE_VERSION")
+string(REGEX MATCH "[0-9]+[.][0-9]+[.][0-9]+(-fix[0-9]+)?" CC_VERSION "${CC_VERSION_LINE}")
+set(CC_INSTALLED_NOTES "${CMAKE_CURRENT_SOURCE_DIR}/../docs/releases/wiiu-${CC_VERSION}.md")
+if(NOT EXISTS "${CC_INSTALLED_NOTES}" AND NOT CC_VERSION MATCHES "-fix[0-9]+$")
+    set(CC_INSTALLED_NOTES "${CMAKE_CURRENT_SOURCE_DIR}/../docs/releases/wiiu-${CC_VERSION}-fix.md")
+endif()
+set(CC_LAUNCHER_NAME "Cream Cloud")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/update.h" "${CC_INSTALLED_NOTES}")
+if(EXISTS "${CC_INSTALLED_NOTES}")
+    file(READ "${CC_INSTALLED_NOTES}" CC_NOTES_HEX LIMIT 16383 HEX)
+    string(REGEX REPLACE "([0-9a-fA-F][0-9a-fA-F])" "0x\\1," CC_NOTES_BYTES "${CC_NOTES_HEX}")
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/installed_update_notes.h" "static const char cc_bundled_notes[]={${CC_NOTES_BYTES}0};\n")
+    target_include_directories(cremacloud_wiiu PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    target_compile_definitions(cremacloud_wiiu PRIVATE CREAM_BUNDLED_UPDATE_NOTES=1)
+endif()
 set(DRIVE_CA_FILE "${CMAKE_CURRENT_SOURCE_DIR}/content/drive-ca.pem")
 target_compile_definitions(cremacloud_wiiu PRIVATE DRIVE_CA_FILE="${DRIVE_CA_FILE}")
 set_source_files_properties(drive.c PROPERTIES OBJECT_DEPENDS "${DRIVE_CA_FILE}")
 set(CREAM_REST_POUR_PCM "${CMAKE_CURRENT_SOURCE_DIR}/content/rest-pour.pcm")
 target_compile_definitions(cremacloud_wiiu PRIVATE CREAM_REST_POUR_PCM="${CREAM_REST_POUR_PCM}")
 set_property(SOURCE audio.c APPEND PROPERTY OBJECT_DEPENDS "${CREAM_REST_POUR_PCM}")
+set(CREAM_EFFECT_BANKS_PCM "${CMAKE_CURRENT_SOURCE_DIR}/sound_banks.pcm")
+target_compile_definitions(cremacloud_wiiu PRIVATE CREAM_EFFECT_BANKS_PCM="${CREAM_EFFECT_BANKS_PCM}")
+set_property(SOURCE audio.c APPEND PROPERTY OBJECT_DEPENDS "${CREAM_EFFECT_BANKS_PCM}")
 set(CREAM_REST_HOLD_PCM "${CMAKE_CURRENT_SOURCE_DIR}/content/rest-pour-hold.pcm")
 target_compile_definitions(cremacloud_wiiu PRIVATE CREAM_REST_HOLD_PCM="${CREAM_REST_HOLD_PCM}")
 set_property(SOURCE audio.c APPEND PROPERTY OBJECT_DEPENDS "${CREAM_REST_HOLD_PCM}")
@@ -81,10 +111,12 @@ if(NOT EXISTS "${CREAM_CLOUD_ICON}")
     set(CREAM_CLOUD_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon.png")
 endif()
 if(EXISTS "${CREAM_CLOUD_ICON}")
+    target_compile_definitions(cremacloud_wiiu PRIVATE CREAM_REST_LOGO="${CREAM_CLOUD_ICON}")
+    set_property(SOURCE ui.c APPEND PROPERTY OBJECT_DEPENDS "${CREAM_CLOUD_ICON}")
     # Keep the launcher title stable; version is shown inside the app.
     wut_create_wuhb(cremacloud_wiiu
-        NAME "Cream Cloud"
-        SHORTNAME "Cream Cloud"
+        NAME "${CC_LAUNCHER_NAME}"
+        SHORTNAME "${CC_LAUNCHER_NAME}"
         ICON "${CREAM_CLOUD_ICON}"
         CONTENT "${CMAKE_CURRENT_SOURCE_DIR}/content"
         OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/Cream_Cloud.wuhb"

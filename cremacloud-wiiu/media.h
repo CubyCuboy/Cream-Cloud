@@ -23,7 +23,7 @@ const char *media_mime(const char *name);
 bool media_playable(const char *name);
 bool media_take_received(const char *channel,MediaItem *item);
 void media_publish_received_backup(const char *path,const char *name,const char *origin,const char *channel);
-bool media_store(const char *part, const char *name, const char *digest,const char *origin,const char *channel);
+bool media_store(const char *part, const char *name, const char *digest,const char *origin,const char *channel,uint64_t elapsed_ms);
 enum { MEDIA_ANY, MEDIA_PHOTOS, MEDIA_VIDEOS, MEDIA_AUDIO, MEDIA_FILTER_COUNT };
 void media_list(bool captures);
 typedef enum { MEDIA_SOURCE_ALL, MEDIA_SOURCE_RECEIVED, MEDIA_SOURCE_CAPTURES } MediaSource;
@@ -41,6 +41,7 @@ bool media_read_failed(void);
 void media_invalidate_inbox(void);
 bool media_captures(void);
 size_t media_count(void);
+bool media_menu_count(MediaSource source,unsigned filter,size_t *count);
 const MediaItem *media_item(size_t index);
 bool media_screen_file(size_t index,bool drc,MediaItem *file);
 void media_select(size_t index);
@@ -53,13 +54,27 @@ typedef struct {
     char name[160], channel[24], destination[100];
     int64_t date;
     uint64_t bytes,elapsed_ms;
-    char device_type[24];
+    char device_type[24],host[16];unsigned record_id;bool from_previous_session;
 } MediaSendEvent;
 bool media_take_sent_notice(MediaSendEvent *out);
 bool media_sent_snapshot(MediaSendEvent events[MEDIA_SEND_HISTORY], size_t *count, unsigned *revision);
 bool media_open_received(const MediaItem *item);
+/* Ownership of a validated browser snapshot transfers on success. The
+ * ordinary gallery catalogue and deletion permissions remain independent. */
+bool media_open_folder(MediaItem *items,size_t count,size_t index);
+void media_close_folder(void);
+bool media_folder_view(void);
+/* Slot-level loading distinguishes a missing album cover or failed decode
+ * from an actively requested thumbnail. */
+bool media_thumbnail_pending(size_t index);
+bool media_clear_movement_archive(void);
+/* Real failed transfer events, not notification samples; direction 1=received,
+ * 2=sent, 3=general (no invented sender/receiver). */
+void media_record_transfer_error(unsigned direction,const char *name,const char *channel,
+    const char *origin,const char *destination,const char *device_type,const char *error);
+void media_record_received_backup(const char *name,const char *origin,const char *channel,uint64_t bytes,uint64_t elapsed);
 void media_record_send(const char *path,const char *name,const char *channel,const char *destination,bool offered);
-void media_record_send_measured(const char *path,const char *name,const char *channel,const char *destination,bool offered,uint64_t bytes,uint64_t elapsed_ms,const char *device_type);
+void media_record_send_measured(const char *path,const char *name,const char *channel,const char *destination,bool offered,uint64_t bytes,uint64_t elapsed_ms,const char *device_type,const char *host);
 const uint32_t *media_preview(unsigned *width, unsigned *height);
 const uint32_t *media_drc_preview(unsigned *width,unsigned *height);
 bool media_toggle(size_t index);

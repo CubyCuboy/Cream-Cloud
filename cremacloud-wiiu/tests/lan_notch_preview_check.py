@@ -15,13 +15,15 @@ source=r"""
 #include <assert.h>
 #include <stdbool.h>
 #include <stdlib.h>
+#include "search_suggestions.h"
 typedef struct{int x,y,w,h;}Rect;
 enum{WIDTH=854,HEIGHT=480};
 static const Rect saved_button={36,408,177,44};
-typedef struct{bool lan_ip_open,numeric_keys,drive_rename_open,save_search;char lan_ip[24],rename[241],query[41];unsigned upload_prompt_step,shift_mode;size_t key_selected;uint64_t last_shift;}UiView;
+typedef struct{bool lan_ip_open,numeric_keys,drive_rename_open,save_search;char lan_ip[24],rename[241],query[41];CcSearchSuggestions search_suggestions;unsigned upload_prompt_step,shift_mode;size_t key_selected;uint64_t last_shift;bool settings_open;unsigned settings_page;struct {bool keyboard;char draft[64];} help;}UiView;
+enum {UI_HELP_PAGE=24};
 #define OSMillisecondsToTicks(x) (x)
 static uint64_t OSGetSystemTime(void){return 100;}
-""" + codes + cut(ui,'static bool key_visible(','static Rect queue_row') + r"""
+""" + codes + cut(ui,'static bool search_keyboard_context(','bool ui_search_pick(') + r"""
 int main(void){
     UiView v={.lan_ip_open=true,.numeric_keys=true};
     for(unsigned i=0;i<UI_KEY_COUNT;++i){
@@ -62,7 +64,7 @@ for forbidden in ('connection_request_', 'connection_queue_', 'send_queue_', 'la
 with tempfile.TemporaryDirectory() as tmp:
     p=Path(tmp);(p/'check.c').write_text(source,encoding='utf8')
     name='check.exe' if os.name=='nt' else 'check'
-    args=['cl','/nologo','/std:c11','/utf-8','check.c'] if shutil.which('cl') else ['cc','-std=c11','check.c','-o',name]
+    args=['cl','/nologo','/std:c11','/utf-8','/I'+str(root),'check.c'] if shutil.which('cl') else ['cc','-std=c11','-I',str(root),'check.c','-o',name]
     subprocess.run(args,cwd=tmp,check=True)
     subprocess.run([str(p/name)],cwd=tmp,check=True)
 print("Dedicated IPv4 keypad alphabet/geometry, trimming and isolated notch simulation passed.")

@@ -18,7 +18,7 @@ data class UsbBridgeState(
     val activeForwardSerial: String? = null,
     val activeForwardLocalPort: Int? = null,
     val activeForwardRemotePort: Int? = null,
-    val statusMessage: String = "USB no inicializado",
+    val statusMessage: String = tr("core_usb_uninitialized"),
     val isBusy: Boolean = false
 )
 

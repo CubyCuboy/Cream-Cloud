@@ -204,6 +204,53 @@ class CemuSavesTest {
     }
 
     @Test
+    fun restoreCreatesVerifiedBrowsableSafetyVersionBeforePublication() = kotlinx.coroutines.runBlocking {
+        val workspace = Files.createTempDirectory("cream-history-fixture").toFile()
+        try {
+            val user = workspace.resolve("user").apply { mkdir() }
+            val target = user.resolve("80000001").apply { mkdir() }
+            target.resolve("data").writeText("original")
+            target.resolve("empty").mkdir()
+            val receipts = workspace.resolve("history")
+            val game = CemuTitle("0005000010190000", "Test Game")
+            val entry = SaveItem("Test Game/Profile/mlc01/usr/save/00050000/10190000/user/80000028/data") {
+                "received".byteInputStream()
+            }
+            var safety: ReceivedBackup? = null
+            val folder = LocalCemuEntry(user)
+            assertEquals(SaveVersionComparison(0,1,0,0),
+                compareSaveFiles(LocalCemuEntry(target),listOf(entry)))
+            assertEquals("original", target.resolve("data").readText())
+            installSaves(listOf(SaveDestination(folder, "80000001", listOf(entry)) { snapshot ->
+                safety = ReceivedBackups.receiveSafetyProfile(folder, game, "80000001", "Profile",
+                    "Cemu", snapshot, receipts)
+            }))
+            assertEquals("received", target.resolve("data").readText())
+            val prior = assertNotNull(safety)
+            assertEquals("Antes de restaurar", prior.transport)
+            val contents = ReceivedBackups.saveItems(prior.id, receipts)
+            assertEquals("original", contents.single { !it.directory }.open!!.invoke().bufferedReader().use { it.readText() })
+            assertNotNull(contents.singleOrNull { it.directory && it.path.endsWith("/empty") })
+            // A failing backup cannot enter publication; the new save remains intact.
+            assertFailsWith<IllegalStateException> {
+                installSaves(listOf(SaveDestination(folder, "80000001", contents) { error("no history space") }))
+            }
+            assertEquals("received", target.resolve("data").readText())
+            // Restoring the version produces another independently verified safety version.
+            installSaves(listOf(SaveDestination(folder, "80000001", contents) { snapshot ->
+                ReceivedBackups.receiveSafetyProfile(folder, game, "80000001", "Profile", "Cemu", snapshot, receipts)
+            }))
+            assertEquals("original", target.resolve("data").readText())
+            assertEquals(SaveVersionComparison(0,0,0,1),
+                compareSaveFiles(LocalCemuEntry(target),contents))
+            assertEquals(true,target.resolve("empty").isDirectory)
+            assertEquals(2,receipts.listFiles().orEmpty().count { it.isDirectory && !it.name.startsWith(".") })
+        } finally {
+            workspace.deleteRecursively()
+        }
+    }
+
+    @Test
     fun publicationFailureRollsBackAllTitles() {
         val base = Files.createTempDirectory("cream-batch").toFile()
         try {

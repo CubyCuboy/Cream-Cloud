@@ -68,7 +68,15 @@ int main(void)
     assert(!rest_display_update_wake_hint(&display,true,false,7250));
     assert(!rest_display_update_wake_hint(&display,true,true,7300));
     assert(rest_display_update_wake_hint(&display,true,true,7750));
-    puts("GamePad eyelids, Y-only wake and bounded keep-+ wake advisory passed.");
+    bool latched=false;
+    assert(!rest_lcd_chord_edge(true,true,false,&latched));
+    assert(rest_lcd_chord_edge(true,true,true,&latched));
+    assert(!rest_lcd_chord_edge(true,true,true,&latched));
+    assert(!rest_lcd_chord_edge(false,false,false,&latched) && latched);
+    assert(!rest_lcd_chord_edge(true,true,true,&latched));
+    assert(!rest_lcd_chord_edge(true,false,false,&latched));
+    assert(rest_lcd_chord_edge(true,true,true,&latched));
+    puts("GamePad eyelids, stick chord edge and bounded keep-+ wake advisory passed.");
     return 0;
 }
 """
@@ -92,12 +100,15 @@ assert "VPADSetLcdMode(VPAD_CHAN_0,VPAD_LCD_ON)" in main
 assert "rest_display_can_sleep(display,lcd_trigger_released)" in main
 assert "draw_gamepad_eyelids(pad_renderer,view,start)" in ui
 assert "draw_gamepad_eyelids(renderer,view,start)" not in ui
-assert "gamepad_y=pad_sample && (pad.trigger&VPAD_BUTTON_Y)" in main
+assert "const uint32_t lcd_chord=VPAD_BUTTON_STICK_L|VPAD_BUTTON_STICK_R;" in main
+assert "gamepad_chord=rest_lcd_chord_edge(pad_sample" in main
+assert "gamepad_chord,gamepad_live && (hit==UI_REST_SLEEP||external_lcd_request)" in main
+assert "buttons=(buttons&~lcd_chord)|(external_buttons&lcd_chord)" in main
 assert "gamepad_plus=pad_sample && (pad.trigger&VPAD_BUTTON_PLUS)" in main
 assert "gamepad_plus,vpad_plus_held,gamepad_plus_release" in main
 assert "index==CONTROL_TOUCH_OPTION && !gamepad_a && !gamepad_touch_hit" in main
 assert "(view.resting || !audio_picker_busy())" in main
 assert "can_rest && (view.resting || !action_plus)" in main
 assert "view.rest_display.phase==REST_DISPLAY_LIVE && !view.rest_pour_started && !view.queue_open" in main
-assert "can_rest = !view.drop_plan && !view.alerts_modal && !(view.settings_open && view.settings_page==UI_NOTCH_PREVIEW_PAGE)" in main
+assert "can_rest = !view.music_exit_prompt && !view.setup.active && !view.drop_plan && !view.alerts_modal && !(view.settings_open && view.settings_page==UI_NOTCH_PREVIEW_PAGE)" in main
 assert "rest_lcd_owned && retry<4" in main

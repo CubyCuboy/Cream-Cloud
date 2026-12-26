@@ -54,6 +54,36 @@ class AccountBackupsTest {
     }
 
     @Test
+    fun ordinaryZipOrManifestWithoutAnAccountIsNotAnAccount() {
+        fun zip(vararg entries: String):ByteArray = ByteArrayOutputStream().also { buf ->
+            ZipOutputStream(buf).use { z -> entries.forEach {
+                z.putNextEntry(ZipEntry(it)); z.write(1); z.closeEntry()
+            } }
+        }.toByteArray()
+        val good = "mlc01/usr/save/system/act/80000002/account.dat"
+        kotlin.test.assertFalse(AccountBackups.isTransferAccountZip(zip("creamcloud-account.json")))
+        kotlin.test.assertFalse(AccountBackups.isTransferAccountZip(zip("notes/readme.txt")))
+        assertTrue(AccountBackups.isTransferAccountZip(zip(good)))
+    }
+
+    @Test
+    fun accountReceiptRefreshesWhileLibraryIsAlreadyOpen() = runBlocking {
+        val bytes = createAccountZip("80000007")
+        val b = AccountBackups.importArchive("generic",bytes)
+        try {
+            val path=ReceivedBackups.accountReceiptPath(b.id)
+            val record=com.cremacloud.testtransfer.TransferredFileRecord(
+                id="remote-ticket", filename="generic",mimeType="application/octet-stream",sizeBytes=bytes.size,
+                sha256=b.id,sha256Valid=true,
+                direction=com.cremacloud.testtransfer.TransferDirection.DOWNLOADED_FROM_SERVER,
+                peerName="Wii U",savedPath=path,storageCategory="Cuentas",previewBytes=null,timestamp=b.receivedAt)
+            assertTrue(ReceivedBackups.ingestLan(record))
+            assertEquals("80000007",AccountBackups.list().single{it.backupId==b.id}.profiles.single().id)
+            kotlin.test.assertContentEquals(bytes,ReceivedBackups.bytes(b.id))
+        } finally { ReceivedBackups.remove(b.id) }
+    }
+
+    @Test
     fun indexesLegacyAccountWithoutInstallingIt() = runBlocking {
         val tempDir = Files.createTempDirectory("cream-acct-test").toFile()
         val mlc = File(tempDir, "mlc01").apply {
@@ -62,14 +92,14 @@ class AccountBackupsTest {
         }
         File(tempDir, "settings.xml").writeText("<content><Account><PersistentId>0</PersistentId></Account></content>")
 
-        val previousPath = runCatching {
-            File(getPlatformInfo().defaultStorageRoot, "cemu-mlc.txt").takeIf { it.isFile }?.readText()
-        }.getOrNull()
+        // A host temp directory is not an Android SAF permission. Inspect the
+        // synthetic tree through the common filesystem adapter on both hosts,
+        // without selecting an emulator or changing any real app preferences.
+        fun emulatorSnapshot() = CemuSaves.inventory(
+            LocalCemuEntry(mlc), LocalCemuEntry(tempDir), WiiUEmulator.CEMU)
+        val before = emulatorSnapshot()
         var addedId: String? = null
         try {
-            CemuSaves.selectEmulator(WiiUEmulator.CEMU)
-            CemuSaves.configure(tempDir.absolutePath)
-
             val zipBytes = createAccountZip("80000001", "both")
             assertTrue(AccountBackups.isAccountZip(zipBytes))
 
@@ -83,6 +113,7 @@ class AccountBackupsTest {
             assertTrue(found.hasOtp)
             assertTrue(found.hasSeeprom)
             assertTrue(found.hasCerts)
+            assertEquals(before, emulatorSnapshot())
 
             assertEquals("AccountId=OldUser\n", mlc.resolve("usr/save/system/act/80000001/account.dat").readText())
             assertTrue(!File(tempDir, "otp.bin").exists() && !File(tempDir, "seeprom.bin").exists())
@@ -90,8 +121,6 @@ class AccountBackupsTest {
             assertTrue(File(tempDir, "settings.xml").readText().contains("<PersistentId>0</PersistentId>"))
         } finally {
             addedId?.let { runCatching { ReceivedBackups.remove(it) } }
-            val pref = File(getPlatformInfo().defaultStorageRoot, "cemu-mlc.txt")
-            if (previousPath != null) pref.writeText(previousPath) else pref.delete()
             tempDir.deleteRecursively()
         }
     }

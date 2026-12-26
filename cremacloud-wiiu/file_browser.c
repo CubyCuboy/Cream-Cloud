@@ -1,5 +1,7 @@
 #include "file_browser.h"
+#include "display_bytes.h"
 #include "cream_paths.h"
+#include "system_inventory_policy.h"
 #include "drive.h"
 #include "home_menu.h"
 #include "media.h"
@@ -83,7 +85,7 @@ static void scan_visit(bool report)
     if(report && (worker_entries&7u)==0)
         atomic_store_explicit(&work_entries,worker_entries,memory_order_relaxed);
     if(cc_runtime_pressure()) { if((worker_entries&7u)==0)OSSleepTicks(OSMillisecondsToTicks(4)); }
-    else if((worker_entries&31u)==0)OSSleepTicks(OSMillisecondsToTicks(1));
+    else if((worker_entries&7u)==0)OSSleepTicks(OSMillisecondsToTicks(1));
 }
 
 static const char *shortcut_path(unsigned kind)
@@ -108,6 +110,7 @@ static bool child_path(char *out, size_t capacity, const char *parent, const cha
 
 static bool full_path(char *out, size_t capacity, const char *path)
 {
+    if(strcmp(mount_path,"fs:" SYS_SD_VOLUME)||!sys_sd_relative(path))return false;
     int n = snprintf(out,capacity,"%s%s",mount_path,path);
     return n >= 0 && (size_t)n < capacity;
 }
@@ -141,6 +144,24 @@ static int read_stat(const char *path, struct stat *info)
     return result && (errno == ENOSYS || errno == ENOTSUP) ? stat(path,info) : result;
 }
 
+static bool sd_directory(const char *path)
+{
+    char checked[900];
+    const int n=snprintf(checked,sizeof(checked),"%s",path);
+    const size_t root=sizeof("fs:" SYS_SD_VOLUME)-1;
+    if(n<0||n>=(int)sizeof(checked)||strncmp(checked,"fs:",3)||!sys_sd_path(checked+3)){errno=EINVAL;return false;}
+    struct stat st;
+    for(char *p=checked+root;;++p){
+        if(*p && *p!='/')continue;
+        const char separator=*p;*p=0;
+        const int result=read_stat(checked,&st);
+        if(!result&&!S_ISDIR(st.st_mode))errno=ENOTDIR;
+        const bool ok=result==0&&S_ISDIR(st.st_mode);
+        *p=separator;
+        if(!ok){if(!errno)errno=ENOTDIR;return false;}
+        if(!separator)return true;
+    }
+}
 static uint64_t directory_size(const char *path,const char *exclude,bool *complete)
 {
     enum { MAX_LEVELS = 20 };
@@ -150,7 +171,7 @@ static uint64_t directory_size(const char *path,const char *exclude,bool *comple
     uint64_t total = 0;
     unsigned depth = 0;
     snprintf(levels[0].path,sizeof(levels[0].path),"%s",path);
-    levels[0].dir = opendir(path);
+    levels[0].dir = sd_directory(path)?opendir(path):NULL;
     if (!levels[0].dir && errno!=ENOENT)*complete=false;
     if (levels[0].dir) {
         while (!scan_cancelled()) {
@@ -329,7 +350,7 @@ static void scan_folder(void)
     BrowserEntry *items=NULL;
     size_t capacity=0;
     const bool root=!strcmp(pending.path,"/");
-    DIR *dir=!root && full_path(path,sizeof(path),pending.path)?opendir(path):NULL;
+    DIR *dir=!root && full_path(path,sizeof(path),pending.path)&&sd_directory(path)?opendir(path):NULL;
     if(root) {
         append(&items,&pending.count,&capacity,"Capturas de pantalla",FILE_CAPTURE,true,true,0);
         append(&items,&pending.count,&capacity,"Respaldos de cuentas online",FILE_ONLINE,true,true,0);
@@ -348,11 +369,12 @@ static void scan_folder(void)
             const bool folder=S_ISDIR(info.st_mode);
             if(!folder && !S_ISREG(info.st_mode))continue;
             const unsigned kind=file_kind(relative);
-            const uint64_t bytes=folder?0:(uint64_t)info.st_size;
+            const uint64_t bytes=folder||info.st_size<0?0:(uint64_t)info.st_size;
             if(!append(&items,&pending.count,&capacity,item->d_name,kind,folder,false,bytes)) {
                 snprintf(pending.notice,sizeof(pending.notice),"No hay memoria para listar todos los archivos.");
                 break;
             }
+            items[pending.count-1].date=(int64_t)info.st_mtime;
         }
         closedir(dir);
     }
@@ -367,7 +389,12 @@ static void *scan(void *unused)
     OSSetThreadAffinity(self,OS_THREAD_ATTRIB_AFFINITY_ANY);
     if(OSGetThreadPriority(self)<25)OSSetThreadPriority(self,25);
     worker_entries=0;
-    if(measure)scan_storage();
+    if(measure){
+        /* Give the newly published scanning state a presentation interval
+           before the first synchronous FSA request. The scan is still real. */
+        OSSleepTicks(OSMillisecondsToTicks(20));
+        scan_storage();
+    }
     else scan_folder();
     atomic_store_explicit(&done,true,memory_order_release);
     return NULL;
@@ -375,7 +402,7 @@ static void *scan(void *unused)
 
 static bool start(const char *path,bool refresh_storage,bool load_snapshot)
 {
-    if(active || !available)return false;
+    if(active || !available || !sys_sd_relative(path))return false;
     pending=(BrowserView){.total=view.total,.free=view.free,.cached=view.cached,
         .cache_failed=view.cache_failed,.scanned_at=view.scanned_at};
     memcpy(pending.used,view.used,sizeof(pending.used));
@@ -415,22 +442,26 @@ static void open_root(void)
 
 void file_browser_open(const char *mount)
 {
+    // Validate before queuing a reopen; an invalid mount cannot reuse the
+    // last SD's entries or keep a pending navigation alive.
+    if(!sys_sd_mounted(mount)){
+        file_browser_close();
+        view.count=0;view.path[0]=0;
+        snprintf(view.notice,sizeof(view.notice),"La tarjeta SD no está disponible.");
+        return;
+    }
+    available=true;
     if(active) {
         reopen=true;
         return;
     }
-    // A failed WHB mount can return an empty path. Never resolve that to "/".
-    const char *volume=mount && !strncmp(mount,"fs:",3)?mount+3:mount;
-    available=volume && (!strcmp(volume,"/vol/external01") || !strcmp(volume,"/vol/external01/"));
-    if(available) {
-        snprintf(mount_path,sizeof(mount_path),"fs:/vol/external01");
-        open_root();
-    } else snprintf(view.notice,sizeof(view.notice),"La tarjeta SD no está disponible.");
+    snprintf(mount_path,sizeof(mount_path),"fs:" SYS_SD_VOLUME);
+    open_root();
 }
 
 void file_browser_close(void)
 {
-    reopen=false;
+    available=false;reopen=false;
     if(active)sd_claim_work(&work_state,SD_WORK_CANCELLED);
 }
 
@@ -502,19 +533,30 @@ void file_browser_shutdown(void)
 
 static bool entry_path(size_t index, char out[768])
 {
-    if (active || index >= view.count) return false;
+    if (!available || active || !sys_sd_relative(view.path) || index >= view.count) return false;
     const BrowserEntry *entry = &view.entries[index];
     if (entry->shortcut) {
+        if(strcmp(view.path,"/") || (entry->kind!=FILE_APP&&entry->kind!=FILE_ONLINE&&entry->kind!=FILE_CAPTURE))return false;
         snprintf(out,768,"%s",shortcut_path(entry->kind));
         return true;
     }
     return child_path(out,768,view.path,entry->name);
 }
 
-bool file_browser_get_path(size_t index, char *path, size_t capacity)
+static bool listed_path(size_t index, char *path, size_t capacity)
 {
     char relative[768];
     return entry_path(index,relative) && full_path(path,capacity,relative);
+}
+static bool listed_parent(void)
+{
+    char folder[900];
+    return full_path(folder,sizeof(folder),view.path)&&sd_directory(folder);
+}
+bool file_browser_get_path(size_t index, char *path, size_t capacity)
+{
+    struct stat st;
+    return listed_path(index,path,capacity)&&listed_parent()&&read_stat(path,&st)==0&&S_ISREG(st.st_mode);
 }
 
 bool file_browser_enter(size_t index)
@@ -522,13 +564,12 @@ bool file_browser_enter(size_t index)
     char relative[768];
     if (!entry_path(index,relative) || !view.entries[index].folder) return false;
     if (view.entries[index].shortcut) shortcut_root = true;
-    start(relative,false,false);
-    return true;
+    return start(relative,false,false);
 }
 
 bool file_browser_up(void)
 {
-    if (active || !strcmp(view.path,"/") || !view.path[0]) return false;
+    if (!available || active || !sys_sd_relative(view.path) || !strcmp(view.path,"/")) return false;
     char parent[768];
     strcpy(parent,view.path);
     if (shortcut_root && (!strcmp(parent,CAPTURE_DIR) || !strcmp(parent,ONLINE_DIR) || !strcmp(parent,CREAM_SD_DIR))) {
@@ -539,8 +580,7 @@ bool file_browser_up(void)
         if (slash == parent) slash[1] = 0;
         else *slash = 0;
     }
-    start(parent,false,false);
-    return true;
+    return start(parent,false,false);
 }
 
 void file_browser_refresh(void)
@@ -576,7 +616,7 @@ bool file_browser_delete(size_t index)
     char relative[768], path[900];
     struct stat st;
     if (!entry_path(index,relative) || !view.entries[index].removable ||
-        !full_path(path,sizeof(path),relative) || read_stat(path,&st) != 0 || !S_ISREG(st.st_mode) ||
+        !full_path(path,sizeof(path),relative) || !listed_parent() || read_stat(path,&st) != 0 || !S_ISREG(st.st_mode) ||
         send_queue_uses_file(path)) return false;
     home_menu_protect();
     if (remove(path) != 0) return false;
@@ -595,11 +635,58 @@ bool file_browser_delete(size_t index)
 
 void file_browser_size(char *out, size_t capacity, uint64_t bytes)
 {
-    const char *units[] = {"B","KiB","MiB","GiB","TiB"};
-    unsigned unit = 0;
-    uint64_t divisor = 1;
-    while (unit < 4 && bytes / divisor >= 1024) { divisor *= 1024; ++unit; }
-    if (!unit) snprintf(out,capacity,"%llu B",(unsigned long long)bytes);
-    else snprintf(out,capacity,"%llu.%llu %s",(unsigned long long)(bytes/divisor),
-                  (unsigned long long)((bytes%divisor)*10/divisor),units[unit]);
+    cream_display_bytes(out, capacity, bytes);
+}
+
+/* A local Online identity backup is private; never hand its ZIP or contents
+ * to Gallery or drive restore/upload targets. Ordinary media uses Gallery. */
+bool file_browser_open_media(size_t index)
+{
+    if(!available||active||index>=view.count||!listed_parent())return false;
+    const BrowserEntry *picked=&view.entries[index];
+    if(picked->folder||picked->kind==FILE_ONLINE||
+       (!media_playable(picked->name)&&strncmp(media_mime(picked->name),"image/",6)))return false;
+    /* Snapshot the already enumerated folder in its displayed order. No
+       recursive traversal, private Online files, or repeated per-item stat. */
+    size_t candidates=0;
+    for(size_t i=0;i<view.count;++i){
+        const BrowserEntry *entry=&view.entries[i];
+        if(!entry->folder&&entry->kind!=FILE_ONLINE&&
+           (media_playable(entry->name)||!strncmp(media_mime(entry->name),"image/",6)))++candidates;
+    }
+    if(!candidates||candidates>SIZE_MAX/sizeof(MediaItem))return false;
+    MediaItem *items=calloc(candidates,sizeof(*items));
+    if(!items)return false;
+    size_t count=0,selected=SIZE_MAX;
+    for(size_t i=0;i<view.count;++i){
+        const BrowserEntry *entry=&view.entries[i];
+        if(entry->folder||entry->kind==FILE_ONLINE||
+           (!media_playable(entry->name)&&strncmp(media_mime(entry->name),"image/",6)))continue;
+        MediaItem *item=&items[count];
+        if(strlen(entry->name)>=sizeof(item->name)||!listed_path(i,item->path,sizeof(item->path)))continue;
+        snprintf(item->name,sizeof(item->name),"%s",entry->name);
+        item->bytes=entry->size;item->date=entry->date;
+        snprintf(item->origin,sizeof(item->origin),"%s","SD");
+        if(i==index)selected=count;
+        ++count;
+    }
+    /* Confirm the selected file still exists without following a changed
+       symlink/shortcut. A stale listing is not authorization to open it. */
+    struct stat actual;
+    if(selected==SIZE_MAX||read_stat(items[selected].path,&actual)!=0||!S_ISREG(actual.st_mode)){
+        free(items);return false;
+    }
+    items[selected].bytes=actual.st_size>0?(uint64_t)actual.st_size:0;
+    items[selected].date=actual.st_mtime;
+    if(media_open_folder(items,count,selected))return true;
+    free(items);return false;
+}
+
+bool file_browser_entry_openable(const BrowserEntry *entry)
+{
+    if(!entry)return false;
+    if(entry->folder)return true;
+    if(entry->kind==FILE_ONLINE)return false;
+    const char *mime=media_mime(entry->name);
+    return media_playable(entry->name)||!strncmp(mime,"image/",6)||!strcmp(mime,"application/zip");
 }

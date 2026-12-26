@@ -27,7 +27,7 @@ internal fun clearCoverThumbnailCache(directory: File?): Long = synchronized(thu
 
 private fun thumbnailCacheFiles(directory: File?): List<File> {
     if (directory == null || !directory.exists()) return emptyList()
-    return checkNotNull(directory.listFiles()) { "Cannot read the cover preview cache" }
+    return checkNotNull(directory.listFiles()) { tr("core_cover_cache_read") }
         .filter { it.isFile && it.extension == "cover" }
 }
 
@@ -37,7 +37,10 @@ internal fun <T : Any> loadCachedCoverThumbnail(
     decode: (ByteArray) -> T?,
     fetch: () -> ByteArray?
 ): T? {
-    val generation = synchronized(thumbnailCacheLock) { thumbnailCacheGeneration }
+    val generation = synchronized(thumbnailCacheLock) {
+        directory?.let(OwnedCacheMaintenance::once)
+        thumbnailCacheGeneration
+    }
     val filename = MessageDigest.getInstance("SHA-256").digest(key.encodeToByteArray())
         .joinToString("") { it.toUByte().toString(16).padStart(2, '0') } + ".cover"
     val file = directory?.resolve(filename)
