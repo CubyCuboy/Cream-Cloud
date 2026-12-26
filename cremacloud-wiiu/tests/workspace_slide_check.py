@@ -43,12 +43,14 @@ static UiView view;
 static bool compact,sim_alerts,dirty;
 enum{UI_NONE=-1,UI_NAV0=-20,UI_DRAWER_TOGGLE=-40,UI_QUEUE=-41,UI_DOCK_ALERTS=-42,
  UI_HOME=-50,UI_LOCAL=-51,UI_CLOUD=-52,UI_SAVED=-53,UI_FILES=-54,UI_GALLERY=-55,UI_HISTORY=-56,UI_SETTINGS=-57,
- VPAD_BUTTON_MINUS=1,VPAD_BUTTON_ZL=2,VPAD_BUTTON_B=4,VPAD_BUTTON_A=8,VPAD_BUTTON_UP=16,VPAD_BUTTON_DOWN=32,SOUND_TAB=1};
+ UI_MUSIC_CUSTOM_PAGE=22,VPAD_BUTTON_MINUS=1,VPAD_BUTTON_ZL=2,VPAD_BUTTON_B=4,VPAD_BUTTON_A=8,VPAD_BUTTON_UP=16,VPAD_BUTTON_DOWN=32,SOUND_TAB=1};
 """+route+r"""
 static int ui_workspace_section(const UiView*v){return workspace_scene_route(v);}
 static bool ui_drawer_enabled(void){return compact;}
 static unsigned audio_list_tracks(void){return 0;}
 static void audio_play(int id){(void)id;}
+static unsigned music_requested_exit;
+static bool ui_music_custom_request_exit(UiView *v,unsigned destination){music_requested_exit=destination;v->workspace_nav=false;return true;}
 static void open_section(int section){
  view.home=section==UI_HOME;view.connections_open=section==UI_LOCAL;
  view.cloud=view.cloud_workspace=section==UI_CLOUD;view.saved=section==UI_SAVED;
@@ -102,6 +104,9 @@ int main(void){
    event(UI_NAV0-1,0);assert(workspace_scene_route(&view)==1);
    assert(ws_direction(2,1,CLOUD_WORKSPACE_SCENE,14)==-1);
    event(UI_NAV0-7,0);assert(workspace_scene_route(&view)==7);
+   view.settings_page=UI_MUSIC_CUSTOM_PAGE;event(UI_NAV0-3,0);
+   assert(music_requested_exit==4&&workspace_scene_route(&view)==7&&view.settings_page==UI_MUSIC_CUSTOM_PAGE&&!view.workspace_nav);
+   view.settings_page=0;
    event(UI_NAV0,0);assert(workspace_scene_route(&view)==0);
    assert(ws_direction(7,0,67,50)==-1);
    for(int open=0;open<=layout;open++){

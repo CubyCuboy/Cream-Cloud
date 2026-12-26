@@ -110,5 +110,5 @@ assert "index==CONTROL_TOUCH_OPTION && !gamepad_a && !gamepad_touch_hit" in main
 assert "(view.resting || !audio_picker_busy())" in main
 assert "can_rest && (view.resting || !action_plus)" in main
 assert "view.rest_display.phase==REST_DISPLAY_LIVE && !view.rest_pour_started && !view.queue_open" in main
-assert "can_rest = !view.setup.active && !view.drop_plan && !view.alerts_modal && !(view.settings_open && view.settings_page==UI_NOTCH_PREVIEW_PAGE)" in main
+assert "can_rest = !view.music_exit_prompt && !view.setup.active && !view.drop_plan && !view.alerts_modal && !(view.settings_open && view.settings_page==UI_NOTCH_PREVIEW_PAGE)" in main
 assert "rest_lcd_owned && retry<4" in main
