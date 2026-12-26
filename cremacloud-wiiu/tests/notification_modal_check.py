@@ -36,8 +36,8 @@ static bool same_device(const LanServer *a,const LanServer *b){return a->port==b
 static bool remove_transfer_issue(unsigned j){assert(j<view.issue_count);memmove(view.issues+j,view.issues+j+1,(--view.issue_count-j)*sizeof(*view.issues));return true;}
 #include "update.h"
 static unsigned update_reads,update_laters,updater_opens;
-static bool ui_music_custom_is_dirty(const UiView *v){(void)v;return false;}
-static bool ui_music_custom_request_exit(UiView *v,unsigned d){(void)v;(void)d;return false;}
+bool ui_music_custom_is_dirty(const UiView *v){(void)v;return false;}
+bool ui_music_custom_request_exit(UiView *v,unsigned d){(void)v;(void)d;return false;}
 bool update_notice_flag(const char *version,unsigned flag,bool value){assert(!strcmp(version,"0.11.0-fix1"));if(flag==CC_UPDATE_NOTICE_READ&&value)++update_reads;return true;}
 bool update_notice_later(const char *version){assert(!strcmp(version,"0.11.0-fix1"));++update_laters;return true;}
 static void open_section(int section){assert(section==UI_SETTINGS);view.home=false;view.saved=false;++updater_opens;}

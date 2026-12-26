@@ -24,8 +24,8 @@ static UiView view;static CcUpdatePolicy policy;static unsigned audio_count;
 static UpdateView doc;const UpdateView *update_view(void){return &doc;}
 bool update_ready_available(void){return doc.phase==UPDATE_READY;}
 static bool dirty_editor;static unsigned editor_exit_requests;
-static bool ui_music_custom_is_dirty(const UiView *v){(void)v;return dirty_editor;}
-static bool ui_music_custom_request_exit(UiView *v,unsigned d){(void)v;(void)d;editor_exit_requests++;return true;}
+bool ui_music_custom_is_dirty(const UiView *v){(void)v;return dirty_editor;}
+bool ui_music_custom_request_exit(UiView *v,unsigned d){(void)v;(void)d;editor_exit_requests++;return true;}
 uint64_t OSGetSystemTime(void){return 100;}
 const CcUpdatePolicy *update_policy(void){return &policy;}
 bool update_notification_popups(void){return policy.popups;}
