@@ -1,12 +1,12 @@
-# CreamCloud Wii U 1.5.0 — Interna 1
+# CreamCloud Wii U 1.5.0
 
-Compilación de prueba privada. Los cambios experimentales están desactivados de forma predeterminada. Esta compilación no es una publicación pública.
+Versión para Wii U. Las características experimentales están desactivadas de forma predeterminada.
 
 ## Nuevos contenidos
 - Asistente de inicio ampliado: personalización de apariencia, mandos, conexión a Google Drive y prueba LAN explícita, notificaciones y actualizaciones. Resumen editable y navegación por páginas. No se exige elegir almacenamiento.
 - Liquid Glass: estilo de cristal translúcido, distinto de Frutiger Aero.
 - Configuración de características experimentales, con interruptor maestro desactivado por defecto, listado y distintivo verde. En Apariencia aparece el selector de distribución solo si la función experimental está habilitada. El panel informativo de contexto y actividad puede estar en TV o GamePad; mantiene un foco separado de la interfaz principal.
-- En esta primera prueba se duplican automáticamente Descanso, vídeo, ajustes, diálogos y operaciones sensibles. La consola puede necesitar reiniciar CreamCloud una vez para inicializar ambas salidas en 480p. No son todavía dos espacios de edición independientes.
+- Por seguridad se duplican automáticamente Descanso, vídeo, ajustes, diálogos y operaciones sensibles. La consola puede necesitar reiniciar CreamCloud una vez para inicializar ambas salidas en 480p. No son todavía dos espacios de edición independientes.
 - Centro de diagnóstico y perfiles de apariencia.
 
 ## Correcciones
